@@ -23,7 +23,7 @@ import { reportStep } from '../gate-progress.js'
 import { monorepoGlobs } from './test-scope.js'
 import { BuildContextError, copyBuildContext } from './context.js'
 import { readQaConfig } from './qa-config.js'
-import { planImage, type PlanOptions } from './runtime.js'
+import { planImage, withBuildStep, type PlanOptions } from './runtime.js'
 
 // Boots a checkout's app in the sandbox and calls it (#1777). The app runs on a Docker network
 // with no route out and nothing published to the host, so it cannot reach anything and nothing
@@ -309,11 +309,14 @@ export async function withSandboxedApp<T>(
   // null means "run the image's own command", which only the repo's Dockerfile has.
   let command: string[] | null
   let useRepoDockerfile = false
+  // The package's build runs in the image only for a start from its start script (sandbox-qa.md section 3).
+  let buildFirst = false
   if (appConfig.start) {
     if (!planned.ok) return fail('no-plan', planned.reason)
     command = ['sh', '-c', appConfig.start]
   } else if (planned.ok && planned.plan.startCommand) {
     command = planned.plan.startCommand
+    buildFirst = true
   } else if (hasRepoDockerfile && (await monorepoGlobs(dir)) === null) {
     command = null
     useRepoDockerfile = true
@@ -395,7 +398,11 @@ export async function withSandboxedApp<T>(
       throw err
     }
     const dockerfile = path.join(scratch, 'Dockerfile')
-    const source = useRepoDockerfile ? await fs.readFile(repoDockerfile, 'utf8') : planned.ok ? planned.plan.dockerfile : null
+    const source = useRepoDockerfile
+      ? await fs.readFile(repoDockerfile, 'utf8')
+      : planned.ok
+        ? withBuildStep(planned.plan.dockerfile, buildFirst ? planned.plan.buildCommand : null)
+        : null
     if (source !== null) {
       const labelled = labelStagesIfSafe(source, id)
       if (!labelled.labelled) notes.push(STAGES_NOT_LABELLED)
@@ -431,10 +438,12 @@ export async function withSandboxedApp<T>(
       : useRepoDockerfile
         ? `the repo's Dockerfile's own command${user ? ', run as an unprivileged user since the image runs as root' : ''} (no start script or .neat/qa.json start was found)`
         : 'the start script'
+    // Whose image it was, for the ruling on a planned image's side: NEAT's plan, or the repo's own Dockerfile.
+    const imageBy = useRepoDockerfile ? "the repo's own Dockerfile" : buildFirst && planned.ok && planned.plan.buildCommand ? "NEAT's planned image, built with the package's build script" : "NEAT's planned image"
     // 126 and 127 are Docker saying the image's command can't be run or isn't there: the repo's
     // image, so the repo's side (service-exited). Any other refusal is the sandbox's.
     if (start.code === 126 || start.code === 127) {
-      return fail('app-exited', `the app's command could not be run in its image (docker exit ${start.code}; ${startedBy})`)
+      return fail('app-exited', `the app's command could not be run in its image (docker exit ${start.code}; ${startedBy}, in ${imageBy})`)
     }
     if (start.code !== 0) return fail('start-failed', `the app container did not start (${startedBy})`)
 
@@ -444,7 +453,7 @@ export async function withSandboxedApp<T>(
       const [state, exitCode] = running.stdout.trim().split(/\s+/)
       if (state !== 'true') {
         const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
-        return fail('app-exited', `the app ${exited} before it answered (${startedBy})`)
+        return fail('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
       }
       const probe = await drive([{ method: 'GET', path: readyPath }], 20_000)
       if (probe && probe[0] && probe[0].status !== null) {

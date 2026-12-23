@@ -231,9 +231,60 @@ async function resolveIn(repo: Repo, rev: string): Promise<string> {
 /**
  * Write the tree of `ref` under `subdir` of the repository at `repoRoot` into
  * `outDir`, from the local object store (no network). Blobs over 2MB are left
- * out; extraction doesn't read them.
+ * out; extraction doesn't read them. With `full` (a sandboxed gate run, whose
+ * tests and build read the checkout as git has it, sandbox-qa.md section 1),
+ * every blob is written whatever its size, an executable keeps its mode and a
+ * symbolic link stays a link, unfollowed (neat#2375).
  */
-export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string): Promise<void> {
+/** The most a `full` copy may hold: generous for a real repository, bounded for the worker's disk. */
+export const FULL_COPY_MAX_BYTES = 2 * 1024 * 1024 * 1024
+
+/** A `full` copy that would pass FULL_COPY_MAX_BYTES. Nothing is used from a copy that threw it. */
+export class CopyTooLargeError extends Error {
+  constructor(readonly limitBytes: number) {
+    super(`the checkout is over ${Math.round(limitBytes / (1024 * 1024))} MB, more than the sandbox copies`)
+  }
+}
+
+/** What a `full` copy left out: symbolic links whose target is absolute or resolves outside the copy. */
+export interface MaterializeReport {
+  linksLeftOut: string[]
+}
+
+// True when `target`, read relative to the link at `rel` (POSIX, inside the copy), stays inside it.
+function linkStaysInside(rel: string, target: string): boolean {
+  if (target === '' || path.posix.isAbsolute(target) || target.includes('\\') || /^[A-Za-z]:/.test(target)) return false
+  const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(rel), target))
+  return resolved !== '..' && !resolved.startsWith('../') && !path.posix.isAbsolute(resolved)
+}
+
+// Make `dir` (inside `root`) with no component a symbolic link, so nothing is written through one.
+async function mkdirNoLinks(root: string, dir: string, made: Set<string>): Promise<void> {
+  if (made.has(dir)) return
+  const rel = path.relative(root, dir)
+  let at = root
+  for (const part of rel === '' ? [] : rel.split(path.sep)) {
+    at = path.join(at, part)
+    if (made.has(at)) continue
+    // The walk writes in parallel, so another writer may make the same directory first: whoever
+    // made it, what stands there is checked after the attempt, never assumed.
+    await fs.mkdir(at).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== 'EEXIST') throw e
+    })
+    const st = await fs.lstat(at)
+    if (st.isSymbolicLink()) throw new Error(`refusing to write through a link at ${path.relative(root, at)}`)
+    if (!st.isDirectory()) throw new Error(`${path.relative(root, at)} is not a directory`)
+    made.add(at)
+  }
+}
+
+export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string, opts: { full?: boolean; maxBytes?: number } = {}): Promise<MaterializeReport> {
+  const report: MaterializeReport = { linksLeftOut: [] }
+  const maxBytes = opts.maxBytes ?? FULL_COPY_MAX_BYTES
+  let total = 0
+  const made = new Set<string>()
+  const links: string[] = []
+  if (opts.full) await fs.mkdir(outDir, { recursive: true })
   setCheckoutSubdir(subdir)
   const repo = await openRepo(repoRoot)
   const oid = await resolveIn(repo, ref)
@@ -249,13 +300,54 @@ export async function materializeRef(repoRoot: string, ref: string, subdir: stri
       if ((await entry.type()) !== 'blob') return true
       if (prefix && !filepath.startsWith(prefix)) return null
       const content = await entry.content()
-      if (!content || content.byteLength > MAX_BLOB_BYTES) return null
-      const dest = path.join(outDir, ...filepath.slice(prefix.length).split('/'))
-      await fs.mkdir(path.dirname(dest), { recursive: true })
-      await fs.writeFile(dest, content)
+      if (!content) return null
+      const rel = filepath.slice(prefix.length)
+      const dest = path.join(outDir, ...rel.split('/'))
+      if (!opts.full) {
+        if (content.byteLength > MAX_BLOB_BYTES) return null
+        await fs.mkdir(path.dirname(dest), { recursive: true })
+        await fs.writeFile(dest, content)
+        return null
+      }
+      total += content.byteLength
+      if (total > maxBytes) throw new CopyTooLargeError(maxBytes)
+      await mkdirNoLinks(outDir, path.dirname(dest), made)
+      const mode = await entry.mode()
+      if (mode === 0o120000) {
+        const target = Buffer.from(content).toString('utf8')
+        // A link that leaves the copy is never made: host-side reads of the copy can't be led out of it.
+        if (linkStaysInside(rel, target)) {
+          await fs.symlink(target, dest)
+          links.push(rel)
+        } else report.linksLeftOut.push(rel)
+        return null
+      }
+      // wx: never write over, or through, anything already there.
+      await fs.writeFile(dest, content, { flag: 'wx', mode: mode === 0o100755 ? 0o755 : 0o644 })
       return null
     },
   })
+  // Links through links can still leave the copy (one to `.`, another through it to `..`), so each
+  // made link is resolved on disk and removed when it lands outside. Removing one can only leave
+  // another dangling, never send it out, so one pass is enough; it runs until nothing changes anyway.
+  if (links.length > 0) {
+    const root = await fs.realpath(outDir)
+    let removed = true
+    while (removed) {
+      removed = false
+      for (const rel of links) {
+        const at = path.join(outDir, ...rel.split('/'))
+        const real = await fs.realpath(at).catch(() => null)
+        if (real === null || real === root || real.startsWith(root + path.sep)) continue
+        await fs.unlink(at)
+        links.splice(links.indexOf(rel), 1)
+        report.linksLeftOut.push(rel)
+        removed = true
+        break
+      }
+    }
+  }
+  return report
 }
 
 /**

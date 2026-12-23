@@ -1,5 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { expandWorkspaceGlobs } from '../extract/services.js'
+import { monorepoGlobs } from './test-scope.js'
 
 // Works out how to run a checkout's own tests in a container (#1777): which runtime it is,
 // how its dependencies install, and what the test command is. Node and Python for now. It
@@ -16,12 +18,27 @@ export interface SandboxImagePlan {
   // Why there is no test command, for the condition's detail.
   noTestsReason: string | null
   startCommand: string[] | null
+  // The package's own build, run in the app's image when the app starts from the start script
+  // (sandbox-qa.md section 3). Null when the package has no build script or no start script.
+  buildCommand: string[] | null
+  // The browsers the tests drive, installed in a layer of their own on the tests image only.
+  browsers: BrowserSetup | null
+}
+
+// A Playwright dependency's browsers (sandbox-qa.md section 3): installed with the repo's own
+// locked Playwright, from the package that depends on it, so the browser matches what its tests import.
+export interface BrowserSetup {
+  // The package's directory, relative to the checkout, POSIX; '.' for the root.
+  dir: string
+  bin: 'playwright' | 'playwright-core'
+  browsers: Array<'chromium' | 'firefox' | 'webkit'>
 }
 
 export interface SandboxPlan {
   runtime: SandboxRuntime
   dockerfile: string
   testCommand: string[]
+  browsers: BrowserSetup | null
 }
 
 export type SandboxPlanResult = { ok: true; plan: SandboxPlan } | { ok: false; reason: string; noTests?: true }
@@ -78,6 +95,8 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
   const hasTests = typeof test === 'string' && test.trim() !== '' && !test.includes('no test specified')
   const start = pkg.scripts?.start
   const hasStart = typeof start === 'string' && start.trim() !== ''
+  const build = pkg.scripts?.build
+  const hasBuild = typeof build === 'string' && build.trim() !== ''
   if ((await exists(path.join(dir, 'bun.lockb'))) || (await exists(path.join(dir, 'bun.lock')))) {
     return { ok: false, reason: 'Bun projects are not supported yet' }
   }
@@ -116,8 +135,74 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
       testCommand: hasTests ? [pm, 'test'] : null,
       noTestsReason: hasTests ? null : 'package.json has no test script',
       startCommand: hasStart ? [pm, 'start'] : null,
+      buildCommand: hasStart && hasBuild ? [pm, 'run', 'build'] : null,
+      browsers: await findBrowsers(dir),
     },
   }
+}
+
+const PLAYWRIGHT_PACKAGES = ['@playwright/test', 'playwright', 'playwright-core'] as const
+const PLAYWRIGHT_CONFIGS = ['playwright.config.ts', 'playwright.config.mts', 'playwright.config.js', 'playwright.config.mjs', 'playwright.config.cjs']
+// One shell-safe relative directory: what a workspace glob expands to, and nothing a shell reads.
+const PLAIN_DIR = /^[A-Za-z0-9._@/-]+$/
+
+/**
+ * The first package, the root and then each workspace, that has a test script and depends on
+ * Playwright: its directory, the binary to install with, and the browsers its Playwright config
+ * names (Chromium always; Firefox and WebKit when the config mentions them). Null when none does.
+ */
+export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
+  const globs = await monorepoGlobs(dir)
+  const dirs = [dir, ...(globs ? await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!'))) : [])]
+  for (const abs of dirs) {
+    const raw = await readText(path.join(abs, 'package.json'))
+    if (raw === null) continue
+    let pkg: { scripts?: Record<string, unknown>; dependencies?: Record<string, unknown>; devDependencies?: Record<string, unknown> }
+    try {
+      pkg = JSON.parse(raw) as typeof pkg
+    } catch {
+      continue
+    }
+    const test = pkg.scripts?.test
+    if (typeof test !== 'string' || test.trim() === '' || test.includes('no test specified')) continue
+    const deps = new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})])
+    const found = PLAYWRIGHT_PACKAGES.find((p) => deps.has(p))
+    if (!found) continue
+    const rel = path.relative(dir, abs).split(path.sep).join('/') || '.'
+    if (!PLAIN_DIR.test(rel) || rel.split('/').includes('..')) continue
+    let config = ''
+    for (const name of PLAYWRIGHT_CONFIGS) config += (await readText(path.join(abs, name))) ?? ''
+    const browsers: BrowserSetup['browsers'] = ['chromium']
+    if (/firefox/i.test(config)) browsers.push('firefox')
+    if (/webkit|safari/i.test(config)) browsers.push('webkit')
+    return { dir: rel, bin: found === 'playwright-core' ? 'playwright-core' : 'playwright', browsers }
+  }
+  return null
+}
+
+/** Where the browsers go in the tests image, readable by the unprivileged user the tests run as. */
+export const BROWSERS_PATH = '/ms-playwright'
+
+/**
+ * The browser layer, FROM the tests image (sandbox-qa.md section 3): root for the system
+ * libraries, the repo's own Playwright with no fetch of another (`--no-install`), then back to
+ * the unprivileged user. Built while the network is up, like every image build.
+ */
+export function browserDockerfile(image: string, setup: BrowserSetup): string {
+  return [
+    `FROM ${image}`,
+    'USER root',
+    `ENV PLAYWRIGHT_BROWSERS_PATH=${BROWSERS_PATH}`,
+    `RUN cd ${setup.dir} && npx --no-install ${setup.bin} install --with-deps ${setup.browsers.join(' ')}`,
+    'USER node',
+    '',
+  ].join('\n')
+}
+
+/** The planned image with the package's build after the install, for an app that starts from its start script. */
+export function withBuildStep(dockerfile: string, buildCommand: readonly string[] | null): string {
+  if (!buildCommand) return dockerfile
+  return `${dockerfile.replace(/\n*$/, '\n')}RUN ${buildCommand.join(' ')}\n`
 }
 
 const PYTHON_REQUIREMENTS = ['requirements.txt', 'requirements-dev.txt', 'requirements-test.txt', 'dev-requirements.txt']
@@ -171,6 +256,8 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
       noTestsReason: hasTests ? null : 'no Python tests were found',
       // A Python checkout does not name a start command anywhere NEAT can read it.
       startCommand: null,
+      buildCommand: null,
+      browsers: null,
     },
   }
 }
@@ -191,7 +278,7 @@ export async function planImage(dir: string, opts: PlanOptions = {}): Promise<Sa
 export async function planTests(dir: string, opts: PlanOptions = {}): Promise<SandboxPlanResult> {
   const image = await planImage(dir, opts)
   if (!image.ok) return image
-  const { runtime, dockerfile, testCommand, noTestsReason } = image.plan
+  const { runtime, dockerfile, testCommand, noTestsReason, browsers } = image.plan
   if (testCommand === null) return { ok: false, reason: noTestsReason ?? 'no tests were found', noTests: true }
-  return { ok: true, plan: { runtime, dockerfile, testCommand } }
+  return { ok: true, plan: { runtime, dockerfile, testCommand, browsers } }
 }

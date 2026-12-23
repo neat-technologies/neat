@@ -26,7 +26,7 @@ import { stopSandbox } from './sandbox/cleanup.js'
 import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
 import { readSubject } from './recon-subject.js'
 import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
-import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
+import { CopyTooLargeError, materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
 
 // `neat gate` (docs/contracts/no-regression-gate.md, cli-surface.md). One verdict and
@@ -95,6 +95,8 @@ export interface GateCommandDeps {
   gate?: typeof gateFromCheckouts
   cwd?: string
   tmpRoot?: string
+  /** The total a sandboxed run's copy of base or head may hold (FULL_COPY_MAX_BYTES); tests make it small. */
+  fullCopyMaxBytes?: number
   now?: () => Date
   out?: (s: string) => void
   err?: (s: string) => void
@@ -473,14 +475,36 @@ async function runRefForm(a: {
   let evaluated: EvaluatedCondition[] = []
   try {
     const baseDir = path.join(tmp, 'base', name)
-    await materializeRef(repoRoot, baseSha, subdir, baseDir)
+    // A sandboxed run builds and tests these copies, so they hold the whole tree as git has it,
+    // base and head alike (sandbox-qa.md section 1, neat#2375).
+    const full = { full: a.sandbox, ...(a.deps.fullCopyMaxBytes !== undefined ? { maxBytes: a.deps.fullCopyMaxBytes } : {}) }
+    const linksLeftOut: string[] = []
+    let tooLarge: string | null = null
+    const copy = async (sha: string, dir: string): Promise<void> => {
+      try {
+        const r = await materializeRef(repoRoot, sha, subdir, dir, full)
+        linksLeftOut.push(...r.linksLeftOut)
+      } catch (e) {
+        if (!(e instanceof CopyTooLargeError)) throw e
+        tooLarge = e.message
+      }
+    }
+    await copy(baseSha, baseDir)
     let headDir = path.resolve(cwd)
     if (headSha) {
       headDir = path.join(tmp, 'head', name)
-      await materializeRef(repoRoot, headSha, subdir, headDir)
+      await copy(headSha, headDir)
     }
     const headConditions = await refHeadConditions(repoRoot, headSha, tmp)
-    const providers = await a.providersFor(baseDir, headDir, headConditions)
+    let providers = await a.providersFor(baseDir, headDir, headConditions)
+    if (tooLarge !== null) {
+      // Nothing is judged on a partial copy: every condition is unknown with capacity, the repo's size.
+      const why = tooLarge
+      providers = providers.map((p) => ({ ...p, run: async () => ({ name: p.name, status: 'unknown' as const, reason: 'capacity' as const, detail: why }) }))
+    } else if (linksLeftOut.length > 0) {
+      const note = `${linksLeftOut.length} symbolic link${linksLeftOut.length === 1 ? '' : 's'} leaving the checkout not copied: ${linksLeftOut.slice(0, 5).join(', ')}${linksLeftOut.length > 5 ? ', ...' : ''}`
+      providers = providers.map((p) => ({ ...p, run: async (ctx) => { const r = await p.run(ctx); return { ...r, detail: `${r.detail}; ${note}` } } }))
+    }
     verdict = await silenced(() =>
       a.gate({
         baseDir,

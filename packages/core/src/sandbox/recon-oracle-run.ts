@@ -58,7 +58,7 @@ export function rootServiceName(graph: NeatGraph): string | null {
 /** The OTLP variables a planned, attached service gets (recon-oracles.md section 2). */
 export function otlpEnv(serviceName: string | null): Record<string, string> {
   return {
-    NODE_OPTIONS: '--require @neat.is/otel-node/register',
+    NODE_OPTIONS: `--require ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.cjs`,
     OTEL_EXPORTER_OTLP_ENDPOINT: `http://${SINK_ALIAS}:${SINK_PORT}`,
     OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
     ...(serviceName ? { OTEL_SERVICE_NAME: serviceName } : {}),
@@ -67,9 +67,23 @@ export function otlpEnv(serviceName: string | null): Record<string, string> {
   }
 }
 
-/** The attach layer FROM a planned Node image. */
+/** Where the attach layer installs otel-node: its own directory, outside the app's tree. */
+export const OTEL_PREFIX = '/opt/neat-otel'
+
+/**
+ * The attach layer FROM a planned Node image (recon-oracles.md). otel-node goes into a directory
+ * of its own, never the app's node_modules: npm installing into a pnpm or Yarn workspace's tree
+ * re-resolves the app's own dependencies and can fail on them (neat#2375). Root only to make the
+ * directory; the app still runs as the planned image's unprivileged user.
+ */
 export function attachDockerfile(image: string): string {
-  return `FROM ${image}\nRUN npm install --no-save --no-audit --no-fund @neat.is/otel-node@${OTEL_NODE_VERSION}\n`
+  return [
+    `FROM ${image}`,
+    'USER root',
+    `RUN mkdir -p ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && npm install --no-save --no-audit --no-fund --no-package-lock @neat.is/otel-node@${OTEL_NODE_VERSION}`,
+    'USER node',
+    '',
+  ].join('\n')
 }
 
 /** One request of the run's traffic, with the compose service a QA step names (sandbox-qa.md section 5). */
