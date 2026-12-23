@@ -6492,6 +6492,16 @@
               "_optional": "_string"
             },
             "pathTemplate": "_string",
+            "prefixSettings": {
+              "_optional": {
+                "_array": "_string"
+              }
+            },
+            "prefixSource": {
+              "_optional": {
+                "_literal": "settings-default"
+              }
+            },
             "service": "_string",
             "type": {
               "_literal": "RouteNode"

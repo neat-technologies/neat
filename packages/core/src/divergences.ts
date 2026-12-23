@@ -31,6 +31,7 @@ import type {
   GraphNode,
   InfraNode,
   ObservedFailureKind,
+  RouteNode,
   ServiceNode,
   SymbolMismatchKind,
 } from '@neat.is/types'
@@ -200,6 +201,26 @@ function nodeIsServerAction(graph: NeatGraph, nodeId: string): boolean {
   return attrs.type === NodeType.ServerActionNode
 }
 
+// A route whose declared mount prefix came from a pydantic settings default
+// (static-extraction.md, Python mount prefixes) and that production has never
+// served: the environment may have moved the prefix, so a declared-but-never-
+// observed call onto it is unconfirmed rather than a confident gap
+// (divergence-query.md §5m). Returns the settings the prefix read, or null.
+const ASSUMED_PREFIX_CONFIDENCE_CAP = 0.3
+function unconfirmedAssumedPrefix(graph: NeatGraph, nodeId: string): string[] | null {
+  if (!graph.hasNode(nodeId)) return null
+  const attrs = graph.getNodeAttributes(nodeId) as GraphNode
+  if (attrs.type !== NodeType.RouteNode) return null
+  const route = attrs as RouteNode
+  if (route.prefixSource !== 'settings-default') return null
+  if (route.discoveredVia === 'otel' || route.discoveredVia === 'merged') return null
+  for (const edgeId of graph.inboundEdges(nodeId)) {
+    const p = (graph.getEdgeAttributes(edgeId) as GraphEdge).provenance
+    if (p === Provenance.OBSERVED || p === Provenance.STALE) return null
+  }
+  return route.prefixSettings?.length ? route.prefixSettings : ['settings']
+}
+
 // A SymbolNode endpoint marks a symbol-grained edge (static heritage, or a
 // symbol→symbol EXTRACTED CALLS from Phase 2). Those live one grain below the
 // file/service grain this query compares (file-awareness.md §7 — "compare
@@ -316,14 +337,19 @@ function detectMissingDivergences(
       // ADR-066 §4 — weight by the EXTRACTED edge's graded confidence.
       // Substring/hostname-shape candidates already dropped at the precision
       // floor; what remains is structural or verified-call-site evidence.
+      const assumed = unconfirmedAssumedPrefix(graph, bucket.target)
+      const confidence = gradedConfidence(bucket.extracted)
+      const reason = reasonForMissingObserved(bucket.source, bucket.target, bucket.type)
       out.push({
         type: 'missing-observed',
         source: bucket.source,
         target: bucket.target,
         edgeType: bucket.type,
         extracted: bucket.extracted,
-        confidence: gradedConfidence(bucket.extracted),
-        reason: reasonForMissingObserved(bucket.source, bucket.target, bucket.type),
+        confidence: assumed ? Math.min(confidence, ASSUMED_PREFIX_CONFIDENCE_CAP) : confidence,
+        reason: assumed
+          ? `${reason} Unconfirmed: prefix assumed from ${assumed.join(', ')} default; runtime may override.`
+          : reason,
         recommendation: RECOMMENDATION_MISSING_OBSERVED,
       })
     }
