@@ -12,6 +12,7 @@ import { databaseIdentity, localDatabaseIdentity } from '../identity/database.js
 import { nodeScope, type NeatGraph } from '../graph.js'
 import type { SpanIngest } from './context.js'
 import type { ParsedSpan } from '../otel.js'
+import { collapseNestedDbSpan, type DbCallGroup } from './db-span-pair.js'
 import { upsertObservedEdge } from './edges.js'
 import { ensureInfraNode } from './service.js'
 import { mergeObservedColumns } from './table-column.js'
@@ -185,6 +186,13 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
   // same file-grained service→database CONNECTS_TO OBSERVED edge — the edge
   // that makes a leaf service's datastore reads legible (#576, #546).
   if (mintsFromCallerSide) {
+    // The second span of an ORM-over-driver pair is the same query: it adds what
+    // the counted span lacked and counts nothing (otel-ingest.md, #2270).
+    const pairing = collapseNestedDbSpan(span, s.nowMs)
+    if (pairing.duplicate) {
+      fillPairedDbCall(s, pairing.group)
+      return
+    }
     // Engine comes off the OTel attribute as a string per Rule 8 — no
     // hardcoded engine list on either branch.
     const target = databaseTarget(ctx.graph, span, sourceId)!
@@ -251,6 +259,26 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
       mergeObservedColumns(ctx.graph, tableId, span.dbColumns)
     }
   }
+}
+
+// The second span of a nested pair, after the first was counted. Its columns
+// merge onto the table the call reached; when the counted span resolved no table
+// and this one names it, the table edge is minted now, once. The database edge
+// the counted span minted stays where it is.
+function fillPairedDbCall(s: SpanIngest, group: DbCallGroup): void {
+  const { ctx, span, ts, isError, durationMs, errorDetail, callSiteEvidence, observedSource } = s
+  if (!span.dbTable || (group.table !== undefined && group.table !== span.dbTable)) return
+  const tableId = ensureInfraNode(ctx.graph, 'sql-table', span.dbTable, 'self')
+  if (group.table === undefined) {
+    group.table = span.dbTable
+    upsertObservedEdge(ctx.graph, EdgeType.CALLS, observedSource(), tableId, ts, isError, {
+      evidence: callSiteEvidence,
+      durationMs,
+      errorDetail,
+      env: s.env,
+    })
+  }
+  mergeObservedColumns(ctx.graph, tableId, span.dbColumns)
 }
 
 // A Prisma engine query span with no `db.system` (otel-ingest.md, #2271). Prisma

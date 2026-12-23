@@ -120,7 +120,7 @@ An ORM instrumentation and its driver's instrumentation can both be installed (o
 
 **What it does not reach.** SQLAlchemy's instrumentation does not make its query span the active context while the driver runs (`_before_cur_exec` in `opentelemetry-instrumentation-sqlalchemy` 0.67b2 wraps only the attribute writes in `use_span`), so its span and the psycopg or sqlite3 driver span are siblings under the request span, or two separate root traces when there is no request span. Captured: identical statements, the driver span inside the ORM span's time window, neither the other's parent. The guard above keeps those apart, so that pair still counts twice.
 
-On main, nothing pairs them: `ingestDatabaseSpan` (`packages/core/src/ingest/database.ts`) counts every database `CLIENT` span it is handed.
+On main, the pairing is `collapseNestedDbSpan` (`packages/core/src/ingest/db-span-pair.ts`), called from `ingestDatabaseSpan` (`packages/core/src/ingest/database.ts`); the second span of a pair goes to `fillPairedDbCall` in the same file. The captures and the apps that made them are in `packages/core/test/fixtures/db-span-pairs/`.
 
 ## Queue producers and consumers mint file-grained messaging edges (ADR-121, refs #614)
 

@@ -92,6 +92,7 @@ export {
   serviceIdForObservedAddress,
 } from './ingest/service.js'
 export { mergeDeclaredColumns, mergeObservedColumns } from './ingest/table-column.js'
+export { collapseNestedDbSpan, dbStatementKey, resetDbSpanPairs } from './ingest/db-span-pair.js'
 export { markNeatWrite, type NeatWriteRecordLike } from './ingest/connector-write.js'
 export {
   appendConnectorIncident,
