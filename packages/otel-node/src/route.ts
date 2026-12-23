@@ -69,10 +69,12 @@ function join(prefix: string, route: string): string {
 }
 
 // Check a SERVER span's `http.route` against its concrete path. `mounts` are
-// the `http.route` values the same trace's other spans carried when they
-// started (Express's router spans carry the mount's registered template).
-// Returns whether the attributes changed.
-export function honestServerRoute(attrs: Attrs | undefined, mounts: Iterable<string> = []): boolean {
+// the `http.route` values the same trace's router spans carried when they
+// started (an Express router span carries the mount's registered template).
+// `opaqueMount` says the trace also passed a mount this can't compare (a regex
+// or an optional parameter): the real prefix may be that one, so no plain
+// mount is trusted to restore it. Returns whether the attributes changed.
+export function honestServerRoute(attrs: Attrs | undefined, mounts: Iterable<string> = [], opaqueMount = false): boolean {
   if (!attrs || typeof attrs !== 'object') return false
   const route = attrs['http.route']
   if (typeof route !== 'string' || !isPlainTemplate(route)) return false
@@ -80,7 +82,7 @@ export function honestServerRoute(attrs: Attrs | undefined, mounts: Iterable<str
   if (path === undefined || templateDescribesPath(route, path)) return false
   // A root route is what a middleware leaves on a request no route matched, so
   // it is never joined to a mount.
-  if (segments(route).length > 0) {
+  if (segments(route).length > 0 && !opaqueMount) {
     const joined = new Set<string>()
     for (const m of mounts) {
       if (!isPlainTemplate(m) || segments(m).length === 0) continue
@@ -96,30 +98,41 @@ export function honestServerRoute(attrs: Attrs | undefined, mounts: Iterable<str
   return true
 }
 
-// The mount templates seen per trace, recorded as spans start and read when the
-// trace's server span ends. Bounded: the oldest trace is dropped past the cap,
-// so a trace whose server span never ends here can't grow it.
+// The mount templates seen per trace, recorded as router spans start and read
+// when the trace's server span ends. Only an Express router span names a mount:
+// a request handler's `http.route` is the route itself, and joining it would
+// double it (`/:id/:id`). A router span whose mount can't be compared marks the
+// trace opaque. Bounded: the oldest trace is dropped past the cap, so a trace
+// whose server span never ends here can't grow it.
+export interface TraceMounts {
+  mounts: Set<string>
+  opaque: boolean
+}
+
 export class MountTemplates {
-  private readonly byTrace = new Map<string, Set<string>>()
+  private readonly byTrace = new Map<string, TraceMounts>()
   constructor(private readonly cap = 1024) {}
-  record(traceId: string | undefined, route: unknown): void {
-    if (!traceId || typeof route !== 'string' || !isPlainTemplate(route) || segments(route).length === 0) return
-    let set = this.byTrace.get(traceId)
-    if (!set) {
+  record(traceId: string | undefined, attrs: Attrs | undefined): void {
+    if (!traceId || !attrs || attrs['express.type'] !== 'router') return
+    const route = attrs['http.route']
+    const plain = typeof route === 'string' && isPlainTemplate(route)
+    if (plain && segments(route).length === 0) return
+    let entry = this.byTrace.get(traceId)
+    if (!entry) {
       if (this.byTrace.size >= this.cap) {
         const oldest = this.byTrace.keys().next().value
         if (oldest !== undefined) this.byTrace.delete(oldest)
       }
-      set = new Set()
-      this.byTrace.set(traceId, set)
+      entry = { mounts: new Set(), opaque: false }
+      this.byTrace.set(traceId, entry)
     }
-    set.add(route)
+    if (plain) entry.mounts.add(route)
+    else entry.opaque = true
   }
-  take(traceId: string | undefined): Set<string> {
-    if (!traceId) return new Set()
-    const set = this.byTrace.get(traceId) ?? new Set<string>()
-    this.byTrace.delete(traceId)
-    return set
+  take(traceId: string | undefined): TraceMounts {
+    const entry = traceId ? this.byTrace.get(traceId) : undefined
+    if (traceId) this.byTrace.delete(traceId)
+    return entry ?? { mounts: new Set(), opaque: false }
   }
   get size(): number {
     return this.byTrace.size

@@ -267,13 +267,16 @@ export class NeatQueryStripSpanProcessor {
     if (this.redis) stripRedisArguments(span.attributes)
   }
   onStart(span: MutableSpan, _ctx?: Context): void {
-    // A framework span (an Express router or middleware) names its mount
-    // template in http.route when it starts; the server span reads them at its end.
-    if (span.kind !== SPAN_KIND_SERVER) this.mounts.record(traceIdOf(span), span.attributes?.['http.route'])
+    // An Express router span names its mount template in http.route when it
+    // starts; the server span reads them at its end.
+    if (span.kind !== SPAN_KIND_SERVER) this.mounts.record(traceIdOf(span), span.attributes)
     this.strip(span)
   }
   onEnd(span: MutableSpan): void {
-    if (span.kind === SPAN_KIND_SERVER) honestServerRoute(span.attributes, this.mounts.take(traceIdOf(span)))
+    if (span.kind === SPAN_KIND_SERVER) {
+      const { mounts, opaque } = this.mounts.take(traceIdOf(span))
+      honestServerRoute(span.attributes, mounts, opaque)
+    }
     this.strip(span)
   }
   forceFlush(): Promise<void> {

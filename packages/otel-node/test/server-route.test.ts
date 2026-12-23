@@ -1,6 +1,11 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import http from 'node:http'
 import { context, trace } from '@opentelemetry/api'
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
+import { RPCType, setRPCMetadata, type RPCMetadata } from '@opentelemetry/core'
+import { ExpressInstrumentation } from '@opentelemetry/instrumentation-express'
 import { tracing } from '@opentelemetry/sdk-node'
 import { honestServerRoute, isPlainTemplate, MountTemplates, templateDescribesPath } from '../src/route.js'
 import { NeatQueryStripSpanProcessor } from '../src/privacy.js'
@@ -142,18 +147,126 @@ describe('honestServerRoute', () => {
 })
 
 describe('MountTemplates', () => {
-  it('keeps mount templates per trace, hands them over once, and stays bounded', () => {
+  it('keeps router mounts per trace, hands them over once, and stays bounded', () => {
     const m = new MountTemplates(2)
-    m.record('t1', '/api')
-    m.record('t1', '/')
-    m.record('t1', 7)
-    m.record(undefined, '/api')
-    expect([...m.take('t1')]).toEqual(['/api'])
-    expect(m.take('t1').size).toBe(0)
-    m.record('a', '/a')
-    m.record('b', '/b')
-    m.record('c', '/c')
+    m.record('t1', { 'express.type': 'router', 'http.route': '/api' })
+    m.record('t1', { 'express.type': 'router', 'http.route': '/' })
+    m.record(undefined, { 'express.type': 'router', 'http.route': '/x' })
+    expect(m.take('t1')).toEqual({ mounts: new Set(['/api']), opaque: false })
+    expect(m.take('t1')).toEqual({ mounts: new Set(), opaque: false })
+    m.record('a', { 'express.type': 'router', 'http.route': '/a' })
+    m.record('b', { 'express.type': 'router', 'http.route': '/b' })
+    m.record('c', { 'express.type': 'router', 'http.route': '/c' })
     expect(m.size).toBe(2)
-    expect(m.take('a').size).toBe(0)
+    expect(m.take('a').mounts.size).toBe(0)
+  })
+
+  it("records no request handler or middleware, and marks a mount it can't compare", () => {
+    const m = new MountTemplates()
+    m.record('t', { 'express.type': 'request_handler', 'http.route': '/:id' })
+    m.record('t', { 'express.type': 'middleware', 'http.route': '/api' })
+    m.record('t', { 'http.route': '/api' })
+    expect(m.size).toBe(0)
+    m.record('t', { 'express.type': 'router', 'http.route': '/^\\/api/' })
+    m.record('t', { 'express.type': 'router', 'http.route': '/:lang' })
+    expect(m.take('t')).toEqual({ mounts: new Set(['/:lang']), opaque: true })
+  })
+})
+
+// The real @opentelemetry/instrumentation-express the preload bundles, patched
+// onto a real express 4. The aliased package (express-4) isn't hooked by name,
+// so it is patched through the instrumentation's own module definition. The
+// server span stands in for the http instrumentation's: it carries the RPC
+// metadata express writes the route to, and takes that route just before it ends.
+const requireCjs = createRequire(import.meta.url)
+/* eslint-disable @typescript-eslint/no-explicit-any */
+describe('the real express instrumentation, with and without the check', () => {
+  const express = requireCjs('express-4')
+  const instrumentation = new ExpressInstrumentation()
+  let definition: any
+  beforeAll(() => {
+    context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
+    definition = (instrumentation as any).init()[0]
+    definition.patch(express)
+  })
+  afterAll(() => definition.unpatch(express))
+
+  async function serve(
+    build: (app: any) => void,
+    method: string,
+    target: string,
+    withNeat: boolean,
+  ): Promise<Record<string, unknown>> {
+    const seen: Array<{ kind: number; attributes: Record<string, unknown> }> = []
+    const exporter = {
+      export(spans: Array<{ kind: number; attributes: Record<string, unknown> }>, cb: (r: { code: number }) => void) {
+        for (const sp of spans) seen.push({ kind: sp.kind, attributes: { ...sp.attributes } })
+        cb({ code: 0 })
+      },
+      shutdown: async () => {},
+    }
+    const provider = new tracing.BasicTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter as never)] } as never)
+    if (withNeat) expect(addSpanProcessorFirst(new NeatQueryStripSpanProcessor({ path: false }), { getTracerProvider: () => provider })).toBe(true)
+    instrumentation.setTracerProvider(provider)
+    const tracer = provider.getTracer('http-stand-in')
+    const app = express()
+    build(app)
+    const server = http.createServer((rq, rs) => {
+      const span = tracer.startSpan(`${rq.method}`, { kind: 1, attributes: { 'http.method': rq.method!, 'http.target': rq.url! } })
+      const rpc: RPCMetadata = { type: RPCType.HTTP, span }
+      rs.on('finish', () => {
+        if (rpc.route) span.setAttribute('http.route', rpc.route)
+        span.end()
+      })
+      context.with(setRPCMetadata(trace.setSpan(context.active(), span), rpc), () => app(rq, rs))
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+    try {
+      await fetch(`http://127.0.0.1:${(server.address() as any).port}${target}`, { method })
+      await new Promise((r) => setTimeout(r, 50))
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()))
+    }
+    return seen.find((s) => s.kind === 1)!.attributes
+  }
+
+  const ok = (_req: any, res: any) => res.send('ok')
+  const group = (...routers: any[]) => routers.reduce((r, x) => r.use(x), express.Router())
+  const tags = () => express.Router().get('/tags', ok)
+
+  // Both cases below are what a wrong restore looked like: the route described
+  // the path's shape, so ingest would have believed it.
+  it('drops the route when the real mount is a regex and another mount would fit', async () => {
+    const build = (app: any) => {
+      app.use('/:lang', express.Router().get('/nothing', ok))
+      app.use(/^\/api/, group(tags(), express.Router().get('/users', ok)))
+    }
+    expect((await serve(build, 'GET', '/api/users', false))['http.route']).toBe('/users')
+    const after = await serve(build, 'GET', '/api/users', true)
+    expect(after['http.route']).toBeUndefined()
+    expect(after['http.target']).toBe('/api/users')
+  })
+
+  it("never joins a request handler's route to itself, under a regex or an optional mount", async () => {
+    for (const mount of [/^\/api/, '/:v?']) {
+      const build = (app: any) => app.use(mount, group(tags(), express.Router().get('/:id', ok)))
+      expect((await serve(build, 'GET', '/api/5', false))['http.route']).toBe('/:id')
+      const after = await serve(build, 'GET', '/api/5', true)
+      expect(after['http.route']).toBeUndefined()
+      expect(after['http.target']).toBe('/api/5')
+    }
+  })
+
+  it('restores the prefix a plain mount lost, and leaves a 404 with no route', async () => {
+    const build = (app: any) => {
+      app.use(express.Router().use('/api', group(tags(), express.Router().get('/articles', ok).get('/:id', ok))))
+      app.get('/', ok)
+    }
+    expect((await serve(build, 'GET', '/api/articles', false))['http.route']).toBe('/articles')
+    expect((await serve(build, 'GET', '/api/articles', true))['http.route']).toBe('/api/articles')
+    expect((await serve(build, 'GET', '/api/5', true))['http.route']).toBe('/api/:id')
+    expect((await serve(build, 'GET', '/api/no/such', false))['http.route']).toBe('/')
+    expect((await serve(build, 'GET', '/api/no/such', true))['http.route']).toBeUndefined()
+    expect((await serve(build, 'GET', '/', true))['http.route']).toBe('/')
   })
 })
