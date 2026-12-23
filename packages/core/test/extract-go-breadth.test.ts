@@ -12,7 +12,7 @@ import { goClientCallSitesFromSource } from '../src/extract/calls/go-http.js'
 import { goSqlEndpointsFromFile } from '../src/extract/calls/go.js'
 import { goRedisEndpointsFromFile } from '../src/extract/calls/redis.js'
 import { mongoGoEndpointsFromFile } from '../src/extract/calls/mongo-go.js'
-import { gorillaRoutesFromSource } from '../src/extract/routes.js'
+import { readGorilla } from '../src/extract/routes.js'
 
 // Go extraction breadth (#1828): outbound HTTP read from a real Go tree, the pgx, go-redis and
 // MongoDB driver call sites, and gorilla/mux routes. The fixture is two Go services, a gateway
@@ -339,10 +339,10 @@ describe('the Go datastore readers', () => {
   })
 })
 
-describe('gorillaRoutesFromSource', () => {
+describe('readGorilla', () => {
   const mux = 'package main\nimport "github.com/gorilla/mux"\n'
   const routes = (body: string) =>
-    gorillaRoutesFromSource(`${mux}func main() {\nr := mux.NewRouter()\n${body}\n}`, goParser).map((r) => `${r.method} ${r.pathTemplate}`)
+    readGorilla(`${mux}func main() {\nr := mux.NewRouter()\n${body}\n}`, goParser).routes.map((r) => `${r.method} ${r.pathTemplate}`)
 
   it('reads Methods off the chain, one route per method, and ALL without it', () => {
     expect(routes('r.HandleFunc("/a", h).Methods("GET", "POST")')).toEqual(['GET /a', 'POST /a'])
@@ -360,11 +360,11 @@ describe('gorillaRoutesFromSource', () => {
     expect(routes('r.PathPrefix("/static/").Handler(fs)')).toEqual([])
     expect(routes('r.HandleFunc(path, h).Methods("GET")')).toEqual([])
     expect(routes('r.HandleFunc("/a", h).Methods(methods...)')).toEqual([])
-    expect(gorillaRoutesFromSource('package main\nfunc main() { r.HandleFunc("/a", h).Methods("GET") }', goParser)).toEqual([])
+    expect(readGorilla('package main\nfunc main() { r.HandleFunc("/a", h).Methods("GET") }', goParser).routes).toEqual([])
   })
 
   it('reads a chain only when it starts from a name the file shows is a gorilla router', () => {
-    const read = (body: string) => gorillaRoutesFromSource(`${mux}import "net/http"\n${body}`, goParser).map((r) => `${r.method} ${r.pathTemplate}`)
+    const read = (body: string) => readGorilla(`${mux}import "net/http"\n${body}`, goParser).routes.map((r) => `${r.method} ${r.pathTemplate}`)
     // The default ServeMux and an unknown receiver are not gorilla routers.
     expect(read('func main() { http.HandleFunc("/metrics", h); other.HandleFunc("/x", h) }')).toEqual([])
     // A parameter, a struct field and an inline NewRouter are.

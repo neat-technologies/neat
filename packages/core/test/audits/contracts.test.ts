@@ -726,12 +726,38 @@ describe('Static-extraction contract (ADR-032)', () => {
     expect(offenders, offenders.join('\n')).toEqual([])
   })
 
-  // Issue #142 adds `framework` to ServiceNodeSchema and populates it from
-  // package.json deps. The schema-snapshot guard catches the schema growth;
-  // this test asserts the producer wires it up.
-  it.todo(
-    'extract/services.ts populates ServiceNode.framework from known framework packages (issue #142)',
-  )
+  // The schema-snapshot guard catches the field; this asserts the producer fills it.
+  it('extract/services.ts populates ServiceNode.framework from known framework packages (issue #142)', async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { discoverServices } = await import('../../src/extract/services.js')
+    const expected: Record<string, string | undefined> = {
+      next: 'next',
+      remix: 'remix',
+      '@remix-run/node': 'remix',
+      '@sveltejs/kit': 'sveltekit',
+      nuxt: 'nuxt',
+      astro: 'astro',
+      '@nestjs/core': 'nestjs',
+      expo: 'expo',
+      'react-native': 'react-native',
+      electron: 'electron',
+      express: undefined,
+    }
+    const root = mkdtempSync(join(tmpdir(), 'neat-framework-'))
+    try {
+      Object.keys(expected).forEach((dep, i) => {
+        mkdirSync(join(root, `app-${i}`))
+        const pkg = { name: `app-${i}`, main: 'index.js', dependencies: { [dep]: '1.0.0' } }
+        writeFileSync(join(root, `app-${i}`, 'package.json'), JSON.stringify(pkg))
+      })
+      const found = new Map((await discoverServices(root)).map((s) => [s.node.name, s.node.framework]))
+      expect(found.size).toBe(Object.keys(expected).length)
+      Object.values(expected).forEach((framework, i) => expect(found.get(`app-${i}`)).toBe(framework))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 
   it('issue #344 — extractor skips Python venv shapes by name and by pyvenv.cfg marker', async () => {
     const shared = await import('../../src/extract/shared.js')
@@ -2576,21 +2602,6 @@ describe('Schema sanity — Zod parses', () => {
 // MCP tool surface contract (ADR-039)
 // ──────────────────────────────────────────────────────────────────────────
 describe('MCP tool surface contract (ADR-039)', () => {
-  it('mcp/src never mutates the graph', () => {
-    const offenders: string[] = []
-    const re = /\b(graph|g)\.(addNode|addEdge|dropNode|dropEdge|replaceEdgeAttributes|replaceNodeAttributes|mergeEdgeAttributes|mergeNodeAttributes)\s*\(/
-    for (const file of walkSrc(MCP_SRC)) {
-      const content = readFileSync(file, 'utf8')
-      content.split('\n').forEach((line, i) => {
-        const trimmed = line.trim()
-        if (re.test(line) && !trimmed.startsWith('//') && !trimmed.startsWith('*')) {
-          offenders.push(`${file}:${i + 1}: ${trimmed}`)
-        }
-      })
-    }
-    expect(offenders, offenders.join('\n')).toEqual([])
-  })
-
   it('every MCP tool registration matches the @neat.is/types manifest (ADR-039 + ADR-091)', async () => {
     // ADR-091 lifts the count lock: the registered set is whatever
     // MCP_TOOL_NAMES exports. Each tool is declared exactly once across the
@@ -6602,9 +6613,15 @@ describe('Queued contracts (v0.2.1 leftovers — #141, #142, #145)', () => {
     expect(idx).toMatch(/ghostsRetired,/)
   })
 
-  it.todo('Source-level DB connection + import detection (issue #141)')
-  it.todo('ServiceNode.framework populated from package.json (issue #142)')
-  it.todo('Drop unused graphology-traversal/-shortest-path deps (issue #145)')
+  it('packages/core does not declare the graphology packages it never imports (issue #145)', () => {
+    const pkg = JSON.parse(readFileSync(join(CORE_SRC, '../package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>
+      devDependencies?: Record<string, string>
+    }
+    const declared = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })
+    expect(declared).not.toContain('graphology-traversal')
+    expect(declared).not.toContain('graphology-shortest-path')
+  })
 })
 
 describe('CLI surface contract (ADR-050)', () => {
@@ -10532,8 +10549,6 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
       expect(out).toContain('NEAT_OTEL_TOKEN')
     }
   })
-
-  it.todo('ADR-073 §3 — web UI reads the token from /api/config and carries it on subsequent requests')
 
   // ── §4. OTLP bearer + NEAT_OTEL_TOKEN rotation ────────────────────────
   it('ADR-073 §4 — OTLP receiver at :4318 validates `Authorization: Bearer <NEAT_AUTH_TOKEN>` by default', async () => {

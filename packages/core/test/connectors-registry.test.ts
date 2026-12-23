@@ -8,7 +8,6 @@ import type { NeatGraph } from '../src/graph.js'
 import {
   PROVIDER_DISPATCH,
   buildRegistration,
-  getProviderDispatch,
   loadConnectorRegistrations,
 } from '../src/connectors/registry.js'
 import { projectConnectorsPath, type ConnectorEntry } from '../src/connectors-config.js'
@@ -178,9 +177,9 @@ describe('PROVIDER_DISPATCH table', () => {
     expect(calls).toEqual([['postgresql://observer@neon/db', 'project-1']])
   })
 
-  it('getProviderDispatch resolves a known provider and misses an unknown one', () => {
-    expect(getProviderDispatch('supabase')?.provider).toBe('supabase')
-    expect(getProviderDispatch('vercel')).toBeUndefined()
+  it('PROVIDER_DISPATCH holds a known pull provider and misses one that only pushes', () => {
+    expect(PROVIDER_DISPATCH.supabase?.provider).toBe('supabase')
+    expect(PROVIDER_DISPATCH.vercel).toBeUndefined()
   })
 
   // CF-1 (live-verified): a Workers connector token is account-scoped, and

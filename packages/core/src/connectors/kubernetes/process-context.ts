@@ -51,20 +51,9 @@ const REDACTED = '***REDACTED***'
 const SECRET_KEY_RE =
   /TOKEN|SECRET|KEY|PASSW(?:OR)?D|PWD|(?:^|[^A-Z])PASS(?:$|[^A-Z])|CREDENTIAL|(?:^|[^A-Z])AUTH|PRIVATE|DSN|COOKIE|SESSION|SALT|SIGNATURE|CERT|CONN(?:ECTION)?_?STR/i
 
-// A URL carrying inline credentials: `scheme://user:password@host`. The password
-// between the first `:` after the authority's userinfo and the `@` is the secret;
-// the scheme/host/path around it are safe context worth keeping. Global so every
-// occurrence in a value is masked.
-const CREDENTIAL_URL_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s:/@]+:)([^\s/@]+)(@)/g
-
 /** Does this env var / flag name mark its value as a secret? */
 export function isSecretKey(name: string): boolean {
   return SECRET_KEY_RE.test(name)
-}
-
-/** Mask the inline password inside any credential URL embedded in `value`. */
-export function maskCredentialUrls(value: string): string {
-  return value.replace(CREDENTIAL_URL_RE, (_m, prefix: string, _pw: string, at: string) => `${prefix}${REDACTED}${at}`)
 }
 
 // The value-shape gates every free-text value goes through — a non-secret-named

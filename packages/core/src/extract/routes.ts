@@ -400,11 +400,7 @@ interface GorillaRead {
   routerLines: Set<number>
 }
 
-export function gorillaRoutesFromSource(source: string, parser: Parser): ExtractedRoute[] {
-  return readGorilla(source, parser).routes
-}
-
-function readGorilla(source: string, parser: Parser): GorillaRead {
+export function readGorilla(source: string, parser: Parser): GorillaRead {
   const none: GorillaRead = { routes: [], routerLines: new Set() }
   if (!source.includes(GORILLA_IMPORT)) return none
   const tree = parseSource(parser, source)
@@ -1196,11 +1192,6 @@ export function pythonRoutesFromSource(
     }
   })
   return out
-}
-
-// Back-compat alias — FastAPI is the framework-labelled specialisation.
-export function fastapiRoutesFromSource(source: string, parser: Parser): ExtractedRoute[] {
-  return pythonRoutesFromSource(source, parser, 'fastapi')
 }
 
 // Django URLconf routes — `urlpatterns = [path('orders/<int:pk>/', view), …]`.
