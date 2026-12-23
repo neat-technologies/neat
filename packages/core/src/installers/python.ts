@@ -45,8 +45,8 @@ import {
 } from './python-start-path.js'
 import { addPyprojectDeps, normaliseName, pyprojectNames, pyprojectTarget } from './python-pyproject.js'
 import { appPackages, diffLocks, lockDependencies, lockedPackages, refusedChanges, type LockChange } from './python-lock.js'
-import { BOOTSTRAP_DEFAULTS, BOOTSTRAP_LIBRARIES, DRIVER_MODULES, ORM_COVERS } from './python-instrumentations.js'
-import { driverImports } from './python-imports.js'
+import { BOOTSTRAP_DEFAULTS, BOOTSTRAP_LIBRARIES, DRIVER_LIBRARIES, DRIVER_MODULES, ORM_COVERS } from './python-instrumentations.js'
+import { scanPythonSources, type SourceScan } from './python-imports.js'
 import { satisfies } from './python-version-spec.js'
 import { parse as parseToml } from 'smol-toml'
 import {
@@ -324,9 +324,12 @@ export function instrumentationPackages(
   libraries: ReadonlySet<string> | ReadonlyMap<string, readonly string[]>,
   present: ReadonlySet<string>,
   skipped: string[] = [],
-  // Driver module -> where the service's own code imports it (`file:line`).
-  imports: ReadonlyMap<string, string> = new Map(),
+  // What the service's own code does with its drivers: the driver modules it
+  // imports (`file:line`), and its first raw DBAPI connection use.
+  scan: ReadonlyMap<string, string> | SourceScan = new Map(),
 ): { name: string; version: string }[] {
+  const imports = scan instanceof Map ? scan : (scan as SourceScan).imports
+  const raw = scan instanceof Map ? undefined : (scan as SourceScan).raw
   // Packages added with no known version to check the range against.
   const unchecked = new Map<string, string>()
   const known = (lib: string): readonly string[] | undefined =>
@@ -360,11 +363,18 @@ export function instrumentationPackages(
   // unless the service's own code imports the driver.
   for (const [orm, drivers] of Object.entries(ORM_COVERS)) {
     if (!out.has(orm) && !present.has(normaliseName(orm))) continue
+    // A raw DBAPI connection runs on whichever driver the service uses; with
+    // none of the networked ones, that's sqlite3.
+    const usesDriver = (d: string) => (DRIVER_LIBRARIES[d] ?? []).some((l) => known(normaliseName(l)) !== undefined)
+    const anyNetworked = drivers.some((d) => (DRIVER_LIBRARIES[d] ?? []).length > 0 && usesDriver(d))
     for (const driver of drivers) {
       if (!out.has(driver)) continue
       const mod = DRIVER_MODULES[driver]
       const where = mod ? imports.get(mod) : undefined
-      if (where) {
+      const rawHere = raw && ((DRIVER_LIBRARIES[driver] ?? []).length > 0 ? usesDriver(driver) : !anyNetworked)
+      if (!where && rawHere) {
+        skipped.push(`${driver} kept beside ${orm}: ${raw!.where} calls ${raw!.call}, which bypasses SQLAlchemy's events`)
+      } else if (where) {
         skipped.push(
           `${driver} kept beside ${orm}: ${where} imports ${mod} directly, so those queries need the driver's spans (a query through SQLAlchemy is then traced twice)`,
         )
@@ -472,7 +482,7 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
       librariesWithVersions(declared, exactPins(reqsRaw, 'requirements'), null),
       declared,
       reqSkipped,
-      await driverImports(serviceDir, Object.values(DRIVER_MODULES)),
+      await scanPythonSources(serviceDir, Object.values(DRIVER_MODULES)),
     ),
   ])
   if (reqs) {
@@ -524,7 +534,7 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
         librariesWithVersions(libraries, exactPins(raw, 'pyproject'), locked),
         new Set([...present, ...lockedNames]),
         skipped,
-        await driverImports(serviceDir, Object.values(DRIVER_MODULES)),
+        await scanPythonSources(serviceDir, Object.values(DRIVER_MODULES)),
       ),
     ]
     const trial = addPyprojectDeps(raw, missing)

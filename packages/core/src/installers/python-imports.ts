@@ -37,12 +37,41 @@ function importedModules(source: string, wanted: ReadonlySet<string>): Map<strin
   return out
 }
 
+// A raw DBAPI connection, which bypasses SQLAlchemy's events:
+// `engine.raw_connection()`, `await conn.get_raw_connection()`,
+// `conn.connection.dbapi_connection`, `.driver_connection`. The code before any
+// `#` is read, so a comment doesn't count.
+const RAW_CALL = /([\w.]*\b(?:get_raw_connection|raw_connection))\s*\(|([\w.]*\.(?:dbapi_connection|driver_connection))\b/
+
+function rawConnectionUse(source: string): { line: number; call: string } | undefined {
+  const lines = source.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const code = lines[i]!.split('#')[0]!
+    if (/^\s*(def|class)\s/.test(code)) continue
+    const m = code.match(RAW_CALL)
+    if (m) return { line: i + 1, call: m[1] ? `${m[1]}()` : m[2]! }
+  }
+  return undefined
+}
+
+export interface SourceScan {
+  // Driver module -> the first place the service imports it (`file:line`).
+  imports: Map<string, string>
+  // The first raw DBAPI connection use, `file:line` and what it calls.
+  raw?: { where: string; call: string }
+}
+
 // Module -> the first place the service imports it (`relative/path.py:line`).
 export async function driverImports(serviceDir: string, modules: readonly string[]): Promise<Map<string, string>> {
+  return (await scanPythonSources(serviceDir, modules)).imports
+}
+
+export async function scanPythonSources(serviceDir: string, modules: readonly string[]): Promise<SourceScan> {
   const wanted = new Set(modules)
   const found = new Map<string, string>()
+  let raw: SourceScan['raw']
   const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > MAX_DEPTH || found.size === wanted.size) return
+    if (depth > MAX_DEPTH) return
     let entries
     try {
       entries = await fs.readdir(dir, { withFileTypes: true })
@@ -59,12 +88,17 @@ export async function driverImports(serviceDir: string, modules: readonly string
         await walk(full, depth + 1)
       } else if (e.isFile() && e.name.endsWith('.py') && !isTestOrFixturePath(rel)) {
         const source = await fs.readFile(full, 'utf8').catch(() => '')
+        const relPath = rel.split(path.sep).join('/')
         for (const [mod, line] of importedModules(source, wanted)) {
-          if (!found.has(mod)) found.set(mod, `${rel.split(path.sep).join('/')}:${line}`)
+          if (!found.has(mod)) found.set(mod, `${relPath}:${line}`)
+        }
+        if (!raw) {
+          const use = rawConnectionUse(source)
+          if (use) raw = { where: `${relPath}:${use.line}`, call: use.call }
         }
       }
     }
   }
   await walk(serviceDir, 0)
-  return found
+  return raw ? { imports: found, raw } : { imports: found }
 }

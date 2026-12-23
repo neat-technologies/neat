@@ -97,6 +97,14 @@ export const ORM_COVERS: Readonly<Record<string, readonly string[]>> = {
   ],
 }
 
+// The libraries a service depends on to use each driver (sqlite3 is stdlib).
+export const DRIVER_LIBRARIES: Readonly<Record<string, readonly string[]>> = {
+  'opentelemetry-instrumentation-psycopg': ['psycopg'],
+  'opentelemetry-instrumentation-psycopg2': ['psycopg2', 'psycopg2-binary'],
+  'opentelemetry-instrumentation-asyncpg': ['asyncpg'],
+  'opentelemetry-instrumentation-sqlite3': [],
+}
+
 // The module a service imports to use each driver directly.
 export const DRIVER_MODULES: Readonly<Record<string, string>> = {
   'opentelemetry-instrumentation-psycopg': 'psycopg',

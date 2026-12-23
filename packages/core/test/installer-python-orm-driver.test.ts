@@ -5,7 +5,7 @@ import path from 'node:path'
 import { EdgeType, NodeType, databaseId, type GraphEdge, type GraphNode } from '@neat.is/types'
 import { pythonInstaller } from '../src/installers/index.js'
 import { instrumentationPackages, setPythonLockRunner } from '../src/installers/python.js'
-import { driverImports } from '../src/installers/python-imports.js'
+import { driverImports, scanPythonSources } from '../src/installers/python-imports.js'
 import { resetGraph, getGraph } from '../src/graph.js'
 import { parseOtlpRequest, type OtlpTracesRequest } from '../src/otel.js'
 import { handleSpan, resetParentSpanCache } from '../src/ingest.js'
@@ -63,6 +63,50 @@ describe('the driver instrumentation beside -sqlalchemy', () => {
     expect(names).not.toContain('opentelemetry-instrumentation-sqlite3')
     expect(plan.warnings).toContain(
       "opentelemetry-instrumentation-psycopg kept beside opentelemetry-instrumentation-sqlalchemy: app/scripts/raw.py:2 imports psycopg directly, so those queries need the driver's spans (a query through SQLAlchemy is then traced twice)",
+    )
+  })
+})
+
+describe('a raw DBAPI connection keeps the driver\'s instrumentation', () => {
+  it('engine.raw_connection() keeps -psycopg (the driver the service uses), not -sqlite3', async () => {
+    const dir = await copyFixture('fastapi-template')
+    await fs.mkdir(path.join(dir, 'app'), { recursive: true })
+    await fs.writeFile(
+      path.join(dir, 'app', 'bulk.py'),
+      '# engine.raw_connection() would be in a comment here\nfrom app.core.db import engine\n\ndef load(rows):\n    conn = engine.raw_connection()\n    conn.cursor().executemany("insert", rows)\n',
+    )
+    const plan = await pythonInstaller.plan(dir)
+    const names = instr(plan.dependencyEdits.map((e) => e.name))
+    expect(names).toContain('opentelemetry-instrumentation-psycopg')
+    expect(names).not.toContain('opentelemetry-instrumentation-sqlite3')
+    expect(plan.warnings).toContain(
+      "opentelemetry-instrumentation-psycopg kept beside opentelemetry-instrumentation-sqlalchemy: app/bulk.py:5 calls engine.raw_connection(), which bypasses SQLAlchemy's events",
+    )
+  })
+
+  it('the async and attribute forms count, a definition or a comment does not', async () => {
+    const scan = async (src: string) => {
+      const dir = await copyFixture('makefile')
+      await fs.writeFile(path.join(dir, 'm.py'), src)
+      return (await scanPythonSources(dir, [])).raw
+    }
+    expect(await scan('async def f(conn):\n    raw = await conn.get_raw_connection()\n')).toEqual({
+      where: 'm.py:2',
+      call: 'conn.get_raw_connection()',
+    })
+    expect(await scan('c = conn.connection.dbapi_connection\n')).toEqual({ where: 'm.py:1', call: 'conn.connection.dbapi_connection' })
+    expect(await scan('def raw_connection(self):\n    pass\n# e.raw_connection()\n')).toBeUndefined()
+  })
+
+  it('with no networked driver in use, -sqlite3 is the one kept', () => {
+    const notes: string[] = []
+    const names = instrumentationPackages(new Map([['sqlalchemy', ['2.0.36']]]), new Set(), notes, {
+      imports: new Map(),
+      raw: { where: 'app/x.py:12', call: 'engine.raw_connection()' },
+    }).map((p) => p.name)
+    expect(names).toContain('opentelemetry-instrumentation-sqlite3')
+    expect(notes).toContain(
+      "opentelemetry-instrumentation-sqlite3 kept beside opentelemetry-instrumentation-sqlalchemy: app/x.py:12 calls engine.raw_connection(), which bypasses SQLAlchemy's events",
     )
   })
 })
