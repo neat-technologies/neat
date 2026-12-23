@@ -31,9 +31,15 @@ export interface Workspace {
   hasBuild: boolean
 }
 
+/** A workspace a blast-radius run left out: the change doesn't reach it, or it is reached and has no test script. */
+export interface SkippedWorkspace {
+  name: string
+  why: 'not-reached' | 'no-test-script'
+}
+
 export type TestScope =
   | { kind: 'full'; why: string }
-  | { kind: 'workspaces'; test: string[]; build: string[]; total: number }
+  | { kind: 'workspaces'; test: string[]; build: string[]; total: number; skipped: SkippedWorkspace[] }
 
 /** NEAT_GATE_SCOPE: `blast-radius` or `full`; anything else, or unset, is `full`. */
 export function gateScopeFromEnv(env: NodeJS.ProcessEnv = process.env): GateScope {
@@ -147,7 +153,11 @@ export function scopeWorkspaces(workspaces: readonly Workspace[], changedPaths: 
   }
   for (const n of [...needed].sort()) visit(n)
   if (build.some((n) => !PLAIN_NAME.test(n))) return { kind: 'full', why: 'a workspace name is not a plain package name' }
-  return { kind: 'workspaces', test, build, total: workspaces.filter((w) => w.hasTest).length }
+  const skipped = workspaces
+    .filter((w) => !test.includes(w.name))
+    .map((w): SkippedWorkspace => ({ name: w.name, why: reached.has(w.name) ? 'no-test-script' : 'not-reached' }))
+    .sort((a, b) => (a.name < b.name ? -1 : 1))
+  return { kind: 'workspaces', test, build, total: workspaces.filter((w) => w.hasTest).length, skipped }
 }
 
 /** One workspace script through the package manager's own workspace flag. */
@@ -161,7 +171,7 @@ function workspaceRun(pm: PackageManagerName, name: string, script: 'build' | 't
  * The scoped test command: build the dependencies (stopping at the first that fails), then every
  * tested workspace's tests, each run whatever the one before did, exiting non-zero when any failed.
  */
-export function scopedTestCommand(pm: PackageManagerName, scope: Extract<TestScope, { kind: 'workspaces' }>): string[] {
+export function scopedTestCommand(pm: PackageManagerName, scope: { test: readonly string[]; build: readonly string[] }): string[] {
   const builds = scope.build.map((n) => `${workspaceRun(pm, n, 'build')} || exit 1`)
   const tests = scope.test.map((n) => `${workspaceRun(pm, n, 'test')} || status=1`)
   return ['sh', '-c', ['status=0', ...builds, ...tests, 'exit $status'].join('\n')]
