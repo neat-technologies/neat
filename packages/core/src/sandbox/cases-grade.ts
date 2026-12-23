@@ -57,7 +57,7 @@ export function gradeCase(input: {
     if (step.status === 'fail') return { name, status: 'fail', detail: step.reason ?? 'the expectation did not hold' }
   } else {
     // A workflow case: its run is the outcome; a missing run is never a pass.
-    if (input.workflowOutcome === undefined) return { name, status: 'unknown', detail: "the workflow's run wasn't read" }
+    if (input.workflowOutcome === undefined) return { name, status: 'unknown', reason: 'sandbox-unavailable', detail: "the workflow's run wasn't read" }
     if (input.workflowOutcome !== null) return input.workflowOutcome
   }
 
@@ -79,7 +79,7 @@ export function gradeCase(input: {
     }
     const want = input.expected?.get(i)
     if (e.recipients.values) {
-      if (!want) return { name, status: 'unknown', detail: `${where}: the expected recipients couldn't be hashed` }
+      if (!want) return { name, status: 'unknown', reason: 'sandbox-unavailable', detail: `${where}: the expected recipients couldn't be hashed` }
       const wantSet = new Set(want)
       const missing = [...wantSet].filter((h) => !seen.has(h)).length
       const extra = [...seen].filter((h) => !wantSet.has(h)).length
