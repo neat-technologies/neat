@@ -4,7 +4,7 @@ description: Per-language installer modules. Plan/apply decoupled. Manifests tou
 governs:
   - "packages/core/src/installers/**"
   - "packages/core/src/cli.ts"
-adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290]
+adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-322]
 enforcement: [lint, review]
 ---
 
@@ -18,16 +18,42 @@ On main, Go is attached by eBPF (`neat attach go`, ADR-290; packages/core/src/in
 
 **Delivery is by attachment (ADR-232).** The default runs the SDK setup, including NEAT's call-site span processor, by runtime attachment, editing no source: **JS/TS** load `@neat.is/otel-node` via `--require` / `--import`, wired through `NODE_OPTIONS` in `.env.neat`; **Python** installs `neat-otel` (PyPI), loaded by a bootstrap; **Go** is attached by eBPF (ADR-290, amending ADR-232 for Go): the installer writes only `.env.neat` (one per binary of a multi-binary module, ADR-255) and prints the `sudo neat attach go` command, once per module. That verb runs the pinned OpenTelemetry Go automatic instrumentation binary (fetched by digest, sha256-checked, and run from a private verified copy) against the built service binary. It needs Linux and root. Without root, or on macOS or Windows, it attaches nothing and says why, naming `--source-edit`; nothing falls back to a source edit. Dependencies still install so the app boots (Node drives `<pm> install`; Python names the follow-up install; Go's eBPF path adds none), but no source file is edited. The source-edit apply this contract describes below (the generated `otel-init` plus the injected entry-point require/import) is retained as a strictly-gated fallback that runs only under an explicit `--source-edit`, for runtimes that cannot set a preload. Rust/C++ stay symbol-static + service-runtime (#1198). When the app itself uses an OpenFeature server SDK, the preload also records each flag evaluation as a semconv `feature_flag.evaluation` event on the active span, never a string value or the evaluation context (ADR-245); it takes no dependency on OpenFeature.
 
-### Python start path (ADR-322)
+## Start path (ADR-322)
 
-By attachment, the Python installer writes `opentelemetry-instrument` onto the command that starts the app process. `opentelemetry-instrument` configures the SDK in the process it execs, so the app carries the preload and nothing that merely inherits its environment does.
+NEAT writes the start path, so the command that launches the app process carries the preload and nothing else does (ADR-322, amending ADR-232 §1). These rules hold for every language:
+
+- **The app process only.** The preload goes on the runtime invocation that runs the app: a `node` or `python` command, a task runner's own option for the process it launches, or an image's `CMD`, `ENTRYPOINT` or `ENV`. Never in an environment that package managers or task runners inherit.
+- **A fallback for what can't be rewritten.** For a start NEAT can't rewrite, `.env.neat` keeps `NODE_OPTIONS` (or its language's equivalent). The preload then skips the processes a data list names as tooling, kept as data beside the other per-library facts, never in code.
+- **Deterministic.**
+  - The same repo gives the same patch.
+  - Every start-path edit appears in the plan with its file and what changed, before and after.
+  - A second run changes nothing, and each file can be restored. The restore is built with the writer; `neat init` has no rollback verb on main yet.
+  - A start NEAT can't place the preload in is listed as unplaced, with the reason, never guessed.
+- **Reviewed.** `neat init` writes the patch; `--apply` and the bare `neat` run apply it and print each start-path edit. On a hosted project the change arrives as a pull request the gate checks.
+- **No endpoint or token** is written into a start-path edit. Locally the preload discovers the daemon; a deployed service reads its endpoint and token from its environment.
+
+What each language rewrites lands with the PR that builds it:
+
+### Node
+
+Not yet built (#2270 step 1).
+
+### Python
+
+By attachment, the Python installer writes `opentelemetry-instrument` onto the command that starts the app process. `opentelemetry-instrument` configures the SDK in the process it execs, so package managers and task runners that only start the app don't load it. It also puts its `sitecustomize` directory on `PYTHONPATH`, so every Python process the app starts carries the SDK too: a server's reloader or spawned workers, and also a Python tool the app shells out to (alembic, a management command, `python -m pip`).
 
 - **Where.** In the service directory, in this order: each `Procfile` process line (the `release` phase is a deploy step, not the app, and is left alone); in each `Dockerfile`, `Dockerfile.<x>` and `<x>.Dockerfile`, the effective `ENTRYPOINT`, or the `CMD` when there is no `ENTRYPOINT` or it is only `tini`/`dumb-init`, of the final stage, following `FROM <stage>` back through earlier stages (exec and shell form, line continuations joined, heredoc bodies skipped); and a `Makefile` `run:` target that is one plain command.
-- **What is wrapped.** `python`, `python3`, `python3.N`, `uvicorn`, `gunicorn`, `hypercorn`, `daphne`, `granian`, `celery`, `fastapi run`/`dev` and `flask run`, after leading `VAR=value` words, `exec`, and `uv run`, `poetry run` or `pipenv run`. The prefix goes before the launcher word, and nothing else on the line changes. Gunicorn needs no generated `post_fork` hook: the SDK re-creates the batch processor's worker thread in each forked child, and traces work under pre-fork servers with `opentelemetry-instrument`. NEAT sends traces only.
-- **Unplaced, with the reason.** A chained shell command (`&&`, `||`, `;`, `|`, `&`, command substitution); a start inside `sh -c`/`bash -c`; a shell script; any other launcher; a final stage that declares no start and takes it from its base image; a `uv run` option that may take a value; a `Makefile` `run:` target that isn't a single plain command; and every start, when no manifest will carry `opentelemetry-distro`, since the prefixed command would not be found.
+- **What is wrapped.** `python`, `python3`, `python3.N`, `uvicorn`, `gunicorn`, `hypercorn`, `daphne`, `granian`, `celery`, `fastapi run`/`dev` and `flask run`, after leading `VAR=value` words, `exec`, and `uv run`, `poetry run` or `pipenv run`. The prefix goes before the launcher word, and nothing else on the line changes. A launcher given by path (`/opt/venv/bin/gunicorn`, `.venv/bin/uvicorn`) gets the wrapper from the same directory (`/opt/venv/bin/opentelemetry-instrument`), since the venv it names is often not on `PATH`; a bare launcher gets the bare `opentelemetry-instrument`, found on the same `PATH`. Gunicorn needs no generated `post_fork` hook: the SDK re-creates the batch processor's worker thread in each forked child, and traces work under pre-fork servers with `opentelemetry-instrument`. NEAT sends traces only.
+- **Unplaced, with the reason.** A chained shell command (`&&`, `||`, `;`, `|`, `&`, command substitution); a start inside `sh -c`/`bash -c`; a shell script; any other launcher; a final stage that declares no start and takes it from its base image; a `uv run` option that may take a value; a launcher path whose directory isn't literal (`$VENV/bin/gunicorn`); a `Makefile` `run:` target that isn't a single plain command; and every start, when no manifest will carry `opentelemetry-distro`, since the prefixed command would not be found.
 - **Dependencies.** `neat-otel`, `opentelemetry-distro` and `opentelemetry-exporter-otlp` go into `requirements.txt` when there is one, else into `pyproject.toml`: PEP 621 `[project].dependencies` (pip, uv, hatch, PDM, Poetry 2), or Poetry's `[tool.poetry.dependencies]`. A pyproject entry lands before the first existing name that sorts after it (Poetry's `python` key stays first), in the list's own quote style, indentation and trailing-comma habit. A list declared `dynamic` and a `setup.py` are unplaced with the reason. `uv.lock`, `poetry.lock` and `pdm.lock` are never written; the apply summary names the command that re-locks (`uv lock && uv sync`, `poetry lock && poetry install`, `pdm lock && pdm install`, else `pip install -r requirements.txt` or `pip install -e .`).
 - **Shown, then applied.** Each edit is in the plan with its file, line, before and after; the patch lists every unplaced start with its reason; `--apply` and the bare run print both. A second run plans no edit. Each start-path edit names its line, and the apply checks that line still reads `before`; if any file changed since the plan, the apply restores every file it touched and writes `neat-rollback.patch`. After a successful apply, the before and after lines are the reversal.
 - **No endpoint or token.** None is written into a start-path edit. Locally, `neat-otel` finds the daemon: when `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` are unset, it walks up from the working directory, at most 8 levels, to the nearest `neat-out/daemon.json` and sets `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:<ports.otlp>/projects/<project>/v1/traces` with `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`, the same rule as `@neat.is/otel-node`. `NEAT_OTEL_TOKEN` becomes `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<token>`, and the logs and metrics exporters default to `none`. This runs in the `opentelemetry-instrument` launcher, through the `opentelemetry_environment_variables` entry point, because the app's exporter is configured before any `opentelemetry_post_instrument` hook runs. A deployed service sets the endpoint and token in its environment.
+
+### Go
+
+Not yet built (#2270 step 4).
+
+On main, no start path is written: `.env.neat` carries the preload in `NODE_OPTIONS`, and nothing loads it (packages/core/src/installers/templates.ts:648).
 
 ## Installer module interface
 

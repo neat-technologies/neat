@@ -20,18 +20,12 @@ That single command does everything: it discovers your services, reads your sour
 
 ```
 === summary ===
+found 2 services, 4 routes, 11 source files and 38 packages; 1 database
 graph: 18 nodes, 19 edges
-  ConfigNode: 3
-  DatabaseNode: 1
-  FileNode: 11
-  InfraNode: 1
-  ServiceNode: 2
-  CONFIGURED_BY: 3
-  CONNECTS_TO: 1
-  CONTAINS: 11
-  IMPORTS: 2
-  RUNS_ON: 2
+changed in your repo: package.json, the lockfile (npm install), .env.neat, .gitignore (neat-out/), .neat/project.json
 ```
+
+It names what it found, then every file it changed in your project, so nothing it wrote is a surprise in your next `git status`. Its closing lines suggest a first question about one of your own routes or services.
 
 The run stays in your terminal. Query the graph from your coding agent over NEAT's MCP server, or straight from the CLI (`neat ask ...`). Running locally, the daemon binds to loopback only and needs no login. (When you [run NEAT on a server](../../README.md#run-neat-on-a-server), a token guards every public interface.) For a visual dashboard, log in to hosted NEAT.
 
