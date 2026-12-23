@@ -272,36 +272,75 @@ function redactStackHeader(stack: string, type: unknown): string {
   return firstFrame === -1 ? header : [header, ...lines.slice(firstFrame)].join('\n')
 }
 
+// An exception type that marks a database error wherever it is recorded: the
+// app's own span, a framework's request-handler span, an ORM span. OTel's
+// recordException uses the error's `code` before its class name, so a driver
+// error carries its code here. Deterministic, read off the event alone:
+//   - a SQLSTATE (five digits or capitals, never starting with E, so Node's
+//     EPIPE and EPERM don't match): postgres.js, pg, knex, TypeORM, and
+//     Prisma's P-codes, which share the shape;
+//   - a MySQL `ER_*` code; a MongoDB numeric code (11000, duplicate key);
+//   - a database error class, for an error recorded without a code.
+const SQLSTATE = /^(?!E)[0-9A-Z]{5}$/
+const MYSQL_CODE = /^ER_[A-Z0-9_]+$/
+const NUMERIC_CODE = /^\d+$/
+const DB_ERROR_CLASS =
+  /^(?:PostgresError|DatabaseError|QueryFailedError|PrismaClient(?:KnownRequest|UnknownRequest|Validation|Initialization|RustPanic)Error|Mongo\w*Error|Sequelize\w*Error|SqliteError)$/
+
+export function isDbErrorType(type: unknown): boolean {
+  if (typeof type !== 'string') return false
+  return SQLSTATE.test(type) || MYSQL_CODE.test(type) || NUMERIC_CODE.test(type) || DB_ERROR_CLASS.test(type)
+}
+
+function redactEvent(a: Attrs): boolean {
+  let changed = false
+  if (typeof a['exception.message'] === 'string' && a['exception.message'] !== DB_ERROR_REDACTED) {
+    a['exception.message'] = DB_ERROR_REDACTED
+    changed = true
+  }
+  const st = a['exception.stacktrace']
+  if (typeof st === 'string') {
+    const next = redactStackHeader(st, a['exception.type'])
+    if (next !== st) {
+      a['exception.stacktrace'] = next
+      changed = true
+    }
+  }
+  return changed
+}
+
 // Mutates the span in place. Returns whether anything changed.
+//   - On a database CLIENT span, every exception event's text and the status
+//     message go, except a Node network error's (which names the peer).
+//   - On any span, an exception event whose type marks a database error
+//     (isDbErrorType) loses its text, and so does a status message equal to
+//     that event's original message: a framework or the app recorded the
+//     driver's error on its own span.
 export function redactDbErrorText(span: MutableSpan): boolean {
-  if (!isDbClientSpan(span)) return false
+  const dbClient = isDbClientSpan(span)
   let changed = false
   let kept: string | undefined
+  const redactedMessages = new Set<string>()
   for (const ev of span.events ?? []) {
     const a = ev?.attributes
     if (ev?.name !== 'exception' || !a) continue
     const type = a['exception.type']
-    if (typeof type === 'string' && NODE_SYSTEM_ERROR.test(type)) {
-      if (typeof a['exception.message'] === 'string') kept = a['exception.message'] as string
+    const message = a['exception.message']
+    if (dbClient && typeof type === 'string' && NODE_SYSTEM_ERROR.test(type)) {
+      if (typeof message === 'string') kept = message
       continue
     }
-    if (typeof a['exception.message'] === 'string' && a['exception.message'] !== DB_ERROR_REDACTED) {
-      a['exception.message'] = DB_ERROR_REDACTED
-      changed = true
-    }
-    const st = a['exception.stacktrace']
-    if (typeof st === 'string') {
-      const next = redactStackHeader(st, type)
-      if (next !== st) {
-        a['exception.stacktrace'] = next
-        changed = true
-      }
-    }
+    if (!dbClient && !isDbErrorType(type)) continue
+    if (typeof message === 'string') redactedMessages.add(message)
+    if (redactEvent(a)) changed = true
   }
   const status = span.status
-  if (status && typeof status.message === 'string' && status.message && status.message !== DB_ERROR_REDACTED && status.message !== kept) {
-    status.message = DB_ERROR_REDACTED
-    changed = true
+  if (status && typeof status.message === 'string' && status.message && status.message !== DB_ERROR_REDACTED) {
+    const redact = dbClient ? status.message !== kept : redactedMessages.has(status.message)
+    if (redact) {
+      status.message = DB_ERROR_REDACTED
+      changed = true
+    }
   }
   return changed
 }

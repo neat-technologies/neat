@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { tracing } from '@opentelemetry/sdk-node'
 import { SpanStatusCode } from '@opentelemetry/api'
-import { DB_ERROR_REDACTED, NeatQueryStripSpanProcessor, redactDbErrorText, stripDbErrorsEnabled } from '../src/privacy.js'
+import { DB_ERROR_REDACTED, isDbErrorType, NeatQueryStripSpanProcessor, redactDbErrorText, stripDbErrorsEnabled } from '../src/privacy.js'
 import { addSpanProcessor, addSpanProcessorFirst } from '../src/wire.js'
 
 // otel-ingest.md, NEAT's Node preload redacts database error text before export (#2370).
@@ -65,11 +65,14 @@ describe('redactDbErrorText', () => {
     expect(span.status.message).toBe(msg)
   })
 
+  // Outside a database client span, only an exception typed as a database
+  // error is touched (next block); an app's own error keeps its text.
   it.each([
     ['a server span', { kind: 1 }],
     ['a span with no db.system', { attributes: { 'http.method': 'GET' } }],
-  ])('leaves %s alone', (_label, over) => {
+  ])('leaves an app error on %s alone', (_label, over) => {
     const span = dbSpan(over)
+    span.events[0]!.attributes['exception.type'] = 'TypeError'
     expect(redactDbErrorText(span)).toBe(false)
     expect(span.status.message).toBe(MESSAGE)
   })
@@ -78,6 +81,49 @@ describe('redactDbErrorText', () => {
     expect(stripDbErrorsEnabled({})).toBe(true)
     expect(stripDbErrorsEnabled({ NEAT_OTEL_STRIP_DB_ERRORS: '0' })).toBe(false)
     expect(stripDbErrorsEnabled({ NEAT_OTEL_STRIP_DB_ERRORS: 'off' })).toBe(false)
+  })
+})
+
+// A driver's error recorded on a span that isn't the database span: a
+// framework's request-handler span (fastify records the handler's error), or
+// the app's own span. Shapes as captured from real postgres.js and pg errors.
+describe('a database error recorded on another span', () => {
+  it.each([
+    ['fastify request handler (INTERNAL)', 1, { 'fastify.type': 'request_handler' }],
+    ["the app's own span (INTERNAL)", 1, {}],
+    ['an HTTP server span', 2, { 'http.route': '/orders' }],
+  ])('%s loses the text and keeps type and frames', (_label, kind, attributes) => {
+    const span = dbSpan({ kind, attributes })
+    expect(redactDbErrorText(span)).toBe(true)
+    expect(JSON.stringify(span)).not.toContain(VALUE)
+    expect(span.status.message).toBe(DB_ERROR_REDACTED)
+    expect(span.events[0]!.attributes['exception.type']).toBe('22P02')
+    expect(span.events[0]!.attributes['exception.stacktrace']).toBe([`PostgresError: ${DB_ERROR_REDACTED}`, ...FRAMES].join('\n'))
+  })
+
+  it.each(['22P02', '23505', 'P2010', 'ER_DUP_ENTRY', '11000', 'PostgresError', 'QueryFailedError', 'PrismaClientKnownRequestError', 'MongoServerError', 'SequelizeUniqueConstraintError'])(
+    'treats %s as a database error type',
+    (t) => expect(isDbErrorType(t)).toBe(true),
+  )
+
+  it.each(['Error', 'TypeError', 'EPIPE', 'EPERM', 'ECONNREFUSED', 'ERR_HTTP_HEADERS_SENT', 'abc12', undefined])('does not treat %s as one', (t) =>
+    expect(isDbErrorType(t)).toBe(false),
+  )
+
+  it("leaves another error's text, and a status that isn't the database error's message", () => {
+    const span = {
+      kind: 1,
+      attributes: {},
+      status: { code: 2, message: 'handler failed' },
+      events: [
+        { name: 'exception', attributes: { 'exception.type': 'TypeError', 'exception.message': 'x is undefined' } as Record<string, unknown> },
+        { name: 'exception', attributes: { 'exception.type': '22P02', 'exception.message': MESSAGE } as Record<string, unknown> },
+      ],
+    }
+    expect(redactDbErrorText(span)).toBe(true)
+    expect(span.status.message).toBe('handler failed')
+    expect(span.events[0]!.attributes['exception.message']).toBe('x is undefined')
+    expect(span.events[1]!.attributes['exception.message']).toBe(DB_ERROR_REDACTED)
   })
 })
 
