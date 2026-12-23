@@ -19,9 +19,12 @@ import { recordExtractionError } from '../errors.js'
 import { ensureFileNode, extractionSource } from '../calls/shared.js'
 import { declared } from '../declare.js'
 import { findWorkflowCandidates, withinSizeCap, type WorkflowCandidate } from './detect.js'
-import { parseN8nWorkflow, type N8nWorkflow } from './parse.js'
+import { communityPackageOf, parseN8nWorkflow, type N8nWorkflow } from './parse.js'
 import { crmAccessOf, linkN8nCrmSteps } from './crm.js'
 import { stepHosts, webhookRoute } from './hosts.js'
+import { codeBody, codeSymbols } from './code.js'
+import { disambiguate } from '../symbols.js'
+import { triggerOf } from './triggers.js'
 import { EXECUTE_WORKFLOW_TRIGGER, subWorkflowRef, subWorkflowTrigger, type SubWorkflowUnknown } from './subworkflow.js'
 import { upsertRouteNode } from '../route-node.js'
 
@@ -34,14 +37,18 @@ import { upsertRouteNode } from '../route-node.js'
 //                          step ──CALLS──▶ step         (main, with outputIndex)
 //                         agent ──CALLS──▶ sub-node     (ai_*, with connectionType)
 //                          step ──CALLS──▶ HubSpot object (ADR-304, crm.ts)
+//                          step ──CONTAINS──▶ symbol    (defined in its code, code.ts)
 //                          step ──CALLS──▶ callee's trigger step, or the callee workflow
 //                                          (a sub-workflow call, subworkflow.ts)
 //
-// Triggers, outbound hosts, code-node bodies and version sources are later
-// pieces. pinData, every parameter outside the allowlist and a credential's
-// display name are never read: the parse schema drops them before they reach this
-// module. A step's credentials are `{ type, id }` only (ADR-293 decision 7). A
-// HubSpot step's resource, operation and trigger events are read (ADR-304).
+// A trigger step also records what starts it (`trigger`, triggers.ts), and adds no edge.
+// What a code step's body imports is drawn with the service's other package imports
+// (dependencies/imports-to-deps.ts). The versions n8n and its community packages run
+// at are read in the dependency phase (versions.ts). Outbound hosts are a later piece.
+// pinData, every parameter outside the allowlist and a credential's display name are
+// never read: the parse schema drops them before they reach this module. A step's
+// credentials are `{ type, id }` only (ADR-293 decision 7). A HubSpot step's resource,
+// operation and trigger events are read (ADR-304).
 
 const PLATFORM = 'n8n'
 
@@ -65,6 +72,28 @@ export async function addN8nWorkflows(
   graph: NeatGraph,
   services: DiscoveredService[],
   scanPath: string,
+): Promise<N8nPhaseResult> {
+  return mintWorkflows(graph, services, scanPath, false)
+}
+
+/**
+ * The workflows and their steps, and nothing they connect to. A security-scoped pass
+ * reads these: an n8n advisory's card names the steps that use its node (security-card.md
+ * §2f).
+ */
+export async function addN8nWorkflowSteps(
+  graph: NeatGraph,
+  services: DiscoveredService[],
+  scanPath: string,
+): Promise<N8nPhaseResult> {
+  return mintWorkflows(graph, services, scanPath, true)
+}
+
+async function mintWorkflows(
+  graph: NeatGraph,
+  services: DiscoveredService[],
+  scanPath: string,
+  stepsOnly: boolean,
 ): Promise<N8nPhaseResult> {
   let nodesAdded = 0
   let edgesAdded = 0
@@ -136,6 +165,7 @@ export async function addN8nWorkflows(
       const wid = workflowId(PLATFORM, key)
       minted.push({ fileNodeId: file.fileNodeId, wid, service: owner.name, relPath })
       declared(graph, 'node', wid)
+      const community = [...new Set(workflow.nodes.flatMap((s) => communityPackageOf(s.type) ?? []))].sort()
       const node: WorkflowNode = {
         id: wid,
         type: NodeType.WorkflowNode,
@@ -149,9 +179,10 @@ export async function addN8nWorkflows(
         service: owner.name,
         file: relPath,
         ...(workflow.active !== undefined ? { active: workflow.active } : {}),
+        ...(community.length > 0 ? { communityPackages: community } : {}),
         discoveredVia: 'static',
       }
-      nodesAdded += putNode(graph, wid, node, ['active'])
+      nodesAdded += putNode(graph, wid, node, ['active', 'communityPackages'])
       edgesAdded += addEdge(written, graph, file.fileNodeId, wid, EdgeType.CONTAINS, relPath, 1)
 
       // Steps: one SymbolNode per n8n node, qualified by its name.
@@ -164,6 +195,7 @@ export async function addN8nWorkflows(
         stepIds.set(step.name, sid)
         if (step.disabled === true) disabled.add(step.name)
         const line = lines.get(step.name) ?? 1
+        const trigger = triggerOf(step)
         const crmAccess = crmAccessOf(step)
         const calls = stepHosts(step)
         const outbound = calls && 'unknown' in calls ? { target: 'unknown' as const, reason: calls.unknown } : undefined
@@ -189,6 +221,7 @@ export async function addN8nWorkflows(
           stepType: step.type,
           typeVersion: step.typeVersion,
           ...(step.disabled === true ? { disabled: true } : {}),
+          ...(trigger ? { trigger } : {}),
           // `{ type, id }` only: the parse schema already dropped every display name.
           ...(step.credentials ? { credentials: step.credentials.map(({ type, id }) => ({ type, id })) } : {}),
           ...(crmAccess ? { crmAccess } : {}),
@@ -196,13 +229,15 @@ export async function addN8nWorkflows(
           ...(outbound ? { outbound } : {}),
           discoveredVia: 'static',
         }
-        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'credentials', 'crmAccess', 'subWorkflow', 'outbound'])
+        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'trigger', 'credentials', 'crmAccess', 'subWorkflow', 'outbound', 'step'])
         mintedSteps.add(sid)
         // A disabled step's edges carry the marker too, the ones it receives
         // included (static-extraction.md "n8n workflow extraction").
         const mark = step.disabled === true ? { disabled: true } : {}
         edgesAdded += addEdge(written, graph, file.fileNodeId, sid, EdgeType.CONTAINS, relPath, line, mark)
         edgesAdded += addEdge(written, graph, wid, sid, EdgeType.CONTAINS, relPath, line, mark)
+
+        if (stepsOnly) continue
 
         // Where the step calls out: a literal host, or the curated vendor table's, as a
         // FrontierNode. Promotion at the end of the pass rewires one a discovered service
@@ -238,6 +273,42 @@ export async function addN8nWorkflows(
           edgesAdded += addEdge(written, graph, owner.nodeId, rid, EdgeType.CONTAINS, relPath, line)
           edgesAdded += addEdge(written, graph, rid, sid, EdgeType.CALLS, relPath, line, mark)
         }
+      }
+
+      if (stepsOnly) continue
+
+      // What each code step's body defines, under the step. After the steps, so a symbol
+      // never takes an id one of them holds.
+      const taken = new Set(stepIds.values())
+      const coded = new Set<string>()
+      for (const step of workflow.nodes) {
+        const sid = stepIds.get(step.name)
+        if (!sid || coded.has(sid)) continue
+        coded.add(sid)
+        const line = lines.get(step.name) ?? 1
+        const mark = step.disabled === true ? { disabled: true } : {}
+        const kept = new Set<string>()
+        const body = codeBody(step)
+        for (const { def, disambiguator } of body ? disambiguate(codeSymbols(body)) : []) {
+          const id = symbolId(owner.name, relPath, `${stepQualname(step.name)}/${stepQualname(def.qualname)}`, disambiguator)
+          if (taken.has(id)) continue
+          kept.add(id)
+          declared(graph, 'node', id)
+          const symbol: SymbolNode = {
+            id,
+            type: NodeType.SymbolNode,
+            kind: def.kind,
+            qualname: `${step.name}/${def.qualname}`,
+            span: { startLine: def.startLine, endLine: def.endLine },
+            service: owner.name,
+            relPath,
+            step: sid,
+            discoveredVia: 'static',
+          }
+          nodesAdded += putNode(graph, id, symbol, [])
+          edgesAdded += addEdge(written, graph, sid, id, EdgeType.CONTAINS, relPath, line, mark)
+        }
+        dropStaleCodeSymbols(graph, sid, kept, extractionSource())
       }
 
       // Where a call into this workflow lands: the step n8n starts a sub-workflow at, or
@@ -304,7 +375,7 @@ export async function addN8nWorkflows(
   reconcileWorkflowKeys(graph, minted, source)
   // HubSpot steps to the object nodes a HubSpot read already put in the graph
   // (ADR-304). It mints no node and counts what doesn't resolve.
-  edgesAdded += linkN8nCrmSteps(graph).linked
+  if (!stepsOnly) edgesAdded += linkN8nCrmSteps(graph).linked
   return { nodesAdded, edgesAdded, workflows: parsed.length, rootOwned }
 }
 
@@ -356,6 +427,18 @@ function ownedByPass(graph: NeatGraph, edgeId: string, source: string | undefine
   return by.length === 0 || (source !== undefined && by.length === 1 && by[0] === source)
 }
 
+// A symbol the step's code no longer defines: the step lets go of it, and it goes once
+// nothing else holds it.
+function dropStaleCodeSymbols(graph: NeatGraph, stepId: string, kept: ReadonlySet<string>, source: string | undefined): void {
+  for (const edgeId of graph.outboundEdges(stepId)) {
+    const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+    if (e.type !== EdgeType.CONTAINS || kept.has(e.target) || !ownedByPass(graph, edgeId, source)) continue
+    if ((graph.getNodeAttributes(e.target) as Partial<SymbolNode>).step !== stepId) continue
+    graph.dropEdge(edgeId)
+    if (graph.inboundEdges(e.target).length === 0 && graph.outboundEdges(e.target).length === 0) graph.dropNode(e.target)
+  }
+}
+
 // A sub-workflow edge's evidence is the caller's file, so a callee that changes id, loses
 // its trigger or goes away retires nothing by file (static-extraction.md, n8n,
 // "Sub-workflow calls"). From each step this pass minted, an EXTRACTED sub-workflow edge
@@ -397,7 +480,7 @@ export function stepQualname(name: string): string {
 
 // The line each step's `"name"` sits on, searched after the `"nodes"` key so the
 // workflow's own name can't match. A step whose line can't be found gets line 1.
-function stepLines(text: string, workflow: N8nWorkflow): Map<string, number> {
+export function stepLines(text: string, workflow: N8nWorkflow): Map<string, number> {
   const out = new Map<string, number>()
   const nodesAt = text.indexOf('"nodes"')
   const from = nodesAt === -1 ? 0 : nodesAt
@@ -427,7 +510,7 @@ interface Owner {
 
 // The nearest discovered service owns the file; with none, the scan root does,
 // as a ServiceNode named by its directory basename (ADR-293 decision 3).
-function ownerFor(graph: NeatGraph, candidate: WorkflowCandidate, scanPath: string): Owner {
+export function ownerFor(graph: NeatGraph, candidate: Pick<WorkflowCandidate, 'service'>, scanPath: string): Owner {
   if (candidate.service) {
     return { name: candidate.service.pkg.name, nodeId: candidate.service.node.id, nodesAdded: 0 }
   }

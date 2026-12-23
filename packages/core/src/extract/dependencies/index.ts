@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { parse as parseToml } from 'smol-toml'
 import { parse as parseYaml } from 'yaml'
-import type { DependencyNode, GraphEdge, GraphNode, ServiceNode } from '@neat.is/types'
+import type { DependencyNode, GraphEdge, GraphNode, ServiceNode, UnknownVersion } from '@neat.is/types'
 import {
   EdgeType,
   NodeType,
@@ -11,9 +11,12 @@ import {
   dependencyId,
   isDependencyNodeId,
   isDependencySymbolId,
+  serviceId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
 import { exists, makeEdgeId, readJson, type DiscoveredService } from '../shared.js'
+import { ownerFor } from '../n8n/index.js'
+import { isN8nVersionFile, n8nVersions } from '../n8n/versions.js'
 import { recordExtractionError } from '../errors.js'
 import { resolveGoMod } from './go-mod.js'
 import { resolveNpmLock, type ServiceManifest } from './npm-lock.js'
@@ -194,6 +197,16 @@ export interface DependencyPhaseResult {
   nodesRemoved: number
 }
 
+const isN8n = (d: ResolvedDependency): boolean => d.ecosystem === 'npm' && d.name === 'n8n'
+
+/** Whether a service has a dependency a container file pinned (§3, "n8n versions"). */
+export function hasN8nVersionEdges(graph: NeatGraph, svcId: string): boolean {
+  return graph.outboundEdges(svcId).some((id) => {
+    const e = graph.getEdgeAttributes(id) as GraphEdge
+    return e.type === EdgeType.DEPENDS_ON && isDependencyNodeId(e.target) && isN8nVersionFile(e.evidence?.file ?? '')
+  })
+}
+
 export async function addDependencies(
   graph: NeatGraph,
   services: DiscoveredService[],
@@ -201,17 +214,45 @@ export async function addDependencies(
 ): Promise<DependencyPhaseResult> {
   const result: DependencyPhaseResult = { nodesAdded: 0, edgesAdded: 0, edgesRemoved: 0, nodesRemoved: 0 }
 
-  for (const svc of services) {
-    const svcId = svc.node.id
+  // An n8n export's versions belong to the service that owns it, or to the scan root's
+  // node (null) when none does (§3, "n8n versions").
+  const { inventories: n8n, unknown: n8nUnknown } = await n8nVersions(services, scanPath)
+  const rootId = serviceId(path.basename(path.resolve(scanPath)))
+  if (n8n.has(null) || n8nUnknown.has(null)) result.nodesAdded += ownerFor(graph, { service: null }, scanPath).nodesAdded
+  const owners: Array<{ id: string; svc: DiscoveredService | null }> = services.map((svc) => ({ id: svc.node.id, svc }))
+  if (!services.some((s) => s.node.id === rootId)) owners.push({ id: rootId, svc: null })
+
+  for (const { id: svcId, svc } of owners) {
     if (!graph.hasNode(svcId)) continue
     let invs: ServiceInventory[]
     try {
-      invs = await inventoriesFor(svc, scanPath)
+      invs = svc ? await inventoriesFor(svc, scanPath) : []
     } catch (err) {
-      recordExtractionError('dependencies', path.relative(scanPath, svc.dir) || '.', err)
+      recordExtractionError('dependencies', svc ? path.relative(scanPath, svc.dir) || '.' : '.', err)
       continue
     }
-    if (invs.length === 0) continue
+    // A lockfile that resolves n8n wins over an image tag.
+    const locked = invs.some((inv) => inv.resolution === 'complete' && inv.dependencies.some(isN8n))
+    for (const inv of n8n.get(svc) ?? []) if (!(locked && inv.dependencies.some(isN8n))) invs.push(inv)
+    // An n8n version the repo doesn't pin is recorded as unknown, with why (§3, "Version
+    // unknown"), unless a lockfile resolved it. A pass that finds a pin drops it.
+    const unknown = locked || invs.some((inv) => inv.dependencies.some(isN8n)) ? undefined : n8nUnknown.get(svc)
+    if (unknown && unknown.length > 0) {
+      const entries: UnknownVersion[] = unknown.map((u) => ({
+        package: 'n8n',
+        reason: u.reason,
+        side: 'repo' as const,
+        ...(u.file !== undefined ? { file: u.file } : {}),
+        ...(u.line !== undefined ? { line: u.line } : {}),
+        ...(u.image !== undefined ? { image: u.image } : {}),
+      }))
+      graph.mergeNodeAttributes(svcId, { unknownVersions: entries } as Partial<ServiceNode>)
+    } else if ((graph.getNodeAttributes(svcId) as ServiceNode).unknownVersions) {
+      graph.removeNodeAttribute(svcId, 'unknownVersions' as never)
+    }
+    // With nothing to resolve, only a version a container file no longer pins is dropped:
+    // that file is still there, so the missing-file sweep never retires it.
+    if (invs.length === 0 && !hasN8nVersionEdges(graph, svcId)) continue
 
     // Union every ecosystem's resolved dependencies, keyed by dependency id, each
     // carrying the manifest that resolved it so a dependency's DEPENDS_ON edge
@@ -231,6 +272,7 @@ export async function addDependencies(
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.type !== EdgeType.DEPENDS_ON || e.provenance !== Provenance.EXTRACTED) continue
       if (!isDependencyNodeId(e.target) || wanted.has(e.target)) continue
+      if (invs.length === 0 && !isN8nVersionFile(e.evidence?.file ?? '')) continue
       graph.dropEdge(edgeId)
       result.edgesRemoved++
     }
@@ -259,7 +301,7 @@ export async function addDependencies(
         type: EdgeType.DEPENDS_ON,
         provenance: Provenance.EXTRACTED,
         confidence: confidenceForExtracted('structural'),
-        evidence: { file: evidenceFile },
+        evidence: { file: evidenceFile, ...(d.line !== undefined ? { line: d.line } : {}) },
         dependency: { scope: d.scope, dev: d.dev, introducedBy: d.introducedBy },
       }
       if (graph.hasEdge(edgeId)) {
@@ -270,6 +312,10 @@ export async function addDependencies(
       }
     }
 
+    if (invs.length === 0) {
+      graph.removeNodeAttribute(svcId, 'dependencyResolution' as never)
+      continue
+    }
     // Partial if any ecosystem's inventory is partial, otherwise complete.
     const resolution = invs.some((inv) => inv.resolution === 'partial') ? 'partial' : 'complete'
     graph.mergeNodeAttributes(svcId, { dependencyResolution: resolution } as Partial<ServiceNode>)

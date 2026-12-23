@@ -341,6 +341,19 @@ describe('recon worker (recon-worker.md)', () => {
     expect(said.some((l) => /refused the evidence/.test(l))).toBe(true)
   })
 
+  it("sends a case's faults by kind, and first drops only those when the control plane doesn't take them", async () => {
+    const faults = [{ fault: '429', host: 'api.mail.test', path: '/v1/send', served: true }]
+    const cases = { ...CASES, cases: [{ ...CASES.cases[0], faults, base: { status: 'pass' } }] }
+    expect(casesOf(record({ sandbox: { cases } })).cases!.cases[0]).toEqual({ name: 'checkout pays', status: 'fail', target: { kind: 'service', service: 'api' }, faults: [{ fault: '429', served: true }] })
+    const cp = fakeCp((c) => (c.url.endsWith('rcn_abc') && /"faults"/.test(c.body) ? { status: 400, body: { error: 'invalid recon request' } } : { status: 200, body: {} }))
+    const run = { ...withEvidence(), sandbox: { ...withEvidence().sandbox, cases } }
+    expect(await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(run) }) })).toBe(0)
+    const terminal = cp.callbacks().filter((b) => b.completed)
+    expect(terminal).toHaveLength(2)
+    expect(terminal[1].cases.cases).toEqual([{ name: 'checkout pays', status: 'fail', target: { kind: 'service', service: 'api' } }])
+    expect(terminal[1]).toHaveProperty('workflows')
+  })
+
   it('does not retry a 400 to a terminal callback that carried nothing extra', async () => {
     const cp = fakeCp((c) => (c.url.endsWith('rcn_abc') && JSON.parse(c.body).completed ? { status: 400, body: {} } : { status: 200, body: {} }))
     const code = await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
