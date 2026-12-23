@@ -11,7 +11,7 @@ import { bootCompose, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
 import { driverSend } from './compose-run.js'
 import { caseFlow } from './case-flow.js'
-import { gradeCase, type CaseResult } from './cases-grade.js'
+import { faultsServed, gradeCase, type CaseResult } from './cases-grade.js'
 import { rowsSnapshot, rowsWritten, type CaseDatabase, type RowCount } from './case-rows.js'
 import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { readQaConfig } from './qa-config.js'
@@ -207,7 +207,8 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
     const h = await ctl<{ hashes: string[] }>(exec, stub, 'hash', { values: e.recipients.values })
     if (h) expected.set(i, h.hashes)
   }
-  return gradeCase({ kase, response: response ?? { status: null, contains: null }, rows: log.rows, expected, ...(judgeRun ? { workflowOutcome: judgeRun(log.rows) } : {}), written })
+  const graded = gradeCase({ kase, response: response ?? { status: null, contains: null }, rows: log.rows, expected, ...(judgeRun ? { workflowOutcome: judgeRun(log.rows) } : {}), written })
+  return kase.faults?.length ? { ...graded, faults: faultsServed(kase, log.rows) } : graded
 }
 
 
@@ -215,6 +216,11 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
 export interface JudgedCase {
   kase: QaCase
   result: CaseResult
+}
+
+/** The hosts a case's faults and side effects name: the stub serves them whatever the graph knows (section 8). */
+export function caseHosts(cases: readonly QaCase[]): string[] {
+  return [...new Set(cases.flatMap((c) => [...(c.faults ?? []), ...(c.effects ?? [])].map((x) => x.host.toLowerCase())))].sort()
 }
 
 /** One side's run of the cases, or why none of them could be run there. */
@@ -248,7 +254,7 @@ export function holdAgainstBase(head: readonly JudgedCase[], base: (kase: QaCase
 function summarize(judged: readonly JudgedCase[], hosts: SandboxCasesEvidence['hosts']): GateProviderResult {
   const results = judged.map((j) => j.result)
   const kept = judged.map(({ kase, result: r }) => ({
-    name: r.name, status: r.status, ...(r.reason ? { reason: r.reason } : {}), detail: r.detail, target: caseTarget(kase), ...(r.base ? { base: r.base } : {}),
+    name: r.name, status: r.status, ...(r.reason ? { reason: r.reason } : {}), detail: r.detail, target: caseTarget(kase), ...(r.faults ? { faults: r.faults } : {}), ...(r.base ? { base: r.base } : {}),
   }))
   const failed = results.filter((r) => r.status === 'fail')
   const unknown = results.filter((r) => r.status === 'unknown')
@@ -341,7 +347,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
             const baseFixtures = await readStubFixtures(ctx.baseDir, ctx.baseDir)
             if (!baseFixtures.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${baseFixtures.reason}`, evidence: none('bad-stubs') })
             const ran = await runN8nCases({
-              ctx: { ...ctx, headDir: dir, headGraph: graph }, cases: n8nCases, fixtures: baseFixtures.fixtures, exec, limits, scratch,
+              ctx: { ...ctx, headDir: dir, headGraph: graph }, cases: n8nCases, caseHosts: caseHosts(n8nCases), fixtures: baseFixtures.fixtures, exec, limits, scratch,
               runCase: (stub, k, send, workflow, rowsIn) => runCase(exec, stub, k, send, undefined, workflow, rowsIn),
               ...(database ? { database } : {}),
             })
@@ -374,7 +380,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
             return stop({ status: 'unknown', detail: plan.detail, ...(plan.reason === 'capacity' ? { reason: 'capacity' as const } : {}), evidence: none(plan.reason === 'capacity' ? 'capacity' : 'boot-failed') })
           }
           const aliases = plan.services.flatMap((s) => s.aliases)
-          const stubPlan = planStub(graph, { services: serviceIds(graph), aliases, fixtures: fixtures.fixtures })
+          const stubPlan = planStub(graph, { services: serviceIds(graph), aliases, fixtures: fixtures.fixtures, extraHosts: caseHosts(appCases) })
           if (!stubPlan.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${stubPlan.reason}`, evidence: none('bad-stubs') })
           const hosts = { served: stubPlan.plan.hosts.length, unservable: stubPlan.plan.unservable.length }
           const network = `neat-cases-net-${id}`
@@ -429,7 +435,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
 
         // One app (section 3), with the stub beside it through the boot's beforeStart seam.
         // The seeded database answers under its alias, so the stub never serves that name.
-        const stubPlan = planStub(graph, { services: serviceIds(graph), aliases: database ? [POSTGRES_SERVICE] : [], fixtures: fixtures.fixtures })
+        const stubPlan = planStub(graph, { services: serviceIds(graph), aliases: database ? [POSTGRES_SERVICE] : [], fixtures: fixtures.fixtures, extraHosts: caseHosts(appCases) })
         if (!stubPlan.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${stubPlan.reason}`, evidence: none('bad-stubs') })
         const hosts = { served: stubPlan.plan.hosts.length, unservable: stubPlan.plan.unservable.length }
         if (database && 'unavailable' in database) return withN8n(noDatabase(appCases, database.unavailable), hosts)

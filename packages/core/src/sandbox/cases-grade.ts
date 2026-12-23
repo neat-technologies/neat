@@ -1,4 +1,4 @@
-import type { GateUnknownReason, QaCase } from '@neat.is/types'
+import type { CaseFault, GateUnknownReason, QaCase } from '@neat.is/types'
 import type { AppResponse } from './app.js'
 import { templateMatchesPath } from '../ingest/route.js'
 import { gradeStep } from './steps-provider.js'
@@ -15,6 +15,8 @@ export interface CaseResult {
   reason?: GateUnknownReason
   /** One line, names and counts only (section 2). */
   detail: string
+  /** The case's faults and whether the stub log shows each served, once the log was read (section 9). */
+  faults?: Array<CaseFault & { served: boolean }>
   /** What the same case did on base, when it failed on head and base was run to compare. */
   base?: { status: 'pass' | 'fail' | 'unknown'; reason?: GateUnknownReason }
 }
@@ -28,6 +30,13 @@ function servedFault(row: StubLogRow, f: NonNullable<QaCase['faults']>[number]):
   if (f.path && !templateMatchesPath(f.path, row.path)) return false
   return true
 }
+
+/** Each of the case's faults, and whether the stub log shows it answering a call. */
+export function faultsServed(kase: QaCase, rows: readonly StubLogRow[]): Array<CaseFault & { served: boolean }> {
+  return (kase.faults ?? []).map((f) => ({ ...f, served: rows.some((r) => servedFault(r, f)) }))
+}
+
+const label = (h: string, m?: string, p?: string): string => `${m ?? '*'} ${h}${p ? ` ${p}` : ''}`
 
 /**
  * The case's outcome:
@@ -50,8 +59,6 @@ export function gradeCase(input: {
 }): CaseResult {
   const { kase, rows } = input
   const name = kase.name
-  const label = (h: string, m?: string, p?: string) => `${m ?? '*'} ${h}${p ? ` ${p}` : ''}`
-
   for (const f of kase.faults ?? []) {
     if (!rows.some((r) => servedFault(r, f))) {
       return { name, status: 'unknown', reason: 'fault-unproven', detail: `fault ${f.fault} on ${label(f.host, f.method, f.path)} was never served` }
@@ -108,5 +115,6 @@ export function gradeCase(input: {
   }
   if (uncounted) return uncounted
   if (unread) return { name, status: 'unknown', reason: 'stub-unread-body', detail: unread }
-  return { name, status: 'pass', detail: 'held' }
+  const under = (kase.faults ?? []).map((f) => `${f.fault} on ${label(f.host, f.method, f.path)}`)
+  return { name, status: 'pass', detail: under.length > 0 ? `held under ${under.join(', ')}` : 'held' }
 }

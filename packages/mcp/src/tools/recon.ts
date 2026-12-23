@@ -647,7 +647,8 @@ function casesBlock(c: GateCondition | undefined, raw: unknown): string[] {
   const order = { fail: 0, unknown: 1, pass: 2 } as const
   const cases = [...parsed.data.cases].sort((a, b) => order[a.status] - order[b.status])
   for (const k of cases.slice(0, CASES_SHOWN)) {
-    lines.push(`  • ${k.status === 'unknown' ? 'not run' : k.status}  ${k.name}${targetText(k.target)}${sideOf(k.reason)}${k.status === 'pass' ? '' : `: ${k.detail}`}`)
+    lines.push(`  • ${k.status === 'unknown' ? 'not run' : k.status}  ${k.name}${targetText(k.target)}${sideOf(k.reason)}${k.status === 'pass' && !k.faults ? '' : `: ${k.detail}`}`)
+    if (k.faults) lines.push(`      faults: ${k.faults.map((f) => `${f.fault} on ${f.host} ${f.served ? 'served' : 'never served'}`).join(', ')}`)
   }
   if (cases.length > CASES_SHOWN) lines.push(`  + ${cases.length - CASES_SHOWN} more case(s).`)
   lines.push(`  Stub hosts: ${parsed.data.hosts.served} served, ${parsed.data.hosts.unservable} it couldn't serve.`)

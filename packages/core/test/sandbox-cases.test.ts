@@ -5,9 +5,9 @@ import path from 'node:path'
 import type { QaCase } from '@neat.is/types'
 import { makeGraph } from '../src/graph.js'
 import type { GateContext } from '../src/gate-providers.js'
-import { gradeCase } from '../src/sandbox/cases-grade.js'
+import { faultsServed, gradeCase } from '../src/sandbox/cases-grade.js'
 import { rowsWritten } from '../src/sandbox/case-rows.js'
-import { casesForBase, holdAgainstBase, quietLog, readCases, runCase, sandboxCasesProvider, stubCasePayload, LOG_CAP_MS, LOG_EFFECTS_FLOOR_MS } from '../src/sandbox/cases-provider.js'
+import { caseHosts, casesForBase, holdAgainstBase, quietLog, readCases, runCase, sandboxCasesProvider, stubCasePayload, LOG_CAP_MS, LOG_EFFECTS_FLOOR_MS } from '../src/sandbox/cases-provider.js'
 import { spawnExec, type Exec } from '../src/sandbox/docker.js'
 import type { StubLogRow } from '../src/sandbox/stub-server.js'
 
@@ -31,6 +31,14 @@ describe('gradeCase', () => {
     expect(gradeCase({ kase: k, response: ok, rows: [row({ host: 'hooks.slack.com', fault: '500' })] }).status).toBe('unknown')
     const narrowed = base({ faults: [{ host: 'api.stripe.com', method: 'GET', fault: '500' }] })
     expect(gradeCase({ kase: narrowed, response: ok, rows: [row({ fault: '500', status: 500 })] }).status).toBe('unknown')
+  })
+
+  it('names the faults a case held under, and lists each with whether it was served', () => {
+    const k = base({ faults: [{ host: 'api.stripe.com', method: 'POST', path: '/v1/{x}', fault: '429' }, { host: 'api.mail.test', fault: 'timeout' }] })
+    const rows = [row({ fault: '429', status: 429 })]
+    expect(faultsServed(k, rows).map((f) => [f.fault, f.served])).toEqual([['429', true], ['timeout', false]])
+    const one = base({ faults: [k.faults![0]!] })
+    expect(gradeCase({ kase: one, response: ok, rows })).toMatchObject({ status: 'pass', detail: 'held under 429 on POST api.stripe.com /v1/{x}' })
   })
 
   it('fails on the expectation once the faults were served', () => {
@@ -283,5 +291,13 @@ describe('rows a case wrote (sandbox-qa.md section 9, neat-infra#488)', () => {
     const answers = (missing: string): Exec => async (_c, _a, opts) => ({ code: opts.input!.includes('to_regclass') ? 0 : 1, timedOut: false, stdout: missing, stderr: '', durationMs: 1 })
     expect(await rowsWritten(answers('t'), db, '1:1:', 'orders')).toBe('no-table')
     expect(await rowsWritten(answers('f'), db, '1:1:', 'orders')).toBe('unreadable')
+  })
+})
+
+describe('the hosts a case names (sandbox-qa.md section 8, neat-infra#486)', () => {
+  it('are the ones its faults and side effects do, once each', () => {
+    const cases = [base({ faults: [{ host: 'API.mail.test', fault: '429' }] }), base({ effects: [{ host: 'api.mail.test', method: 'POST', path: '/x', atMost: 1 }, { host: 'hooks.chat.test', method: 'POST', path: '/y', exactly: 0 }] })]
+    expect(caseHosts(cases)).toEqual(['api.mail.test', 'hooks.chat.test'])
+    expect(caseHosts([base()])).toEqual([])
   })
 })
