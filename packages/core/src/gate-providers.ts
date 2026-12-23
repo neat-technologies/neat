@@ -145,7 +145,7 @@ export async function evaluateGateProviders(
     try {
       if (p.applies && !(await p.applies(ctx))) continue
     } catch {
-      out.push({ condition: { name: p.name, status: 'unknown', detail: `the ${p.name} check errored, so it could not run` }, required: p.required })
+      out.push({ condition: { name: p.name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${p.name} check errored, so it could not run` }, required: p.required })
       continue
     }
     if (stopped || left() < (opts.minStartMs ?? MIN_CHECK_START_MS)) {
@@ -178,7 +178,8 @@ export async function evaluateGateProviders(
         ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
       })
     } catch {
-      const condition: GateCondition = { name: p.name, status: 'unknown', detail: `the ${p.name} check errored, so it could not run` }
+      // NEAT's own code threw, so the reason is NEAT's side (no-regression-gate.md section 5, neat#2293).
+      const condition: GateCondition = { name: p.name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${p.name} check errored, so it could not run` }
       out.push({ condition, required: p.required })
     }
   }
