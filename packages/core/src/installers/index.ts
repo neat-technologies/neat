@@ -175,6 +175,12 @@ export function renderPatch(sections: PatchSection[]): string {
       }
       lines.push('')
     }
+    if (plan.lockCommand) {
+      lines.push('### lock (the project\'s own tool, run by the apply)')
+      lines.push(`$ cd ${plan.lockCommand.cwd} && ${plan.lockCommand.argv.join(' ')}`)
+      lines.push(`  updates ${plan.lockCommand.lockfile}`)
+      lines.push('')
+    }
     if (plan.serviceNameEntry) {
       lines.push('### service name')
       lines.push(`--- ${plan.serviceNameEntry.file}`)

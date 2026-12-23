@@ -113,6 +113,10 @@ export interface InstallPlan {
   // to the project root, `.` for the root, mapped to the extracted service
   // name). Read by the preload when the start path carries no name.
   serviceNameEntry?: { file: string; key: string; name: string }
+  // ADR-322: the project's own lock tool, run by the apply after the manifest
+  // edit (`uv lock`, `poetry lock`) so an image that installs from the
+  // lockfile gets the new packages. NEAT never writes the lockfile itself.
+  lockCommand?: { cwd: string; argv: string[]; lockfile: string; tool: 'uv' | 'poetry' | 'pdm' }
   // ADR-073 §1 — Next.js' `next.config.{js,ts,mjs}` may need the
   // `experimental.instrumentationHook: true` flag set when the major
   // version is < 15. The apply phase mutates the file in place when this
@@ -214,7 +218,11 @@ export function startPathReport(plan: InstallPlan): string[] {
     if (!e.startPath) continue
     out.push(`start path: ${e.file}${e.line ? `:${e.line}` : ''}`)
     out.push(`  - ${e.before.trim()}`)
-    out.push(`  + ${e.after.trim()}`)
+    // An inserted line (a Dockerfile ENV) rides on the line before it.
+    for (const line of e.after.split('\n')) out.push(`  + ${line.trim()}`)
+  }
+  if (plan.lockCommand) {
+    out.push(`lock: ran \`${plan.lockCommand.argv.join(' ')}\` in ${plan.lockCommand.cwd} (updates ${plan.lockCommand.lockfile})`)
   }
   if (plan.serviceNameEntry) {
     const { file, key, name } = plan.serviceNameEntry
@@ -234,6 +242,7 @@ export function isEmptyPlan(plan: InstallPlan): boolean {
     (plan.generatedFiles?.length ?? 0) === 0 &&
     (plan.unplaced?.length ?? 0) === 0 &&
     plan.serviceNameEntry === undefined &&
+    plan.lockCommand === undefined &&
     plan.nextConfigEdit === undefined
   )
 }

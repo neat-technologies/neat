@@ -1,4 +1,6 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach } from 'vitest'
+import { setPythonLockRunner } from '../src/installers/python.js'
+import { fakeLockTools, type FakeLock } from './python-lock-fake.js'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -21,6 +23,12 @@ import { addPyprojectDeps, pyprojectTarget } from '../src/installers/python-pypr
 const FIXTURES = path.resolve(__dirname, 'fixtures', 'python-start-path')
 const tmpDirs: string[] = []
 
+let fake: FakeLock
+beforeEach(() => {
+  fake = fakeLockTools()
+  setPythonLockRunner(fake.run)
+})
+
 async function copyFixture(name: string): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), `neat-pystart-${name}-`))
   tmpDirs.push(dir)
@@ -29,6 +37,7 @@ async function copyFixture(name: string): Promise<string> {
 }
 
 afterEach(async () => {
+  setPythonLockRunner(undefined)
   for (const d of tmpDirs.splice(0)) await fs.rm(d, { recursive: true, force: true })
 })
 
@@ -295,8 +304,8 @@ describe('pyproject.toml dependencies', () => {
     )
     // The dependency group is not the runtime list.
     expect(text).toContain('dev = [\n    "pytest<10.0.0,>=7.4.3",')
-    expect(await read(dir, 'uv.lock')).toBe('# trimmed: NEAT never reads or writes this file\n')
-    expect(result.followUpInstall).toBe('uv lock && uv sync')
+    expect(fake.calls.filter((c) => c.argv[1] === 'lock')).toEqual([{ argv: ['uv', 'lock'], cwd: dir }])
+    expect(result.followUpInstall).toBe('uv sync')
     expect(second.dependencyEdits).toEqual([])
   })
 
@@ -311,8 +320,8 @@ describe('pyproject.toml dependencies', () => {
     const { dir, result } = await planApplyReplan('poetry-shell')
     const text = await read(dir, 'pyproject.toml')
     expect(text).toContain('python = "^3.10"\nfastapi = "^0.95.0"\nneat-otel = ">=0.1.0"\nnltk = "^3.8.1"\nopentelemetry-distro = ">=0.49b0"\nopentelemetry-exporter-otlp = ">=1.28.0"\ntiktoken')
-    expect(result.followUpInstall).toBe('poetry lock && poetry install')
-    expect(await read(dir, 'poetry.lock')).toBe('# trimmed: NEAT never reads or writes this file\n')
+    expect(result.followUpInstall).toBe('poetry install')
+    expect(fake.calls.filter((c) => c.argv[1] === 'lock').map((c) => c.argv)).toEqual([['poetry', 'lock']])
   })
 
   it('AbandonTech fastapi-template (Poetry): inline-table values are left as they are', async () => {

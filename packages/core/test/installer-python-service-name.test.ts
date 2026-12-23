@@ -1,4 +1,6 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach } from 'vitest'
+import { setPythonLockRunner } from '../src/installers/python.js'
+import { fakeLockTools, type FakeLock } from './python-lock-fake.js'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -16,6 +18,12 @@ import {
 const FIXTURES = path.resolve(__dirname, 'fixtures', 'python-start-path')
 const tmpDirs: string[] = []
 
+let fake: FakeLock
+beforeEach(() => {
+  fake = fakeLockTools()
+  setPythonLockRunner(fake.run)
+})
+
 async function tmpCopy(names: Record<string, string>): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-pyname-'))
   tmpDirs.push(root)
@@ -26,6 +34,7 @@ async function tmpCopy(names: Record<string, string>): Promise<string> {
 }
 
 afterEach(async () => {
+  setPythonLockRunner(undefined)
   for (const d of tmpDirs.splice(0)) await fs.rm(d, { recursive: true, force: true })
 })
 

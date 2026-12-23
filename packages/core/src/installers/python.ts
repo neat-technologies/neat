@@ -44,7 +44,21 @@ import {
   planProcfileStartPath,
 } from './python-start-path.js'
 import { addPyprojectDeps, normaliseName, pyprojectNames, pyprojectTarget } from './python-pyproject.js'
-import { pythonLockCommand } from './package-manager.js'
+import {
+  findPythonLock,
+  lockfileHasPackage,
+  PYTHON_LOCK_DISPLAY,
+  PYTHON_SYNC_COMMAND,
+  pythonLockInvocation,
+  runCommand,
+  type CommandRunner,
+} from './package-manager.js'
+
+// The process runner for lock tools; tests swap it for a fake.
+let lockRunner: CommandRunner = runCommand
+export function setPythonLockRunner(run: CommandRunner | undefined): void {
+  lockRunner = run ?? runCommand
+}
 
 const SDK_PACKAGES = [
   { name: 'opentelemetry-distro', version: '>=0.49b0' },
@@ -294,13 +308,41 @@ const NO_MANIFEST_REASON =
 // The manifest attachment adds neat-otel and the OTel packages to:
 // requirements.txt when there is one (as before), else pyproject.toml.
 // `ready` means the manifest will carry them after the apply.
-async function planAttachmentDependencies(
-  serviceDir: string,
-): Promise<{ edits: DependencyEdit[]; unplaced: UnplacedStart[]; ready: boolean }> {
+interface AttachmentDeps {
+  edits: DependencyEdit[]
+  unplaced: UnplacedStart[]
+  // The image or launcher will carry the packages after the apply.
+  ready: boolean
+  // Why the starts can't be wrapped yet, when not ready.
+  blockReason?: string
+  lock?: NonNullable<InstallPlan['lockCommand']>
+}
+
+const HASHED_REASON =
+  'the requirements are installed with hashes, and an entry without a hash would fail the whole install; add neat-otel, opentelemetry-distro and opentelemetry-exporter-otlp where the file is compiled from (pip-compile --generate-hashes, uv pip compile --generate-hashes) and re-run neat'
+
+async function planAttachmentDependencies(serviceDir: string): Promise<AttachmentDeps> {
   const toEdits = (file: string, missing: readonly { name: string; version: string }[]): DependencyEdit[] =>
     missing.map((p) => ({ file, kind: 'add' as const, name: p.name, version: p.version }))
   const reqs = await planRequirementsTxtEdits(serviceDir, ATTACHMENT_PACKAGES)
-  if (reqs) return { edits: toEdits(reqs.manifest, reqs.missing), unplaced: [], ready: true }
+  if (reqs) {
+    // A hashed file, or one a Dockerfile installs with --require-hashes,
+    // can't take an entry without a hash.
+    const raw = await fs.readFile(reqs.manifest, 'utf8')
+    let hashed = /--hash[=\s]/.test(raw)
+    for (const file of await dockerfilesIn(serviceDir)) {
+      if (/--require-hashes/.test(await fs.readFile(file, 'utf8'))) hashed = true
+    }
+    if (hashed && reqs.missing.length > 0) {
+      return {
+        edits: [],
+        unplaced: [{ file: reqs.manifest, start: 'requirements', reason: HASHED_REASON }],
+        ready: false,
+        blockReason: `its dependencies install from the hashed ${path.basename(reqs.manifest)}, which doesn't have the OTel packages yet`,
+      }
+    }
+    return { edits: toEdits(reqs.manifest, reqs.missing), unplaced: [], ready: true }
+  }
   const pyproject = path.join(serviceDir, 'pyproject.toml')
   if (await exists(pyproject)) {
     const raw = await fs.readFile(pyproject, 'utf8')
@@ -314,7 +356,24 @@ async function planAttachmentDependencies(
     if ('reason' in trial) {
       return { edits: [], unplaced: [{ file: pyproject, start: 'dependencies', reason: trial.reason }], ready: false }
     }
-    return { edits: toEdits(pyproject, missing), unplaced: [], ready: true }
+    const edits = toEdits(pyproject, missing)
+    // A locked project installs from its lockfile (`uv sync --frozen`,
+    // `poetry install`), so the packages reach the image only after its own
+    // lock tool runs. Without the tool, nothing is wrapped yet.
+    const lock = await findPythonLock(serviceDir)
+    if (lock && (missing.length > 0 || !(await lockfileHasPackage(lock.lockfile, NEAT_OTEL_PACKAGE.name)))) {
+      const inv = await pythonLockInvocation(lock, lockRunner)
+      if ('missing' in inv) {
+        return {
+          edits,
+          unplaced: [],
+          ready: false,
+          blockReason: `its dependencies install from ${lock.lockfile}, which doesn't have the OTel packages yet: run \`${PYTHON_LOCK_DISPLAY[lock.tool]}\` in ${lock.dir} and re-run neat (${inv.missing})`,
+        }
+      }
+      return { edits, unplaced: [], ready: true, lock: { cwd: lock.dir, argv: inv.argv, lockfile: lock.lockfile, tool: lock.tool } }
+    }
+    return { edits, unplaced: [], ready: true }
   }
   const setupPy = path.join(serviceDir, 'setup.py')
   if (await exists(setupPy)) {
@@ -404,8 +463,10 @@ function withServiceName(raw: string | undefined, key: string, name: string): st
 async function followUpInstallFor(installPlan: InstallPlan): Promise<string | undefined> {
   const manifest = installPlan.dependencyEdits[0]?.file
   if (!manifest) return undefined
+  if (installPlan.lockCommand) return PYTHON_SYNC_COMMAND[installPlan.lockCommand.tool]
+  if (!manifest) return undefined
   if (path.basename(manifest) === 'requirements.txt') return 'pip install -r requirements.txt'
-  return (await pythonLockCommand(path.dirname(manifest))) ?? 'pip install -e .'
+  return 'pip install -e .'
 }
 
 async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan> {
@@ -436,13 +497,13 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
     let entrypointEdits: EntrypointEdit[] = starts.edits
     if (!deps.ready) {
       for (const e of entrypointEdits) {
-        unplaced.push({ file: e.file, line: e.line, start: e.before.trim(), reason: NO_MANIFEST_REASON })
+        unplaced.push({ file: e.file, line: e.line, start: e.before.trim(), reason: deps.blockReason ?? NO_MANIFEST_REASON })
       }
       entrypointEdits = []
     }
     if (nameEntry.unplaced) unplaced.push(nameEntry.unplaced)
     const serviceNameEntry = deps.ready ? nameEntry.entry : undefined
-    if (deps.edits.length === 0 && entrypointEdits.length === 0 && unplaced.length === 0 && !serviceNameEntry) {
+    if (deps.edits.length === 0 && entrypointEdits.length === 0 && unplaced.length === 0 && !serviceNameEntry && !deps.lock) {
       return empty
     }
     return {
@@ -453,6 +514,7 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
       envEdits: [OTEL_ENV],
       ...(unplaced.length > 0 ? { unplaced } : {}),
       ...(serviceNameEntry ? { serviceNameEntry } : {}),
+      ...(deps.lock ? { lockCommand: deps.lock } : {}),
     }
   }
 
@@ -521,7 +583,8 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   for (const e of installPlan.entrypointEdits) touched.add(e.file)
   if (entryFile) touched.add(entryFile)
   const nameEntry = installPlan.serviceNameEntry
-  if (touched.size === 0 && generatedFiles.length === 0 && !nameEntry) {
+  const lock = installPlan.lockCommand
+  if (touched.size === 0 && generatedFiles.length === 0 && !nameEntry && !lock) {
     return { serviceDir, outcome: 'already-instrumented', writtenFiles: [] }
   }
 
@@ -550,7 +613,22 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
       if (!already) createdFiles.push(gf.file)
     }
 
+    // Every start-path line is checked before anything is written or locked,
+    // so a moved line can't leave a lockfile updated for nothing.
     for (const file of touched) {
+      const edits = installPlan.entrypointEdits.filter((e) => e.file === file)
+      if (edits.length > 0 && file !== entryFile) applyLineEdits(originals.get(file) ?? '', edits)
+    }
+    // Manifests first, then the lock tool, then the starts: a start is wrapped
+    // only once the packages it needs will be installed.
+    const isManifest = (f: string) => installPlan.dependencyEdits.some((e) => e.file === f)
+    const ordered = [...touched].sort((a, b) => Number(isManifest(b)) - Number(isManifest(a)))
+    let locked = !lock
+    for (const file of ordered) {
+      if (!locked && !isManifest(file)) {
+        await runLock(lock!)
+        locked = true
+      }
       const raw = originals.get(file)
       if (raw === undefined) {
         throw new Error(`python installer: cannot read ${file} during apply`)
@@ -590,6 +668,7 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
       }
       // pyproject.toml / setup.py: MVP no-op as planned above.
     }
+    if (!locked) await runLock(lock!)
     // Last, so a failure above never leaves it behind: the service-name map.
     if (nameEntry) {
       let raw: string | undefined
@@ -609,12 +688,29 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     }
   } catch (err) {
     await rollback(installPlan, originals, createdFiles)
+    if (err instanceof LockFailed) {
+      return { serviceDir, outcome: 'failed', reason: err.message, writtenFiles: [] }
+    }
     throw err
   }
 
-  const outcome = writtenFiles.length > 0 ? 'instrumented' : 'already-instrumented'
+  const outcome = writtenFiles.length > 0 || lock ? 'instrumented' : 'already-instrumented'
   const followUpInstall = outcome === 'instrumented' ? await followUpInstallFor(installPlan) : undefined
   return { serviceDir, outcome, writtenFiles, ...(followUpInstall ? { followUpInstall } : {}) }
+}
+
+class LockFailed extends Error {}
+
+// Runs the project's lock tool; a failure stops the apply before any start
+// is wrapped, and the apply restores the manifest.
+async function runLock(lock: NonNullable<InstallPlan['lockCommand']>): Promise<void> {
+  const r = await lockRunner(lock.argv, lock.cwd)
+  if (r.exitCode !== 0) {
+    const detail = r.stderr.split(/\r?\n/).filter(Boolean).slice(-3).join(' | ')
+    throw new LockFailed(
+      `\`${lock.argv.join(' ')}\` failed in ${lock.cwd} (exit ${r.exitCode})${detail ? `: ${detail}` : ''}; nothing was changed`,
+    )
+  }
 }
 
 async function rollback(

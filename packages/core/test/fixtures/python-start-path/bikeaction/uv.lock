@@ -1,1 +1,2 @@
-# trimmed: NEAT never reads or writes this file
+# trimmed lockfile stub: the real file pins every package
+version = 1
