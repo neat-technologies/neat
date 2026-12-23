@@ -238,6 +238,9 @@ export interface ApplyInstallersOptions {
   // ADR-232 — pass through to each installer's plan; `true` selects source-edit
   // injection, default is attachment.
   sourceEdit?: boolean
+  // ADR-322: the repository root (the registered project path), where the
+  // shared `.neat/services.json` goes.
+  repoRoot?: string
 }
 
 export async function applyInstallersOver(
@@ -267,10 +270,11 @@ export async function applyInstallersOver(
   // service dir so a re-detected service doesn't print twice.
   const dependencyInstructions = new Map<string, string>()
   const startPaths: ServiceStartPath[] = []
+  const serviceNames = Object.fromEntries(services.map((s) => [s.dir, s.node.name]))
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
-    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit, serviceName: svc.node.name })
+    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit, serviceName: svc.node.name, serviceNames, repoRoot: options.repoRoot })
     // An older .env.neat the plan won't overwrite (#1964): say so loudly.
     for (const w of planWarnings([plan])) console.warn(style.warn(w))
     if (plan.startPath) startPaths.push({ serviceDir: svc.dir, ...plan.startPath })
@@ -1286,7 +1290,7 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     result.steps.apply.skipped = true
     console.log('skipped instrumentation (--no-instrument)')
   } else {
-    const tally = await applyInstallersOver(services, opts.project, { sourceEdit: opts.sourceEdit })
+    const tally = await applyInstallersOver(services, opts.project, { sourceEdit: opts.sourceEdit, repoRoot: opts.scanPath })
     result.steps.apply = {
       ...tally,
       skipped: false,

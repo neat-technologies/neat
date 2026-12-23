@@ -32,13 +32,14 @@ export interface EntrypointEdit {
 // process. `before` and `after` are what the patch shows; `jsonPath` and `line`
 // say where apply splices, so the file keeps its own layout.
 export interface StartPathEdit {
-  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line' | 'procfile-line'
+  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line' | 'procfile-line' | 'service-map'
   file: string
   // Human locator: `scripts.start`, `targets.serve.options.runtimeArgs`, `CMD (line 23)`.
   where: string
   before: string
   after: string
-  // package-script: the key path to the script; nx-runtime-args: to the target.
+  // package-script: the key path to the script; nx-runtime-args: to the target;
+  // service-map: [<repo-relative service dir>] in the repo's `.neat/services.json`.
   jsonPath?: string[]
   // dockerfile-line, procfile-line: 1-based line number.
   line?: number
@@ -196,6 +197,12 @@ export interface PlanOptions {
   // runtime service.name must equal it or the graph splits (#1707). Absent
   // (ad-hoc / test usage), installers fall back to the manifest's own name.
   serviceName?: string
+  // Every discovered service's directory (absolute) and extracted name, so a
+  // start that reaches another service's code (an Nx project) can name it.
+  serviceNames?: Record<string, string>
+  // ADR-322: the repository root, where `.neat/project.json` lives and the
+  // shared `.neat/services.json` goes. The caller's scan path.
+  repoRoot?: string
 }
 
 export interface Installer {

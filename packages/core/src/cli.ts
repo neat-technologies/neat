@@ -698,8 +698,12 @@ async function buildPatchSections(
   services: DiscoveredService[],
   project: string,
   sourceEdit?: boolean,
+  repoRoot?: string,
 ): Promise<PatchSection[]> {
   const sections: PatchSection[] = []
+  // ADR-322: every service's extracted name, for a start that reaches another
+  // service's code (an Nx project).
+  const serviceNames = Object.fromEntries(services.map((s) => [s.dir, s.node.name]))
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
@@ -707,7 +711,7 @@ async function buildPatchSections(
     // package `.env.neat` carries `OTEL_SERVICE_NAME=<project>`. The daemon
     // routes spans by registered project name; matching keys end-to-end
     // is what keeps OBSERVED edges landing.
-    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit, serviceName: svc.node.name })
+    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit, serviceName: svc.node.name, serviceNames, repoRoot })
     // Lib-only + runtime-kind-skipped packages keep a section so the dry-run
     // patch documents the skip and the apply summary counts them (ADR-069 §2,
     // v0.4.4 / #370). Empty plans without either flag are already-instrumented
@@ -733,7 +737,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   printDiscoveryReport(opts, services)
 
   // ── Step 3: plan SDK install (pure data, no fs writes) ───────────────
-  const sections = opts.noInstall ? [] : await buildPatchSections(services, opts.project, opts.sourceEdit)
+  const sections = opts.noInstall ? [] : await buildPatchSections(services, opts.project, opts.sourceEdit, opts.scanPath)
   // What a plan can't fix itself (an older .env.neat it won't overwrite,
   // #1964), printed before anything is written so it isn't lost under the summary.
   for (const w of planWarnings(sections.map((s) => s.plan))) console.warn(style.warn(w))

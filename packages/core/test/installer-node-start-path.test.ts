@@ -53,13 +53,21 @@ function envNeat(plan: InstallPlan): string {
   return plan.generatedFiles?.find((f) => f.file.endsWith('.env.neat'))?.contents ?? ''
 }
 
+// The start-path edits to commands and targets; the service-map entry each
+// placed service also gets is checked on its own (mapEdits).
 function edits(plan: InstallPlan): Array<{ file: string; where: string; before: string; after: string }> {
-  return (plan.startPath?.edits ?? []).map((e) => ({
+  return (plan.startPath?.edits ?? []).filter((e) => e.kind !== 'service-map').map((e) => ({
     file: path.relative(plan.serviceDir, e.file),
     where: e.where,
     before: e.before,
     after: e.after,
   }))
+}
+
+function mapEdits(plan: InstallPlan): Array<{ file: string; where: string; before: string; after: unknown }> {
+  return (plan.startPath?.edits ?? [])
+    .filter((e) => e.kind === 'service-map')
+    .map((e) => ({ file: path.relative(plan.serviceDir, e.file), where: e.where, before: e.before, after: JSON.parse(e.after) as unknown }))
 }
 
 async function read(dir: string, rel: string): Promise<string> {
@@ -187,7 +195,9 @@ describe('Node start path: package.json scripts', () => {
       'index.js': "require('http').createServer().listen(3000)\n",
     })
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
-    expect(plan.startPath?.edits).toEqual([])
+    expect(edits(plan)).toEqual([])
+    // The start carries the preload, so the service still gets its map entry.
+    expect(mapEdits(plan).map((e) => e.after)).toEqual([{ name: 'api' }])
     expect(plan.startPath?.carried).toEqual([{ file: path.join(dir, 'package.json'), where: 'scripts.start' }])
     expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
   })
@@ -381,10 +391,19 @@ describe('Node start path: Dockerfile', () => {
         'CMD ["npm", "start"]',
       ].join('\n'),
     )
-    const serviceJson = JSON.parse(plan.generatedFiles!.find((f) => f.file.endsWith('service.json'))!.contents)
-    expect(serviceJson.instrumentations).toEqual([
-      '@opentelemetry/instrumentation-nestjs-core#NestInstrumentation',
-      '@prisma/instrumentation#PrismaInstrumentation',
+    expect(mapEdits(plan)).toEqual([
+      {
+        file: path.join('.neat', 'services.json'),
+        where: '.',
+        before: '(unset)',
+        after: {
+          name: 'api',
+          instrumentations: [
+            '@opentelemetry/instrumentation-nestjs-core#NestInstrumentation',
+            '@prisma/instrumentation#PrismaInstrumentation',
+          ],
+        },
+      },
     ])
     await javascriptInstaller.apply(plan)
     const again = await javascriptInstaller.plan(dir, { project: 'shop', serviceName: 'api' })
@@ -508,11 +527,24 @@ describe('Node start path: the running app names itself as extraction does', () 
     const dir = await copyFixture('nx-realworld')
     const [svc] = await discoverServices(dir)
     expect(svc!.node.name).toBe('@api/source')
-    const plan = await javascriptInstaller.plan(dir, { project: 'realworld', serviceName: svc!.node.name })
-    expect(plan.generatedFiles?.find((f) => f.file.endsWith(path.join('.neat', 'service.json')))?.contents).toBe(
-      '{\n  "name": "@api/source",\n  "instrumentations": [\n    "@prisma/instrumentation#PrismaInstrumentation"\n  ]\n}\n',
-    )
+    const plan = await javascriptInstaller.plan(dir, {
+      project: 'realworld',
+      serviceName: svc!.node.name,
+      serviceNames: { [svc!.dir]: svc!.node.name },
+      repoRoot: dir,
+    })
+    expect(mapEdits(plan)).toEqual([
+      {
+        file: path.join('.neat', 'services.json'),
+        where: '.',
+        before: '(unset)',
+        after: { name: '@api/source', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'], nxProject: 'api' },
+      },
+    ])
     await javascriptInstaller.apply(plan)
+    expect(await read(dir, '.neat/services.json')).toBe(
+      '{\n  ".": {\n    "name": "@api/source",\n    "instrumentations": [\n      "@prisma/instrumentation#PrismaInstrumentation"\n    ],\n    "nxProject": "api"\n  }\n}\n',
+    )
 
     // What nx serve runs: the build output, with Nx's generated manifest beside
     // it, from the workspace root, with only runtimeArgs carrying the preload.
@@ -552,6 +584,9 @@ describe('Node start path: the running app names itself as extraction does', () 
     delete env.OTEL_RESOURCE_ATTRIBUTES
     delete env.NODE_OPTIONS
     delete env.NEAT_OTEL_INSTRUMENTATIONS
+    // What Nx's task runner sets for the task, and the forked app inherits.
+    env.NX_TASK_TARGET_PROJECT = 'api'
+    env.NX_WORKSPACE_ROOT = dir
     const res = spawnSync(process.execPath, ['--require', path.join(OTEL_NODE, 'register.cjs'), 'dist/api/main.js'], {
       cwd: dir,
       encoding: 'utf8',
@@ -563,4 +598,109 @@ describe('Node start path: the running app names itself as extraction does', () 
     expect(out).not.toContain('skipping instrumentation')
     expect(await read(dir, 'prisma-loaded')).toBe('yes')
   }, 30000)
+})
+
+describe('Node start path: a package-based Nx monorepo', () => {
+  const OTEL_NODE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../otel-node')
+
+  // The root declares workspaces; apps/api has its own package.json and
+  // project.json. Nx 17's node executor runs the app from the root through its
+  // own shim, so the name must come from NX_TASK_TARGET_PROJECT, never the root.
+  async function monorepo(): Promise<string> {
+    return service({
+      'package.json': JSON.stringify({ name: 'acme-monorepo', private: true, workspaces: ['apps/*'], devDependencies: { nx: '17.2.6' } }, null, 2),
+      'nx.json': '{}\n',
+      'apps/api/package.json': JSON.stringify(
+        { name: 'api', scripts: { start: 'nx serve api' }, dependencies: { express: '^4.18.0', '@prisma/client': '^5.0.0' } },
+        null,
+        2,
+      ),
+      'apps/api/project.json': JSON.stringify(
+        {
+          name: 'api',
+          targets: {
+            build: { executor: '@nx/esbuild:esbuild', options: { main: 'apps/api/src/main.ts', outputPath: 'dist/apps/api' } },
+            serve: { executor: '@nx/js:node', options: { buildTarget: 'api:build' } },
+          },
+        },
+        null,
+        2,
+      ),
+      'apps/api/src/main.ts': 'export {}\n',
+    })
+  }
+
+  it('maps the Nx project to the extracted service in the root .neat/services.json, and the app reports it', async () => {
+    const dir = await monorepo()
+    const services = await discoverServices(dir)
+    const api = services.find((s) => s.node.name === 'api')!
+    expect(api).toBeDefined()
+    const serviceNames = Object.fromEntries(services.map((s) => [s.dir, s.node.name]))
+    // An entry another installer (Python) owns is kept as it is.
+    await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
+    await fs.writeFile(path.join(dir, '.neat/services.json'), JSON.stringify({ 'services/worker': { name: 'worker' } }))
+    const plan = await javascriptInstaller.plan(api.dir, { project: 'acme', serviceName: 'api', serviceNames, repoRoot: dir })
+    expect(plan.startPath?.edits.map((e) => [path.relative(dir, e.file), e.where])).toEqual([
+      [path.join('apps', 'api', 'project.json'), 'targets.serve.options.runtimeArgs'],
+      [path.join('.neat', 'services.json'), 'apps/api'],
+    ])
+    await javascriptInstaller.apply(plan)
+    expect(JSON.parse(await read(dir, '.neat/services.json'))).toEqual({
+      'apps/api': { name: 'api', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'], nxProject: 'api' },
+      'services/worker': { name: 'worker' },
+    })
+    // A second run changes nothing.
+    const again = await javascriptInstaller.plan(api.dir, { project: 'acme', serviceName: 'api', serviceNames, repoRoot: dir })
+    expect(again.startPath?.edits).toEqual([])
+
+    await fs.mkdir(path.join(dir, 'dist/apps/api'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'dist/apps/api/package.json'), JSON.stringify({ name: 'api-dist' }))
+    await fs.copyFile(path.join(OTEL_NODE, 'test/fixtures/app.cjs'), path.join(dir, 'dist/apps/api/main.js'))
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      OTEL_TRACES_EXPORTER: 'console',
+      OTEL_LOG_LEVEL: 'error',
+      NX_TASK_TARGET_PROJECT: 'api',
+      NX_WORKSPACE_ROOT: dir,
+    }
+    for (const k of ['OTEL_SERVICE_NAME', 'OTEL_RESOURCE_ATTRIBUTES', 'NODE_OPTIONS', 'NEAT_OTEL_INSTRUMENTATIONS']) delete env[k]
+    const res = spawnSync(process.execPath, ['--require', path.join(OTEL_NODE, 'register.cjs'), 'dist/apps/api/main.js'], {
+      cwd: dir,
+      encoding: 'utf8',
+      env,
+    })
+    const out = `${res.stdout}${res.stderr}`
+    expect(out).toContain("'service.name': 'api'")
+    expect(out).not.toContain('acme-monorepo')
+  }, 30000)
+
+  it('lists the naming as unplaced and keeps NODE_OPTIONS when no discovered service owns the Nx project', async () => {
+    const dir = await monorepo()
+    const plan = await javascriptInstaller.plan(path.join(dir, 'apps/api'), {
+      project: 'acme',
+      serviceName: 'api',
+      serviceNames: {},
+      repoRoot: dir,
+    })
+    expect(plan.startPath?.unplaced).toEqual([
+      expect.objectContaining({ where: 'Nx project api (service name)', reason: expect.stringContaining('no discovered service') }),
+    ])
+    expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
+    expect(envNeat(plan)).toMatch(/^OTEL_SERVICE_NAME=api$/m)
+  })
+
+  it('reports a services.json that is not a JSON object and leaves it as it is', async () => {
+    const dir = await monorepo()
+    await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
+    await fs.writeFile(path.join(dir, '.neat/services.json'), '[]\n')
+    const services = await discoverServices(dir)
+    const serviceNames = Object.fromEntries(services.map((s) => [s.dir, s.node.name]))
+    const plan = await javascriptInstaller.plan(path.join(dir, 'apps/api'), { project: 'acme', serviceName: 'api', serviceNames, repoRoot: dir })
+    expect(plan.startPath?.unplaced).toEqual([
+      expect.objectContaining({ where: 'service map', reason: expect.stringContaining('not a JSON object') }),
+    ])
+    expect(mapEdits(plan)).toEqual([])
+    await javascriptInstaller.apply(plan)
+    expect(await read(dir, '.neat/services.json')).toBe('[]\n')
+  })
 })

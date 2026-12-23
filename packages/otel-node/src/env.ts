@@ -86,27 +86,36 @@ export interface NeatServiceRecord {
   instrumentations?: string[]
 }
 
-// What the installer wrote to `.neat/service.json` in the service's directory:
-// the extracted service name and the non-bundled instrumentations. The nearest
-// file at or above `start`, outside node_modules.
-export function readNeatServiceFile(start: string, fs: FsLike = realFs): NeatServiceRecord | undefined {
+function asRecord(raw: unknown): NeatServiceRecord | undefined {
+  // An entry is `{ name, instrumentations?, nxProject? }`; a bare string is read as its name.
+  if (typeof raw === 'string') return raw.trim() ? { name: raw.trim() } : undefined
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as { name?: unknown; instrumentations?: unknown }
+  const out: NeatServiceRecord = {}
+  if (typeof rec.name === 'string' && rec.name.trim()) out.name = rec.name.trim()
+  if (Array.isArray(rec.instrumentations)) {
+    const list = rec.instrumentations.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    if (list.length > 0) out.instrumentations = list.map((x) => x.trim())
+  }
+  return out.name || out.instrumentations ? out : undefined
+}
+
+interface ServiceMap {
+  root: string
+  entries: Record<string, unknown>
+}
+
+const inNodeModules = (p: string): boolean => p.split(path.sep).includes('node_modules')
+
+// The repo's `.neat/services.json` (shared by the Node and Python installers),
+// nearest at or above `start`, never inside node_modules.
+export function findServiceMap(start: string, fs: FsLike = realFs): ServiceMap | undefined {
   let dir = path.resolve(start)
   for (let i = 0; i < 64; i++) {
-    if (!dir.split(path.sep).includes('node_modules')) {
+    if (!inNodeModules(dir)) {
       try {
-        const rec = JSON.parse(fs.readFile(path.join(dir, '.neat', 'service.json'), 'utf8')) as {
-          name?: unknown
-          instrumentations?: unknown
-        }
-        if (rec && typeof rec === 'object') {
-          const out: NeatServiceRecord = {}
-          if (typeof rec.name === 'string' && rec.name.trim()) out.name = rec.name.trim()
-          if (Array.isArray(rec.instrumentations)) {
-            const list = rec.instrumentations.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-            if (list.length > 0) out.instrumentations = list.map((x) => x.trim())
-          }
-          return out
-        }
+        const doc = JSON.parse(fs.readFile(path.join(dir, '.neat', 'services.json'), 'utf8')) as unknown
+        if (doc && typeof doc === 'object' && !Array.isArray(doc)) return { root: dir, entries: doc as Record<string, unknown> }
       } catch {
         // None here; keep walking.
       }
@@ -118,22 +127,67 @@ export function readNeatServiceFile(start: string, fs: FsLike = realFs): NeatSer
   return undefined
 }
 
-// The service's own record: nearest the main module first (it sits in the
-// service's code), then the working directory.
-export function neatServiceRecord(cwd: string, mainModule: string | undefined, fs: FsLike = realFs): NeatServiceRecord | undefined {
-  return (mainModule ? readNeatServiceFile(path.dirname(mainModule), fs) : undefined) ?? readNeatServiceFile(cwd, fs)
+// The entry whose key (a repo-relative directory, `.` for the root) is the
+// deepest one containing `target`.
+function deepestEntry(map: ServiceMap, target: string): unknown {
+  const t = path.resolve(target)
+  let best: { len: number; value: unknown } | undefined
+  for (const [key, value] of Object.entries(map.entries)) {
+    const dir = path.resolve(map.root, key === '.' ? '' : key)
+    if (t !== dir && !t.startsWith(dir + path.sep)) continue
+    if (!best || dir.length > best.len) best = { len: dir.length, value }
+  }
+  return best?.value
 }
 
-export function serviceNameFromNeatFile(start: string, fs: FsLike = realFs): string | undefined {
-  return readNeatServiceFile(start, fs)?.name
+// The service's own entry. Under Nx the app runs from the workspace root
+// through Nx's own shim, so neither cwd nor the main module points at the
+// project; Nx sets NX_TASK_TARGET_PROJECT and NX_WORKSPACE_ROOT in the task's
+// environment (nx/src/tasks-runner/task-env.js) and @nx/js:node forks the app
+// with it, so the entry whose `nxProject` matches wins. Otherwise the deepest
+// key containing the main module's directory (unless the main module is a
+// runner's file inside node_modules), then the working directory's.
+export function neatServiceRecord(
+  cwd: string,
+  mainModule: string | undefined,
+  fs: FsLike = realFs,
+  env: Env = {},
+): NeatServiceRecord | undefined {
+  const maps: ServiceMap[] = []
+  for (const start of [env.NX_WORKSPACE_ROOT, mainModule ? path.dirname(mainModule) : undefined, cwd]) {
+    if (!start) continue
+    const m = findServiceMap(start, fs)
+    if (m && !maps.some((x) => x.root === m.root)) maps.push(m)
+  }
+  const project = env.NX_TASK_TARGET_PROJECT
+  if (project) {
+    for (const m of maps) {
+      for (const key of Object.keys(m.entries).sort()) {
+        const v = m.entries[key] as { nxProject?: unknown } | undefined
+        if (v && typeof v === 'object' && v.nxProject === project) {
+          const rec = asRecord(v)
+          if (rec) return rec
+        }
+      }
+    }
+  }
+  const targets = [mainModule && !inNodeModules(mainModule) ? path.dirname(mainModule) : undefined, cwd]
+  for (const target of targets) {
+    if (!target) continue
+    for (const m of maps) {
+      const rec = asRecord(deepestEntry(m, target))
+      if (rec) return rec
+    }
+  }
+  return undefined
 }
 
 // ADR-322: a start NEAT placed runs with nothing sourced, so there is no
 // OTEL_SERVICE_NAME, and spans would land as `unknown_service:node` and never
 // fuse with the extracted service. The name must equal the extracted one or the
-// graph splits (#1707), so the installer writes it to `.neat/service.json` and
-// that wins: nearest the main module first (it sits in the service's code),
-// then the working directory. Without one, fall back to the way the installer
+// graph splits (#1707), so the installer writes it to the repo's
+// `.neat/services.json` and that wins (see neatServiceRecord). Without an
+// entry, fall back to the way the installer
 // names a service: the nearest package.json to the working directory. Under a workspace root the
 // main module is the better signal, so its nearest package.json wins when it
 // is a different one. Explicit env always wins.
@@ -145,13 +199,15 @@ export function serviceNameFromPackage(
 ): string | undefined {
   if (env.OTEL_SERVICE_NAME && env.OTEL_SERVICE_NAME.trim()) return undefined
   if (/(?:^|,)\s*service\.name\s*=/.test(env.OTEL_RESOURCE_ATTRIBUTES ?? '')) return undefined
-  const written = neatServiceRecord(cwd, mainModule, fs)?.name
+  const written = neatServiceRecord(cwd, mainModule, fs, env)?.name
   if (written) return written
+  // Never a workspace root's name: under one, only the main module's own
+  // package names the service, and otherwise the name stays unset.
   const atCwd = nearestPackage(cwd, fs)
   const atMain = mainModule ? nearestPackage(path.dirname(mainModule), fs) : undefined
-  if (!atCwd) return atMain?.name
-  if (atCwd.workspaceRoot && atMain && atMain.dir !== atCwd.dir) return atMain.name
-  return atCwd.name
+  const usable = (p: PackageFile | undefined): p is PackageFile => p !== undefined && !p.workspaceRoot
+  if (usable(atCwd)) return atCwd.name
+  return usable(atMain) ? atMain.name : undefined
 }
 
 // Precedence matches the generated init: an explicit endpoint wins (a platform
@@ -169,7 +225,7 @@ export function applyNeatEnv(
     // ADR-322: the non-bundled instrumentations (Prisma, Nest 11) the installer
     // named, for a start with nothing sourced. Explicit env wins.
     if (!env.NEAT_OTEL_INSTRUMENTATIONS || !env.NEAT_OTEL_INSTRUMENTATIONS.trim()) {
-      const listed = neatServiceRecord(cwd, mainModule)?.instrumentations
+      const listed = neatServiceRecord(cwd, mainModule, realFs, env)?.instrumentations
       if (listed && listed.length > 0) env.NEAT_OTEL_INSTRUMENTATIONS = listed.join(',')
     }
     if (env.NEAT_OTEL_TOKEN && !env.OTEL_EXPORTER_OTLP_HEADERS) {

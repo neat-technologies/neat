@@ -22,7 +22,7 @@
  * are preserved (never overwritten).
  */
 
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import semver from 'semver'
 import { readPackageVersion } from '../package-version.js'
@@ -1395,6 +1395,8 @@ async function planAttachment(
   manifestPath: string,
   project: string | undefined,
   extractedName: string | undefined,
+  serviceNames: Record<string, string> | undefined,
+  repoRootOpt: string | undefined,
 ): Promise<InstallPlan> {
   // The extracted ServiceNode name, so spans fuse with the static service (#1707).
   const svcName = extractedName ?? serviceNodeName(pkg, serviceDir)
@@ -1427,7 +1429,79 @@ async function planAttachment(
   // ADR-322: put the preload on the command that starts the app. When every
   // start the service has carries it, .env.neat leaves NODE_OPTIONS out, so
   // loading it no longer preloads the SDK into npm or a task runner.
-  const { envCarries, ...startPath } = await planNodeStartPath(serviceDir, pkg as PackageShape, svcName, extraInstrumentations)
+  const { envCarries: startCarries, nxProjects, ...startPath } = await planNodeStartPath(
+    serviceDir,
+    pkg as PackageShape,
+    svcName,
+    extraInstrumentations,
+  )
+  let envCarries = startCarries
+  // ADR-322: a start NEAT placed runs with nothing sourced, so the preload
+  // names the service from the repo's one service map, `.neat/services.json`,
+  // shared with the Python installer. A package script can't carry
+  // `OTEL_SERVICE_NAME=x cmd` portably (npm runs scripts with cmd.exe on
+  // Windows), and Nx's node executor takes no env option, so the map carries
+  // the name, the non-bundled instrumentations, and the Nx project.
+  const repoRoot = path.resolve(repoRootOpt ?? (await findUp(serviceDir, path.join('.neat', 'project.json'))) ?? serviceDir)
+  const mapFile = path.join(repoRoot, '.neat', 'services.json')
+  const entries = new Map<string, ServiceMapEntry>()
+  const ownKey = serviceMapKey(repoRoot, serviceDir)
+  if (ownKey !== undefined && startPath.edits.length + startPath.carried.length > 0) {
+    entries.set(ownKey, { name: svcName, instrumentations: [...extraInstrumentations] })
+  }
+  // An Nx app runs from the workspace root through Nx's own shim; the preload
+  // matches the NX_TASK_TARGET_PROJECT Nx sets in the task's environment.
+  for (const nx of nxProjects) {
+    const owner = await nxProjectOwner(nx.dir, serviceDir, svcName, extraInstrumentations, serviceNames)
+    const key = owner ? serviceMapKey(repoRoot, owner.dir) : undefined
+    if (!owner || key === undefined) {
+      startPath.unplaced.push({
+        file: path.join(nx.dir, 'project.json'),
+        where: `Nx project ${nx.project} (service name)`,
+        command: '',
+        reason: owner
+          ? 'the service that owns the Nx project lies outside the repository root'
+          : "no discovered service owns the Nx project's directory, so NEAT cannot name its spans",
+      })
+      envCarries = false
+      continue
+    }
+    const prev = entries.get(key)
+    entries.set(key, {
+      name: owner.name,
+      instrumentations: owner.instrumentations,
+      nxProject: prev?.nxProject ?? nx.project,
+    })
+  }
+  if (entries.size > 0) {
+    const existing = await readFileMaybe(mapFile)
+    let doc: Record<string, unknown> | undefined = {}
+    if (existing !== null) {
+      try {
+        const parsed = JSON.parse(existing) as unknown
+        doc = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined
+      } catch {
+        doc = undefined
+      }
+    }
+    if (!doc) {
+      startPath.unplaced.push({
+        file: mapFile,
+        where: 'service map',
+        command: '',
+        reason: 'the file is not a JSON object, so NEAT left it as it is and could not name the service',
+      })
+      envCarries = false
+    } else {
+      for (const key of [...entries.keys()].sort()) {
+        const current = doc[key]
+        const merged = mergeServiceMapEntry(current, entries.get(key)!)
+        const before = current === undefined ? '(unset)' : JSON.stringify(current)
+        const after = JSON.stringify(merged)
+        if (before !== after) startPath.edits.push({ kind: 'service-map', file: mapFile, where: key, jsonPath: [key], before, after })
+      }
+    }
+  }
   const carriedBy = [
     ...startPath.edits.map((e) => `${path.relative(serviceDir, e.file) || e.file} ${e.where}`),
     ...startPath.carried.map((c) => `${path.relative(serviceDir, c.file) || c.file} ${c.where}`),
@@ -1435,15 +1509,6 @@ async function planAttachment(
 
   const generatedFiles: GeneratedFile[] = []
   const warnings: string[] = []
-  // A start NEAT placed runs with nothing sourced, so the preload reads the
-  // service's extracted name from `.neat/service.json` beside it. A package
-  // script can't carry `OTEL_SERVICE_NAME=x cmd` portably (npm runs scripts
-  // with cmd.exe on Windows), and Nx's node executor takes no env option.
-  if (startPath.edits.length + startPath.carried.length > 0) {
-    const serviceFile = path.join(serviceDir, '.neat', 'service.json')
-    const contents = renderServiceJson(svcName, extraInstrumentations)
-    if ((await readFileMaybe(serviceFile)) !== contents) generatedFiles.push({ file: serviceFile, contents })
-  }
   const existingEnv = await readFileMaybe(envNeatFile)
   if (existingEnv === null) {
     generatedFiles.push({
@@ -1487,6 +1552,56 @@ async function planAttachment(
     startPath,
     ...(warnings.length > 0 ? { warnings } : {}),
   }
+}
+
+async function findUp(start: string, name: string): Promise<string | undefined> {
+  let dir = path.resolve(start)
+  for (;;) {
+    if (await exists(path.join(dir, name))) return dir
+    const parent = path.dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+}
+
+// The extracted service that owns an Nx project's directory: the discovered
+// service whose directory is the project's or its nearest ancestor. Without the
+// discovery map (ad-hoc use), the planning service owns a project inside its
+// directory unless the project has a package.json of its own.
+async function nxProjectOwner(
+  projectDir: string,
+  serviceDir: string,
+  svcName: string,
+  svcInstrumentations: readonly string[],
+  serviceNames: Record<string, string> | undefined,
+): Promise<{ dir: string; name: string; instrumentations: string[] } | undefined> {
+  const dir = path.resolve(projectDir)
+  const within = (base: string): boolean => dir === base || dir.startsWith(base + path.sep)
+  let ownerDir: string | undefined
+  let ownerName: string | undefined
+  if (serviceNames) {
+    for (const [d, n] of Object.entries(serviceNames)) {
+      const base = path.resolve(d)
+      if (within(base) && (ownerDir === undefined || base.length > ownerDir.length)) {
+        ownerDir = base
+        ownerName = n
+      }
+    }
+  } else if (within(path.resolve(serviceDir))) {
+    const own = dir !== path.resolve(serviceDir) ? await readPackageJson(dir) : null
+    if (own) {
+      ownerDir = dir
+      ownerName = serviceNodeName(own, dir)
+    } else {
+      ownerDir = path.resolve(serviceDir)
+      ownerName = svcName
+    }
+  }
+  if (!ownerDir || !ownerName) return undefined
+  if (ownerDir === path.resolve(serviceDir)) return { dir: ownerDir, name: ownerName, instrumentations: [...svcInstrumentations] }
+  const ownerPkg = await readPackageJson(ownerDir)
+  const instrumentations = ownerPkg ? detectNonBundledInstrumentations(ownerPkg).map((i) => `${i.pkg}#${i.exportName}`) : []
+  return { dir: ownerDir, name: ownerName, instrumentations }
 }
 
 /**
@@ -1562,7 +1677,7 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
   // source, and needs none of the per-framework planners. Source-edit
   // injection runs only under --source-edit.
   if (!opts?.sourceEdit) {
-    return planAttachment(serviceDir, pkg, manifestPath, project, opts?.serviceName)
+    return planAttachment(serviceDir, pkg, manifestPath, project, opts?.serviceName, opts?.serviceNames, opts?.repoRoot)
   }
 
   // ── Source-edit delivery (--source-edit) — the pre-ADR-232 path. ──
@@ -1688,8 +1803,6 @@ function isAllowedWritePath(serviceDir: string, target: string): boolean {
   const base = path.basename(target)
   if (base === 'package.json') return true
   if (base === '.env.neat') return true
-  // ADR-322: the extracted service name the preload reads.
-  if (rel.split(path.sep).join('/') === '.neat/service.json') return true
   if (/^otel-init\.(?:js|cjs|mjs|ts)$/.test(base)) return true
   // ADR-073 §1 / ADR-126 — Next framework files at the package root, or
   // under src/ when create-next-app's --src-dir layout is in use. The
@@ -1714,16 +1827,47 @@ function isAllowedWritePath(serviceDir: string, target: string): boolean {
   return false
 }
 
-// ADR-322: `.neat/service.json`, which the preload reads its service.name from
-// when no env names it. One key, the extracted ServiceNode name.
-export function renderServiceJson(name: string, instrumentations: readonly string[] = []): string {
-  return `${JSON.stringify({ name, instrumentations: [...instrumentations].sort() }, null, 2)}\n`
+// ADR-322: one entry of the repo's `.neat/services.json`, shared with the
+// Python installer.
+export interface ServiceMapEntry {
+  name: string
+  instrumentations?: string[]
+  nxProject?: string
+}
+
+// The entry's key: the service's directory relative to the repo root, POSIX
+// separators, `.` for the root. Undefined when the service lies outside it.
+export function serviceMapKey(repoRoot: string, dir: string): string | undefined {
+  const rel = path.relative(path.resolve(repoRoot), path.resolve(dir))
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return undefined
+  return rel === '' ? '.' : rel.split(path.sep).join('/')
+}
+
+// Merge the fields this plan computed into an existing entry, keeping fields it
+// didn't compute (another plan's nxProject, say), in one fixed key order.
+export function mergeServiceMapEntry(current: unknown, fields: ServiceMapEntry): ServiceMapEntry {
+  const cur = current && typeof current === 'object' && !Array.isArray(current) ? (current as Record<string, unknown>) : {}
+  const out: Record<string, unknown> = { ...cur, name: fields.name }
+  const list = [...new Set(fields.instrumentations ?? [])].sort()
+  if (list.length > 0) out.instrumentations = list
+  if (fields.nxProject !== undefined) out.nxProject = fields.nxProject
+  const ordered: Record<string, unknown> = {}
+  for (const k of ['name', 'instrumentations', 'nxProject']) if (k in out) ordered[k] = out[k]
+  for (const k of Object.keys(out).sort()) if (!(k in ordered)) ordered[k] = out[k]
+  return ordered as unknown as ServiceMapEntry
 }
 
 // ADR-322: the files a start-path edit may write: a package.json script, an
 // Nx project.json target, a Procfile line, a Dockerfile, each inside the
 // service directory.
 function isAllowedStartPathFile(serviceDir: string, target: string): boolean {
+  // The repo's service map lives at the repo root, which may sit above the
+  // service: `<an ancestor of the service>/.neat/services.json`.
+  if (path.basename(target) === 'services.json' && path.basename(path.dirname(target)) === '.neat') {
+    const root = path.dirname(path.dirname(target))
+    const up = path.relative(root, serviceDir)
+    if (!up.startsWith('..') && !path.isAbsolute(up)) return true
+  }
   const rel = path.relative(serviceDir, target)
   if (rel.startsWith('..') || path.isAbsolute(rel)) return false
   const base = path.basename(target)
@@ -1904,7 +2048,14 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     // is checked against the file as it is now; one already in place is a no-op.
     const startPathFiles = [...new Set(startPathEdits.map((e) => e.file))]
     for (const file of startPathFiles) {
-      const raw = await fs.readFile(file, 'utf8')
+      // Only `.neat/services.json` may not exist yet; it is created here and
+      // removed again if the apply rolls back.
+      const isNew = !(await exists(file))
+      if (isNew && !startPathEdits.some((e) => e.file === file && e.kind === 'service-map')) {
+        throw new Error(`javascript installer: cannot read ${file} during apply`)
+      }
+      const raw = isNew ? '' : await fs.readFile(file, 'utf8')
+      if (isNew) createdFiles.push(file)
       let next = raw
       for (const edit of startPathEdits.filter((e) => e.file === file)) next = applyStartPathEdit(next, edit)
       if (next !== raw) {

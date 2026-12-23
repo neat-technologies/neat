@@ -236,9 +236,15 @@ function scriptDest(ctx: Ctx, scriptName: string): Dest {
   }
 }
 
+// An Nx project a start reaches: its name and the directory it lives in.
+export interface NxProjectRef {
+  project: string
+  dir: string
+}
+
 type ScriptOutcome =
-  | { status: 'edit'; edit: StartPathEdit }
-  | { status: 'carried'; ref: StartPathRef }
+  | { status: 'edit'; edit: StartPathEdit; nx?: NxProjectRef }
+  | { status: 'carried'; ref: StartPathRef; nx?: NxProjectRef }
   | { status: 'unplaced'; unplaced: UnplacedStart }
 
 // The launcher's own script file: the first token after it that looks like a path.
@@ -367,6 +373,7 @@ interface NxTargetLocation {
   root: JsonNode
   // Key path from the document root to the target object.
   targetPath: string[]
+  project: NxProjectRef
 }
 
 async function locateNxTarget(ctx: Ctx, target: string, project: string | undefined): Promise<NxTargetLocation | string> {
@@ -412,7 +419,11 @@ async function locateNxTarget(ctx: Ctx, target: string, project: string | undefi
   if (getNode(chosen.root, targetPath)?.type !== 'object') {
     return `${path.relative(ctx.serviceDir, chosen.file) || 'package.json'} declares no \`${target}\` target (a plugin may infer it)`
   }
-  return { file: chosen.file, raw: chosen.raw, root: chosen.root, targetPath }
+  const ref: NxProjectRef = {
+    project: chosen.name ?? path.basename(path.dirname(chosen.file)),
+    dir: path.dirname(chosen.file),
+  }
+  return { file: chosen.file, raw: chosen.raw, root: chosen.root, targetPath, project: ref }
 }
 
 async function planNx(ctx: Ctx, from: StartPathRef, command: string, shape: Extract<CommandShape, { kind: 'nx' }>): Promise<ScriptOutcome> {
@@ -435,11 +446,12 @@ async function planNx(ctx: Ctx, from: StartPathRef, command: string, shape: Extr
   const current = getNode(loc.root, [...loc.targetPath, 'options', 'runtimeArgs'])
   if (current && current.type !== 'array') return unplaced('runtimeArgs is not an array', loc.file, where)
   const currentText = current ? loc.raw.slice(current.start, current.end) : '(unset)'
-  if (current && carriesPreload(currentText)) return { status: 'carried', ref: { file: loc.file, where } }
+  if (current && carriesPreload(currentText)) return { status: 'carried', ref: { file: loc.file, where }, nx: loc.project }
   const flag = preloadFlag(ctx.pkg)
   const values = [...(current?.items ?? []).map((n) => n.value as string), flag, NODE_PRELOAD]
   return {
     status: 'edit',
+    nx: loc.project,
     edit: {
       kind: 'nx-runtime-args',
       file: loc.file,
@@ -703,7 +715,7 @@ export async function planNodeStartPath(
   pkg: PackageShape,
   serviceName: string,
   instrumentations: readonly string[] = [],
-): Promise<StartPathPlan & { envCarries: boolean }> {
+): Promise<StartPathPlan & { envCarries: boolean; nxProjects: NxProjectRef[] }> {
   const manifestPath = path.join(serviceDir, 'package.json')
   const nodemonRaw = await readText(path.join(serviceDir, 'nodemon.json'))
   const nodemonHasExec =
@@ -725,7 +737,11 @@ export async function planNodeStartPath(
   const scripts = pkg.scripts ?? {}
   const startName = typeof scripts.start === 'string' ? 'start' : typeof scripts.dev === 'string' ? 'dev' : undefined
   let scriptCarries = false
+  const nxProjects: NxProjectRef[] = []
   const take = (o: ScriptOutcome): void => {
+    if (o.status !== 'unplaced' && o.nx && !nxProjects.some((n) => n.project === o.nx!.project && n.dir === o.nx!.dir)) {
+      nxProjects.push(o.nx)
+    }
     if (o.status === 'edit') {
       if (!edits.some((e) => e.file === o.edit.file && e.where === o.edit.where)) edits.push(o.edit)
     } else if (o.status === 'carried') {
@@ -748,7 +764,8 @@ export async function planNodeStartPath(
   for (const e of docker.edits) edits.push(e)
   for (const c of docker.carried) carried.push(c)
   for (const u of docker.unplaced) unplaced.push(u)
-  return { edits, carried, unplaced, envCarries: scriptCarries && unplaced.length === 0 }
+  nxProjects.sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0))
+  return { edits, carried, unplaced, envCarries: scriptCarries && unplaced.length === 0, nxProjects }
 }
 
 // ── Apply ────────────────────────────────────────────────────────────────
@@ -769,6 +786,25 @@ export function applyStartPathEdit(raw: string, edit: StartPathEdit): string {
     if (lines[at] !== edit.before) throw new Error(`${edit.file} changed since the plan: ${edit.where} no longer reads \`${edit.before}\``)
     lines.splice(at, 1, ...afterLines)
     return lines.join(eol)
+  }
+  if (edit.kind === 'service-map') {
+    // The repo's `.neat/services.json`, shared with the Python installer:
+    // merge this entry's fields, keep every other entry, keys sorted. Plans made
+    // before an earlier apply merge the same way, so the order doesn't matter.
+    const doc = (raw.trim() ? JSON.parse(raw) : {}) as unknown
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error(`${edit.file} is not a JSON object`)
+    const map = doc as Record<string, unknown>
+    const key = (edit.jsonPath ?? [])[0]!
+    const fields = JSON.parse(edit.after) as Record<string, unknown>
+    const cur = map[key] && typeof map[key] === 'object' && !Array.isArray(map[key]) ? (map[key] as Record<string, unknown>) : {}
+    const merged: Record<string, unknown> = { ...cur, ...fields }
+    const ordered: Record<string, unknown> = {}
+    for (const k of ['name', 'instrumentations', 'nxProject']) if (k in merged) ordered[k] = merged[k]
+    for (const k of Object.keys(merged).sort()) if (!(k in ordered)) ordered[k] = merged[k]
+    if (JSON.stringify(map[key]) === JSON.stringify(ordered)) return raw
+    const next = { ...map, [key]: ordered }
+    const sorted = Object.fromEntries(Object.keys(next).sort().map((k) => [k, next[k]]))
+    return `${JSON.stringify(sorted, null, 2)}\n`
   }
   const root = parseJsonWithSpans(raw)
   if (!root) throw new Error(`${edit.file} is not plain JSON`)

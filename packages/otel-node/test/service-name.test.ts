@@ -30,35 +30,41 @@ const REALWORLD = path.join(
   '../../core/test/fixtures/node-start-path/nx-realworld',
 )
 
-describe('service name from .neat/service.json', () => {
-  it("takes the installer's extracted name over package.json, for an Nx app run from the workspace root", () => {
+describe('service name from the repo .neat/services.json', () => {
+  it("takes the installer's extracted name over package.json for the root service", () => {
     const root = tree({
       'package.json': JSON.stringify({ name: '@api/source' }),
-      '.neat/service.json': JSON.stringify({ name: 'apps/api' }),
-      'node_modules/@nx/js/src/executors/node/node-with-require-overrides.js': '',
-      'node_modules/@nx/js/.neat/service.json': JSON.stringify({ name: 'never' }),
+      '.neat/services.json': JSON.stringify({ '.': { name: 'apps-api' } }),
+      'node_modules/some-runner/shim.js': '',
     })
     const env: Record<string, string | undefined> = {}
-    applyNeatEnv(env, root, path.join(root, 'node_modules/@nx/js/src/executors/node/node-with-require-overrides.js'))
-    expect(env.OTEL_SERVICE_NAME).toBe('apps/api')
+    applyNeatEnv(env, root, path.join(root, 'node_modules/some-runner/shim.js'))
+    expect(env.OTEL_SERVICE_NAME).toBe('apps-api')
   })
 
-  it("prefers the file nearest the main module to the working directory's", () => {
+  it("takes the deepest key containing the main module, before the working directory's", () => {
     const root = tree({
-      '.neat/service.json': JSON.stringify({ name: 'root-svc' }),
-      'packages/api/.neat/service.json': JSON.stringify({ name: '@acme/api' }),
+      '.neat/services.json': JSON.stringify({ '.': { name: 'root-svc' }, 'packages/api': { name: '@acme/api' } }),
       'packages/api/dist/main.js': '',
     })
     expect(serviceNameFromPackage({}, root, path.join(root, 'packages/api/dist/main.js'))).toBe('@acme/api')
+    // A runner inside node_modules: the working directory decides.
+    expect(serviceNameFromPackage({}, path.join(root, 'packages/api'), path.join(root, 'node_modules/.bin/ts-node'))).toBe('@acme/api')
+    expect(serviceNameFromPackage({}, root, path.join(root, 'node_modules/.bin/ts-node'))).toBe('root-svc')
+  })
+
+  it('reads a bare string entry as its name', () => {
+    const root = tree({ '.neat/services.json': JSON.stringify({ '.': 'py-api' }) })
+    expect(serviceNameFromPackage({}, root, undefined)).toBe('py-api')
   })
 
   it('explicit env still wins', () => {
-    const root = tree({ '.neat/service.json': JSON.stringify({ name: 'written' }) })
+    const root = tree({ '.neat/services.json': JSON.stringify({ '.': { name: 'written' } }) })
     expect(serviceNameFromPackage({ OTEL_SERVICE_NAME: 'orders' }, root, undefined)).toBeUndefined()
   })
 })
 
-describe('service name from package.json (no .neat/service.json)', () => {
+describe('service name from package.json (no services.json entry)', () => {
   it('names an Nx app from the workspace root it runs in, not from the Nx runner in node_modules', () => {
     const root = tree({
       'package.json': readFileSync(path.join(REALWORLD, 'package.json'), 'utf8'),
@@ -101,12 +107,12 @@ describe('service name from package.json (no .neat/service.json)', () => {
     expect(serviceNameFromPackage({}, pnpm, path.join(pnpm, 'apps/web/server.js'))).toBe('web')
   })
 
-  it("keeps the workspace root's name when the main module has no package of its own", () => {
+  it("never takes a workspace root's name; leaves it unset when nothing else names the service", () => {
     const root = tree({
       'package.json': JSON.stringify({ name: 'root', workspaces: ['packages/*'] }),
       'scripts/serve.js': '',
     })
-    expect(serviceNameFromPackage({}, root, path.join(root, 'scripts/serve.js'))).toBe('root')
+    expect(serviceNameFromPackage({}, root, path.join(root, 'scripts/serve.js'))).toBeUndefined()
   })
 
   it('never takes a name from node_modules', () => {
@@ -135,14 +141,13 @@ describe('service name from package.json (no .neat/service.json)', () => {
   })
 })
 
-describe('non-bundled instrumentations from .neat/service.json', () => {
+describe('non-bundled instrumentations from .neat/services.json', () => {
   it('fills NEAT_OTEL_INSTRUMENTATIONS from the file when env has none, and loads it', async () => {
     const { loadExtraInstrumentations } = await import('../src/env.js')
     const root = tree({
       'package.json': JSON.stringify({ name: '@api/source' }),
-      '.neat/service.json': JSON.stringify({
-        name: '@api/source',
-        instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'],
+      '.neat/services.json': JSON.stringify({
+        '.': { name: '@api/source', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'], nxProject: 'api' },
       }),
       'node_modules/@prisma/instrumentation/package.json': JSON.stringify({ name: '@prisma/instrumentation', main: 'index.js' }),
       'node_modules/@prisma/instrumentation/index.js': 'class PrismaInstrumentation { constructor() { this.kind = "prisma" } }\nmodule.exports = { PrismaInstrumentation }\n',
@@ -158,10 +163,56 @@ describe('non-bundled instrumentations from .neat/service.json', () => {
 
   it('leaves an explicit NEAT_OTEL_INSTRUMENTATIONS alone', () => {
     const root = tree({
-      '.neat/service.json': JSON.stringify({ name: 'api', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'] }),
+      '.neat/services.json': JSON.stringify({ '.': { name: 'api', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'] } }),
     })
     const env: Record<string, string | undefined> = { NEAT_OTEL_INSTRUMENTATIONS: 'x#Y' }
     applyNeatEnv(env, root, undefined)
+    expect(env.NEAT_OTEL_INSTRUMENTATIONS).toBe('x#Y')
+  })
+})
+
+describe('Nx: the entry whose nxProject matches', () => {
+  // A package-based Nx monorepo: the root declares workspaces, apps/api has its
+  // own package.json and project.json. Nx runs the app from the root through
+  // @nx/js's shim, with NX_TASK_TARGET_PROJECT and NX_WORKSPACE_ROOT set.
+  function monorepo(withMap: boolean): string {
+    return tree({
+      'package.json': JSON.stringify({ name: 'acme-monorepo', private: true, workspaces: ['apps/*'] }),
+      'nx.json': '{}',
+      'apps/api/package.json': JSON.stringify({ name: 'api' }),
+      'apps/api/project.json': JSON.stringify({ name: 'api', targets: { serve: { executor: '@nx/js:node' } } }),
+      'node_modules/@nx/js/src/executors/node/node-with-require-overrides.js': '',
+      ...(withMap
+        ? {
+            '.neat/services.json': JSON.stringify({
+              'apps/api': { name: 'api', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'], nxProject: 'api' },
+            }),
+          }
+        : {}),
+    })
+  }
+  const shim = (root: string) => path.join(root, 'node_modules/@nx/js/src/executors/node/node-with-require-overrides.js')
+
+  it('names the project from NX_TASK_TARGET_PROJECT, not the root package', () => {
+    const root = monorepo(true)
+    const env: Record<string, string | undefined> = { NX_TASK_TARGET_PROJECT: 'api', NX_WORKSPACE_ROOT: root }
+    applyNeatEnv(env, root, shim(root))
+    expect(env.OTEL_SERVICE_NAME).toBe('api')
+    expect(env.NEAT_OTEL_INSTRUMENTATIONS).toBe('@prisma/instrumentation#PrismaInstrumentation')
+  })
+
+  it('without the map, leaves the name unset rather than naming the root', () => {
+    const root = monorepo(false)
+    const env: Record<string, string | undefined> = { NX_TASK_TARGET_PROJECT: 'api', NX_WORKSPACE_ROOT: root }
+    applyNeatEnv(env, root, shim(root))
+    expect(env.OTEL_SERVICE_NAME).toBeUndefined()
+  })
+
+  it('explicit env still wins under Nx', () => {
+    const root = monorepo(true)
+    const env: Record<string, string | undefined> = { NX_TASK_TARGET_PROJECT: 'api', OTEL_SERVICE_NAME: 'orders', NEAT_OTEL_INSTRUMENTATIONS: 'x#Y' }
+    applyNeatEnv(env, root, shim(root))
+    expect(env.OTEL_SERVICE_NAME).toBe('orders')
     expect(env.NEAT_OTEL_INSTRUMENTATIONS).toBe('x#Y')
   })
 })
