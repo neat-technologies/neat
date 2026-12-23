@@ -76,7 +76,7 @@ export function executeScript(id: string, withCredentials: boolean): string {
  */
 export function judgeWorkflowCase(name: string, run: WorkflowRun | null, covered: ReadonlySet<string>, nodeHosts: ReadonlyMap<string, readonly string[]>, rows: readonly StubLogRow[]): CaseResult | null {
   if (!run || run.status === 'not-started') return { name, status: 'unknown', reason: 'sandbox-unavailable', detail: "the workflow couldn't be started" }
-  if (run.status === 'not-startable') return { name, status: 'unknown', reason: 'nothing-judged', detail: "n8n execute can't start this workflow" }
+  if (run.status === 'not-startable') return { name, status: 'unknown', reason: 'no-runtime-plan', detail: "n8n execute can't start this workflow" }
   if (run.status === 'success') return null
   const at = run.erroredAt
   if (at === undefined) return { name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the workflow errored, and n8n named no node' }
