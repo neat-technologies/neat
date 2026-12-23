@@ -63,6 +63,7 @@ import {
   pickInstaller,
   planWarnings,
   startPathReport,
+  applyReport,
   renderPatch,
   type InstallPlan,
   type PatchSection,
@@ -867,6 +868,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         const outcome = await installer.apply(section.plan)
         // ADR-322: each start-path edit, and each start left alone with why.
         for (const line of startPathReport(section.plan)) console.log(line)
+        for (const line of applyReport(outcome)) console.log(line)
         if (outcome.followUpInstall) followUps.push({ dir: section.plan.serviceDir, command: outcome.followUpInstall })
         if (outcome.outcome === 'failed') {
           failed++

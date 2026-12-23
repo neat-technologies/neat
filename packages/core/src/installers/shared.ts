@@ -152,6 +152,10 @@ export type ApplyOutcome =
 export interface ApplyResult {
   serviceDir: string
   outcome: ApplyOutcome
+  // ADR-322: every package the lock step changed (package, old -> new, or
+  // added), and the starts an apply left unwrapped after refusing a lock.
+  lockChanges?: Array<{ name: string; from?: string; to?: string }>
+  unplaced?: UnplacedStart[]
   // Free-form reason string for `lib-only` / `failed` outcomes. Surfaced
   // in the CLI summary so the user knows why a package was skipped.
   reason?: string
@@ -222,13 +226,28 @@ export function startPathReport(plan: InstallPlan): string[] {
     for (const line of e.after.split('\n')) out.push(`  + ${line.trim()}`)
   }
   if (plan.lockCommand) {
-    out.push(`lock: ran \`${plan.lockCommand.argv.join(' ')}\` in ${plan.lockCommand.cwd} (updates ${plan.lockCommand.lockfile})`)
+    out.push(`lock: \`${plan.lockCommand.argv.join(' ')}\` in ${plan.lockCommand.cwd} (${plan.lockCommand.lockfile})`)
   }
   if (plan.serviceNameEntry) {
     const { file, key, name } = plan.serviceNameEntry
     out.push(`service name: ${file}: ${JSON.stringify(key)} -> ${JSON.stringify(name)}`)
   }
   for (const u of plan.unplaced ?? []) {
+    out.push(`start path unplaced: ${u.file}${u.line ? `:${u.line}` : ''}: ${u.start} (${u.reason})`)
+  }
+  return out
+}
+
+// ADR-322: what an apply did beyond the plan: each lock change, and each
+// start it left unwrapped because it refused the lock.
+export function applyReport(result: ApplyResult): string[] {
+  const out: string[] = []
+  for (const c of result.lockChanges ?? []) {
+    if (c.from === undefined) out.push(`lock change: ${c.name} added ${c.to}`)
+    else if (c.to === undefined) out.push(`lock change: ${c.name} ${c.from} removed`)
+    else out.push(`lock change: ${c.name} ${c.from} -> ${c.to}`)
+  }
+  for (const u of result.unplaced ?? []) {
     out.push(`start path unplaced: ${u.file}${u.line ? `:${u.line}` : ''}: ${u.start} (${u.reason})`)
   }
   return out

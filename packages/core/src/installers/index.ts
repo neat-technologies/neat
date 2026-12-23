@@ -9,7 +9,7 @@ import { pythonInstaller } from './python.js'
 import { goInstaller } from './go.js'
 import { rubyInstaller } from './ruby.js'
 import { phpInstaller } from './php.js'
-export { isEmptyPlan, planWarnings, startPathReport } from './shared.js'
+export { applyReport, isEmptyPlan, planWarnings, startPathReport } from './shared.js'
 export { javascriptInstaller } from './javascript.js'
 export { pythonInstaller } from './python.js'
 export { goInstaller } from './go.js'
@@ -179,6 +179,10 @@ export function renderPatch(sections: PatchSection[]): string {
       lines.push('### lock (the project\'s own tool, run by the apply)')
       lines.push(`$ cd ${plan.lockCommand.cwd} && ${plan.lockCommand.argv.join(' ')}`)
       lines.push(`  updates ${plan.lockCommand.lockfile}`)
+      const adds = plan.dependencyEdits.map((e) => e.name)
+      if (adds.length > 0) lines.push(`  adds ${adds.join(', ')} and what they need`)
+      lines.push('  every existing pin must hold; an OpenTelemetry package may move one minor version forward')
+      lines.push('  the apply lists each change, and restores the lockfile and manifest if any other change appears')
       lines.push('')
     }
     if (plan.serviceNameEntry) {

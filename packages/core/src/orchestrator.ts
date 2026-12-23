@@ -46,6 +46,7 @@ import { NEAT_PORTS } from './ports.js'
 import {
   isEmptyPlan,
   startPathReport,
+  applyReport,
   planWarnings,
   pickInstaller,
   type InstallPlan,
@@ -277,6 +278,7 @@ export async function applyInstallersOver(
     const outcome = await installer.apply(plan)
     // ADR-322: each start-path edit, and each start left alone with why.
     for (const line of startPathReport(plan)) console.log(line)
+    for (const line of applyReport(outcome)) console.log(line)
     if (outcome.outcome === 'failed') console.error(`neat: ${svc.dir}: ${outcome.reason ?? 'apply failed'}`)
     if (outcome.outcome === 'instrumented') {
       instrumented++

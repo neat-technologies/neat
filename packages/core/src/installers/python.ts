@@ -44,6 +44,7 @@ import {
   planProcfileStartPath,
 } from './python-start-path.js'
 import { addPyprojectDeps, normaliseName, pyprojectNames, pyprojectTarget } from './python-pyproject.js'
+import { diffLocks, lockedPackages, refusedChanges, type LockChange } from './python-lock.js'
 import {
   findPythonLock,
   lockfileHasPackage,
@@ -595,6 +596,7 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   if (entryFile) touched.add(entryFile)
   const nameEntry = installPlan.serviceNameEntry
   const lock = installPlan.lockCommand
+  let lockChanges: LockChange[] | undefined
   if (touched.size === 0 && generatedFiles.length === 0 && !nameEntry && !lock) {
     return { serviceDir, outcome: 'already-instrumented', writtenFiles: [] }
   }
@@ -637,7 +639,7 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     let locked = !lock
     for (const file of ordered) {
       if (!locked && !isManifest(file)) {
-        await runLock(lock!)
+        lockChanges = await runLock(lock!)
         locked = true
       }
       const raw = originals.get(file)
@@ -679,7 +681,7 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
       }
       // pyproject.toml / setup.py: MVP no-op as planned above.
     }
-    if (!locked) await runLock(lock!)
+    if (!locked) lockChanges = await runLock(lock!)
     // Last, so a failure above never leaves it behind: the service-name map.
     if (nameEntry) {
       let raw: string | undefined
@@ -700,28 +702,83 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   } catch (err) {
     await rollback(installPlan, originals, createdFiles)
     if (err instanceof LockFailed) {
-      return { serviceDir, outcome: 'failed', reason: err.message, writtenFiles: [] }
+      // Every start stays as it was, listed with what to run by hand.
+      const command = manualLockCommand(installPlan, lock!)
+      const unplaced: UnplacedStart[] = installPlan.entrypointEdits
+        .filter((e) => e.startPath)
+        .map((e) => ({
+          file: e.file,
+          ...(e.line ? { line: e.line } : {}),
+          start: e.before.trim(),
+          reason: `${err.refused.length > 0 ? `the lock was refused (${err.refused.join('; ')})` : 'the lock failed'}; run \`${command}\`, review the lockfile change, and re-run neat`,
+        }))
+      return { serviceDir, outcome: 'failed', reason: err.message, writtenFiles: [], ...(unplaced.length > 0 ? { unplaced } : {}) }
     }
     throw err
   }
 
   const outcome = writtenFiles.length > 0 || lock ? 'instrumented' : 'already-instrumented'
   const followUpInstall = outcome === 'instrumented' ? await followUpInstallFor(installPlan) : undefined
-  return { serviceDir, outcome, writtenFiles, ...(followUpInstall ? { followUpInstall } : {}) }
+  return {
+    serviceDir,
+    outcome,
+    writtenFiles,
+    ...(followUpInstall ? { followUpInstall } : {}),
+    ...(lockChanges ? { lockChanges } : {}),
+  }
 }
 
-class LockFailed extends Error {}
+class LockFailed extends Error {
+  constructor(
+    message: string,
+    readonly refused: string[] = [],
+  ) {
+    super(message)
+  }
+}
 
-// Runs the project's lock tool; a failure stops the apply before any start
-// is wrapped, and the apply restores the manifest.
-async function runLock(lock: NonNullable<InstallPlan['lockCommand']>): Promise<void> {
+// Runs the project's lock tool, then checks its work: the lockfile is parsed
+// before and after, and anything beyond added packages and a one-minor step
+// for an OTel package is refused. A refused or failed lock puts the lockfile
+// back byte for byte (the only lockfile bytes NEAT ever writes are the ones
+// that were there before) and stops the apply before any start is wrapped.
+async function runLock(lock: NonNullable<InstallPlan['lockCommand']>): Promise<LockChange[]> {
+  const before = await fs.readFile(lock.lockfile)
+  const restore = () => fs.writeFile(lock.lockfile, before)
   const r = await lockRunner(lock.argv, lock.cwd)
   if (r.exitCode !== 0) {
+    await restore()
     const detail = r.stderr.split(/\r?\n/).filter(Boolean).slice(-3).join(' | ')
     throw new LockFailed(
       `\`${lock.argv.join(' ')}\` failed in ${lock.cwd} (exit ${r.exitCode})${detail ? `: ${detail}` : ''}; nothing was changed`,
     )
   }
+  const after = await fs.readFile(lock.lockfile)
+  const oldPkgs = lockedPackages(before.toString('utf8'))
+  const newPkgs = lockedPackages(after.toString('utf8'))
+  if (!oldPkgs || !newPkgs) {
+    await restore()
+    throw new LockFailed(`${lock.lockfile} could not be parsed to check the lock, so it was put back; nothing was changed`)
+  }
+  const changes = diffLocks(oldPkgs, newPkgs)
+  const refused = refusedChanges(changes)
+  if (refused.length > 0) {
+    await restore()
+    throw new LockFailed(
+      `\`${lock.argv.join(' ')}\` changed packages NEAT may not change (${refused.join('; ')}), so the lockfile and manifest were put back`,
+      refused,
+    )
+  }
+  return changes
+}
+
+// The command a person runs instead, when NEAT refused the lock.
+function manualLockCommand(installPlan: InstallPlan, lock: NonNullable<InstallPlan['lockCommand']>): string {
+  const pkgs = (installPlan.dependencyEdits.length > 0 ? installPlan.dependencyEdits : [...ATTACHMENT_PACKAGES]).map(
+    (p) => `'${p.name}${p.version}'`,
+  )
+  const tool = lock.tool === 'poetry' ? 'poetry add' : 'uv add'
+  return `cd ${installPlan.serviceDir} && ${tool} ${pkgs.join(' ')}`
 }
 
 async function rollback(
