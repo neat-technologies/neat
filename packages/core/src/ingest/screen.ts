@@ -4,6 +4,7 @@ import type { NeatGraph } from '../graph.js'
 import type { ParsedSpan } from '../otel.js'
 import { applicationFrames } from '../stacktrace.js'
 import { relPathForRuntimeFile } from './call-site.js'
+import { screenIndex } from './screen-index.js'
 import { resolveFusedServiceId } from './service.js'
 
 // Which screen a mobile error happened on (otel-ingest.md §Mobile errors land on
@@ -16,12 +17,6 @@ interface ScreenFile {
   names: { name: string; router: 'expo-router' | 'react-navigation' }[]
 }
 
-/** The app's extracted files by path, and the ones among them that hold a screen. */
-interface AppFiles {
-  byPath: Map<string, string>
-  screens: ScreenFile[]
-}
-
 export interface ScreenPlacement {
   screen: IncidentScreen
   /** The app's service as the graph names it, when the graph has one. */
@@ -32,20 +27,27 @@ export function placeOnScreen(span: ParsedSpan, graph: NeatGraph, scanPath?: str
   const reported = span.reportedScreens
   if (!span.exception && !(reported && span.statusCode === 2)) return null
 
-  const app = appService(span, graph)
-  const files = app ? filesOf(graph, app.name) : { byPath: new Map<string, string>(), screens: [] }
-  if (!span.mobileOs && !reported && files.screens.length === 0) return null
+  // An ordinary backend error leaves here. No app with a screen goes by its service
+  // name, and asking that costs two lookups whatever the size of the graph.
+  const mobile = span.mobileOs || reported
+  const { screenFiles, storeIds } = screenIndex(graph)
+  if (!mobile && !screenFiles.has(span.service.toLowerCase()) && !storeIds.has(span.service)) return null
 
-  return { screen: decide(span, files, app, scanPath), ...(app ? { service: app.name } : {}) }
+  const app = appService(span, graph)
+  const screens = app ? screensOf(graph, app.name) : []
+  if (!mobile && screens.length === 0) return null
+
+  return { screen: decide(span, graph, screens, app, scanPath), ...(app ? { service: app.name } : {}) }
 }
 
 function decide(
   span: ParsedSpan,
-  files: AppFiles,
+  graph: NeatGraph,
+  screens: ScreenFile[],
   app: ServiceNode | undefined,
   scanPath: string | undefined,
 ): IncidentScreen {
-  if (files.screens.length === 0) {
+  if (screens.length === 0) {
     return unknown(
       span.reportedScreens
         ? 'screen-not-in-graph'
@@ -56,10 +58,10 @@ function decide(
             : 'screen-not-in-graph',
     )
   }
-  const onStack = screensOnStack(span, files, app, scanPath)
+  const onStack = screensOnStack(span, graph, screens, app, scanPath)
 
   if (span.reportedScreens) {
-    const matches = matchReported(span.reportedScreens, files.screens, span.mobileOs)
+    const matches = matchReported(span.reportedScreens, screens, span.mobileOs)
     if (matches.length === 0) return unknown('screen-not-in-graph')
     const one = matches.length === 1 ? matches : matches.filter((m) => onStack.some((s) => s.node === m.node))
     if (one.length !== 1) return unknown('screen-ambiguous')
@@ -85,25 +87,15 @@ function appService(span: ParsedSpan, graph: NeatGraph): ServiceNode | undefined
   const sid = resolveFusedServiceId(graph, span.service, span.env)
   const fused = graph.hasNode(sid) ? (graph.getNodeAttributes(sid) as ServiceNode) : undefined
   if (fused && fused.discoveredVia !== 'otel') return fused
-  const byStoreId: ServiceNode[] = []
-  graph.forEachNode((_id, attrs) => {
-    if (attrs.type !== NodeType.ServiceNode) return
-    if (attrs.iosBundleId === span.service || attrs.androidPackage === span.service) byStoreId.push(attrs)
-  })
-  return byStoreId.length === 1 ? byStoreId[0] : fused
+  const byStoreId = [...(screenIndex(graph).storeIds.get(span.service) ?? [])]
+  return byStoreId.length === 1 ? (graph.getNodeAttributes(byStoreId[0]!) as ServiceNode) : fused
 }
 
-function filesOf(graph: NeatGraph, service: string): AppFiles {
-  const byPath = new Map<string, string>()
-  const screens: ScreenFile[] = []
-  graph.forEachNode((id, attrs) => {
-    if (attrs.type !== NodeType.FileNode) return
-    const file = attrs as FileNode
-    if (file.service !== service || file.discoveredVia === 'otel') return
-    byPath.set(file.path, id)
-    if (file.screens?.length) screens.push({ node: id, path: file.path, names: file.screens })
+function screensOf(graph: NeatGraph, service: string): ScreenFile[] {
+  return [...(screenIndex(graph).screenFiles.get(service.toLowerCase()) ?? [])].flatMap((id) => {
+    const file = graph.getNodeAttributes(id) as FileNode
+    return file.service === service ? [{ node: id, path: file.path, names: file.screens ?? [] }] : []
   })
-  return { byPath, screens }
 }
 
 // ── The stack ──────────────────────────────────────────────────────────────
@@ -119,25 +111,27 @@ function onlyBundleFrames(span: ParsedSpan): boolean {
 
 function screensOnStack(
   span: ParsedSpan,
-  files: AppFiles,
+  graph: NeatGraph,
+  screens: ScreenFile[],
   app: ServiceNode | undefined,
   scanPath: string | undefined,
 ): ScreenFile[] {
+  if (!app) return []
   const nodes = new Set<string>()
   for (const frame of applicationFrames(span.exception?.stacktrace)) {
     if (BUNDLE_FRAME.test(frame.file)) continue
-    const node = joinFile(relPathForRuntimeFile(frame.file, app, scanPath), files)
+    const node = joinFile(graph, app.name, relPathForRuntimeFile(frame.file, app, scanPath))
     if (node) nodes.add(node)
   }
-  return files.screens.filter((s) => nodes.has(s.node))
+  return screens.filter((s) => nodes.has(s.node))
 }
 
 // The longest suffix of the runtime path that is an extracted file, the same join
-// `reconcileObservedRelPath` makes, over files read once for the whole stack.
-function joinFile(relPath: string | null, files: AppFiles): string | undefined {
+// `reconcileObservedRelPath` makes, by id so a frame costs no walk.
+function joinFile(graph: NeatGraph, service: string, relPath: string | null): string | undefined {
   for (let p = relPath; p; p = p.includes('/') ? p.slice(p.indexOf('/') + 1) : null) {
-    const node = files.byPath.get(p)
-    if (node) return node
+    const node = fileId(service, p)
+    if (graph.hasNode(node) && (graph.getNodeAttributes(node) as FileNode).discoveredVia !== 'otel') return node
   }
   return undefined
 }
