@@ -1,6 +1,6 @@
-import { incidentKindOf } from '@neat.is/types'
+import { EdgeType, Provenance, incidentKindOf, type GraphEdge } from '@neat.is/types'
 import { computeDivergences, newDivergences } from '../divergences.js'
-import type { NeatGraph } from '../graph.js'
+import { nodeScope, type NeatGraph } from '../graph.js'
 import type { GateProviderResult } from '../gate-providers.js'
 import { isCountedDivergence } from '../pr-verdict.js'
 import { exercised } from '../recon-coverage.js'
@@ -8,12 +8,13 @@ import { productionSet } from '../production-edges.js'
 import { environmentFor } from '../runtime-env.js'
 import { owningService } from '../traffic-source.js'
 import type { ScratchSide } from './recon-scratch.js'
+import { externalHostOf } from './stub-plan.js'
 
 // Recon's graph oracles (recon-oracles.md section 3, neat#1982), pure over the two scratch
 // graphs, the two extracted graphs and the production graph. Each returns a gate condition
 // for a required provider. Details and evidence carry node ids, kinds, types and counts,
-// never a message, an attribute value or a body (section 4). recon-connectors waits for
-// the stub (neat#1987) and is not here.
+// never a message, an attribute value or a body (section 4). recon-connectors reads the two
+// stub logs instead of the scratch graphs, and names hosts, never a path.
 
 /** The four condition names, in the order they are reported. */
 export const RECON_ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks', 'recon-connectors'] as const
@@ -128,4 +129,106 @@ export function reconObservedBreaks(input: {
   const list = [...breaks.values()].sort((a, b) => a.edge.localeCompare(b.edge))
   if (list.length === 0) return { name, status: 'pass', detail: 'no production edge the run exercised broke' }
   return { name, status: 'fail', detail: `${list.length} production edge${list.length === 1 ? '' : 's'} broke`, evidence: { breaks: list } }
+}
+
+/** One call a side's stub answered, as `recon-connectors` reads it. */
+export interface StubCall {
+  host: string
+  method: string
+  /**
+   * Who called: a ServiceNode id, `none` for a booted service head's graph has no node for, or
+   * `unknown` when the caller couldn't be told.
+   */
+  caller: { service: string } | 'none' | 'unknown'
+}
+
+/** One side's stub log. */
+export interface ConnectorSide {
+  calls: readonly StubCall[]
+  /** The stub dropped rows past its cap. */
+  truncated: boolean
+}
+
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'TRACE'])
+const NO_HOSTS = 'no external host known, so none was stubbed'
+
+/** Whether `service`, or a file it owns, has an EXTRACTED call to `host` in `graph`. */
+function declaresCall(graph: NeatGraph, service: string, host: string): boolean {
+  for (const node of nodeScope(graph, service)) {
+    if (!graph.hasNode(node)) continue
+    for (const id of graph.outboundEdges(node)) {
+      const e = graph.getEdgeAttributes(id) as GraphEdge
+      if (e.type === EdgeType.CALLS && e.provenance === Provenance.EXTRACTED && externalHostOf(e.target) === host) return true
+    }
+  }
+  return false
+}
+
+const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`
+
+/**
+ * recon-connectors: what head did to the outside that base didn't, from the two stub logs. More
+ * writes than base to a host both called always fails, declared or not. A call to a stubbed host
+ * base never called fails unless head's code declares a call from that service to it.
+ */
+export function reconConnectors(input: {
+  base: ConnectorSide
+  head: ConnectorSide
+  headExtracted: NeatGraph
+  /** Every ServiceNode id in head's graph: where a caller that can't be told could have been. */
+  headServices: readonly string[]
+  hosts: {
+    /** How many external hosts the stub served. 0 means no stub was built. */
+    served: number
+    /** Hosts NEAT knew and the stub couldn't serve, or a run called and it didn't. */
+    unserved: readonly string[]
+  }
+}): GateProviderResult {
+  const name = 'recon-connectors'
+  const { base, head, hosts } = input
+  const unserved = [...new Set(hosts.unserved)].sort()
+  const total = hosts.served + unserved.length
+  const coverage = {
+    note: `${hosts.served === 0 ? NO_HOSTS : 'external hosts stubbed'}${unserved.length > 0 ? `; not stubbed, so not judged: ${unserved.join(', ')}` : ''}`,
+    ...(total > 0 ? { covered: hosts.served, total } : {}),
+  }
+  if (base.truncated || head.truncated) {
+    const side = base.truncated ? (head.truncated ? 'base and head' : 'base') : 'head'
+    return { name, status: 'unknown', reason: 'sink-truncated', detail: `the ${side} run's stub log hit its cap`, coverage }
+  }
+
+  const hostsOf = (side: ConnectorSide) => new Set(side.calls.map((c) => c.host))
+  const writes = (side: ConnectorSide, host: string) => side.calls.filter((c) => c.host === host && !READ_METHODS.has(c.method)).length
+  const baseHosts = hostsOf(base)
+  const moreWrites: Array<{ host: string; base: number; head: number }> = []
+  const newHosts: Array<{ host: string; calls: number; services: string[] }> = []
+  const undecided: string[] = []
+  for (const host of [...hostsOf(head)].sort()) {
+    if (baseHosts.has(host)) {
+      const before = writes(base, host)
+      const after = writes(head, host)
+      if (after > before) moreWrites.push({ host, base: before, head: after })
+      continue
+    }
+    const calls = head.calls.filter((c) => c.host === host)
+    const declaredSomewhere = input.headServices.some((s) => declaresCall(input.headExtracted, s, host))
+    const undeclared = calls.filter((c) => (typeof c.caller === 'object' ? !declaresCall(input.headExtracted, c.caller.service, host) : c.caller === 'none' || !declaredSomewhere))
+    if (undeclared.length > 0) {
+      const services = [...new Set(undeclared.flatMap((c) => (typeof c.caller === 'object' ? [c.caller.service] : [])))].sort()
+      newHosts.push({ host, calls: undeclared.length, services })
+    } else if (calls.some((c) => c.caller === 'unknown')) undecided.push(host)
+  }
+
+  if (moreWrites.length > 0 || newHosts.length > 0) {
+    const said = [
+      ...moreWrites.map((w) => `${plural(w.head - w.base, 'more write')} than base to ${w.host}`),
+      ...newHosts.map((h) => `${plural(h.calls, 'call')} to ${h.host}, which base never called and head's code doesn't declare`),
+    ]
+    return { name, status: 'fail', detail: said.join('; '), coverage, evidence: { moreWrites, newHosts } }
+  }
+  if (undecided.length > 0) {
+    return { name, status: 'unknown', reason: 'sandbox-unavailable', detail: `which service made the new call to ${undecided.join(', ')} couldn't be told`, coverage }
+  }
+  if (hosts.served === 0) return { name, status: 'pass', detail: NO_HOSTS, coverage }
+  return { name, status: 'pass', detail: 'no write beyond base, and no undeclared call to a new host', coverage }
 }

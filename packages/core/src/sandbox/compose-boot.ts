@@ -6,7 +6,7 @@ import { DRIVER_IMAGE } from './app.js'
 import { copyBuildContext } from './context.js'
 import { buildImage, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
-import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
+import { STUB_LIMITS, buildTrustLayer } from './stub-container.js'
 import { planImage } from './runtime.js'
 
 // Booting a planned compose topology (sandbox-qa.md section 7). Each service is one
@@ -238,14 +238,10 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       image = r.code === 0 ? tag : null
     }
     if (image && o.caPath) {
-      const layerDir = path.join(scratch, `trust-${slug(s)}`)
-      await fs.mkdir(layerDir, { recursive: true })
-      await fs.copyFile(o.caPath, path.join(layerDir, 'ca.pem'))
-      await fs.writeFile(path.join(layerDir, 'Dockerfile'), trustLayerDockerfile(image))
       const tag = `neat-compose-${id}-${slug(s)}-trust`
       images.push(tag)
-      const r = await buildImage(exec, { contextDir: layerDir, dockerfile: path.join(layerDir, 'Dockerfile'), tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
-      image = r.code === 0 ? tag : null
+      const trusted: boolean = await buildTrustLayer(exec, { image, caPath: o.caPath, dir: path.join(scratch, `trust-${slug(s)}`), tag, id, ...(o.buildTimeoutMs !== undefined ? { timeoutMs: o.buildTimeoutMs } : {}) })
+      image = trusted ? tag : null
     }
     built.set(s.name, image)
   }

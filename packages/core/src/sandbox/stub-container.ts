@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { buildImage, SANDBOX_LABEL, type Exec, type SandboxLimits } from './docker.js'
 import { DRIVER_IMAGE } from './app.js'
 import type { StubPlan } from './stub-plan.js'
+import type { StubLogRow } from './stub-server.js'
 
 // The stub container (sandbox-qa.md section 8): one NEAT-built image serving every external
 // host of a run under network aliases, over HTTP and HTTPS with a CA made for the run in the
@@ -27,6 +28,8 @@ export const TRUST_ENV: Readonly<Record<string, string>> = {
 }
 /** The stub and the driver each get 256 MB and half a CPU (section 7). */
 export const STUB_LIMITS = { memoryMb: 256, cpus: 0.5, pids: 128 } as const
+/** Room on stdout for the whole stub log. */
+const STUB_LOG_OUTPUT_CAP = 32 * 1024 * 1024
 const STUB_USER = '65534:65534'
 const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/
 
@@ -120,7 +123,18 @@ export function trustLayerDockerfile(serviceImage: string): string {
   ].join('\n')
 }
 
-/** `docker exec` into the stub's control port: start a case, read the log, or reset. */
+/**
+ * Build the trust layer FROM `image` as `tag`, its context written to `dir`. False when it didn't
+ * build. The one way a service comes to trust the run's CA.
+ */
+export async function buildTrustLayer(exec: Exec, o: { image: string; caPath: string; dir: string; tag: string; id: string; timeoutMs?: number }): Promise<boolean> {
+  await fs.mkdir(o.dir, { recursive: true })
+  await fs.copyFile(o.caPath, path.join(o.dir, 'ca.pem'))
+  const dockerfile = path.join(o.dir, 'Dockerfile')
+  await fs.writeFile(dockerfile, trustLayerDockerfile(o.image))
+  return (await buildImage(exec, { contextDir: o.dir, dockerfile, tag: o.tag, id: o.id, timeoutMs: o.timeoutMs ?? 600_000 })).code === 0
+}
+
 /**
  * `docker exec` into the stub's control port. A case's payload goes on argv: it carries faults and
  * effects without expected recipient values (stripped by the caller, the stub never needs them).
@@ -129,6 +143,19 @@ export function trustLayerDockerfile(serviceImage: string): string {
 export function stubControlArgs(name: string, action: 'case' | 'log' | 'reset' | 'hash', payload?: unknown): string[] {
   if (action === 'hash') return ['exec', '-i', name, 'node', `${STUB_DIR}/stub-entry.cjs`, 'ctl', 'hash']
   return ['exec', name, 'node', `${STUB_DIR}/stub-entry.cjs`, 'ctl', action, ...(action === 'case' ? [JSON.stringify(payload ?? {})] : [])]
+}
+
+/** The stub's log, every row since it started or since the active case did. Null when it couldn't be read. */
+export async function readStubLog(exec: Exec, name: string): Promise<{ rows: StubLogRow[]; truncated: boolean } | null> {
+  // The log can hold 10,000 rows, past the default output cap; the last line is the answer.
+  const r = await exec('docker', stubControlArgs(name, 'log'), { timeoutMs: 30_000, outputCap: STUB_LOG_OUTPUT_CAP })
+  if (r.code !== 0) return null
+  try {
+    const got = JSON.parse(r.stdout.trim().split('\n').pop() ?? '') as { rows?: StubLogRow[]; truncated?: boolean }
+    return Array.isArray(got.rows) ? { rows: got.rows, truncated: got.truncated === true } : null
+  } catch {
+    return null
+  }
 }
 
 /** Copy the run's CA out of the built stub image, for the services' trust layers. */

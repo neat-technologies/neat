@@ -1,4 +1,5 @@
 import {
+  NodeType,
   Provenance,
   StubHostSchema,
   parseFrontierId,
@@ -50,6 +51,21 @@ function hostOfFrontier(frontierHost: string): string {
   return colon > 0 && /^\d+$/.test(frontierHost.slice(colon + 1)) ? frontierHost.slice(0, colon) : frontierHost
 }
 
+/** The external host a node stands for (`frontier:<host>`, port dropped), or null for any other node. */
+export function externalHostOf(nodeId: string): string | null {
+  const frontier = parseFrontierId(nodeId)
+  return frontier === null ? null : hostOfFrontier(frontier).toLowerCase()
+}
+
+/** Every ServiceNode id in a graph, sorted. */
+export function serviceIds(graph: NeatGraph): string[] {
+  const ids: string[] = []
+  graph.forEachNode((id, a) => {
+    if (a.type === NodeType.ServiceNode) ids.push(id)
+  })
+  return ids.sort()
+}
+
 // A hostname a network alias can carry. An IP literal can't be one, so the stub can't answer it.
 function isAliasable(host: string): boolean {
   return StubHostSchema.safeParse(host).success && !/^\d+(\.\d+){3}$/.test(host)
@@ -69,9 +85,8 @@ export function planStub(graph: NeatGraph, input: StubPlanInput): StubPlanResult
       if (!graph.hasNode(node)) continue
       for (const id of graph.outboundEdges(node)) {
         const e = graph.getEdgeAttributes(id) as GraphEdge
-        const frontier = parseFrontierId(e.target)
-        if (frontier === null || e.provenance !== Provenance.OBSERVED) continue
-        const host = hostOfFrontier(frontier).toLowerCase()
+        const host = externalHostOf(e.target)
+        if (host === null || e.provenance !== Provenance.OBSERVED) continue
         if (booted.has(host)) continue
         if (!isAliasable(host)) {
           unservable.add(host)
@@ -114,6 +129,28 @@ export function planStub(graph: NeatGraph, input: StubPlanInput): StubPlanResult
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([host, v]) => (v.status !== undefined ? { host, observedErrorStatus: v.status } : { host }))
   return { ok: true, plan: { hosts, unservable: [...unservable].sort(), fixtures } }
+}
+
+/**
+ * One plan for both sides of an oracle run (recon-oracles.md section 2): the hosts base's, head's
+ * and the project's live graph know for the services either side extracts. `aliases` are both
+ * sides' booted names, so a host one side boots is stubbed on neither.
+ */
+export function planRunStub(input: {
+  baseGraph: NeatGraph
+  headGraph: NeatGraph
+  liveGraph?: NeatGraph
+  aliases: Iterable<string>
+  fixtures: readonly StubFixture[]
+}): StubPlanResult {
+  const services = [...new Set([...serviceIds(input.baseGraph), ...serviceIds(input.headGraph)])].sort()
+  const aliases = [...input.aliases]
+  const extraHosts: string[] = []
+  for (const graph of [input.baseGraph, ...(input.liveGraph ? [input.liveGraph] : [])]) {
+    const known = planStub(graph, { services, aliases, fixtures: [] })
+    if (known.ok) extraHosts.push(...known.plan.hosts.map((h) => h.host), ...known.plan.unservable)
+  }
+  return planStub(input.headGraph, { services, aliases, fixtures: input.fixtures, extraHosts })
 }
 
 export interface StubRequest {

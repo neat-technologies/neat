@@ -1,22 +1,27 @@
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { NodeType, type GraphNode, type QaStep } from '@neat.is/types'
+import { NodeType, Provenance, serviceId, type GraphEdge, type GraphNode, type QaStep } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
+import { isRuntimeEdgeIn } from '../runtime-env.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type BeforeStart } from './app.js'
 import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
-import { bootCompose, type ServiceState } from './compose-boot.js'
+import { resolveServiceId } from '../ingest/service.js'
+import { bootCompose, type BootedService, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
 import { driverSend } from './compose-run.js'
 import { planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
-import { reconDivergences, reconErrors, reconObservedBreaks } from './recon-oracles.js'
+import { RECON_ORACLES, reconConnectors, reconDivergences, reconErrors, reconObservedBreaks, type ConnectorSide, type StubCall } from './recon-oracles.js'
 import { routeCalls, SAFE_METHODS } from './routes-provider.js'
 import { readSink, SINK_ALIAS, SINK_PORT, startSink } from './sink.js'
 import { toRequest } from './steps-provider.js'
+import { buildTrustLayer, readStubLog, startStub } from './stub-container.js'
+import { externalHostOf, planRunStub, serviceIds, type StubPlan } from './stub-plan.js'
+import { readStubFixtures } from './stubs.js'
 
 // Recon's oracles in a real `neat gate --sandbox` (recon-oracles.md sections 1 to 3, neat#1982
 // D1b). Each side boots on its own internal network beside its own neat-sink. A planned Node
@@ -25,6 +30,9 @@ import { toRequest } from './steps-provider.js'
 // attach is wired, run unattached and are named in the coverage note. The same traffic goes to
 // both sides: the routes check's calls on head's graph, then the QA steps planQaSteps runs. Two
 // seconds after the last request the sink is read back, and each side's scratch graph is built.
+// When the graphs or the fixtures name an external host, each side also gets its own stub
+// (sandbox-qa.md section 8, neat#2140): no vendor is ever called, and recon-connectors compares
+// the two stub logs.
 
 /** The @neat.is/otel-node release a planned Node image installs. */
 export const OTEL_NODE_VERSION = '0.12.6'
@@ -42,6 +50,8 @@ export interface ReconOracleOptions {
   /** Methods the routes check calls (`routes.methods` in base's qa.json). */
   methods?: readonly string[]
   sleep?: (ms: number) => Promise<void>
+  /** An image with openssl for the stub's build, on a machine whose builds can't reach apt. The gate never sets it. */
+  stubBase?: string
 }
 
 /** The service name a side's root checkout extracts to: the root service, else the only one. */
@@ -96,13 +106,81 @@ export async function oracleTraffic(ctx: GateContext, options: ReconOracleOption
 }
 
 type SideRun =
-  | { ok: true; side: ScratchSide; unattached: string | null }
+  | { ok: true; side: ScratchSide; unattached: string | null; stub: ConnectorSide }
   | { ok: false; result: Omit<GateProviderResult, 'name'> }
 
 const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'repo-timeout' | 'service-exited'> = {
   'build-failed': 'build-failed',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
+}
+
+/** A side of a run that needed no stub: nothing was called through one. */
+const NO_STUB: ConnectorSide = { calls: [], truncated: false }
+
+/** What a Host header naming no host of the plan reads as: the app wrote it, so it never reaches a verdict. */
+const OTHER_HOST = 'a host the stub was not asked to serve'
+
+/** The stub's log as `recon-connectors` reads it: host, method and caller only, no path. Null when it can't be read. */
+async function readConnectorSide(exec: Exec, stub: string, plan: StubPlan, callerOf: (from: string | undefined) => StubCall['caller']): Promise<ConnectorSide | null> {
+  const log = await readStubLog(exec, stub)
+  const served = new Set(plan.hosts.map((h) => h.host))
+  return log && { calls: log.rows.map((r) => ({ host: served.has(r.host) ? r.host : OTHER_HOST, method: r.method, caller: callerOf(r.from) })), truncated: log.truncated }
+}
+
+/**
+ * Who a stub-log address was, on a compose topology: the booted container holding it, matched to
+ * head's graph by compose name or alias. A container that exited has no address left, so its calls
+ * read as `unknown`.
+ */
+async function composeCallers(
+  exec: Exec,
+  booted: readonly BootedService[],
+  aliases: ReadonlyMap<string, readonly string[]>,
+  headGraph: NeatGraph,
+): Promise<(from: string | undefined) => StubCall['caller']> {
+  const byAddress = new Map<string, StubCall['caller']>()
+  for (const s of booted) {
+    if (!s.container) continue
+    const r = await exec('docker', ['inspect', '--format', '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}', s.container], { timeoutMs: 30_000 })
+    if (r.code !== 0) continue
+    const node = [s.name, ...(aliases.get(s.name) ?? [])].map((n) => resolveServiceId(headGraph, n, RECON_ENV)).find((n) => n !== null)
+    for (const address of r.stdout.trim().split(/\s+/)) if (address) byAddress.set(address, node ? { service: node } : 'none')
+  }
+  return (from) => (from !== undefined ? byAddress.get(from) : undefined) ?? 'unknown'
+}
+
+/** The names a side's booted services answer to: none for one app, the compose names and aliases otherwise. */
+async function bootedAliases(dir: string): Promise<string[]> {
+  const compose = await findComposeFile(dir)
+  if (!compose) return []
+  const services = await readComposeServices(compose).catch(() => null)
+  const plan = services && planComposeBoot({ services })
+  return plan?.ok ? plan.services.flatMap((s) => s.aliases) : []
+}
+
+/** The external hosts a side's spans show it called. `localhost` and loopback are the app itself. */
+function calledHosts(graph: NeatGraph): string[] {
+  const hosts = new Set<string>()
+  graph.forEachEdge((_id, attrs) => {
+    const e = attrs as GraphEdge
+    const host = e.provenance === Provenance.OBSERVED && isRuntimeEdgeIn(e, RECON_ENV) ? externalHostOf(e.target) : null
+    if (host !== null && host !== 'localhost' && !host.startsWith('127.') && host !== '::1') hosts.add(host)
+  })
+  return [...hosts]
+}
+
+/** The graph nodes the stub answered for, in every graph a peer could be named in. */
+export function stubbedPeers(graphs: readonly NeatGraph[], plan: StubPlan): Set<string> {
+  const served = new Set(plan.hosts.map((h) => h.host))
+  const peers = new Set<string>()
+  for (const g of graphs) {
+    g.forEachNode((id) => {
+      const host = externalHostOf(id)
+      if (host !== null && served.has(host)) peers.add(id)
+    })
+  }
+  return peers
 }
 
 /**
@@ -115,6 +193,7 @@ async function runComposeSide(
   which: 'base' | 'head',
   composeFile: string,
   requests: TrafficRequest[],
+  stubPlan: StubPlan,
   options: ReconOracleOptions,
   work: string,
 ): Promise<SideRun> {
@@ -133,11 +212,20 @@ async function runComposeSide(
     return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run network could not be created` } }
   }
   let sinkName: string | null = null
+  const withStub = stubPlan.hosts.length > 0
+  let stub: Awaited<ReturnType<typeof startStub>> = null
   let boot: Awaited<ReturnType<typeof bootCompose>> | null = null
   try {
     sinkName = await startSink(exec, network, id)
     if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be started` } }
-    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv } })
+    if (withStub) {
+      // Before any service, so a call one makes while booting reaches it.
+      const scratch = path.join(work, `stub-${which}`)
+      await fs.mkdir(scratch, { recursive: true })
+      stub = await startStub(exec, network, stubPlan, id, scratch, options.stubBase)
+      if (!stub) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's stub could not be started` } }
+    }
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, ...(stub ? { caPath: stub.caPath } : {}), attach: { dockerfile: attachDockerfile, env: otlpEnv } })
     const root = composeRootService(plan.services)
     const target = boot.services.find((s) => s.name === root.name)
     if (!target || target.state !== 'ready' || target.port === undefined) {
@@ -162,6 +250,9 @@ async function runComposeSide(
       if (send) await send(request)
     }
     await (options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(FLUSH_MS)
+    const aliases = new Map(plan.services.map((s) => [s.name, s.aliases]))
+    const calls = stub ? await readConnectorSide(exec, stub.name, stubPlan, await composeCallers(exec, boot.services, aliases, ctx.headGraph)) : NO_STUB
+    if (!calls) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} stub's log could not be read` } }
     const read = await readSink(exec, sinkName, work)
     if (!read) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
     const side = await buildScratchGraph({
@@ -172,82 +263,133 @@ async function runComposeSide(
       errorsPath: path.join(work, `${which}-errors.ndjson`),
     })
     const unattached = boot.services.filter((s) => !s.attached).map((s) => s.name)
-    return { ok: true, side, unattached: unattached.length > 0 ? unattached.join(', ') : null }
+    return { ok: true, side, unattached: unattached.length > 0 ? unattached.join(', ') : null, stub: calls }
   } finally {
     await boot?.teardown()
     if (sinkName) await removeContainer(exec, sinkName)
+    // By this side's label as well as by name, so a stub that built and never started goes too.
+    if (withStub) await removeBuild(exec, `neat-stub-${id}`, id)
     await removeNetwork(exec, network)
   }
 }
 
-async function runSide(ctx: GateContext, which: 'base' | 'head', requests: TrafficRequest[], options: ReconOracleOptions, work: string): Promise<SideRun> {
+async function runSide(ctx: GateContext, which: 'base' | 'head', requests: TrafficRequest[], stubPlan: StubPlan, options: ReconOracleOptions, work: string): Promise<SideRun> {
   const compose = await findComposeFile(which === 'base' ? ctx.baseDir : ctx.headDir)
-  if (compose) return runComposeSide(ctx, which, compose, requests, options, work)
+  if (compose) return runComposeSide(ctx, which, compose, requests, stubPlan, options, work)
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
   const dir = which === 'base' ? ctx.baseDir : ctx.headDir
   const extracted = which === 'base' ? ctx.baseGraph : ctx.headGraph
   const service = rootServiceName(extracted)
   let sinkName: string | null = null
+  let stubName: string | null = null
   let unattached: string | null = null
   const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned }) => {
     sinkName = await startSink(x, network, id)
     if (!sinkName) return null
-    const stopSink = async () => removeContainer(x, sinkName!)
-    if (planned !== 'node') {
-      unattached = service ?? which
-      return { teardown: stopSink }
+    // Everything started or built here, the last first. A boot that stops part way drops it all.
+    const undo: Array<() => Promise<void>> = [async () => removeContainer(x, sinkName!)]
+    const teardown = async () => {
+      for (const u of undo.reverse()) await u()
     }
-    const layer = path.join(scratch, 'attach')
-    await fs.mkdir(layer, { recursive: true })
-    await fs.writeFile(path.join(layer, 'Dockerfile'), attachDockerfile(image))
-    const tag = `${image}-otel`
-    const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
-    if (built.code !== 0) {
-      await stopSink()
-      return null
+    let caPath: string | null = null
+    if (stubPlan.hosts.length > 0) {
+      undo.push(async () => removeBuild(x, `neat-stub-${id}`, id))
+      const stub = await startStub(x, network, stubPlan, id, scratch, options.stubBase)
+      if (!stub) {
+        await teardown()
+        return null
+      }
+      stubName = stub.name
+      caPath = stub.caPath
     }
-    return { image: tag, env: otlpEnv(service), teardown: async () => { await stopSink(); await removeBuild(x, tag, id) } }
+    let run = image
+    let env: Record<string, string> | undefined
+    if (planned === 'node') {
+      const layer = path.join(scratch, 'attach')
+      await fs.mkdir(layer, { recursive: true })
+      await fs.writeFile(path.join(layer, 'Dockerfile'), attachDockerfile(image))
+      const tag = `${image}-otel`
+      undo.push(async () => removeBuild(x, tag, id))
+      const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
+      if (built.code !== 0) {
+        await teardown()
+        return null
+      }
+      run = tag
+      env = otlpEnv(service)
+    } else unattached = service ?? which
+    if (caPath) {
+      const tag = `${image}-trust`
+      undo.push(async () => removeBuild(x, tag, id))
+      if (!(await buildTrustLayer(x, { image: run, caPath, dir: path.join(scratch, 'trust'), tag, id }))) {
+        await teardown()
+        return null
+      }
+      run = tag
+    }
+    return { image: run, ...(env ? { env } : {}), teardown }
   }
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, beforeStart }, async (app) => {
     if (requests.length > 0) await sendAll(app, requests.map(({ service: _service, ...r }) => r))
     await sleep(FLUSH_MS)
-    return readSink(exec, sinkName!, work)
+    // The one app made every call; with no service to name it by, who called can't be told.
+    const caller: StubCall['caller'] = service === null ? 'unknown' : ctx.headGraph.hasNode(serviceId(service)) ? { service: serviceId(service) } : 'none'
+    const stub = stubName ? await readConnectorSide(exec, stubName, stubPlan, () => caller) : NO_STUB
+    return { stub, sink: await readSink(exec, sinkName!, work) }
   })
   if (!ran.ok) {
     return { ok: false, result: { status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the ${which} app could not be booted in the sandbox: ${ran.detail}` } }
   }
-  if (ran.value === null) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
+  const { stub, sink } = ran.value
+  if (!stub) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} stub's log could not be read` } }
+  if (!sink) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
   const side = await buildScratchGraph({
     extracted,
-    bodies: readSinkBodies(ran.value.text).bodies,
-    truncated: ran.value.truncated,
+    bodies: readSinkBodies(sink.text).bodies,
+    truncated: sink.truncated,
     scanPath: dir,
     errorsPath: path.join(work, `${which}-errors.ndjson`),
   })
-  return { ok: true, side, unattached }
+  return { ok: true, side, unattached, stub }
 }
 
-const ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const
-type OracleName = (typeof ORACLES)[number]
+type OracleName = (typeof RECON_ORACLES)[number]
 
-/** Both sides booted, the traffic sent, and the three oracles judged (recon-connectors waits on the stub). */
+/** Both sides booted, the traffic sent, and the four oracles judged. */
 export async function runReconOracles(ctx: GateContext, options: ReconOracleOptions = {}): Promise<Record<OracleName, GateProviderResult>> {
   const all = (r: Omit<GateProviderResult, 'name'>) =>
-    Object.fromEntries(ORACLES.map((name) => [name, { ...r, name }])) as Record<OracleName, GateProviderResult>
+    Object.fromEntries(RECON_ORACLES.map((name) => [name, { ...r, name }])) as Record<OracleName, GateProviderResult>
   const traffic = await oracleTraffic(ctx, options)
   if (!Array.isArray(traffic)) return all({ status: 'unknown', reason: 'no-runtime-plan', detail: `.neat/qa.json: ${traffic.malformed}` })
+  // One stub plan for both sides (recon-oracles.md section 2), so the logs differ only by the change.
+  const fixtures = await readStubFixtures(ctx.baseDir, ctx.headDir)
+  if (!fixtures.ok) return all({ status: 'unknown', reason: 'no-runtime-plan', detail: `.neat/stubs.json: ${fixtures.reason}` })
+  const booted = [...(await bootedAliases(ctx.baseDir)), ...(await bootedAliases(ctx.headDir))]
+  const stubPlan = planRunStub({ baseGraph: ctx.baseGraph, headGraph: ctx.headGraph, ...(ctx.liveGraph ? { liveGraph: ctx.liveGraph } : {}), aliases: booted, fixtures: fixtures.fixtures })
+  if (!stubPlan.ok) return all({ status: 'unknown', reason: 'no-runtime-plan', detail: `.neat/stubs.json: ${stubPlan.reason}` })
+  const plan = stubPlan.plan
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-recon-'))
   try {
     // Base first, then head: each side its own boot, network and sink, fresh (recon-oracles.md section 2).
-    const base = await runSide(ctx, 'base', traffic, options, work)
+    const base = await runSide(ctx, 'base', traffic, plan, options, work)
     if (!base.ok) return all(base.result)
-    const head = await runSide(ctx, 'head', traffic, options, work)
+    const head = await runSide(ctx, 'head', traffic, plan, options, work)
     if (!head.ok) return all(head.result)
     const unattached = [...new Set([base.unattached, head.unattached].filter((s): s is string => s !== null))]
     const note = unattached.length > 0 ? { note: `unattached, so its calls are missing from the run graph: ${unattached.join(', ')}` } : null
     const withNote = (r: GateProviderResult): GateProviderResult => (note && !r.coverage ? { ...r, coverage: note } : r)
+    // What the runs called that the stub didn't answer for: said on recon-connectors, never passed over.
+    const answered = new Set([...plan.hosts.map((h) => h.host), ...booted.map((a) => a.toLowerCase())])
+    const unserved = [...plan.unservable, ...calledHosts(base.side.graph), ...calledHosts(head.side.graph)].filter((h) => !answered.has(h))
+    const connectors = reconConnectors({
+      base: base.stub,
+      head: head.stub,
+      headExtracted: ctx.headGraph,
+      headServices: serviceIds(ctx.headGraph),
+      hosts: { served: plan.hosts.length, unserved },
+    })
     return {
       'recon-errors': withNote(reconErrors(base.side, head.side)),
       'recon-divergences': withNote(reconDivergences(base.side, head.side)),
@@ -258,8 +400,11 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
           headExtracted: ctx.headGraph,
           base: base.side,
           head: head.side,
+          stubbedPeers: stubbedPeers([base.side.graph, head.side.graph, ...(ctx.liveGraph ? [ctx.liveGraph] : [])], plan),
         }),
       ),
+      // An unattached service's calls to a host the stub didn't serve leave no trace, so its note joins this one's.
+      'recon-connectors': note && connectors.coverage ? { ...connectors, coverage: { ...connectors.coverage, note: `${connectors.coverage.note}; ${note.note}` } } : connectors,
     }
   } finally {
     await fs.rm(work, { recursive: true, force: true })
@@ -267,7 +412,7 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
 }
 
 /**
- * The three oracle providers, sharing one run per gate context. Required, in the `sandbox`
+ * The four oracle providers, sharing one run per gate context. Required, in the `sandbox`
  * section, and in the run only when there is traffic to send (recon-oracles.md section 3).
  */
 export function reconOracleProviders(options: ReconOracleOptions = {}): GateConditionProvider[] {
@@ -284,7 +429,7 @@ export function reconOracleProviders(options: ReconOracleOptions = {}): GateCond
     const t = await oracleTraffic(ctx, options)
     return !Array.isArray(t) || t.length > 0
   }
-  return ORACLES.map((name) => ({
+  return RECON_ORACLES.map((name) => ({
     name,
     required: true,
     section: 'sandbox' as const,
