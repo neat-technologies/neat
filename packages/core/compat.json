@@ -156,10 +156,12 @@
     { "alias": "mongoose", "engine": "mongodb", "reason": "The mongoose instrumentation tags spans db.system=mongoose; the datastore is mongodb (ADR-150)." },
     { "alias": "valkey", "engine": "redis", "reason": "Valkey is Redis-wire compatible and its clients report db.system=redis (ADR-207)." },
     { "alias": "sqlite3", "engine": "sqlite", "reason": "Driver-style name for SQLite." },
+    { "alias": "oracle.db", "engine": "oracle", "reason": "OTel's stable db.system.name for Oracle Database (semconv 1.33+); db.system was oracle (#2379)." },
     { "alias": "microsoft.sql_server", "engine": "mssql", "reason": "OTel's stable db.system.name for SQL Server (semconv 1.33+); db.system was mssql, so a SQL Server node keeps its id across the instrumentation upgrade (#2379)." }
   ],
   "dbNamespaceRules": [
     { "engine": "mssql", "use": "last-segment", "separator": "|", "reason": "db.namespace on SQL Server is `<instance>|<database>` or the database alone; db.name was the database, so the database part keeps a local SQL Server node's id across the upgrade (#2379)." },
-    { "engine": "redis", "use": "ignore", "reason": "db.namespace on Redis is the database index (`0`), not a name; db.name was never set, so the node stays named by its engine as before (#2379)." }
+    { "engine": "redis", "use": "ignore", "reason": "db.namespace on Redis is the database index (`0`), not a name; db.name was never set, so the node stays named by its engine as before (#2379)." },
+    { "engine": "oracle", "use": "ignore", "reason": "Semantic conventions qualify Oracle's db.namespace with `|` without fixing which part is the database, and no captured span shows it; ignored until a real capture settles it, so the node is named by its engine (#2379)." }
   ]
 }

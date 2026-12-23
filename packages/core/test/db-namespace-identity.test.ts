@@ -23,6 +23,12 @@ describe('the same local database through db.name and db.namespace is one node (
     // SQL Server: db.name was the database; db.namespace is `<instance>|<database>`,
     // and the system was renamed mssql -> microsoft.sql_server.
     { system: 'mssql', oldSystem: 'mssql', newSystem: 'microsoft.sql_server', name: 'billing', namespace: 'SQLEXPRESS|billing' },
+    // Postgres: captured on @opentelemetry/instrumentation-pg 0.76 and NEAT's
+    // postgres.js instrumentation, db.namespace is the bare database name even
+    // with a search_path or a schema-qualified query; never `<db>|<schema>`.
+    // A database whose real name contains `|` is sent as it is, so it is used
+    // as it is: splitting on `|` would move that database to a new node.
+    { system: 'postgresql (name with |)', oldSystem: 'postgresql', newSystem: 'postgresql', name: 'we|ird', namespace: 'we|ird' },
     // Redis: db.name was never set; db.namespace is the database index.
     { system: 'redis', oldSystem: 'redis', newSystem: 'redis', namespace: '0' },
   ]
@@ -41,6 +47,8 @@ describe('the same local database through db.name and db.namespace is one node (
     expect(databaseNameFromNamespace('mssql', 'billing')).toBe('billing')
     expect(databaseNameFromNamespace('redis', '0')).toBeUndefined()
     expect(databaseNameFromNamespace('valkey', '3')).toBeUndefined()
+    expect(databaseNameFromNamespace('postgresql', 'we|ird')).toBe('we|ird')
+    expect(databaseNameFromNamespace('oracle.db', 'ORCL|FREEPDB1')).toBeUndefined()
     expect(databaseNameFromNamespace('mysql', undefined)).toBeUndefined()
   })
 })
