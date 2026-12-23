@@ -30,6 +30,7 @@ interface PyProjectFile {
     name?: string
     version?: string
     dependencies?: string[]
+    scripts?: Record<string, string>
   }
   tool?: {
     uv?: {
@@ -38,6 +39,7 @@ interface PyProjectFile {
     poetry?: {
       name?: string
       version?: string
+      scripts?: Record<string, unknown>
       dependencies?: Record<string, string | { version?: string }>
     }
   }
@@ -118,4 +120,74 @@ export function pythonToPackage(service: PythonService): PackageJson {
     version: service.version,
     dependencies: service.dependencies,
   }
+}
+
+// Dependencies that mark a Python project as a runnable app rather than tooling:
+// the web frameworks the route recognizers gate on (fastapi, flask, django,
+// tornado), the ASGI/WSGI servers the Python installer wraps as launchers
+// (installers/python.ts), more inbound web frameworks, and the common task-queue
+// workers. Compared on the PEP 503 normalized name.
+const PYTHON_APP_DEPS = new Set([
+  'fastapi',
+  'flask',
+  'django',
+  'tornado',
+  'starlette',
+  'litestar',
+  'aiohttp',
+  'sanic',
+  'quart',
+  'falcon',
+  'uvicorn',
+  'gunicorn',
+  'hypercorn',
+  'daphne',
+  'granian',
+  'celery',
+  'rq',
+  'dramatiq',
+  'arq',
+  'huey',
+  'faust-streaming',
+])
+
+function normalizePyName(name: string): string {
+  return name.toLowerCase().replace(/[-_.]+/g, '-')
+}
+
+async function hasMainModule(dir: string): Promise<boolean> {
+  if (await exists(path.join(dir, '__main__.py'))) return true
+  for (const base of [dir, path.join(dir, 'src')]) {
+    const entries = await fs.readdir(base, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      if (await exists(path.join(base, entry.name, '__main__.py'))) return true
+    }
+  }
+  return false
+}
+
+// A Python manifest directory is an app when it depends on a web framework, server
+// or worker, or declares an entrypoint: a Procfile, a Dockerfile, a `__main__.py`,
+// or a `[project.scripts]` / `[tool.poetry.scripts]` table. A requirements.txt of
+// docs or lint tooling (mkdocs, sphinx, pre-commit) has none of these (#2270).
+export async function pythonDirIsApp(dir: string): Promise<boolean> {
+  const py = await discoverPythonService(dir).catch(() => null)
+  if (!py) return false
+  for (const name of Object.keys(py.dependencies)) {
+    if (PYTHON_APP_DEPS.has(normalizePyName(name))) return true
+  }
+  if (await exists(path.join(dir, 'Procfile'))) return true
+  if (await exists(path.join(dir, 'Dockerfile'))) return true
+  const pyprojectPath = path.join(dir, 'pyproject.toml')
+  if (await exists(pyprojectPath)) {
+    try {
+      const pyproject = parseToml(await fs.readFile(pyprojectPath, 'utf8')) as PyProjectFile
+      if (Object.keys(pyproject.project?.scripts ?? {}).length > 0) return true
+      if (Object.keys(pyproject.tool?.poetry?.scripts ?? {}).length > 0) return true
+    } catch {
+      // An unreadable pyproject.toml gives no script signal; discovery records the parse error.
+    }
+  }
+  return hasMainModule(dir)
 }

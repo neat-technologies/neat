@@ -12,7 +12,7 @@ import {
   readJson,
   type DiscoveredService,
   type PackageJson, isTestOrFixtureDir } from './shared.js'
-import { discoverPythonService, pythonToPackage } from './python.js'
+import { discoverPythonService, pythonDirIsApp, pythonToPackage } from './python.js'
 import { discoverGoService } from './go.js'
 import { splitGoBinaries } from './go-binaries.js'
 import { discoverRubyService } from './ruby.js'
@@ -348,12 +348,16 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
   const wsGlobs = rootPkg ? workspaceGlobs(rootPkg) : null
 
   const candidateDirs: string[] = []
+  // Services the workspace walk found beside the JS members. They place after every
+  // member, so a member keeps a name they share.
+  const walkedDirs = new Set<string>()
   if (wsGlobs) {
     // The root joins as a service only when it is itself an app; nearest-service
     // ownership (ADR-200, below) keeps its file walk out of the members.
     if (rootPkg && rootRunsItself(rootPkg)) candidateDirs.push(scanPath)
     const members = await expandWorkspaceGlobs(scanPath, wsGlobs)
     candidateDirs.push(...members)
+    const walked: string[] = []
     // The workspace globs are authoritative for JS only. A polyglot repo keeps its
     // Python / Go / Dockerfile services beside the JS members (a `frontend` member
     // next to a FastAPI `backend/`), so walk for every non-JS marker outside the
@@ -366,11 +370,20 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
       async (dir) => {
         if (isTestOrFixtureDir(path.relative(scanPath, dir))) return
         if (await exists(path.join(dir, 'package.json'))) return
+        // A JS repo keeps Python files for its tooling too (a docs/requirements.txt
+        // for mkdocs), so a Python manifest dir here needs an app signal. Python is
+        // first in the discovery chain, so one without a signal is skipped whole.
+        if (await hasPythonManifest(dir)) {
+          if (await pythonDirIsApp(dir)) walked.push(dir)
+          return
+        }
         if ((await hasNonJsManifest(dir)) || (await hasDockerfileDeclaredService(dir))) {
-          candidateDirs.push(dir)
+          walked.push(dir)
         }
       },
     )
+    walked.sort()
+    for (const dir of walked) walkedDirs.add(dir)
   } else {
     if (rootPkg && (rootPkg.name || unnamedPackageIsApp(rootPkg))) {
       candidateDirs.push(scanPath)
@@ -407,6 +420,7 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
   }
 
   candidateDirs.sort()
+  candidateDirs.push(...walkedDirs)
 
   const seen = new Map<string, string>()
   const seenDirs = new Set<string>()
@@ -414,6 +428,7 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
   // Services named after their directory are placed after every declared name is
   // in, so a sibling that declares the same name keeps it (#1557).
   const fromDir: DiscoveredService[] = []
+  const walkedServices: DiscoveredService[] = []
   for (const dir of candidateDirs) {
     const service =
       (await discoverNodeService(scanPath, dir)) ??
@@ -444,6 +459,10 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
     // is unique per candidate, so this only ever folds the C# root/src pair.
     if (seenDirs.has(service.dir)) continue
     seenDirs.add(service.dir)
+    if (walkedDirs.has(dir)) {
+      walkedServices.push(service)
+      continue
+    }
     if (service.nameFromDir) {
       fromDir.push(service)
       continue
@@ -476,30 +495,53 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
     }
   }
 
-  // A directory-named service whose basename a declared service already holds takes
-  // its repo-relative path instead (`apps/web`), which is unique per directory and
-  // still a real name, not a made-up one. The root has no path to fall back on, so a
-  // clash there keeps the declared service and skips the root with the usual warning.
-  for (const service of fromDir) {
+  // Claim a service's name, or on a clash its repo-relative path, which is unique per
+  // directory and still a real name. The root has no path to fall back on, so a clash
+  // there is skipped with the usual warning.
+  function placeByPath(service: DiscoveredService, why: string): boolean {
     let name = service.node.name
     if (seen.has(name)) {
       const rel = service.node.repoPath!.split(path.sep).join('/')
       if (!rel || seen.has(rel)) {
         console.warn(
-          `[neat] duplicate package name "${name}": keeping ${path.relative(scanPath, seen.get(name)!) || '.'}, ignoring ${rel || '.'} (no name in its package.json)`,
+          `[neat] duplicate package name "${name}": keeping ${path.relative(scanPath, seen.get(name)!) || '.'}, ignoring ${rel || '.'} ${why}`,
         )
-        continue
+        return false
       }
       name = rel
       service.node = { ...service.node, id: serviceId(name), name }
       service.pkg = { ...service.pkg, name }
     }
     seen.set(name, service.dir)
+    return true
+  }
+
+  // A directory-named service whose basename a declared service already holds takes
+  // its repo-relative path instead (`apps/web`), which is unique per directory and
+  // still a real name, not a made-up one. The root has no path to fall back on, so a
+  // clash there keeps the declared service and skips the root with the usual warning.
+  for (const service of fromDir) {
+    if (placeByPath(service, '(no name in its package.json)')) out.push(service)
+  }
+  // A walked service beside JS workspace members places last and takes its path on
+  // a clash, so the walk never moves a member's id (#2270).
+  for (const service of walkedServices) {
+    if (!placeByPath(service, '(found beside the JS workspace members)')) continue
     out.push(service)
+    for (const bin of await splitGoBinaries(service)) {
+      if (seen.has(bin.node.name)) {
+        console.warn(
+          `[neat] duplicate package name "${bin.node.name}": keeping ${path.relative(scanPath, seen.get(bin.node.name)!) || '.'}, ignoring the Go binary cmd/${bin.node.name}`,
+        )
+        continue
+      }
+      seen.set(bin.node.name, service.dir)
+      out.push(bin)
+    }
   }
   // Keep discovery order by directory, as before. The sort is stable, so a Go
   // module still precedes the binaries split from it.
-  if (fromDir.length) out.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0))
+  if (fromDir.length || walkedServices.length) out.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0))
 
   // Owner extraction (ADR-054). CODEOWNERS first, package.json `author`
   // fallback, undefined otherwise. Read once per discovery pass; the file

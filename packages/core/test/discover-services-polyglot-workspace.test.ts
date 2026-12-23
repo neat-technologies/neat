@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -32,6 +32,7 @@ describe('discoverServices on a JS workspace root with non-JS services', () => {
     else process.env.NEAT_SCAN_DEPTH = originalScanDepth
     if (tmp) await fs.rm(tmp, { recursive: true, force: true })
     tmp = undefined
+    vi.restoreAllMocks()
   })
 
   it('discovers the JS members and the Python backend, and not the uv workspace root', async () => {
@@ -78,6 +79,64 @@ describe('discoverServices on a JS workspace root with non-JS services', () => {
     await write(tmp, 'services/py/requirements.txt', 'flask==3.0.0\n')
     const services = await discoverServices(tmp)
     expect(services.map((s) => s.node.name).sort()).toEqual(['py', 'web'])
+  })
+
+  it('skips Python dirs with no app signal, such as a docs requirements.txt', async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-polyglot-ws-docs-'))
+    await write(tmp, 'package.json', JSON.stringify({ name: 'root', private: true, workspaces: ['web'] }))
+    await write(tmp, 'web/package.json', JSON.stringify({ name: 'web', scripts: { dev: 'vite' } }))
+    await write(tmp, 'docs/requirements.txt', 'mkdocs==1.6.1\nmkdocs-material==9.5.0\n')
+    await write(tmp, 'tools/lint/requirements.txt', 'pre-commit==3.7.0\nsphinx==7.3.7\n')
+    await write(tmp, 'tools/lib/pyproject.toml', '[project]\nname = "helpers"\nversion = "0.1.0"\n')
+    const services = await discoverServices(tmp)
+    expect(services.map((s) => s.node.name)).toEqual(['web'])
+  })
+
+  it('takes a Python dir with an entrypoint and no framework dependency', async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-polyglot-ws-entry-'))
+    await write(tmp, 'package.json', JSON.stringify({ name: 'root', private: true, workspaces: ['web'] }))
+    await write(tmp, 'web/package.json', JSON.stringify({ name: 'web', scripts: { dev: 'vite' } }))
+    await write(tmp, 'cli/pyproject.toml', '[project]\nname = "cli"\nversion = "0.1.0"\n\n[project.scripts]\ncli = "cli.main:run"\n')
+    await write(tmp, 'poller/requirements.txt', 'requests==2.31.0\n')
+    await write(tmp, 'poller/Procfile', 'worker: python poll.py\n')
+    await write(tmp, 'mod/pyproject.toml', '[project]\nname = "mod"\nversion = "0.1.0"\n')
+    await write(tmp, 'mod/src/mod/__main__.py', 'print("run")\n')
+    await write(tmp, 'uv-app/requirements.txt', 'uvicorn==0.30.0\n')
+    const services = await discoverServices(tmp)
+    expect(services.map((s) => s.node.name).sort()).toEqual(['cli', 'mod', 'poller', 'uv-app', 'web'])
+  })
+
+  it('lets a workspace member keep a name a walked service shares; the walked one takes its path', async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-polyglot-ws-tie-'))
+    // `api/` sorts before `apps/`, so a plain order would hand the walked service the name.
+    await write(tmp, 'package.json', JSON.stringify({ name: 'root', private: true, workspaces: ['apps/*'] }))
+    await write(tmp, 'apps/web/package.json', JSON.stringify({ name: 'web', scripts: { dev: 'next dev' } }))
+    await write(tmp, 'api/web/pyproject.toml', '[project]\nname = "web"\nversion = "0.1.0"\ndependencies = ["flask>=3"]\n')
+    // A nameless member named after its directory keeps that name too.
+    await write(tmp, 'apps/admin/package.json', JSON.stringify({ scripts: { dev: 'vite' } }))
+    await write(tmp, 'services/admin/go.mod', 'module example.com/admin\n\ngo 1.22\n')
+    await write(tmp, 'services/admin/main.go', 'package main\n\nfunc main() {}\n')
+    const services = await discoverServices(tmp)
+    const byName = new Map(services.map((s) => [s.node.name, s]))
+    expect([...byName.keys()].sort()).toEqual(['admin', 'api/web', 'services/admin', 'web'])
+    expect(byName.get('web')!.node.repoPath).toBe(path.join('apps', 'web'))
+    expect(byName.get('web')!.node.language).toBe('javascript')
+    expect(byName.get('api/web')!.node.id).toBe('service:api/web')
+    expect(byName.get('api/web')!.pkg.name).toBe('api/web')
+    expect(byName.get('admin')!.node.repoPath).toBe(path.join('apps', 'admin'))
+    expect(byName.get('services/admin')!.node.language).toBe('go')
+  })
+
+  it('skips a walked service whose path is the clashing name, with the duplicate warning', async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-polyglot-ws-tie-top-'))
+    await write(tmp, 'package.json', JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }))
+    await write(tmp, 'packages/api/package.json', JSON.stringify({ name: 'api', main: 'index.js' }))
+    await write(tmp, 'api/requirements.txt', 'fastapi==0.110.0\n')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const services = await discoverServices(tmp)
+    expect(services.map((s) => [s.node.name, s.node.repoPath])).toEqual([['api', path.join('packages', 'api')]])
+    expect(warn).toHaveBeenCalledOnce()
+    expect(warn.mock.calls[0]![0]).toContain('found beside the JS workspace members')
   })
 
   it('leaves a JS-only workspace repo exactly as before', async () => {
