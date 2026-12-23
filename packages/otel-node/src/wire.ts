@@ -155,10 +155,10 @@ export function wire(deps: WireDeps): void {
   // and Redis commands without their arguments (NEAT_OTEL_STRIP_REDIS=0).
   const pathStrip = stripPathEnabled()
   const redis = stripRedisEnabled()
-  if (query || client || pathStrip || redis) {
-    if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis }))) {
-      console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
-    }
+  // Placed even with every strip off: it also checks each server span's route
+  // against the request it served (route.ts, #2271).
+  if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis }))) {
+    console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
   }
   const processor = new NeatCallSiteSpanProcessor()
   delegate.addSpanProcessor(processor)

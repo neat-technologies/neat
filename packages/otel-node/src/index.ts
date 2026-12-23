@@ -22,6 +22,7 @@ export {
   stripPushPath,
   stripRedisArguments,
 } from './privacy.js'
+export { honestServerRoute } from './route.js'
 export { installFacades } from './facades/index.js'
 export type { UserFrame } from './processor.js'
 export type { ModuleLoaders } from './facades/kit.js'
