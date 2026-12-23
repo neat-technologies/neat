@@ -53,7 +53,7 @@ Recon reuses all of it; none of it is rebuilt.
 ## 2. Telemetry: attach and sink
 
 **Attach, only in images NEAT plans.** A booted service whose image NEAT plans ([`sandbox-qa.md`](./sandbox-qa.md) §3, Node and Python) gets NEAT's instrumentation:
-- **Node.** `@neat.is/otel-node` is installed in the image build, the only phase with network, and loaded with `NODE_OPTIONS=--require @neat.is/otel-node/register`, the same attach `neat init` writes (ADR-069, ADR-232).
+- **Node.** `@neat.is/otel-node` is installed in the image build, the only phase with network, into its own directory beside the app (`/opt/neat-otel`), never into the app's `node_modules`: an install into the app's tree would re-resolve the app's own dependencies with npm, which a pnpm or Yarn workspace does not survive (neat#2375). It is loaded with `NODE_OPTIONS=--require /opt/neat-otel/node_modules/@neat.is/otel-node/register.cjs`, the same register module `neat init` wires (ADR-069, ADR-232), by path instead of by name. A layer that fails to build makes the side `unknown` with `sandbox-unavailable` (NEAT's side), since the layer is NEAT's.
 - **Python.** `neat-otel`.
 - **Not attached.** A service booted from the repo's own Dockerfile or a compose `image` runs unattached: NEAT never edits a Dockerfile it didn't write ([`sandbox-qa.md`](./sandbox-qa.md) §1). A service of any other runtime runs unattached too. Each unattached service is named in the verdict's `coverage.note`, and its calls are missing from the run graph rather than counted as broken.
 
@@ -61,7 +61,7 @@ Recon reuses all of it; none of it is rebuilt.
 
 | Variable | Value |
 |---|---|
-| `NODE_OPTIONS` (Node) | `--require @neat.is/otel-node/register` |
+| `NODE_OPTIONS` (Node) | `--require /opt/neat-otel/node_modules/@neat.is/otel-node/register.cjs` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://neat-sink:4318` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` |
 | `OTEL_SERVICE_NAME` | the graph's service name for that service (the compose name's service, [`sandbox-qa.md`](./sandbox-qa.md) §7) |
