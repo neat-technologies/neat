@@ -48,6 +48,7 @@ import {
   planWarnings,
   pickInstaller,
   type InstallPlan,
+  runtimeServiceName,
 } from './installers/index.js'
 import { appFrameworkDependencies, uninstrumentedLibraries } from './installers/javascript.js'
 import { goAttachMessage } from './installers/go.js'
@@ -270,11 +271,11 @@ export async function applyInstallersOver(
   // service dir so a re-detected service doesn't print twice.
   const dependencyInstructions = new Map<string, string>()
   const startPaths: ServiceStartPath[] = []
-  const serviceNames = Object.fromEntries(services.map((s) => [s.dir, s.node.name]))
+  const serviceNames = Object.fromEntries(services.map((s) => [s.dir, runtimeServiceName(s)]))
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
-    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit, serviceName: svc.node.name, serviceNames, repoRoot: options.repoRoot })
+    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit, serviceName: runtimeServiceName(svc), serviceNames, repoRoot: options.repoRoot })
     // An older .env.neat the plan won't overwrite (#1964): say so loudly.
     for (const w of planWarnings([plan])) console.warn(style.warn(w))
     if (plan.startPath) startPaths.push({ serviceDir: svc.dir, ...plan.startPath })

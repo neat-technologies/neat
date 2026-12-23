@@ -67,6 +67,7 @@ import {
   renderPatch,
   type InstallPlan,
   type PatchSection,
+  runtimeServiceName,
 } from './installers/index.js'
 import { runOrchestrator } from './orchestrator.js'
 import { runConnectorCommand } from './connector-cli.js'
@@ -703,7 +704,7 @@ async function buildPatchSections(
   const sections: PatchSection[] = []
   // ADR-322: every service's extracted name, for a start that reaches another
   // service's code (an Nx project).
-  const serviceNames = Object.fromEntries(services.map((s) => [s.dir, s.node.name]))
+  const serviceNames = Object.fromEntries(services.map((s) => [s.dir, runtimeServiceName(s)]))
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
@@ -711,7 +712,7 @@ async function buildPatchSections(
     // package `.env.neat` carries `OTEL_SERVICE_NAME=<project>`. The daemon
     // routes spans by registered project name; matching keys end-to-end
     // is what keeps OBSERVED edges landing.
-    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit, serviceName: svc.node.name, serviceNames, repoRoot })
+    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit, serviceName: runtimeServiceName(svc), serviceNames, repoRoot })
     // Lib-only + runtime-kind-skipped packages keep a section so the dry-run
     // patch documents the skip and the apply summary counts them (ADR-069 §2,
     // v0.4.4 / #370). Empty plans without either flag are already-instrumented

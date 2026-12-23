@@ -479,14 +479,18 @@ describe('Node start path: determinism, idempotency, restore', () => {
   it('changes nothing on a second apply', async () => {
     for (const name of all) {
       const dir = await copyFixture(name)
-      await javascriptInstaller.apply(await javascriptInstaller.plan(dir, { project: 'p' }))
-      const snapshot = await Promise.all(['package.json', 'project.json', 'Dockerfile'].map((f) => read(dir, f).catch(() => null)))
+      const first = await javascriptInstaller.plan(dir, { project: 'p' })
+      await javascriptInstaller.apply(first)
+      const files = ['package.json', 'project.json', 'Dockerfile', 'Procfile', '.neat/services.json', '.env.neat']
+      const snapshot = await Promise.all(files.map((f) => read(dir, f).catch(() => null)))
       const again = await javascriptInstaller.plan(dir, { project: 'p' })
       expect(again.startPath?.edits, name).toEqual([])
-      expect(again.warnings ?? [], name).toEqual([])
+      // A warning about something NEAT never edits (a Prisma schema without the
+      // tracing flag, #2284) is the same on every run; the apply adds none.
+      expect(again.warnings ?? [], name).toEqual(first.warnings ?? [])
       const outcome = await javascriptInstaller.apply(again)
       expect(outcome.outcome, name).toBe('already-instrumented')
-      const after = await Promise.all(['package.json', 'project.json', 'Dockerfile'].map((f) => read(dir, f).catch(() => null)))
+      const after = await Promise.all(files.map((f) => read(dir, f).catch(() => null)))
       expect(after, name).toEqual(snapshot)
     }
   })
@@ -579,7 +583,7 @@ describe('Node start path: the running app names itself as extraction does', () 
         '',
       ].join('\n'),
     )
-    const env: Record<string, string | undefined> = { ...process.env, OTEL_TRACES_EXPORTER: 'console', OTEL_LOG_LEVEL: 'error' }
+    const env: Record<string, string | undefined> = { ...process.env, OTEL_TRACES_EXPORTER: 'console', OTEL_LOG_LEVEL: 'error', OTEL_BSP_SCHEDULE_DELAY: '0' }
     delete env.OTEL_SERVICE_NAME
     delete env.OTEL_RESOURCE_ATTRIBUTES
     delete env.NODE_OPTIONS
@@ -593,7 +597,8 @@ describe('Node start path: the running app names itself as extraction does', () 
       env,
     })
     const out = `${res.stdout}${res.stderr}`
-    expect(out).toContain("'service.name': '@api/source'")
+    // The child's whole output names what went wrong if this fails.
+    expect(out, out).toContain("'service.name': '@api/source'")
     expect(out).not.toContain('unknown_service')
     expect(out).not.toContain('skipping instrumentation')
     expect(await read(dir, 'prisma-loaded')).toBe('yes')
@@ -660,6 +665,7 @@ describe('Node start path: a package-based Nx monorepo', () => {
       ...process.env,
       OTEL_TRACES_EXPORTER: 'console',
       OTEL_LOG_LEVEL: 'error',
+      OTEL_BSP_SCHEDULE_DELAY: '0',
       NX_TASK_TARGET_PROJECT: 'api',
       NX_WORKSPACE_ROOT: dir,
     }
@@ -670,7 +676,7 @@ describe('Node start path: a package-based Nx monorepo', () => {
       env,
     })
     const out = `${res.stdout}${res.stderr}`
-    expect(out).toContain("'service.name': 'api'")
+    expect(out, out).toContain("'service.name': 'api'")
     expect(out).not.toContain('acme-monorepo')
   }, 30000)
 
@@ -702,5 +708,25 @@ describe('Node start path: a package-based Nx monorepo', () => {
     expect(mapEdits(plan)).toEqual([])
     await javascriptInstaller.apply(plan)
     expect(await read(dir, '.neat/services.json')).toBe('[]\n')
+  })
+})
+
+describe('Node start path: a service qualified by its directory', () => {
+  it("names the runtime service by its id's name, not its display name", async () => {
+    // Two services named web: the JS workspace member keeps `web`, the walked
+    // one beside it is qualified by its directory (#2318): id service:web@web,
+    // display name "web (web/)", pkg.name `web@web`.
+    const { runtimeServiceName } = await import('../src/installers/index.js')
+    expect(runtimeServiceName({ pkg: { name: 'web@web' }, node: { name: 'web (web/)' } })).toBe('web@web')
+    const dir = await service({
+      'package.json': JSON.stringify({ name: 'web', scripts: { start: 'node server.js' } }, null, 2),
+      'server.js': "require('http').createServer().listen(3000)\n",
+      Dockerfile: 'FROM node:20-alpine\nWORKDIR /app\nCOPY . .\nRUN npm ci\nCMD ["node", "server.js"]\n',
+    })
+    const name = runtimeServiceName({ pkg: { name: 'web@web' }, node: { name: 'web (web/)' } })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop', serviceName: name })
+    expect(envNeat(plan)).toMatch(/^OTEL_SERVICE_NAME=web@web$/m)
+    expect(edits(plan).find((e) => e.file === 'Dockerfile')?.after).toContain('ENV OTEL_SERVICE_NAME="web@web"')
+    expect(mapEdits(plan)[0]?.after).toEqual({ name: 'web@web' })
   })
 })

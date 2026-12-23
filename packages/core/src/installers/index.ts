@@ -32,6 +32,15 @@ export type {
 
 // Lockfile basenames installers must never write to (ADR-047 — "lockfiles
 // never touched"). Used by the patch renderer's safety check below.
+/**
+ * The name a service's spans must carry (ADR-322): the name its id is built
+ * from, `pkg.name`. A qualified service (#2318) shows `node.name` as
+ * "web (web/)" but its id, and so its runtime service.name, is `web@web`.
+ */
+export function runtimeServiceName(svc: { pkg?: { name?: string }; node: { name: string } }): string {
+  return svc.pkg?.name ?? svc.node.name
+}
+
 export const FORBIDDEN_LOCKFILES: ReadonlySet<string> = new Set([
   'package-lock.json',
   'pnpm-lock.yaml',
