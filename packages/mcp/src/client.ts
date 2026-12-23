@@ -2,7 +2,7 @@
 // instead of fetch() directly so tests can swap in a stub implementation
 // without monkey-patching globals.
 
-import { liveDaemons } from './base-url.js'
+import { liveDaemons, PROJECT_FIX } from './base-url.js'
 
 export interface HttpClient {
   get<T>(path: string): Promise<T>
@@ -51,13 +51,9 @@ export function localDaemonHint(origin: string): string {
     return 'No NEAT daemon is running. Start one with `npx neat.is` (or `npx neat.is up`) in the project directory, then retry.'
   }
   const list = live.map((d) => `${d.record.project} → http://localhost:${d.record.ports.rest}`).join(', ')
-  const first = `http://localhost:${live[0]!.record.ports.rest}`
-  return (
-    `This MCP server is aimed at ${origin}, but no NEAT daemon answers there. Running: ${list}. ` +
-    'Fix: run `npx neat.is claude install` (or `npx neat.is skill --apply`) from the project directory to write its daemon address into the MCP config, ' +
-    `or set NEAT_CORE_URL=${first} in mcpServers.neat.env — ${restart}`
-  )
+  return `This MCP server is aimed at ${origin}, but no NEAT daemon answers there. Running: ${list}. ${PROJECT_FIX} — ${restart}`
 }
+
 
 function daemonRecoveryHint(url: string): string {
   let hostname = ''
