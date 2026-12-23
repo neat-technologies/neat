@@ -31,7 +31,7 @@ import type {
 import { Provenance } from '@neat.is/types'
 import { gzipSync } from 'node:zlib'
 import * as style from './style.js'
-import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase, specDivergencePhrase } from './incidents-render.js'
+import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase, incidentDetailLines, specDivergencePhrase } from './incidents-render.js'
 
 // ──────────────────────────────────────────────────────────────────────────
 // REST client
@@ -431,6 +431,7 @@ export async function runIncidents(
     const blockLines: string[] = []
     for (const ev of ordered) {
       blockLines.push(`  ${ev.timestamp} — ${ev.service}: ${ev.errorMessage}`)
+      for (const l of incidentDetailLines(ev.errorDetail)) blockLines.push(`    ${l}`)
       if (ev.exceptionType) blockLines.push(`    exception: ${ev.exceptionType}`)
       for (const l of deployHintLines(contexts.get(ev.id))) blockLines.push(`    ${l}`)
       blockLines.push(`    trace=${ev.traceId} span=${ev.spanId}`)

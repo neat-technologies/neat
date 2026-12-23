@@ -137,6 +137,18 @@ describe('applyFixAction (manifest edit)', () => {
     expect((await readJson(path.join(dir, 'package.json'))).dependencies.lodash).toBe('^4.17.15')
   })
 
+  it('never edits package.json for a version a container file pins', async () => {
+    const dir = await project({ name: 'shop', dependencies: { lodash: '^4.17.15' } }, lockWith('lodash', '4.17.15'))
+    const regen = regenSpy()
+    const base = mkCard({ name: 'n8n', version: '1.100.0' })
+    const card = { ...base, dependency: { ...base.dependency, manifest: { file: 'Dockerfile', line: 1 } } }
+    const before = await fs.readFile(path.join(dir, 'package.json'), 'utf8')
+    const r = await applyFixAction(dir, card, { regenerateLock: regen.fn })
+    expect(r).toMatchObject({ applied: false, reason: expect.stringContaining('pinned at Dockerfile:1, not in package.json') })
+    expect(regen.calls).toEqual([])
+    expect(await fs.readFile(path.join(dir, 'package.json'), 'utf8')).toBe(before)
+  })
+
   it('is a no-op (no npm) when the dependency is already at the target', async () => {
     const dir = await project({ name: 'shop', dependencies: { lodash: '^4.17.21' } }, lockWith('lodash', '4.17.21'))
     const regen = regenSpy()

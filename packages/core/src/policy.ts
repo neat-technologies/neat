@@ -678,9 +678,16 @@ export function selectApplicablePolicies(
   if (!graph.hasNode(nodeId)) return []
   const node = graph.getNodeAttributes(nodeId) as GraphNode
   const out: ApplicablePolicy[] = []
+  // A hosted project's merged set passes each variant of an id (policy-union.ts
+  // policyVariants): the id applies when any variant's rule matches, and is listed once,
+  // from the first that does. A policy.json declares each id once, so locally this skips
+  // nothing.
+  const listed = new Set<string>()
   for (const policy of policies) {
+    if (listed.has(policy.id)) continue
     const m = matchPolicyToNode(graph, policy, nodeId, node)
     if (!m) continue
+    listed.add(policy.id)
     out.push({
       policyId: policy.id,
       policyName: policy.name,

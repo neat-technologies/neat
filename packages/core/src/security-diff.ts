@@ -9,7 +9,7 @@ import type { InventoryItem } from './advisories/index.js'
 import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
 import { buildSecurityCards, isImportedDependency, rankSecurityCards, reconcileSecurityCards } from './security-card.js'
-import { loadMatchedCode, type LoadDependencyCode } from './security-scan.js'
+import { loadMatchedCode, unknownVersionsOf, type LoadDependencyCode } from './security-scan.js'
 import { loadMatchedDependencyCode } from './dependency-code-loop.js'
 import { setCheckoutSubdir } from './extract/scan-guard.js'
 
@@ -52,9 +52,10 @@ function ordered(entries: SecurityDiffEntry[], side: Side): SecurityDiffEntry[] 
  * of a package in one service, the most exposed card stands for it.
  *
  * - `introduced`: a finding after (`imported` or above) that wasn't one before,
- *   including a package that was only in the lockfile and is now imported.
+ *   including a package that was only in the lockfile and is now imported, or whose
+ *   affected n8n node a workflow step now uses.
  * - `removed`: a finding before that isn't one after, whether the package went,
- *   moved to an unaffected version, or is no longer imported.
+ *   moved to an unaffected version, or is no longer imported or used.
  * - `stillPresent`: a finding on both sides.
  * - `context`: matches that are only in the lockfile, appearing or going.
  */
@@ -132,6 +133,11 @@ export async function scanDiffGraphs(
     errors: loaded.errors,
     base: { ref: refs.base, inventory: invB.length },
     head: { ref: refs.head, inventory: invA.length },
+    // What the head doesn't pin can't be matched, so the diff says so (dependency-inventory.md §3).
+    ...((): { unknownVersions?: ReturnType<typeof unknownVersionsOf> } => {
+      const u = unknownVersionsOf(after, opts.service)
+      return u.length > 0 ? { unknownVersions: u } : {}
+    })(),
   }
   if (!loaded.snapshot) {
     return { ...head, asOf: null, introduced: [], removed: [], stillPresent: [], context: { introduced: [], removed: [] } }
