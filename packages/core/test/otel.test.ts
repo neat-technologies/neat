@@ -104,7 +104,7 @@ describe('parseOtlpRequest', () => {
     }
   }
 
-  it('reads db.namespace as the database name when db.name is absent (#2379)', () => {
+  it('carries db.namespace as sent beside db.name (#2379)', () => {
     const [span] = parseOtlpRequest(
       dbSpanBody([
         { key: 'db.system.name', value: { stringValue: 'postgresql' } },
@@ -112,10 +112,11 @@ describe('parseOtlpRequest', () => {
       ]),
     )
     expect(span!.dbSystem).toBe('postgresql')
-    expect(span!.dbName).toBe('orders')
+    expect(span!.dbName).toBeUndefined()
+    expect(span!.dbNamespace).toBe('orders')
   })
 
-  it('prefers db.name over db.namespace when a span carries both (#2379)', () => {
+  it('keeps db.name and db.namespace apart when a span carries both (#2379)', () => {
     const [span] = parseOtlpRequest(
       dbSpanBody([
         { key: 'db.system', value: { stringValue: 'postgresql' } },
@@ -124,6 +125,7 @@ describe('parseOtlpRequest', () => {
       ]),
     )
     expect(span!.dbName).toBe('legacy')
+    expect(span!.dbNamespace).toBe('stable')
   })
 
   it('hoists messaging.system and the canonical destination onto the parsed span', () => {
