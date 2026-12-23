@@ -87,8 +87,8 @@ import {
   clearFinalSaveMarker,
   closeWithin,
   finalSaveMarkerEnabled,
+  saveThenMarkFinal,
   STOP_CLOSE_TIMEOUT_MS,
-  writeFinalSaveMarker,
 } from './final-save.js'
 import { episodesPushFromEnv } from './episodes-push.js'
 
@@ -123,11 +123,14 @@ export interface DaemonRecord {
 }
 
 // `<project>/neat-out/daemon.json` — the authoritative per-project record.
-// How long stop() waits for spans the receiver accepted but hasn't applied.
-// Cloud Run gives an instance about 10 seconds after SIGTERM, and stop() can
-// then spend up to SHUTDOWN_PUSH_TIMEOUT_MS (3 s) on each of two control-plane
-// pushes before the final graph save. 2 s here keeps the worst case near 8 s,
-// inside that grace. NEAT_STOP_FLUSH_TIMEOUT_MS overrides it.
+// The most stop() waits for spans the receiver accepted but hasn't applied.
+// The wait also shares STOP_CLOSE_TIMEOUT_MS (2 s) with closing the listeners,
+// so it gets only what that deadline has left, and the final graph save starts
+// about 2 s after SIGTERM at worst. The control-plane pushes come after the
+// save and its marker, up to SHUTDOWN_PUSH_TIMEOUT_MS (3 s) each, so Cloud
+// Run's SIGKILL at about 10 s can cut one short without costing the graph
+// (persistence.md). NEAT_STOP_FLUSH_TIMEOUT_MS lowers the bound; it can't
+// raise it past the shared deadline.
 export const DEFAULT_STOP_FLUSH_TIMEOUT_MS = 2_000
 
 export function stopFlushTimeoutMs(): number {
@@ -1838,20 +1841,25 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     // End the daemon's own held request first: the listener below waits for
     // every open response before it closes.
     if (bind) configureCpuHold(null)
-    // Both listeners share one bound: a slow read must not hold the shutdown save back (neat-infra#686).
-    const closeBy = Date.now() + STOP_CLOSE_TIMEOUT_MS
-    for (const [label, app] of [['OTLP', otlpApp], ['REST', restApp]] as const) {
-      if (app && !(await closeWithin(app, closeBy))) {
-        console.warn(`neatd: ${label} listener still had open requests after ${STOP_CLOSE_TIMEOUT_MS}ms at shutdown; ended them`)
+    // Closing both listeners and applying the receiver's accepted spans share one
+    // deadline from here, so neither a slow read nor a stuck span handler holds
+    // the shutdown save back past about 2 s (neat-infra#686, persistence.md).
+    const stopBy = Date.now() + STOP_CLOSE_TIMEOUT_MS
+    if (otlpApp) {
+      if (!(await closeWithin(otlpApp, stopBy))) {
+        console.warn(`neatd: OTLP listener still had open requests after ${STOP_CLOSE_TIMEOUT_MS}ms at shutdown; ended them`)
       }
-      if (app && app === otlpApp) {
-        // The receiver answers before it applies a batch, so spans it accepted can
-        // still be routing (a broken slot's recovery writes the registry) after
-        // the listener closes. Apply them now, so they reach the final save below
-        // and nothing writes under NEAT_HOME once stop() resolves. Bounded, so a
-        // handler that never settles can't hold shutdown past the supervisor's grace.
-        await flushReceiverBounded(otlpApp, stopFlushTimeoutMs())
-      }
+      // The receiver answers before it applies a batch, so spans it accepted can
+      // still be routing (a broken slot's recovery writes the registry) after
+      // the listener closes. Apply them now, so they reach the final save below
+      // and nothing writes under NEAT_HOME once stop() resolves. Bounded by what
+      // is left of the shared deadline, and never longer than
+      // NEAT_STOP_FLUSH_TIMEOUT_MS, so a handler that never settles can't hold
+      // shutdown past the supervisor's grace.
+      await flushReceiverBounded(otlpApp, Math.min(stopFlushTimeoutMs(), Math.max(0, stopBy - Date.now())))
+    }
+    if (restApp && !(await closeWithin(restApp, stopBy))) {
+      console.warn(`neatd: REST listener still had open requests after ${STOP_CLOSE_TIMEOUT_MS}ms at shutdown; ended them`)
     }
     // Incidents still held for retry can't outlive the process: log them as lost (#1678).
     incidentRetry.shutdown()
@@ -1867,9 +1875,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     for (const slot of slots.values()) {
       if (slot.status === 'active' && slot.outPath) {
         const outPath = slot.outPath
-        await saveGraphToDisk(slot.graph, outPath)
-          .then(() => (markFinal ? writeFinalSaveMarker(outPath) : undefined))
-          .catch(() => {})
+        await saveThenMarkFinal(() => saveGraphToDisk(slot.graph, outPath), outPath, markFinal)
       }
     }
     await spanMeter.flush()

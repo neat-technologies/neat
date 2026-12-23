@@ -10,6 +10,7 @@ import {
   closeWithin,
   finalSaveMarkerEnabled,
   finalSaveMarkerPath,
+  saveThenMarkFinal,
   writeFinalSaveMarker,
 } from '../src/final-save.js'
 
@@ -43,6 +44,49 @@ describe('the final-save marker', () => {
     expect(finalSaveMarkerEnabled({})).toBe(false)
     expect(finalSaveMarkerEnabled({ NEAT_INCIDENT_DURABLE_TOKEN: '' })).toBe(false)
     expect(finalSaveMarkerEnabled({ NEAT_INCIDENT_DURABLE_TOKEN: 'sidecar-token' })).toBe(true)
+  })
+})
+
+describe('a shutdown save that fails', () => {
+  it('writes no marker and logs one line naming the graph file and the save', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-final-save-'))
+    cleanup.push(() => fs.rm(dir, { recursive: true, force: true }))
+    const outPath = path.join(dir, 'graph.json')
+    const lines: string[] = []
+
+    await saveThenMarkFinal(async () => { throw new Error('ENOSPC: no space left on device') }, outPath, true, (l) => lines.push(l))
+
+    expect(await fs.readdir(dir)).toEqual([])
+    expect(lines).toEqual([
+      `neatd: shutdown save of ${outPath} failed; no final-save marker written (ENOSPC: no space left on device)`,
+    ])
+  })
+
+  it('logs one line naming the marker when the save landed but the marker write failed', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-final-save-'))
+    cleanup.push(() => fs.rm(dir, { recursive: true, force: true }))
+    const outPath = path.join(dir, 'graph.json')
+    // A directory where the marker's temporary file goes, so writing it fails.
+    await fs.mkdir(`${finalSaveMarkerPath(outPath)}.tmp`)
+    const lines: string[] = []
+
+    await saveThenMarkFinal(() => fs.writeFile(outPath, '{}'), outPath, true, (l) => lines.push(l))
+
+    await expect(fs.stat(finalSaveMarkerPath(outPath))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain(`shutdown save of ${outPath} landed but writing its final-save marker failed`)
+  })
+
+  it('logs nothing and marks the save final when both land', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-final-save-'))
+    cleanup.push(() => fs.rm(dir, { recursive: true, force: true }))
+    const outPath = path.join(dir, 'graph.json')
+    const lines: string[] = []
+
+    await saveThenMarkFinal(() => fs.writeFile(outPath, '{}'), outPath, true, (l) => lines.push(l))
+
+    expect((await fs.readdir(dir)).sort()).toEqual(['graph.json', 'graph.json.final-save'])
+    expect(lines).toEqual([])
   })
 })
 

@@ -42,6 +42,36 @@ export async function writeFinalSaveMarker(outPath: string, now: () => number = 
 }
 
 /**
+ * One project's shutdown save, then its marker when `markFinal`. Neither step throws: a failure is logged as one
+ * line naming the graph file and the step that failed (the error's message only, never graph contents), and a
+ * failed save writes no marker. The sidecar's own "did not mark" line reads the same for a failed save and a
+ * slow daemon; this line tells them apart.
+ */
+export async function saveThenMarkFinal(
+  save: () => Promise<void>,
+  outPath: string,
+  markFinal: boolean,
+  log: (line: string) => void = console.error,
+): Promise<void> {
+  try {
+    await save()
+  } catch (err) {
+    log(`neatd: shutdown save of ${outPath} failed; no final-save marker written (${errorMessage(err)})`)
+    return
+  }
+  if (!markFinal) return
+  try {
+    await writeFinalSaveMarker(outPath)
+  } catch (err) {
+    log(`neatd: shutdown save of ${outPath} landed but writing its final-save marker failed (${errorMessage(err)})`)
+  }
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/**
  * Close a listener, waiting for its open responses only until `deadline`. Past it, the connections still open
  * are ended, so one slow read can't hold the shutdown save back. Returns whether it closed in time.
  */
