@@ -6,13 +6,6 @@ import { createRequire, register } from 'node:module'
 
 const pick = (m, k) => (m && k in m ? m[k] : m && m.default && m.default[k])
 
-try {
-  register('@opentelemetry/instrumentation/hook.mjs', import.meta.url)
-} catch (_e) {
-  // Older Node without module.register(): the SDK still starts; ESM patching of
-  // third-party imports degrades to the stack-walk + context floor.
-}
-
 // The handler-entry and off-stack facades hook modules as the app loads them.
 // This build has no `require` of its own, so hand it one. An ESM `import
 // express` never passes through require(), so also hand over import-in-the-
@@ -31,20 +24,41 @@ function moduleLoaders() {
   return { require: req, ImportHook }
 }
 
-try {
-  const NodeSDK = pick(await import('@opentelemetry/sdk-node'), 'NodeSDK')
-  const getNodeAutoInstrumentations = pick(
-    await import('@opentelemetry/auto-instrumentations-node'),
-    'getNodeAutoInstrumentations',
-  )
-  const trace = pick(await import('@opentelemetry/api'), 'trace')
-  const mod = await import('./dist/index.js')
-  mod.wire({ NodeSDK, getNodeAutoInstrumentations, trace, loaders: moduleLoaders() })
-} catch (err) {
+// A package manager or task runner that inherited NODE_OPTIONS starts nothing
+// here, not even the loader hook; the app it launches still does
+// (sdk-install.md, Node tooling skip list).
+async function isToolingProcess() {
   try {
-    const mod = await import('./dist/index.js')
-    mod.warnInactive(err)
+    return (await import('./dist/tooling.js')).skipToolingProcess()
   } catch (_e) {
-    console.warn('[neat] OpenTelemetry failed to start; running without OBSERVED tracing: ' + err)
+    // The check is best-effort: without it, the process starts as before.
+    return false
+  }
+}
+
+if (!(await isToolingProcess())) {
+  try {
+    register('@opentelemetry/instrumentation/hook.mjs', import.meta.url)
+  } catch (_e) {
+    // Older Node without module.register(): the SDK still starts; ESM patching of
+    // third-party imports degrades to the stack-walk + context floor.
+  }
+
+  try {
+    const NodeSDK = pick(await import('@opentelemetry/sdk-node'), 'NodeSDK')
+    const getNodeAutoInstrumentations = pick(
+      await import('@opentelemetry/auto-instrumentations-node'),
+      'getNodeAutoInstrumentations',
+    )
+    const trace = pick(await import('@opentelemetry/api'), 'trace')
+    const mod = await import('./dist/index.js')
+    mod.wire({ NodeSDK, getNodeAutoInstrumentations, trace, loaders: moduleLoaders() })
+  } catch (err) {
+    try {
+      const mod = await import('./dist/index.js')
+      mod.warnInactive(err)
+    } catch (_e) {
+      console.warn('[neat] OpenTelemetry failed to start; running without OBSERVED tracing: ' + err)
+    }
   }
 }

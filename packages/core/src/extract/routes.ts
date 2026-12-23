@@ -17,7 +17,8 @@ import {
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { isTestOrFixturePath, type DiscoveredService } from './shared.js'
-import { recordExtractionError } from './errors.js'
+import { noteUnresolvedRoutePrefix, recordExtractionError } from './errors.js'
+import { pyStaticStringText, pythonMountPrefixes, type MountedPrefix } from './python-mounts.js'
 import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shared.js'
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
 import { upsertRouteNode } from './route-node.js'
@@ -121,6 +122,9 @@ export interface ExtractedRoute {
   // the recogniser tests can assert the module/pluralisation logic the path
   // template alone can't show (a `scope module:` route differs only here).
   controller?: string
+  // The pydantic settings defaults (`Settings.API_V1_STR`) the route's mount
+  // prefix read, when it read any: an assumed prefix (python-mounts.ts).
+  prefixSettings?: string[]
 }
 
 // Gin, Echo, and Fiber all declare their route table the same way — a router
@@ -1002,19 +1006,6 @@ function nextRoutesFromFile(
 
 // ── Python / FastAPI decorator routes ───────────────────────────────────────
 
-// The interior text of a Python string literal, stripped of quotes. Returns
-// null for an f-string carrying interpolation (a route path is a static
-// literal); returns '' for an empty string (no `string_content` child).
-function pyStaticStringText(node: Parser.SyntaxNode): string | null {
-  if (node.type !== 'string') return null
-  for (let i = 0; i < node.namedChildCount; i++) {
-    const child = node.namedChild(i)
-    if (child?.type === 'interpolation') return null // f-string — not a static path
-    if (child?.type === 'string_content') return child.text
-  }
-  return ''
-}
-
 // Read a keyword argument whose value is a list of string literals:
 // `methods=['GET','POST']` → ['GET','POST']. Anything else → [].
 function keywordArrayStrings(argsNode: Parser.SyntaxNode, key: string): string[] {
@@ -1147,12 +1138,14 @@ function collectMountPrefixes(
 // The declared template keeps its `{id}` params verbatim so an OBSERVED server
 // span's `http.route` lands on the same node.
 //
-// Out of scope, deferred like express `app.use('/api', router)`: cross-file /
-// nested mounting. The one-level, in-file prefix is composed as-is.
+// Cross-file and nested mounting is composed by `pythonMountPrefixes`
+// (python-mounts.ts): `mounted` maps a router variable in this file to the full
+// prefix an app serves it under, and wins over the in-file composition.
 export function pythonRoutesFromSource(
   source: string,
   parser: Parser,
   framework: string,
+  mounted?: ReadonlyMap<string, MountedPrefix>,
 ): ExtractedRoute[] {
   const tree = parseSource(parser, source)
   const prefixes = collectPythonRouterPrefixes(tree.rootNode)
@@ -1179,20 +1172,24 @@ export function pythonRoutesFromSource(
     if (rawPath === null || !rawPath.startsWith('/')) return
 
     const obj = fn.childForFieldName('object')?.text
+    const composed = obj ? mounted?.get(obj) : undefined
     const routerPrefix = obj ? (prefixes.get(obj) ?? '') : ''
     const mountPrefix = obj ? (mounts.get(obj) ?? '') : ''
-    const pathTemplate = canonicalizeTemplate(mountPrefix + routerPrefix + rawPath)
+    const pathTemplate = canonicalizeTemplate(
+      composed !== undefined ? composed.prefix.replace(/\/+$/, '') + rawPath : mountPrefix + routerPrefix + rawPath,
+    )
     const line = node.startPosition.row + 1
+    const assumed = composed?.settings?.length ? { prefixSettings: composed.settings } : {}
 
     if (isVerb) {
-      out.push({ method: method.toUpperCase(), pathTemplate, line, framework })
+      out.push({ method: method.toUpperCase(), pathTemplate, line, framework, ...assumed })
       return
     }
     // `.route` (Flask, default GET) / `.api_route` (FastAPI) — one route per method.
     const methods = keywordArrayStrings(args!, 'methods')
     const list = methods.length > 0 ? methods : isFlaskRoute ? ['GET'] : ['ALL']
     for (const m of list) {
-      out.push({ method: m === 'ALL' ? 'ALL' : m.toUpperCase(), pathTemplate, line, framework })
+      out.push({ method: m === 'ALL' ? 'ALL' : m.toUpperCase(), pathTemplate, line, framework, ...assumed })
     }
   })
   return out
@@ -2883,6 +2880,15 @@ export async function addRoutes(
     const mountPrefixes = hasExpress
       ? await expressMountPrefixes(files, service.dir, await loadTsPathConfig(service.dir))
       : new Map<string, string>()
+    // Cross-file FastAPI / Flask mount-prefix composition (#2270): the same
+    // whole-program idea for Python, from each app down through include_router /
+    // register_blueprint and the imports between them. An unresolvable prefix is
+    // recorded, never guessed.
+    const pyMounts =
+      hasFastapi || hasFlask ? pythonMountPrefixes(files, service.dir) : null
+    for (const gap of pyMounts?.unresolved ?? []) {
+      noteUnresolvedRoutePrefix({ service: service.pkg.name, ...gap })
+    }
 
     for (const file of files) {
       // ADR-065 #1 — test-scope exclusion. A test that spins up a router isn't
@@ -2955,7 +2961,12 @@ export async function addRoutes(
         } else if (isPy) {
           routes =
             hasFastapi || hasFlask
-              ? pythonRoutesFromSource(file.content, pyParser, hasFastapi ? 'fastapi' : 'flask')
+              ? pythonRoutesFromSource(
+                  file.content,
+                  pyParser,
+                  hasFastapi ? 'fastapi' : 'flask',
+                  pyMounts?.prefixes.get(relFile),
+                )
               : []
           // Django's URLconf shape (a urlpatterns list) is independent of the
           // decorator shape, so a Django service's routes come from here too.
@@ -2994,6 +3005,9 @@ export async function addRoutes(
           line: route.line,
           framework: route.framework,
           discoveredVia: 'static',
+          ...(route.prefixSettings?.length
+            ? { prefixSource: 'settings-default' as const, prefixSettings: route.prefixSettings }
+            : {}),
         }
         if (upsertRouteNode(graph, node)) nodesAdded++
         // `service ──CONTAINS──▶ route` — the service owns its routes the same
