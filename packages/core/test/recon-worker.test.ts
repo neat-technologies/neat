@@ -132,7 +132,9 @@ describe('recon worker (recon-worker.md)', () => {
     const cp = fakeCp()
     const other = async () => ({ owner: 'acme', name: 'shop', commit: HEAD, subjectDigest: 'sha256:other' }) as never
     await runReconWorker(dispatch(), 't', { ...base, readSubject: other, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
-    expect(cp.callbacks().at(-1)).toMatchObject({ completed: true, conditions: [{ name: 'subject', status: 'unknown', source: 'oracle' }] })
+    expect(cp.callbacks().at(-1)).toMatchObject({ completed: true, conditions: [{ name: 'subject', status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }] })
+    // NEAT's side (neat#2293): a reasonless unknown would conclude the hosted check as failure.
+    expect(cp.callbacks().at(-1).conditions[0].reason).toBe('sandbox-unavailable')
   })
 
   it('retries a 409 once at the revision the control plane names (rule 7)', async () => {
@@ -188,13 +190,13 @@ describe('recon worker (recon-worker.md)', () => {
     const refused = conditionsOf(record({ advisory: [], verdict: { conditions: [c('blast-radius'), c('bad name\n', 'fail')], findings: [], passed: false } as never }))
     expect(refused).toEqual([
       { name: 'blast-radius', status: 'pass', source: 'oracle' },
-      { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle' },
+      { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' },
     ])
     // Past the cap: 199 kept and the stand-in last, so the cut-off ones can't read as passing.
     const many = Array.from({ length: 205 }, (_, i) => c(`check-${i}`, i === 204 ? 'fail' : 'pass'))
     const capped = conditionsOf(record({ advisory: [], verdict: { conditions: many, findings: [], passed: false } as never }))
     expect(capped).toHaveLength(200)
-    expect(capped.at(-1)).toEqual({ name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle' })
+    expect(capped.at(-1)).toEqual({ name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' })
     // The control plane's ident() takes these names as they are.
     expect(conditionsOf(record({ advisory: [], verdict: { conditions: [c('Recon/UI@web+1:a.b-c')], findings: [], passed: true } as never }))).toHaveLength(1)
   })
