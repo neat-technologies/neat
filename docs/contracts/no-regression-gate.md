@@ -4,6 +4,8 @@ description: The `neat gate` verb and the action's `no-regression-gate` input (A
 governs:
   - "packages/core/src/gate-cli.ts"
   - "packages/core/test/gate-cli.test.ts"
+  - "packages/core/src/gate-verdict-file.ts"
+  - "packages/core/test/gate-verdict-file.test.ts"
   - "packages/core/src/gate-providers.ts"
   - "packages/core/test/gate-providers.test.ts"
   - "packages/action/src/gate.mjs"
@@ -170,3 +172,38 @@ Anything else is not eligible, and the merge doesn't start. The result names whi
 **Pinned to the subject.** An eligible merge is made at the head sha eligibility was computed on, the way `merge-on-pass` pins its direct merge (section 4). A newer commit has no eligibility until it is computed again.
 
 On recon-wip, nothing here is built: `GateChangeClassSchema`, `AUTO_MERGE_CLASSES` and `merge-eligibility.ts` don't exist. Eligibility also depends on two things that aren't built. The `proven-policies` grace-period marker comes with the #1920 code PRs. The Recon verdict lookup comes with neat-infra#497.
+
+## 7. The verdict file and its check (neat-infra#490)
+
+`neat gate --sandbox --verdict-file <file>` writes the run's verdict to a file bound to the files it covered, and `neat gate check [<file>]` says whether that verdict still speaks for the checkout in front of it. The sandbox run can take half an hour; the check runs no Docker, makes no network call and needs no daemon, so CI can run it on every push. [`cli-surface.md`](./cli-surface.md) has the flags and exit codes. It applies neat-infra `recon-runs.md` rule 2, a verdict authorizes its subject and nothing else, to a tree instead of a commit, because committing the verdict file moves the commit.
+
+**What it covers.** Every file in the repository that git tracks or doesn't ignore (`git ls-files --cached --others --exclude-standard`), not only the changed ones: the repo's tests can read any of them, so a narrower list would claim more than the run showed. Three things are left out:
+- the verdict file itself, by the path it is written to or read from;
+- what the sandbox's build copy leaves out by name ([`sandbox-qa.md`](./sandbox-qa.md) section 1: `node_modules`, virtual environments, `.env` and `.env.*`), so no hash of an env file is ever written;
+- a tracked file that is gone from the working tree.
+
+**The hashes** are the ones `recon-runs.md` rule 1 defines, not a second kind: the same path spelling, the same hash per path, and the same digest over the sorted `<path>\0<hash>\n` lines, computed by the same code (`recon-subject.ts`). Only the set differs. Rule 1's set is what differs from a commit; this one is the whole tree. So a chmod alone doesn't count here either. A submodule counts as its checked-out commit, and one with uncommitted changes has no hash, so it can't be covered.
+
+**The file** (`GateVerdictFileSchema`, `@neat.is/types`) is JSON: `version`, `passed`, the conditions as `{ name, status, reason?, required }`, `baseSha`, `commit` (`HEAD` when it ran), `computedAt`, `expiresAt`, `digest` and `files` (`{ path, hash }`, sorted). It carries no condition detail, no evidence and no file content. The paths and hashes stay in the user's repository: nothing posts the file, and the stored run and the control plane still get digests only.
+
+**Writing it.**
+- Only from a `--sandbox` run on the working tree, at the full scope. A `--head` ref, the checkout form and `NEAT_GATE_SCOPE=blast-radius` are refused as misuse, because the files on disk wouldn't be the ones judged, or not all of them would have been.
+- A verdict that did not pass is written as one, so the file never keeps an older pass over a newer failure. A run that ends with no verdict writes nothing, and an earlier file still speaks only for its own hashes. The gate's exit code is unchanged by a written file.
+- The files are hashed before the run and again after it. If they moved, no file is written and the gate exits `1`.
+- An existing file that isn't a NEAT verdict file is never overwritten.
+
+**Its age.** A verdict expires 14 days after it was computed, or after `--max-age <days>`, at most 90. Dependencies, base images and advisories move while the files stand still. The check takes `--max-age` too, and the shorter of the two holds: CI can tighten a verdict's age and never extend it. A file whose dates give it more than 90 days, or that was computed in the future (five minutes of clock skew aside), is refused as unreadable.
+
+**The check refuses, with exit `1` and one plain reason**, a verdict that is:
+- `missing`: there is no file;
+- `unreadable`: not JSON, not the schema, or contradicting itself (`passed` with a required condition that isn't `pass`, no `tests` condition, or a digest its own file list doesn't give);
+- `not-passed`: the run failed or was unknown;
+- `expired`: past its age;
+- `stale`: a covered file changed or is gone, or a file exists that the verdict never covered. It names up to ten of them, with the count;
+- `checkout-unreadable`: git couldn't list the checkout, or a file couldn't be read.
+
+Nothing else passes, and there is no flag that turns a refusal into a pass. A pull request job that checks out GitHub's merge commit gets `stale` whenever the default branch has moved, and that is right: the merged tree is not the tree that was tested. A step that leaves unignored files in the checkout has the same effect, so the check runs before a build.
+
+**What it proves, and what it doesn't.** It proves that the files on disk are the ones the file lists, that the file agrees with itself, and that it isn't past its age by the machine's clock. It catches the ordinary case, a gate that quietly went out of date.
+
+It does not prove that a run happened. The file isn't signed, and anyone who can edit the repository can write one with the right hashes and `passed: true`, or change the workflow that runs the check. A key kept where the repository's own jobs can use it wouldn't change that. It also doesn't prove the change was compared with today's base: `baseSha` says which commit it was held against, and the check never re-runs the comparison. A repository that needs a pass its authors can't write requires the hosted Recon check, whose verdict the control plane derives and keeps (neat-infra `recon-runs.md` rule 7), or runs `neat gate --sandbox` in CI. The check says "matches", never "verified".
