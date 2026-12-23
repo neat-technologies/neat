@@ -13,7 +13,7 @@
 import semver from 'semver'
 import {
   installedPrismaClientVersion,
-  resolvePrismaSchema,
+  locatePrismaSchema,
   schemaEnablesTracingPreview,
 } from '../extract/databases/prisma-schema.js'
 
@@ -51,7 +51,11 @@ export async function prismaTracingWarning(
   if (need === 'unsupported') {
     return `Prisma ${shown} in ${serviceDir} has no tracing (it arrived in ${TRACING_PREVIEW_FROM}), so its queries will not appear at runtime. Upgrade @prisma/client to ${TRACING_GA_FROM} or later.`
   }
-  const schema = await resolvePrismaSchema(serviceDir)
+  const located = await locatePrismaSchema(serviceDir)
+  if (located && 'unresolved' in located) {
+    return `Prisma ${shown} only emits spans with the tracing preview flag, and NEAT could not check it: ${located.unresolved}. Make sure the generator block lists previewFeatures = ["tracing"], then run prisma generate (or upgrade @prisma/client to ${TRACING_GA_FROM} or later).`
+  }
+  const schema = located
   if (schema && schemaEnablesTracingPreview(schema.files)) return null
   const generatorFile = schema?.files.find((f) => /generator\s+\w+\s*\{/.test(f.content)) ?? schema?.files[0]
   const where = generatorFile ? generatorFile.path : 'the Prisma schema'

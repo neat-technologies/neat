@@ -1,8 +1,10 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  locatePrismaSchema,
+  prismaConfigSchema,
   resolvePrismaSchema,
   schemaEnablesTracingPreview,
   schemaFromPrismaConfig,
@@ -97,9 +99,49 @@ describe('Prisma schema location', () => {
     expect(path.relative(dir, schema!.files[0]!.path)).toBe(path.join('db', 'schema.prisma'))
   })
 
-  it('does not evaluate a computed prisma.config schema and moves on', () => {
-    expect(schemaFromPrismaConfig(`export default defineConfig({ schema: path.join('prisma', 'schema.prisma') })`)).toBeNull()
+  it('reads only a top-level string-literal schema from prisma.config', () => {
+    expect(prismaConfigSchema(`export default defineConfig({ schema: path.join('prisma', 'schema.prisma') })`)).toEqual({ computed: true })
+    expect(prismaConfigSchema('export default defineConfig({ schema: `${root}/schema.prisma` })')).toEqual({ computed: true })
+    expect(prismaConfigSchema('export default defineConfig({ schema })')).toEqual({ computed: true })
+    expect(prismaConfigSchema(`export default { schema: "prisma/" }`)).toEqual({ path: 'prisma/' })
+    expect(prismaConfigSchema('export default defineConfig({ schema: `db/schema.prisma` })')).toEqual({ path: 'db/schema.prisma' })
+    // A nested `schema` key is not the schema path.
+    expect(prismaConfigSchema(`export default defineConfig({ views: { schema: 'v' }, migrations: { path: 'm' } })`)).toEqual({ absent: true })
+    expect(prismaConfigSchema(`export default defineConfig({ views: { schema: 'v' }, schema: 'real/schema.prisma' })`)).toEqual({ path: 'real/schema.prisma' })
+    // `export default config` resolves through the const it names.
+    expect(prismaConfigSchema(`const config = { earlyAccess: true, schema: 'x.prisma' } satisfies PrismaConfig\nexport default config\n`)).toEqual({ path: 'x.prisma' })
     expect(schemaFromPrismaConfig(`export default { schema: "prisma/" }`)).toBe('prisma/')
+  })
+
+  it('leaves the schema unresolved when prisma.config computes it, and records why', async () => {
+    const dir = await service({
+      'package.json': pkgJson({ prisma: { schema: 'other/schema.prisma' } }),
+      'prisma.config.ts': `import path from 'node:path'\nexport default defineConfig({ schema: path.join('db', 'schema.prisma') })\n`,
+      'db/schema.prisma': SCHEMA,
+      'other/schema.prisma': SCHEMA,
+      'prisma/schema.prisma': SCHEMA,
+    })
+    expect(await resolvePrismaSchema(dir)).toBeNull()
+    const located = await locatePrismaSchema(dir)
+    expect(located && 'unresolved' in located ? located.file : null).toBe(path.join(dir, 'prisma.config.ts'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await prismaParser.parse(dir)).toEqual([])
+      expect(await prismaColumnEndpoints(dir)).toEqual([])
+      expect(warn.mock.calls.map((c) => String(c[0])).join('\n')).toContain('prisma.config.ts')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('falls through to package.json when prisma.config sets no schema', async () => {
+    const dir = await service({
+      'package.json': pkgJson({ prisma: { schema: 'src/prisma/schema.prisma' } }),
+      'prisma.config.ts': `export default defineConfig({ views: { schema: 'v' }, migrations: { path: 'm' } })\n`,
+      'src/prisma/schema.prisma': SCHEMA,
+    })
+    const schema = await resolvePrismaSchema(dir)
+    expect(schema?.source).toBe('package.json')
   })
 
   it('resolves nothing when the configured path is missing, even with a default present', async () => {
@@ -203,6 +245,15 @@ describe('Prisma tracing preview flag', () => {
     const dir = await prismaService('6.19.0', SCHEMA)
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect((plan.warnings ?? []).some((w) => w.includes('Prisma'))).toBe(false)
+  })
+
+  it('says the flag could not be checked when prisma.config computes the schema', async () => {
+    const dir = await prismaService('5.22.0', SCHEMA)
+    await fs.writeFile(path.join(dir, 'prisma.config.ts'), `export default defineConfig({ schema: path.join('src', 'prisma') })\n`)
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    const warning = (plan.warnings ?? []).find((w) => w.includes('Prisma'))
+    expect(warning).toContain('could not check')
+    expect(warning).toContain('prisma.config.ts')
   })
 
   it('reads the version from package-lock.json when nothing is installed', async () => {

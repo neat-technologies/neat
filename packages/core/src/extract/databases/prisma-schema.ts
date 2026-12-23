@@ -40,12 +40,85 @@ const CONFIG_FILES = [
 
 const SKIP_DIRS = new Set(['node_modules', 'migrations', '.git'])
 
-// The `schema: "..."` property of a prisma.config file, when it is a plain
-// string literal. Anything computed (`path.join(...)`) is not evaluated.
+// What a prisma.config file says about the schema: a string-literal top-level
+// `schema` (`{ path }`), a top-level `schema` NEAT can't evaluate (`computed`),
+// or no top-level `schema` at all (`absent`). Only the config object's own
+// key counts; `views: { schema: ... }` is not the schema path.
+export type PrismaConfigSchema = { path: string } | { computed: true } | { absent: true }
+
+function stripComments(content: string): string {
+  return content.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\'"`])\/\/.*$/gm, '$1')
+}
+
+// Index of the `{` that opens the exported config object: the argument of
+// `defineConfig(`, the value of `export default` / `module.exports =`, or the
+// initializer of the const an `export default <name>` names.
+function configObjectStart(src: string): number {
+  const direct = /(?:defineConfig\s*\(|export\s+default|module\.exports\s*=)\s*\{/.exec(src)
+  if (direct) return direct.index + direct[0].length - 1
+  const named = /export\s+default\s+([A-Za-z_$][\w$]*)/.exec(src) ?? /module\.exports\s*=\s*([A-Za-z_$][\w$]*)/.exec(src)
+  if (named) {
+    const decl = new RegExp(`(?:const|let|var)\\s+${named[1]}\\b[^=]*=\\s*\\{`).exec(src)
+    if (decl) return decl.index + decl[0].length - 1
+  }
+  return -1
+}
+
+export function prismaConfigSchema(content: string): PrismaConfigSchema {
+  const src = stripComments(content)
+  const open = configObjectStart(src)
+  if (open < 0) {
+    // No config object NEAT can read. A `schema` key somewhere means the file
+    // may set one; say so rather than read another schema.
+    return /\bschema\s*[:,}]/.test(src) ? { computed: true } : { absent: true }
+  }
+  let depth = 0
+  let quote: string | null = null
+  let atKeyStart = true
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i]!
+    if (quote) {
+      if (ch === '\\') i++
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+      atKeyStart = false
+      continue
+    }
+    if (ch === '{' || ch === '[' || ch === '(') {
+      depth++
+      atKeyStart = depth === 1
+      continue
+    }
+    if (ch === '}' || ch === ']' || ch === ')') {
+      depth--
+      if (depth === 0) break
+      continue
+    }
+    if (depth === 1 && ch === ',') {
+      atKeyStart = true
+      continue
+    }
+    if (depth === 1 && atKeyStart && /\s/.test(ch)) continue
+    if (depth === 1 && atKeyStart) {
+      atKeyStart = false
+      const key = /^(?:schema|'schema'|"schema")\s*(:|,|\})/.exec(src.slice(i))
+      if (!key) continue
+      if (key[1] !== ':') return { computed: true } // shorthand `{ schema }`
+      const rest = src.slice(i + key[0].length)
+      const lit = /^\s*(['"])((?:\\.|(?!\1)[^\\])*)\1\s*(?:,|\}|$)/.exec(rest) ?? /^\s*(`)([^`$]*)`\s*(?:,|\}|$)/.exec(rest)
+      return lit ? { path: lit[2]! } : { computed: true }
+    }
+  }
+  return { absent: true }
+}
+
+// The string-literal schema path a prisma.config file names, or null.
 export function schemaFromPrismaConfig(content: string): string | null {
-  const stripped = content.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1')
-  const m = stripped.match(/(?:^|[\s{,])schema\s*:\s*(['"`])([^'"`$]+)\1/)
-  return m ? m[2]! : null
+  const r = prismaConfigSchema(content)
+  return 'path' in r ? r.path : null
 }
 
 async function isDirectory(p: string): Promise<boolean | null> {
@@ -94,14 +167,21 @@ async function readSchemaAt(abs: string): Promise<PrismaSchemaFile[] | null> {
   return files.length > 0 ? files : null
 }
 
-async function configuredSchemaPath(
-  serviceDir: string,
-): Promise<{ abs: string; source: PrismaSchema['source'] } | null> {
+type Located =
+  | { abs: string; source: PrismaSchema['source'] }
+  | { unresolved: string; file: string }
+
+async function configuredSchemaPath(serviceDir: string): Promise<Located | null> {
   for (const name of CONFIG_FILES) {
-    const content = await readIfExists(path.join(serviceDir, name))
+    const file = path.join(serviceDir, name)
+    const content = await readIfExists(file)
     if (content === null) continue
-    const rel = schemaFromPrismaConfig(content)
-    if (rel) return { abs: path.resolve(serviceDir, rel), source: 'prisma.config' }
+    const r = prismaConfigSchema(content)
+    if ('path' in r) return { abs: path.resolve(serviceDir, r.path), source: 'prisma.config' }
+    if ('computed' in r) {
+      return { unresolved: `${name} sets schema to a value NEAT does not evaluate (not a string literal)`, file }
+    }
+    // No top-level schema: Prisma goes on to package.json and the defaults.
     break
   }
   const pkgRaw = await readIfExists(path.join(serviceDir, 'package.json'))
@@ -119,8 +199,13 @@ async function configuredSchemaPath(
   return null
 }
 
-export async function resolvePrismaSchema(serviceDir: string): Promise<PrismaSchema | null> {
+// The schema, or why it can't be read: `unresolved` when a config names a
+// schema NEAT can't evaluate. Null when the service has no Prisma schema.
+export async function locatePrismaSchema(
+  serviceDir: string,
+): Promise<PrismaSchema | { unresolved: string; file: string } | null> {
   const configured = await configuredSchemaPath(serviceDir)
+  if (configured && 'unresolved' in configured) return configured
   if (configured) {
     const files = await readSchemaAt(configured.abs)
     return files ? { files, source: configured.source } : null
@@ -130,6 +215,11 @@ export async function resolvePrismaSchema(serviceDir: string): Promise<PrismaSch
     if (files) return { files, source: 'default' }
   }
   return null
+}
+
+export async function resolvePrismaSchema(serviceDir: string): Promise<PrismaSchema | null> {
+  const located = await locatePrismaSchema(serviceDir)
+  return located && 'files' in located ? located : null
 }
 
 // The generator block's `previewFeatures` names `tracing`. Any generator in

@@ -4,7 +4,8 @@ import {
   schemeToEngine,
   type DbConfig,
 } from './shared.js'
-import { resolvePrismaSchema } from './prisma-schema.js'
+import { locatePrismaSchema } from './prisma-schema.js'
+import { recordExtractionError } from '../errors.js'
 
 // Prisma's schema file declares datasources of the form:
 //
@@ -24,8 +25,14 @@ import { resolvePrismaSchema } from './prisma-schema.js'
 // `prisma.config.ts`, `package.json`'s `prisma.schema`, then the defaults. In a
 // multi-file schema the datasource is in one of the files; that file is cited.
 export async function parse(serviceDir: string): Promise<DbConfig[]> {
-  const schema = await resolvePrismaSchema(serviceDir)
+  const schema = await locatePrismaSchema(serviceDir)
   if (!schema) return []
+  if ('unresolved' in schema) {
+    // A computed config schema: read nothing rather than a schema Prisma would
+    // not use, and say so in extraction health (static-extraction.md).
+    recordExtractionError('prisma schema', schema.file, new Error(schema.unresolved))
+    return []
+  }
 
   let schemaPath = ''
   let block: RegExpMatchArray | null = null
