@@ -91,6 +91,17 @@ A process that carries the preload but has nowhere to send traces starts nothing
 
 On main, the check is `skipPreload` in packages/otel-node/src/gate.ts, built as its own entry so it loads no OpenTelemetry module.
 
+#### NEAT's processors attach, or nothing exports
+
+The SDK starts its exporter before the preload can attach NEAT's own span processors (the privacy strip, the app's `NEAT_OTEL_REDACT_MODULE`, the session id and the call-site processor), because they attach to the provider the started SDK registers. A span that reaches the exporter without passing the strip carries exactly what the strip exists to remove, so the preload fails closed (#2376):
+
+- **Attached means confirmed.** The preload resolves the started provider and adds each processor. When no provider can be resolved, adding one throws, or the provider's processor list is readable and the strip or the call-site processor is not in it, NEAT's processors are not attached.
+- **Then the SDK is shut down before the app runs**, so its exporter sends nothing. Wiring is synchronous inside the preload, so no app span exists yet and the shutdown has nothing to flush. The first-export-failure warning and the exit flush are installed only after the processors are confirmed.
+- **One warning line**, from the entry's usual "OpenTelemetry failed to start" path, naming what failed. The app runs on without OBSERVED tracing, as with any other preload fault.
+- A provider whose list can't be read but that took each processor without throwing counts as attached; the existing warning that the strip may miss late attributes still applies.
+
+On main, this is `wire` in packages/otel-node/src/wire.ts.
+
 ### Python
 
 By attachment, the Python installer writes `opentelemetry-instrument` onto the command that starts the app process. `opentelemetry-instrument` configures the SDK in the process it execs, so package managers and task runners that only start the app don't load it. It also puts its `sitecustomize` directory on `PYTHONPATH`, so every Python process the app starts carries the SDK too: a server's reloader or spawned workers, and also a Python tool the app shells out to (alembic, a management command, `python -m pip`).
