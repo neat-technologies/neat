@@ -53,9 +53,12 @@ Recon reuses all of it; none of it is rebuilt.
 ## 2. Telemetry: attach and sink
 
 **Attach, only in images NEAT plans.** A booted service whose image NEAT plans ([`sandbox-qa.md`](./sandbox-qa.md) §3, Node and Python) gets NEAT's instrumentation:
-- **Node.** `@neat.is/otel-node` is installed in the image build, the only phase with network, and loaded with `NODE_OPTIONS=--require @neat.is/otel-node/register`, the same attach `neat init` writes (ADR-069, ADR-232).
-- **Python.** `neat-otel`.
-- **Not attached.** A service booted from the repo's own Dockerfile or a compose `image` runs unattached: NEAT never edits a Dockerfile it didn't write ([`sandbox-qa.md`](./sandbox-qa.md) §1). A service of any other runtime runs unattached too. Each unattached service is named in the verdict's `coverage.note`, and its calls are missing from the run graph rather than counted as broken.
+- **Node.** `@neat.is/otel-node` is installed in the image build, the only phase with network, and loaded with `NODE_OPTIONS=--require @neat.is/otel-node/register`, the same attach `neat init` writes (ADR-069, ADR-232). Its start command is unchanged.
+- **Python** (neat#2139). `neat-otel` is installed in the image build too, with a JSON exporter for the sink and the instrumentation for each library the image has. The start command then runs under `opentelemetry-instrument`, where the start-path plan `neat init` uses puts it (ADR-322).
+  - **The app's own packages never change.** What the image already has is a constraint on the install, so the layer only adds. When the two can't both be met (an app pinned to an older OpenTelemetry, a Python the pinned instrumentation doesn't support), the layer doesn't build, and the service runs without it.
+  - **A command NEAT can't place runs unattached.** One launcher is placed, bare or as `sh -c "<one command>"` (which is how `app.start` runs). A chained shell command, a script, a launcher the plan doesn't know, and one in an environment of its own (a path, `uv run`) are not rewritten or guessed at.
+- **Not attached.** A Python service the two rules above leave out runs unattached. A service booted from the repo's own Dockerfile or a compose `image` runs unattached: NEAT never edits a Dockerfile it didn't write ([`sandbox-qa.md`](./sandbox-qa.md) §1). A service of any other runtime runs unattached too. Each unattached service is named in the verdict's `coverage.note` with why, never with its command's text, and its calls are missing from the run graph rather than counted as broken.
+- **Attached on both sides, or not compared.** A service attached on one side only (head changed its start command, or its layer didn't build) would read as calls that broke or errors that are new. So the three conditions that read spans are then `unknown`, and the detail names the service.
 
 **Variables.** NEAT sets only these on a booted service, in addition to [`sandbox-qa.md`](./sandbox-qa.md) §1's list:
 
@@ -67,13 +70,15 @@ Recon reuses all of it; none of it is rebuilt.
 | `OTEL_SERVICE_NAME` | the graph's service name for that service (the compose name's service, [`sandbox-qa.md`](./sandbox-qa.md) §7) |
 | `OTEL_RESOURCE_ATTRIBUTES` | `deployment.environment.name=recon` |
 | `OTEL_BSP_SCHEDULE_DELAY` | `200` |
+| `OTEL_TRACES_EXPORTER` (Python) | `otlp_json_http`: the Python SDK has no exporter of its own behind `http/json`, and the sink reads JSON |
+| `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` (Python) | `none`: the Python distro turns both on by default, and the sink takes traces only |
 
 **The sink.**
 - **What it is.** A container NEAT builds, on the run's `--internal` network under the alias `neat-sink`. It answers `POST /v1/traces` and appends each OTLP/JSON body to a file inside the container. Anything else gets a 404.
 - **Budget and cap.** It gets the stub's budget (256 MB, half a CPU, [`sandbox-qa.md`](./sandbox-qa.md) §7). It caps what it stores at 64 MB; past that it stops storing and records that it truncated.
 - **The truncation flag is out of band** (ruled by the orchestrator, 2026-12-13, neat-infra#509 D1b). The sink records it in its own file beside the span file, never as a line of the span file. Only the sink writes that file, and nothing a body carries can set or clear it, so an app can't fake a truncation or hide one.
 - **A sink that died isn't read.** A single body over 16 MB isn't held, so one huge export can't exhaust the sink's memory: it's dropped and the truncation flag is set. Before reading, NEAT checks that the sink is still running and wasn't killed for memory. A sink that stopped mid-run lost spans without setting its flag, so it's unreadable, never read as complete.
-- **On a compose topology** ([`sandbox-qa.md`](./sandbox-qa.md) §7), each side gets one network with its sink on it, and the services boot beside it. A service whose image NEAT planned for Node (a build context with no Dockerfile) gets the attach layer and the variables above, with `OTEL_SERVICE_NAME` set to its compose service name. Every other service, its own Dockerfile or a pulled `image`, runs unattached and is named in the coverage note. The traffic goes to the root service (the one built from the checkout's root, else the last in start order), as a case's does.
+- **On a compose topology** ([`sandbox-qa.md`](./sandbox-qa.md) §7), each side gets one network with its sink on it, and the services boot beside it. A service whose image NEAT planned (a build context with no Dockerfile) gets the attach layer and the variables above, under the same rules as one app, with `OTEL_SERVICE_NAME` set to its compose service name. Every other service, its own Dockerfile or a pulled `image`, runs unattached and is named in the coverage note. The traffic goes to the root service (the one built from the checkout's root, else the last in start order), as a case's does.
 - **Fresh per attempt.** Each side, and each attempt of a side, gets its own sink container and an empty span file ([`sandbox-qa.md`](./sandbox-qa.md) §9). Spans from one boot never reach another's scratch graph.
 - **Reading it back.** The file is read back with `docker cp` before the container is removed, the same way as the stub log. Nothing is published and nothing reaches the host network. It is the pattern used to capture the real spans in neat#2008, about 15 lines of Node, with no new dependency.
 - **After the boots end.** NEAT waits 2 seconds after the last request so the batch processors flush, then stops the services and reads the sink.
@@ -107,6 +112,7 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
 | the runner was lost mid-run | `worker-lost` (NEAT) |
 | the condition is quarantined as flaky (D5) | `quarantined` (repo) |
 | a side's sink received no spans although its services were attached | `no-run-spans` (NEAT) |
+| a service both sides booted ran attached on one of them only (not `recon-connectors`, which reads no span) | `no-run-spans` (NEAT) |
 | the sink hit its 64 MB cap | `sink-truncated` (NEAT) |
 | the stub couldn't start, or its log couldn't be read | `sandbox-unavailable` (NEAT) |
 | the stub dropped log rows past its cap (`recon-connectors` only) | `sink-truncated` (NEAT) |
@@ -196,7 +202,7 @@ Running the stopped-Postgres case twice gave byte-identical outcomes. `recon-div
 
 ## 7. Not built
 
-- **Python attach.** A planned Python image runs unattached, and is named in the coverage note, until `neat-otel`'s attach is wired.
+- **Python starts beyond one launcher.** A chained start command (migrations, then the server) runs unattached (§2). So does a Python app whose own OpenTelemetry pins conflict with the layer's.
 - **An excused new host.** Static extraction records no external host for application code ([`sandbox-qa.md`](./sandbox-qa.md) §8), so until it does, `recon-connectors`' "added on purpose" rule excuses nothing: a new call to a stubbed host fails.
 - **Attach for other runtimes.** Only Node and Python are planned, matching [`sandbox-qa.md`](./sandbox-qa.md) §3.
 - **Spans from a browser.** UI drivers (J4) and their browser spans are out of scope here.
