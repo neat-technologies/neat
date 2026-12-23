@@ -7,12 +7,17 @@
 // would fuse onto if the app were OTel-instrumented. This is the second
 // route-fusion connector, after Railway's `httpLogs`.
 
-import type { RouteNode } from '@neat.is/types'
-import { EdgeType, NodeType } from '@neat.is/types'
+import { EdgeType } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
-import { normalizePathTemplate } from '../../extract/routes.js'
+import {
+  ROUTE_TARGET_KIND,
+  SignalCounts,
+  countRouteRequest,
+  isHttpErrorStatus,
+  serviceRoutes,
+  type ServiceRoute,
+} from '../route-request-logs.js'
 import type {
-  ConnectorCallSite,
   ConnectorContext,
   ObservedConnector,
   ObservedSignal,
@@ -39,91 +44,11 @@ export { DEFAULT_RENDER_API_URL } from './client.js'
 //                        it honestly rather than fabricating a target (a
 //                        RouteNode's `path` names a real source location when
 //                        a static extractor found one, packages/types/src/nodes.ts).
-const ROUTE_TARGET_KIND = 'route'
-const UNMATCHED_ROUTE_TARGET_KIND = 'unmatched-route'
 
-// ── route index (read-only graph query) ────────────────────────────────────
-//
-// Mirrors railway/index.ts's own buildRailwayRouteIndex/findRailwayRoute,
-// which in turn mirrors extract/calls/route-match.ts — none is imported, since
-// none is exported for reuse; each connector rolls the same (method,
-// normalised-path) match against its polled service's RouteNodes. Only
-// normalizePathTemplate is shared (from routes.ts) so the path-template
-// normalisation rules can't drift between the two sides.
-
-interface RenderRouteIndexEntry {
-  method: string
-  normalizedPath: string
-  routeNodeId: string
-  // The RouteNode's source file, when it has one (RouteNode.path is optional).
-  path?: string
-  line?: number
-}
-
-export function buildRenderRouteIndex(graph: NeatGraph, serviceName: string): RenderRouteIndexEntry[] {
-  const out: RenderRouteIndexEntry[] = []
-  graph.forEachNode((_id, attrs) => {
-    const node = attrs as unknown as { type?: string }
-    if (node.type !== NodeType.RouteNode) return
-    const route = attrs as unknown as RouteNode
-    if (route.service !== serviceName) return
-    out.push({
-      method: route.method.toUpperCase(),
-      normalizedPath: normalizePathTemplate(route.pathTemplate),
-      routeNodeId: route.id,
-      // Typed optional on RouteNode; passed on as it was (no runtime change).
-      path: route.path!,
-      line: route.line,
-    })
-  })
-  return out
-}
-
-// A request log always carries a concrete method — so, like Railway's
-// findRailwayRoute (and unlike route-match.ts's client-call-site case), there's
-// no "caller method unknown" passthrough, only the route's own `ALL` wildcard.
-function findRenderRoute(
-  entries: RenderRouteIndexEntry[],
-  method: string,
-  normalizedPath: string,
-): RenderRouteIndexEntry | undefined {
-  return entries.find(
-    (e) => e.normalizedPath === normalizedPath && (e.method === 'ALL' || e.method === method),
-  )
-}
-
-function bucketKey(method: string, normalizedPath: string): string {
-  return `${method} ${normalizedPath}`
-}
-
-function isHttpErrorStatus(status: number): boolean {
-  return status >= 400
-}
-
-interface SignalBucket {
-  callCount: number
-  errorCount: number
-  lastObservedIso: string
-  targetKind: string
-  targetName: string
-  callSite?: ConnectorCallSite
-}
-
-function upsertBucket(
-  buckets: Map<string, SignalBucket>,
-  key: string,
-  isError: boolean,
-  timestamp: string,
-  build: () => Omit<SignalBucket, 'callCount' | 'errorCount' | 'lastObservedIso'>,
-): void {
-  const existing = buckets.get(key)
-  if (existing) {
-    existing.callCount += 1
-    if (isError) existing.errorCount += 1
-    if (timestamp > existing.lastObservedIso) existing.lastObservedIso = timestamp
-    return
-  }
-  buckets.set(key, { callCount: 1, errorCount: isError ? 1 : 0, lastObservedIso: timestamp, ...build() })
+// The polled service's routes, which its request logs are matched against
+// (docs/connectors/render.md §Fusion).
+export function buildRenderRouteIndex(graph: NeatGraph, serviceName: string): ServiceRoute[] {
+  return serviceRoutes(graph, serviceName)
 }
 
 // ── request logs → ObservedSignal[] ─────────────────────────────────────────
@@ -138,9 +63,9 @@ function upsertBucket(
 // lands file-grained, because that path IS the extracted path routes.ts walked.
 export function mapRenderRequestLogsToSignals(
   entries: RenderLogEntry[],
-  routeIndex: RenderRouteIndexEntry[],
+  routeIndex: ServiceRoute[],
 ): ObservedSignal[] {
-  const buckets = new Map<string, SignalBucket>()
+  const counts = new SignalCounts()
   if (!Array.isArray(entries)) return []
 
   for (const entry of entries) {
@@ -155,53 +80,19 @@ export function mapRenderRequestLogsToSignals(
     if (typeof method !== 'string' || method.length === 0) continue
     if (typeof rawPath !== 'string' || rawPath.length === 0) continue
 
-    const methodUpper = method.toUpperCase()
-    // Strip any query string — the route template is a path, never `?...`.
-    const pathOnly = rawPath.split('?')[0]!
-    const normalizedPath = normalizePathTemplate(pathOnly)
     const statusCode = Number.parseInt(renderLabelValue(entry, 'statusCode') ?? '', 10)
-    // A missing/garbage statusCode is not an error signal — treat it as a
-    // non-error observation rather than fabricating a 4xx/5xx.
-    const isError = Number.isFinite(statusCode) && isHttpErrorStatus(statusCode)
-    const match = findRenderRoute(routeIndex, methodUpper, normalizedPath)
-
-    if (match) {
-      upsertBucket(buckets, `route:${match.routeNodeId}`, isError, entry.timestamp, () => ({
-        targetKind: ROUTE_TARGET_KIND,
-        targetName: match.routeNodeId,
-        // RouteNode.line is optional in the schema (packages/types/src/
-        // nodes.ts) even though routes.ts always sets it today — skip the
-        // callSite rather than fabricate a line when it's ever absent
-        // (file-awareness.md §6).
-        // A call site needs both a file and a line: a route with no path gives none (neat#2158).
-        ...(match.path !== undefined && match.line !== undefined ? { callSite: { file: match.path, line: match.line } } : {}),
-      }))
-    } else {
-      // No RouteNode resolves — the app's framework/router isn't one routes.ts
-      // recognises yet, or the path matches no declared template. This drops
-      // honestly (createRenderResolveTarget returns null for it) rather than
-      // fabricating a route target.
-      upsertBucket(
-        buckets,
-        `unmatched:${bucketKey(methodUpper, normalizedPath)}`,
-        isError,
-        entry.timestamp,
-        () => ({
-          targetKind: UNMATCHED_ROUTE_TARGET_KIND,
-          targetName: bucketKey(methodUpper, normalizedPath),
-        }),
-      )
-    }
+    countRouteRequest(counts, routeIndex, {
+      method,
+      // Strip any query string: the route template is a path, never `?...`.
+      path: rawPath.split('?')[0]!,
+      timestamp: entry.timestamp,
+      // A missing/garbage statusCode is not an error signal, so treat it as a
+      // non-error observation rather than fabricating a 4xx/5xx.
+      isError: Number.isFinite(statusCode) && isHttpErrorStatus(statusCode),
+    })
   }
 
-  return [...buckets.values()].map((b) => ({
-    targetKind: b.targetKind,
-    targetName: b.targetName,
-    callCount: b.callCount,
-    errorCount: b.errorCount,
-    lastObservedIso: b.lastObservedIso,
-    ...(b.callSite ? { callSite: b.callSite } : {}),
-  }))
+  return counts.signals()
 }
 
 // ── target resolution (provider-specific id-shape mapping) ──────────────────
