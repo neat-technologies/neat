@@ -13,7 +13,7 @@
 import type { NeatGraph } from '../../graph.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import type { ResolveConnectorTarget } from '../index.js'
-import { DEFAULT_LOOKBACK_MS, fetchCloudRunRequestLogEntries } from './client.js'
+import { DEFAULT_LOOKBACK_MS, boundedSinceIso, fetchCloudRunRequestLogEntries } from './client.js'
 import { mapLogEntriesToSignals } from './map.js'
 import { createCloudRunResolveTarget } from './resolve.js'
 import { readCloudRunCredentials, type CloudRunConnectorConfig } from './types.js'
@@ -35,18 +35,6 @@ export class CloudRunConnector implements ObservedConnector {
     const entries = await fetchCloudRunRequestLogEntries(creds, sinceIso, this.config.apiUrl)
     return mapLogEntriesToSignals(entries)
   }
-}
-
-// `since` bounded by the provider's max lookback window (connectors.md "Poll
-// cadence and backfill") — a gap wider than the window (a laptop off for a
-// week) backfills from `now - maxLookbackMs`, never an unbounded full-history
-// replay. An absent or unparseable `since` (no prior poll) gets the same floor.
-export function boundedSinceIso(since: string | undefined, now: Date, maxLookbackMs: number): string {
-  const floor = new Date(now.getTime() - maxLookbackMs)
-  if (!since) return floor.toISOString()
-  const sinceMs = new Date(since).getTime()
-  if (Number.isNaN(sinceMs)) return floor.toISOString()
-  return sinceMs < floor.getTime() ? floor.toISOString() : new Date(sinceMs).toISOString()
 }
 
 /**

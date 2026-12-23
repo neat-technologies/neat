@@ -14,7 +14,7 @@
 import type { NeatGraph } from '../../graph.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import type { ResolveConnectorTarget } from '../index.js'
-import { DEFAULT_LOOKBACK_MS, fetchGcpLbRequestLogEntries } from './client.js'
+import { DEFAULT_LOOKBACK_MS, boundedSinceIso, fetchGcpLbRequestLogEntries } from './client.js'
 import { mapLogEntriesToSignals } from './map.js'
 import { createGcpLbResolveTarget } from './resolve.js'
 import { readGcpLbCredentials, type GcpLbConnectorConfig } from './types.js'
@@ -36,18 +36,6 @@ export class GcpLbConnector implements ObservedConnector {
     const entries = await fetchGcpLbRequestLogEntries(creds, sinceIso, this.config.apiUrl)
     return mapLogEntriesToSignals(entries)
   }
-}
-
-// `since` bounded by the provider's max lookback window (connectors.md "Poll
-// cadence and backfill") — a gap wider than the window (a laptop off for a
-// week) backfills from `now - maxLookbackMs`, never an unbounded full-history
-// replay. An absent or unparseable `since` (no prior poll) gets the same floor.
-export function boundedSinceIso(since: string | undefined, now: Date, maxLookbackMs: number): string {
-  const floor = new Date(now.getTime() - maxLookbackMs)
-  if (!since) return floor.toISOString()
-  const sinceMs = new Date(since).getTime()
-  if (Number.isNaN(sinceMs)) return floor.toISOString()
-  return sinceMs < floor.getTime() ? floor.toISOString() : new Date(sinceMs).toISOString()
 }
 
 /**
