@@ -1444,6 +1444,8 @@ export function printSummary(
   // The example names something in this project, so the first question a user
   // copies answers about their code (#2271).
   console.log(`      ${neat} ask ${shellQuote(exampleQuestion(nodes))}`)
+  // doctor is the preflight a user wants when something looks off (#2271).
+  console.log(`if something looks off, \`${neat} doctor\` names what is missing (Node, project setup, daemon) and how to fix it`)
 
   // Local NEAT is CLI-first. The visual dashboard is the hosted experience, so
   // GUI-seekers get a single pointer there rather than a local web URL.
