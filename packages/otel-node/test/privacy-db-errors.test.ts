@@ -111,7 +111,9 @@ describe('a database error recorded on another span', () => {
     expect(isDbErrorType(t)).toBe(false),
   )
 
-  it("leaves another error's text, and a status that isn't the database error's message", () => {
+  // The status is replaced outright once a database error on the span was
+  // redacted and the span failed (c7's second review on #2383).
+  it("leaves another error's text, and replaces the failed span's status", () => {
     const span = {
       kind: 1,
       attributes: {},
@@ -122,7 +124,7 @@ describe('a database error recorded on another span', () => {
       ],
     }
     expect(redactDbErrorText(span).length).toBeGreaterThan(0)
-    expect(span.status.message).toBe('handler failed')
+    expect(span.status.message).toBe(DB_ERROR_REDACTED)
     expect(span.events[0]!.attributes['exception.message']).toBe('x is undefined')
     expect(span.events[1]!.attributes['exception.message']).toBe(DB_ERROR_REDACTED)
   })
@@ -168,5 +170,20 @@ describe('ordering ahead of the exporter', () => {
 
   it('keeps the text when switched off', async () => {
     expect(await exportFailedQuery(addSpanProcessorFirst, { dbErrors: false })).toContain(VALUE)
+  })
+})
+
+// The network carve-out needs Node's own message shape, not only an E-code:
+// tedious reports a server error as EREQUEST with the server's text.
+describe('the Node network error carve-out on a database client span', () => {
+  it('does not keep a server error typed with an E-code (tedious EREQUEST)', () => {
+    const msg = `Conversion failed when converting the nvarchar value '${VALUE}' to data type int.`
+    const span = dbSpan({
+      attributes: { 'db.system': 'mssql' },
+      status: { code: 2, message: msg },
+      events: [{ name: 'exception', attributes: { 'exception.type': 'EREQUEST', 'exception.message': msg } }],
+    })
+    redactDbErrorText(span)
+    expect(JSON.stringify(span)).not.toContain(VALUE)
   })
 })

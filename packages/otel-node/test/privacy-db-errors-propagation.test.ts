@@ -194,3 +194,68 @@ describe('a real express 4 middleware passing the error to next()', () => {
     expect(mw.body).toContain(DB_ERROR_REDACTED)
   })
 })
+
+// c7's second review on #2383: a status message that isn't a plain copy of
+// the redacted exception message.
+describe('the status message on a span whose database error was redacted', () => {
+  const event = () => ({ name: 'exception', attributes: { 'exception.type': '22P02', 'exception.message': MESSAGE } as Record<string, unknown> })
+
+  it('is replaced when truncated by the app', () => {
+    const span = { kind: 1, attributes: {}, status: { code: 2, message: MESSAGE.slice(0, 46) }, events: [event()] }
+    expect(span.status.message).toContain('user@e')
+    redactDbErrorText(span)
+    expect(span.status.message).toBe(DB_ERROR_REDACTED)
+  })
+
+  it("is replaced when the app wrote its own wording around the value: 'Query failed (22P02): <value>'", () => {
+    const span = { kind: 1, attributes: {}, status: { code: 2, message: `Query failed (22P02): ${VALUE}` }, events: [event()] }
+    redactDbErrorText(span)
+    expect(span.status.message).toBe(DB_ERROR_REDACTED)
+  })
+
+  it('is replaced when the status was set before recordException', () => {
+    const { tracer, seen } = harness()
+    const span = tracer.startSpan('handler')
+    span.setStatus({ code: SpanStatusCode.ERROR, message: `Query failed (22P02): ${VALUE}` })
+    span.recordException(pgError())
+    span.end()
+    expect(seen[0]!.body).not.toContain(VALUE)
+  })
+
+  it('matches a truncated copy of a remembered message on a span with no exception event (memory path)', () => {
+    const span = { kind: 1, attributes: {}, status: { code: 2, message: MESSAGE.slice(0, 46) }, events: [] }
+    redactDbErrorText(span, [MESSAGE])
+    expect(span.status.message).toBe(DB_ERROR_REDACTED)
+  })
+})
+
+// c7's (a): numeric exception types.
+describe('numeric exception types', () => {
+  const numeric = (type: string, attributes: Record<string, unknown>, message: string) => ({
+    kind: 2,
+    attributes,
+    status: { code: 2, message },
+    events: [{ name: 'exception', attributes: { 'exception.type': type, 'exception.message': message } as Record<string, unknown> }],
+  })
+
+  it('redacts a MongoDB code that reached an HTTP server span', () => {
+    const msg = `E11000 duplicate key error collection: probe.users index: email_1 dup key: { email: "${VALUE}" }`
+    const span = { ...numeric('11000', { 'http.request.method': 'POST', 'http.route': '/users' }, msg), kind: 1 }
+    redactDbErrorText(span)
+    expect(JSON.stringify(span)).not.toContain(VALUE)
+  })
+
+  it("keeps a native gRPC failure's text: rpc.system set and its own status code equals the type", () => {
+    const msg = '14 UNAVAILABLE: No connection established to payments:50051'
+    const span = numeric('14', { 'rpc.system': 'grpc', 'rpc.grpc.status_code': 14 }, msg)
+    expect(redactDbErrorText(span)).toEqual([])
+    expect(span.status.message).toBe(msg)
+    expect(span.events[0]!.attributes['exception.message']).toBe(msg)
+  })
+
+  it('still redacts a numeric type on an RPC span when it is not that span\'s gRPC status', () => {
+    const span = numeric('11000', { 'rpc.system': 'grpc', 'rpc.grpc.status_code': 2 }, `dup key: { email: "${VALUE}" }`)
+    redactDbErrorText(span)
+    expect(JSON.stringify(span)).not.toContain(VALUE)
+  })
+})

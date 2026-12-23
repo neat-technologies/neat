@@ -253,8 +253,14 @@ export const DB_ERROR_REDACTED = 'database error text redacted (NEAT_OTEL_STRIP_
 
 // A Node system error code (`ECONNREFUSED`, `EAI_AGAIN`). Its message is
 // Node's own, names the peer and carries no bound value. No SQLSTATE starts
-// with E, and MySQL's `ER_*` codes don't match.
+// with E, and MySQL's `ER_*` codes don't match. A driver can use the same
+// shape for a server error (tedious's `EREQUEST`), so the message must also
+// read as Node's: it names the code itself (`connect ECONNREFUSED <addr>`).
 const NODE_SYSTEM_ERROR = /^(?:E[A-Z]+|EAI_[A-Z]+)$/
+
+function isNodeNetworkError(type: unknown, message: unknown): boolean {
+  return typeof type === 'string' && NODE_SYSTEM_ERROR.test(type) && typeof message === 'string' && new RegExp(`\\b${type}\\b`).test(message)
+}
 const STACK_FRAME = /^\s+at\s/
 
 function isDbClientSpan(span: MutableSpan): boolean {
@@ -280,8 +286,14 @@ function redactStackHeader(stack: string, type: unknown): string {
 const DB_ERROR_CODES = (dbErrorTypes as { codes: Array<{ pattern: string }> }).codes.map((c) => new RegExp(c.pattern))
 const DB_ERROR_CLASSES = new Set((dbErrorTypes as { classes: Array<{ name: string }> }).classes.map((c) => c.name))
 
-export function isDbErrorType(type: unknown): boolean {
+export function isDbErrorType(type: unknown, attrs?: Attrs): boolean {
   if (typeof type !== 'string' || !type) return false
+  // A native gRPC failure: the span is an RPC and the exception's numeric type
+  // is its own gRPC status code (14 UNAVAILABLE). Its text is the RPC
+  // library's, naming the peer, so it keeps it. Any other numeric type on any
+  // span is redacted, a MongoDB code reaching an HTTP server span included;
+  // over-redacting a numeric type is privacy-safe.
+  if (attrs && attrs['rpc.system'] !== undefined && String(attrs['rpc.grpc.status_code']) === type) return false
   return DB_ERROR_CLASSES.has(type) || DB_ERROR_CODES.some((re) => re.test(type))
 }
 
@@ -327,6 +339,7 @@ export function redactDbErrorText(span: MutableSpan, known: Iterable<string> = [
   const dbClient = isDbClientSpan(span)
   const knownList = [...known]
   let kept: string | undefined
+  let anyRedacted = false
   const redacted = new Set<string>()
   for (const ev of span.events ?? []) {
     const a = ev?.attributes
@@ -334,27 +347,49 @@ export function redactDbErrorText(span: MutableSpan, known: Iterable<string> = [
     const type = a['exception.type']
     const message = a['exception.message']
     const stack = a['exception.stacktrace']
-    if (dbClient && typeof type === 'string' && NODE_SYSTEM_ERROR.test(type)) {
+    if (dbClient && isNodeNetworkError(type, message)) {
       if (typeof message === 'string') kept = message
       continue
     }
     const seen =
       (typeof message === 'string' && containsAny(message, knownList)) ||
       (typeof stack === 'string' && containsAny(stackHeader(stack), knownList))
-    if (!dbClient && !isDbErrorType(type) && !seen) continue
+    if (!dbClient && !isDbErrorType(type, span.attributes) && !seen) continue
     if (typeof message === 'string' && message !== DB_ERROR_REDACTED) redacted.add(message)
     redactEvent(a)
+    anyRedacted = true
   }
   const status = span.status
   if (status && typeof status.message === 'string' && status.message && status.message !== DB_ERROR_REDACTED) {
     const msg = status.message
-    const redact = dbClient ? msg !== kept : redacted.has(msg) || containsAny(msg, redacted) || containsAny(msg, knownList)
+    const redact = dbClient
+      ? msg !== kept
+      : // A database error was on this span and the span failed: whatever the
+        // status says (a copy, a truncated copy, the app's own wording around
+        // the value) is about that error, so none of it is kept.
+        (anyRedacted && status.code === SPAN_STATUS_ERROR) ||
+        relatedTo(msg, redacted) ||
+        relatedTo(msg, knownList)
     if (redact) {
       if (dbClient) redacted.add(msg)
       status.message = DB_ERROR_REDACTED
     }
   }
   return [...redacted]
+}
+
+const SPAN_STATUS_ERROR = 2
+
+// A status message tied to a database error message: equal, containing it, or
+// contained in it (a truncated copy, as an app that caps its status length
+// writes). The shorter side must be long enough for the match to mean something.
+function relatedTo(status: string, messages: Iterable<string>): boolean {
+  for (const m of messages) {
+    if (status === m) return true
+    if (m.length >= MIN_REMEMBERED && status.includes(m)) return true
+    if (status.length >= MIN_REMEMBERED && m.includes(status)) return true
+  }
+  return false
 }
 
 function stackHeader(stack: string): string {
