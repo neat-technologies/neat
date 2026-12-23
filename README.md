@@ -22,34 +22,51 @@ The gate is built on four things NEAT does with one live graph of your system:
 
 A visual view of the graph is the hosted dashboard; local NEAT is the terminal, the MCP server and the CLI. NEAT is in active development; see [open issues](https://github.com/NEAT-Technologies/Neat/issues) for what's on deck.
 
+## One command
+
+```bash
+npx neat.is
+```
+
+Run it from inside your project (or `npx neat.is <path>`). It discovers your services, builds the static graph, attaches OpenTelemetry without editing your source, and starts a background daemon for the project, no config needed. Then start your app with NEAT attached. For Node, load the `.env.neat` it wrote (`set -a; . ./.env.neat; set +a`, then your usual start command); for Python, run your start command under `opentelemetry-instrument`. The runtime half of the graph fills in as it runs.
+
+When a request fails, your agent asks for the work order over MCP:
+
+```
+get_incident_card { "nodeId": "service:checkout" }
+```
+
+and gets the locus, the cause chain with per-hop provenance, the blast radius, the governing policies and the divergences for that incident in one answer. `neat monitor` prints a line for each new incident as it lands.
+
+> **On Windows, use the `neat` command, not `npx neat.is`.** npm generates a shim literally named `neat.is`, and Windows won't execute a `.is` file, so it hands it to a file association instead. Install once and run the dotless binary: `npm i -g neat.is`, then `neat` (or `neat <path>`). Without a global install: `npx -p neat.is neat`. Every `npx neat.is <verb>` below becomes `neat <verb>` this way.
+
 ## Wire NEAT into your agent
 
 NEAT's MCP server is listed in the official [MCP Registry](https://github.com/modelcontextprotocol/registry) as `io.github.neat-technologies/neat`, so registry-aware editors can install it in one click:
 
-[![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=neat&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBuZWF0LmlzL21jcCJdfQ%3D%3D)
+[![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=neat&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBuZWF0LmlzL21jcCJdfQ%3D%3D)
 [![Install in VS Code](https://img.shields.io/badge/VS_Code-Add_NEAT-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=neat&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40neat.is%2Fmcp%22%5D%7D)
 [![Install in VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Add_NEAT-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=neat&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40neat.is%2Fmcp%22%5D%7D&quality=insiders)
 
-Each button wires the `@neat.is/mcp` server via `npx -y @neat.is/mcp` and points it at your local daemon; set `NEAT_CORE_URL` to target a non-default one. For Claude Code:
+Each button wires the `@neat.is/mcp` server via `npx -y @neat.is/mcp`, with no `env`: the server finds the project from the directory it starts in. For Claude Code:
 
 ```bash
 claude mcp add neat -- neat-mcp
 ```
 
-Or edit `~/.claude/settings.json` by hand:
+Or add it to `~/.claude.json` (Claude Code's user-level MCP config) by hand:
 
 ```json
 {
   "mcpServers": {
     "neat": {
-      "command": "neat-mcp",
-      "env": { "NEAT_CORE_URL": "http://localhost:8080" }
+      "command": "neat-mcp"
     }
   }
 }
 ```
 
-The `neat-mcp` binary above assumes a global install. Without one, run `neat skill --apply` instead, which writes the same `mcpServers.neat` entry using `npx -y @neat.is/mcp` so the server resolves without a global binary. Either form reads `NEAT_CORE_URL` for the daemon URL; set it to point the agent at a non-default daemon.
+The `neat-mcp` binary above assumes a global install. Without one, run `neat skill --apply` instead, which writes the same `mcpServers.neat` entry using `npx -y @neat.is/mcp` so the server resolves without a global binary. With no `env` pin in the entry, the server finds the project from the directory the agent session starts in. Setting `NEAT_CORE_URL` in the entry's `env` is an explicit override that sends every session to that one daemon, so use it only for a remote or non-default daemon.
 
 In any Claude Code session, ask: *"Why is checkout-svc failing?"* NEAT walks the graph and answers with a traversal path, edge provenances, a confidence score, and a recommended fix.
 
@@ -77,24 +94,6 @@ claude plugin install neat@neat
 
 The plugin lives in this repo under [`plugin/`](./plugin) and is installed straight from GitHub, nothing extra to publish. It bundles exactly the same MCP server config and search-nudge hook the à-la-carte commands write, so both paths behave identically; pick whichever you prefer. Set `NEAT_CORE_URL` (default `http://localhost:8080`) to point the bundled MCP server at a non-default daemon.
 
-## One command
-
-```bash
-npx neat.is
-```
-
-Run it from inside your project (or `npx neat.is <path>`). It discovers your services, builds the static graph, attaches OpenTelemetry without editing your source, and starts a background daemon for the project, no config needed. Then start your app with NEAT attached. For Node, load the `.env.neat` it wrote (`set -a; . ./.env.neat; set +a`, then your usual start command); for Python, run your start command under `opentelemetry-instrument`. The runtime half of the graph fills in as it runs.
-
-When a request fails, your agent asks for the work order over MCP:
-
-```
-get_incident_card { "nodeId": "service:checkout" }
-```
-
-and gets the locus, the cause chain with per-hop provenance, the blast radius, the governing policies and the divergences for that incident in one answer. `neat monitor` prints a line for each new incident as it lands.
-
-> **On Windows, use the `neat` command, not `npx neat.is`.** npm generates a shim literally named `neat.is`, and Windows won't execute a `.is` file, so it hands it to a file association instead. Install once and run the dotless binary: `npm i -g neat.is`, then `neat` (or `neat <path>`). Without a global install: `npx -p neat.is neat`. Every `npx neat.is <verb>` below becomes `neat <verb>` this way.
-
 ## A more in-depth explanation:
 
 At the center of NEAT is **one live graph** of your system, fused from two streams into a single model you can query many ways:
@@ -113,7 +112,7 @@ Every edge carries a `provenance` tag so a consumer knows exactly how much weigh
 - `INFERRED` by the trace stitcher where OTel coverage has gaps. Confidence is capped.
 - `STALE` because runtime stopped speaking. Preserves the original `lastObserved`.
 
-The graph is exposed to AI agents through thirty MCP tools by default. Twenty read the graph (`investigate`, `get_incident_card`, `get_incident_history`, `get_root_cause`, `ask`, `get_blast_radius`, `get_dependencies`, `get_observed_dependencies`, `expand`, `relate`, `semantic_search`, `get_graph_diff`, `get_recent_stale_edges`, `get_divergences`, `check_policies`, `get_reachable_cves`, `is_reachable`, `scan_diff`, `security_fix_plan`, `gate_verdict`), six (`neat extend`) let an agent close instrumentation gaps for libraries the bundled OTel set doesn't cover, driven by a versioned [instrumentation registry](./docs/installer-scope.md), and four connect a hosted project to a provider. Six more operational reads are opt-in (`NEAT_MCP_TOOLS=ops`).
+The graph is exposed to AI agents as MCP tools, in families. By default a session gets the graph reads (`investigate`, `get_incident_card`, `get_incident_history`, `get_root_cause`, `ask`, `get_blast_radius`, `get_dependencies`, `get_observed_dependencies`, `expand`, `relate`, `semantic_search`, `list_nodes`, `get_graph_diff`, `get_recent_stale_edges`, `get_divergences`, `check_policies`, `get_reachable_cves`, `is_reachable`, `scan_diff`, `security_fix_plan`, `gate_verdict`, `check_conditions`), the Recon tools that run and read QA for a change, the `neat extend` tools that let an agent close instrumentation gaps for libraries the bundled OTel set doesn't cover, driven by a versioned [instrumentation registry](./docs/installer-scope.md), and the tools that connect a hosted project to a provider. Operational reads (`NEAT_MCP_TOOLS=ops`) and agent-session tools (`NEAT_MCP_TOOLS=sessions`) are opt-in, and `NEAT_MCP_TOOLS=core` keeps only the reads and Recon. The full list is in [the AI agents guide](./docs/guide/ai-agents.md).
 
 ## CLI
 
@@ -124,7 +123,7 @@ neat <path>              orchestrator: extract, instrument, spawn daemon
 neat init <path>         extract only; patch-by-default, --apply to write
 neat watch <path>        keep the graph live as files change
 neat deploy              emit deployment artifacts for a hosted target
-neat sync --to <url>     push the local EXTRACTED snapshot to a remote daemon (v0.3.9)
+neat sync --to <url>     push the local EXTRACTED snapshot to a remote daemon
 neat divergences         where your code and your production traffic disagree
 neat root-cause <id>     walk inbound edges to find what broke first
 neat blast-radius <id>   BFS outbound; what would break if this node dies
@@ -210,7 +209,7 @@ Then `docker run … -e NEAT_AUTH_TOKEN=… -e NEAT_AUTH_PROXY=true …` and let
 packages/
   types/          shared Zod schemas: node, edge, event, result types
   core/           graph engine, tree-sitter extraction, OTel ingest, REST API, neat CLI
-  mcp/            stdio MCP server exposing thirty-one default tools to AI agents
+  mcp/            stdio MCP server exposing the graph to AI agents as tools
   claude-skill/   Claude Code skill metadata
   neat.is/        umbrella package
 plugin/           Claude Code plugin, bundles the MCP server, hook, and skill (repo-hosted)

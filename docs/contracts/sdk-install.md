@@ -4,7 +4,9 @@ description: Per-language installer modules. Plan/apply decoupled. Manifests tou
 governs:
   - "packages/core/src/installers/**"
   - "packages/core/src/cli.ts"
-adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290]
+  - "packages/otel-node/src/tooling.ts"
+  - "packages/otel-node/src/tooling-processes.json"
+adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-322]
 enforcement: [lint, review]
 ---
 
@@ -17,6 +19,47 @@ NEAT's MVP success criterion (ADR-027) requires runtime telemetry. Pre-v1, NEAT 
 On main, Go is attached by eBPF (`neat attach go`, ADR-290; packages/core/src/installers/go-attach.ts), and attachment is the default delivery for every runtime (ADR-232, below).
 
 **Delivery is by attachment (ADR-232).** The default runs the SDK setup, including NEAT's call-site span processor, by runtime attachment, editing no source: **JS/TS** load `@neat.is/otel-node` via `--require` / `--import`, wired through `NODE_OPTIONS` in `.env.neat`; **Python** installs `neat-otel` (PyPI), loaded by a bootstrap; **Go** is attached by eBPF (ADR-290, amending ADR-232 for Go): the installer writes only `.env.neat` (one per binary of a multi-binary module, ADR-255) and prints the `sudo neat attach go` command, once per module. That verb runs the pinned OpenTelemetry Go automatic instrumentation binary (fetched by digest, sha256-checked, and run from a private verified copy) against the built service binary. It needs Linux and root. Without root, or on macOS or Windows, it attaches nothing and says why, naming `--source-edit`; nothing falls back to a source edit. Dependencies still install so the app boots (Node drives `<pm> install`; Python names the follow-up install; Go's eBPF path adds none), but no source file is edited. The source-edit apply this contract describes below (the generated `otel-init` plus the injected entry-point require/import) is retained as a strictly-gated fallback that runs only under an explicit `--source-edit`, for runtimes that cannot set a preload. Rust/C++ stay symbol-static + service-runtime (#1198). When the app itself uses an OpenFeature server SDK, the preload also records each flag evaluation as a semconv `feature_flag.evaluation` event on the active span, never a string value or the evaluation context (ADR-245); it takes no dependency on OpenFeature.
+
+## Start path (ADR-322)
+
+NEAT writes the start path, so the command that launches the app process carries the preload and nothing else does (ADR-322, amending ADR-232 §1). These rules hold for every language:
+
+- **The app process only.** The preload goes on the runtime invocation that runs the app: a `node` or `python` command, a task runner's own option for the process it launches, or an image's `CMD`, `ENTRYPOINT` or `ENV`. Never in an environment that package managers or task runners inherit.
+- **A fallback for what can't be rewritten.** For a start NEAT can't rewrite, `.env.neat` keeps `NODE_OPTIONS` (or its language's equivalent). The preload then skips the processes a data list names as tooling, kept as data beside the other per-library facts, never in code.
+- **Deterministic.**
+  - The same repo gives the same patch.
+  - Every start-path edit appears in the plan with its file and what changed, before and after.
+  - A second run changes nothing, and each file can be restored. The restore is built with the writer; `neat init` has no rollback verb on main yet.
+  - A start NEAT can't place the preload in is listed as unplaced, with the reason, never guessed.
+- **Reviewed.** `neat init` writes the patch; `--apply` and the bare `neat` run apply it and print each start-path edit. On a hosted project the change arrives as a pull request the gate checks.
+- **No endpoint or token** is written into a start-path edit. Locally the preload discovers the daemon; a deployed service reads its endpoint and token from its environment.
+
+What each language rewrites lands with the PR that builds it:
+
+### Node
+
+Not yet built (#2270 step 1).
+
+#### Tooling skip list (the fallback)
+
+When the preload reaches a process through an inherited `NODE_OPTIONS` (the `.env.neat` fallback for a start NEAT can't rewrite), package managers and task runners inherit it too. The preload doesn't start the SDK in those (ADR-322 decision 2, #2271):
+
+- **The list is data.** `packages/otel-node/src/tooling-processes.json` names each tooling process by the path its entry script ends with (`process.argv[1]`, symlinks resolved, `/` separators), with the tool's name and a source link to the published file that proves the path. A `*` matches within one path segment (`.yarn/releases/yarn-*.cjs`). Code reads the list; no tool name is written in code.
+- **Entry scripts, never shims that host the app.** An entry is listed only when the process it names never runs the app's own code in-process. A runner that loads the app in the same process (`ts-node`, `tsx`, Nx's `node-with-require-overrides.js`, Nx's `run-executor.js`) is never listed, so the app under it still starts the SDK.
+- **The variable stays.** A skipped process leaves `NODE_OPTIONS` as it is, so the app it launches as a child still loads the preload and starts.
+- **Overrides.** `NEAT_OTEL_FORCE=1` starts the SDK in a listed process anyway. `NEAT_OTEL_DEBUG=1` prints one line naming the entry that was skipped. `NEAT_OTEL_DISABLED` still wins over both.
+
+On main, the check runs first in both entries (`register.cjs`, `register.mjs`), before any OpenTelemetry module or ESM loader hook is loaded (packages/otel-node/src/tooling.ts).
+
+### Python
+
+Not yet built (#2270 step 1).
+
+### Go
+
+Not yet built (#2270 step 4).
+
+On main, no start path is written: `.env.neat` carries the preload in `NODE_OPTIONS`, and nothing loads it (packages/core/src/installers/templates.ts:648).
 
 ## Installer module interface
 
@@ -122,7 +165,9 @@ The Node installer's apply phase may write only to:
 - `<package-dir>/.env.neat`: by attachment, `OTEL_SERVICE_NAME`, `NEAT_PROJECT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `NEAT_OTEL_INSTRUMENTATIONS` when the service needs instrumentations outside the auto bundle (`<package>#<export>`, comma-separated, loaded by the preload), and `NODE_OPTIONS`, with no endpoint (the preload resolves the project's daemon itself); under `--source-edit`, `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` as an advisory default the generated `otel-init` overrides from `neat-out/daemon.json`, and `OTEL_EXPORTER_OTLP_PROTOCOL` (`renderEnvNeat`, `installers/templates.ts`).
   On main, the attachment `.env.neat` also carries, as comments only, what a deployed service needs for a hosted project: `NODE_OPTIONS` and a distinct `OTEL_SERVICE_NAME` on every deployed service or process, plus `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<ingestEndpoint>/v1/traces` and `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<otelToken>` from the project's cli-credential, the lines the console prints (#1964). No endpoint or token is ever written as a value.
 
-Any other write from an installer module is a contract violation. The lockfile list from `installers/index.ts` (`FORBIDDEN_LOCKFILES`) remains the regression scan.
+Any other write from an installer module is a contract violation. A Prisma schema is one of those other files: the installer never edits `schema.prisma`, even when runtime spans depend on it.
+On main, when a service depends on `@prisma/client` at a version from 4.2.0 up to but not including 6.1.0, Prisma emits spans only if the schema's `generator` block lists `tracing` in `previewFeatures` (tracing was a preview feature from 4.2.0 and went GA in 6.1.0). The Node plan checks the schema it resolves the way static extraction does (static-extraction.md, `resolvePrismaSchema`) and, when the flag is missing, carries a warning that `neat init` and `neat <path>` print before writing anything: the schema file, the Prisma version, and the one-line fix (add `previewFeatures = ["tracing"]` to the generator, then run `prisma generate`). Below 4.2.0 the warning says Prisma has no tracing at all. When the schema is unresolved because `prisma.config.ts` computes it, the warning says the flag could not be checked and why, rather than reading another schema.
+On main, `@prisma/instrumentation` is pinned to match the client, because Prisma publishes the two in lockstep (every `@prisma/client` release from 4.1.0 on has an `@prisma/instrumentation` release of the same version) and the interface the client calls on the instrumentation changed between releases, not only between majors (4.8.0's instrumentation hands the client a `middleware` flag; 4.16.2's hands it a tracing `helper`; 6.x adds a `V<major>_PRISMA_INSTRUMENTATION` key). Neither package declares a supported range for the other. `@prisma/instrumentation` exists on npm from 4.1.0 on (there is no 3.x and no 4.0.0). When the installed or locked client version is known, is 4.2.0 or later, and is not a prerelease, the instrumentation is pinned to that exact version; a prerelease client gets its major's caret range. Otherwise the client's major (`^4.0.0`, `^5.0.0`, `^6.0.0`, `^7.0.0`), and `^5.0.0` when the range names no major. A client below 4.2.0 (installed, locked, or a declared range that allows nothing newer) has no tracing, so no Prisma instrumentation is added at all, and the init warning says so (#2271). The version is the installed one (`node_modules/@prisma/client/package.json`, walking up for a hoisted install), then `package-lock.json`, then the declared range, which warns only when no version it allows is 6.1.0 or later. The plan never regenerates the client. The version and schema reads live beside the schema resolver (`installedPrismaClientVersion`, packages/core/src/extract/databases/prisma-schema.ts), so the installers name no lockfile; the warning itself is `prismaTracingWarning` (packages/core/src/installers/prisma-tracing.ts) (#2271). The lockfile list from `installers/index.ts` (`FORBIDDEN_LOCKFILES`) remains the regression scan.
 
 ## Idempotency
 
