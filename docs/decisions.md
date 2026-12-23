@@ -1899,7 +1899,7 @@ Declared-resource edges route through one shared helper, `emitPlatformResourceEd
 
 ## ADR-139 — `/api/config` separates "no login required" from "read-only" (amends ADR-073 §3a)
 
-**Status:** Accepted. Decisions 2 and 3 (the web shell side) are superseded by ADR-289. Refs #761. Amends [`one-command-cli.md`](contracts/one-command-cli.md) §3a.
+**Status:** Accepted. Decisions 2 and 3 (the web shell side) are superseded by ADR-289, and decision 1 by ADR-324, which retires the route. Refs #761. Amends [`one-command-cli.md`](contracts/one-command-cli.md) §3a.
 **Contract:** [`one-command-cli.md`](contracts/one-command-cli.md).
 
 ### Context
@@ -8270,3 +8270,29 @@ App: gothinkster/node-express-realworld-example-app at 30b68e1, Node 20.20.2, Po
 - Tooling processes no longer report as the app, so the #2271 class of false incidents goes away at the source.
 - The repo diff grows from dependencies and `.env.neat` to include the start path. That is the trade #2270 asked for, and it arrives as a reviewed change.
 - The rules for each stack (which scripts, runners and image forms NEAT rewrites) live in `sdk-install.md`, one subsection per language, each filled by the PR that builds it.
+
+## ADR-324: `GET /api/config` is retired
+
+**Status:** Accepted. Ruled by Deniz, 2026-12-07 (#1912: "retire it, contract and ADR first, then delete the route"). Supersedes the negotiation surface of ADR-073 §3a and ADR-139 decision 1. `NEAT_PUBLIC_READ` itself is unchanged. Refs #1912.
+**Contract:** [`one-command-cli.md`](contracts/one-command-cli.md) §3a, [`rest-api.md`](contracts/rest-api.md).
+
+### Context
+
+`/api/config` told the local web UI, before it held a bearer, whether to show a login page and whether to render read-only. ADR-289 removed that UI. The route stayed, always open, on every daemon.
+
+Checked on 2026-12-23:
+
+- **This repo.** Nothing requests it. The only mentions in `packages/` are the route, its place on the unauthenticated list, the debug recorder's skip list, and tests.
+- **neat-infra.** Nothing requests it either. Two docs name it: `docs/domain-boundaries.md` lists it as a daemon route, and `docs/hosting/frontend-handoff-jed.md` is the plan for a dashboard forked from the old web UI. The hosted dashboard reaches a daemon through the control plane, which holds that project's token.
+
+### Decision
+
+1. The route is removed, and nothing replaces it.
+2. `/api/config` comes off the unauthenticated list, so the paths a token-gated daemon leaves open are the three probes: `/health`, `/healthz` and `/readyz`.
+3. `NEAT_PUBLIC_READ`, `NEAT_AUTH_PROXY` and `NEAT_AUTH_TOKEN` keep their meaning. Only the route that reported them goes.
+
+### Consequences
+
+- An unauthenticated caller can no longer ask a daemon how its auth is set up.
+- A client from outside these two repos that still calls the route gets `401` from a token-gated daemon, and `404` from one with no token, behind an auth proxy, or public-read. ADR-139's client default, assume secured when the route doesn't answer, still leaves such a client asking for a token.
+- A daemon on an older version still serves the route, so a client that talks to several versions can't rely on it either way.

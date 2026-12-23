@@ -16,7 +16,7 @@ describe('neat-binding response header (project-identity.md §6)', () => {
   it('stamps neat-binding on a normal (200) response when bindingHeader is set', async () => {
     const app = await buildApi({ graph: getGraph(), bindingHeader: LINE })
     try {
-      const res = await app.inject({ method: 'GET', url: '/api/config' })
+      const res = await app.inject({ method: 'GET', url: '/health' })
       expect(res.statusCode).toBe(200)
       expect(res.headers['neat-binding']).toBe(LINE)
     } finally {
@@ -38,7 +38,7 @@ describe('neat-binding response header (project-identity.md §6)', () => {
   it('omits the header when no bindingHeader is configured (legacy daemon)', async () => {
     const app = await buildApi({ graph: getGraph() })
     try {
-      const res = await app.inject({ method: 'GET', url: '/api/config' })
+      const res = await app.inject({ method: 'GET', url: '/health' })
       expect(res.headers['neat-binding']).toBeUndefined()
     } finally {
       await app.close()
