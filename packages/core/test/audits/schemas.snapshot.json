@@ -435,6 +435,9 @@
                             "STALE"
                           ]
                         },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
+                        },
                         "signal": {
                           "_optional": {
                             "_object": {
@@ -837,6 +840,9 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
                         },
                         "signal": {
                           "_optional": {
@@ -1276,6 +1282,9 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
                         },
                         "signal": {
                           "_optional": {
@@ -1740,6 +1749,9 @@
                           "OBSERVED",
                           "STALE"
                         ]
+                      },
+                      "routeUnverified": {
+                        "_optional": "_boolean"
                       },
                       "signal": {
                         "_optional": {
@@ -2311,6 +2323,9 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
                         },
                         "signal": {
                           "_optional": {
@@ -3115,6 +3130,9 @@
                       "STALE"
                     ]
                   },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
+                  },
                   "signal": {
                     "_optional": {
                       "_object": {
@@ -3517,6 +3535,9 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
                   },
                   "signal": {
                     "_optional": {
@@ -3956,6 +3977,9 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
                   },
                   "signal": {
                     "_optional": {
@@ -4420,6 +4444,9 @@
                     "OBSERVED",
                     "STALE"
                   ]
+                },
+                "routeUnverified": {
+                  "_optional": "_boolean"
                 },
                 "signal": {
                   "_optional": {
@@ -4991,6 +5018,9 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
                   },
                   "signal": {
                     "_optional": {
@@ -5764,6 +5794,9 @@
           "OBSERVED",
           "STALE"
         ]
+      },
+      "routeUnverified": {
+        "_optional": "_boolean"
       },
       "signal": {
         "_optional": {
@@ -7604,6 +7637,11 @@
       },
       "traceId": {
         "_optional": "_string"
+      },
+      "unverifiedRoutes": {
+        "_optional": {
+          "_array": "_string"
+        }
       },
       "window": {
         "_optional": {

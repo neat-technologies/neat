@@ -92,6 +92,10 @@ export interface ParsedSpan {
   // subquery degrade, or a shape the parser doesn't read). Merged onto the
   // `sql-table` node as OBSERVED column attributes in handleSpan.
   dbColumns?: string[]
+  // A Prisma engine query span with no `db.system` (Prisma before 6: scope
+  // `prisma`, name `prisma:engine:db_query`, only `db.statement`). Ingest maps
+  // it onto the service's declared Prisma datasource (otel-ingest.md, #2271).
+  prismaQuery?: boolean
   // The served route + method off a SERVER span (#576). `http.route` is the
   // templated path the router matched (`/users/{id}`); the method is the stable
   // `http.request.method`, falling back to the legacy `http.method`. handleSpan
@@ -525,6 +529,11 @@ function grpcFromHttpRoute(
   return { rpcService: m[1]!, rpcMethod: m[2]! }
 }
 
+// Prisma's own instrumentation scope and its engine query span name, the pair
+// that identifies a host-less Prisma query (otel-ingest.md, #2271).
+const PRISMA_SCOPE = 'prisma'
+const PRISMA_DB_QUERY_SPAN = 'prisma:engine:db_query'
+
 export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
   const out: ParsedSpan[] = []
   for (const rs of body.resourceSpans ?? []) {
@@ -601,6 +610,10 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
                 : undefined,
           dbTable: directDbTable ?? (dbSqlText ? (tableFromSqlStatement(dbSqlText) ?? undefined) : undefined),
           dbColumns: dbSqlText ? columnsFromSqlStatement(dbSqlText) : undefined,
+          prismaQuery:
+            ss.scope?.name === PRISMA_SCOPE && span.name === PRISMA_DB_QUERY_SPAN && dbSystemName === undefined
+              ? true
+              : undefined,
           httpRoute:
             typeof attrs['http.route'] === 'string' ? (attrs['http.route'] as string) : undefined,
           httpMethod:

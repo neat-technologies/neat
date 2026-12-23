@@ -22,6 +22,7 @@
  * the front-door run can never reach.
  */
 
+import { formatGraphSize, graphSize } from './graph-size.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError } from './project-identity.js'
 import { assertLocalBinding, HostedBindingError } from './project-resolve.js'
 import { promises as fs } from 'node:fs'
@@ -54,6 +55,7 @@ import {
 } from './installers/index.js'
 import { appFrameworkDependencies, uninstrumentedLibraries } from './installers/javascript.js'
 import { goAttachMessage } from './installers/go.js'
+import { goStartPathReport } from './installers/go-start-path.js'
 import {
   detectPackageManager,
   runPackageManagerInstall,
@@ -280,6 +282,10 @@ export async function applyInstallersOver(
     // ADR-322: each start-path edit, and each start left alone with why.
     for (const line of startPathReport(plan)) console.log(line)
     for (const line of applyReport(outcome)) console.log(line)
+    // Go's start path (otelc) reports its own edits; only for a Go plan.
+    if (plan.language === 'go') {
+      for (const line of goStartPathReport(plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
+    }
     if (outcome.outcome === 'failed') console.error(`neat: ${svc.dir}: ${outcome.reason ?? 'apply failed'}`)
     if (outcome.outcome === 'instrumented') {
       instrumented++
@@ -1439,7 +1445,9 @@ export function printSummary(
   // What NEAT found, in words, then the graph's size; the per-type node and edge
   // counts were jargon on a first run (#2271).
   console.log(foundLine(byNode))
-  console.log(`graph: ${graph.order} nodes, ${graph.size} edges`)
+  // The shared breakdown (#2327). The daemon reads dependency code in the background
+  // after this run, so that part is still to come here, and the summary says so.
+  console.log(`graph: ${formatGraphSize(graphSize(graph, { dependencyCodeReading: true }))}; ${graph.size} edges`)
   const changed = changedInRepo(result)
   if (changed.length > 0) console.log(`changed in your repo: ${changed.join(', ')}`)
   console.log('')
@@ -1455,6 +1463,8 @@ export function printSummary(
   // The example names something in this project, so the first question a user
   // copies answers about their code (#2271).
   console.log(`      ${neat} ask ${shellQuote(exampleQuestion(nodes))}`)
+  // doctor is the preflight a user wants when something looks off (#2271).
+  console.log(`if something looks off, \`${neat} doctor\` names what is missing (Node, project setup, daemon) and how to fix it`)
 
   // Local NEAT is CLI-first. The visual dashboard is the hosted experience, so
   // GUI-seekers get a single pointer there rather than a local web URL.

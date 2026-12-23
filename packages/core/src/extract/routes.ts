@@ -17,7 +17,8 @@ import {
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { isTestOrFixturePath, type DiscoveredService } from './shared.js'
-import { recordExtractionError } from './errors.js'
+import { noteUnresolvedRoutePrefix, recordExtractionError } from './errors.js'
+import { pyStaticStringText, pythonMountPrefixes } from './python-mounts.js'
 import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shared.js'
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
 import { upsertRouteNode } from './route-node.js'
@@ -1002,19 +1003,6 @@ function nextRoutesFromFile(
 
 // ── Python / FastAPI decorator routes ───────────────────────────────────────
 
-// The interior text of a Python string literal, stripped of quotes. Returns
-// null for an f-string carrying interpolation (a route path is a static
-// literal); returns '' for an empty string (no `string_content` child).
-function pyStaticStringText(node: Parser.SyntaxNode): string | null {
-  if (node.type !== 'string') return null
-  for (let i = 0; i < node.namedChildCount; i++) {
-    const child = node.namedChild(i)
-    if (child?.type === 'interpolation') return null // f-string — not a static path
-    if (child?.type === 'string_content') return child.text
-  }
-  return ''
-}
-
 // Read a keyword argument whose value is a list of string literals:
 // `methods=['GET','POST']` → ['GET','POST']. Anything else → [].
 function keywordArrayStrings(argsNode: Parser.SyntaxNode, key: string): string[] {
@@ -1147,12 +1135,14 @@ function collectMountPrefixes(
 // The declared template keeps its `{id}` params verbatim so an OBSERVED server
 // span's `http.route` lands on the same node.
 //
-// Out of scope, deferred like express `app.use('/api', router)`: cross-file /
-// nested mounting. The one-level, in-file prefix is composed as-is.
+// Cross-file and nested mounting is composed by `pythonMountPrefixes`
+// (python-mounts.ts): `mounted` maps a router variable in this file to the full
+// prefix an app serves it under, and wins over the in-file composition.
 export function pythonRoutesFromSource(
   source: string,
   parser: Parser,
   framework: string,
+  mounted?: ReadonlyMap<string, string>,
 ): ExtractedRoute[] {
   const tree = parseSource(parser, source)
   const prefixes = collectPythonRouterPrefixes(tree.rootNode)
@@ -1179,9 +1169,12 @@ export function pythonRoutesFromSource(
     if (rawPath === null || !rawPath.startsWith('/')) return
 
     const obj = fn.childForFieldName('object')?.text
+    const composed = obj ? mounted?.get(obj) : undefined
     const routerPrefix = obj ? (prefixes.get(obj) ?? '') : ''
     const mountPrefix = obj ? (mounts.get(obj) ?? '') : ''
-    const pathTemplate = canonicalizeTemplate(mountPrefix + routerPrefix + rawPath)
+    const pathTemplate = canonicalizeTemplate(
+      composed !== undefined ? composed.replace(/\/+$/, '') + rawPath : mountPrefix + routerPrefix + rawPath,
+    )
     const line = node.startPosition.row + 1
 
     if (isVerb) {
@@ -2883,6 +2876,15 @@ export async function addRoutes(
     const mountPrefixes = hasExpress
       ? await expressMountPrefixes(files, service.dir, await loadTsPathConfig(service.dir))
       : new Map<string, string>()
+    // Cross-file FastAPI / Flask mount-prefix composition (#2270): the same
+    // whole-program idea for Python, from each app down through include_router /
+    // register_blueprint and the imports between them. An unresolvable prefix is
+    // recorded, never guessed.
+    const pyMounts =
+      hasFastapi || hasFlask ? pythonMountPrefixes(files, service.dir) : null
+    for (const gap of pyMounts?.unresolved ?? []) {
+      noteUnresolvedRoutePrefix({ service: service.pkg.name, ...gap })
+    }
 
     for (const file of files) {
       // ADR-065 #1 — test-scope exclusion. A test that spins up a router isn't
@@ -2955,7 +2957,12 @@ export async function addRoutes(
         } else if (isPy) {
           routes =
             hasFastapi || hasFlask
-              ? pythonRoutesFromSource(file.content, pyParser, hasFastapi ? 'fastapi' : 'flask')
+              ? pythonRoutesFromSource(
+                  file.content,
+                  pyParser,
+                  hasFastapi ? 'fastapi' : 'flask',
+                  pyMounts?.prefixes.get(relFile),
+                )
               : []
           // Django's URLconf shape (a urlpatterns list) is independent of the
           // decorator shape, so a Django service's routes come from here too.

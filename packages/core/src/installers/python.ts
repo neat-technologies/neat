@@ -649,7 +649,10 @@ function withServiceName(raw: string | undefined, key: string, name: string): st
   const current = raw === undefined ? {} : (JSON.parse(raw) as Record<string, unknown>)
   if (hasName(current[key])) return raw!
   const prior = current[key]
-  const entry = typeof prior === 'object' && prior !== null && !Array.isArray(prior) ? { ...(prior as object), name } : { name }
+  // `name` first, as the Node installer orders the shared entry, then every
+  // field another installer wrote, as it was.
+  const entry = typeof prior === 'object' && prior !== null && !Array.isArray(prior) ? { name, ...Object.fromEntries(Object.entries(prior as object).filter(([k]) => k !== 'name')) }
+      : { name }
   const next: Record<string, unknown> = {}
   for (const k of [...new Set([...Object.keys(current), key])].sort()) next[k] = k === key ? entry : current[k]
   return `${JSON.stringify(next, null, 2)}\n`

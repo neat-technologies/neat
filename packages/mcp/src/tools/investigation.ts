@@ -232,6 +232,11 @@ async function composeCardResponse(
   } else {
     lines.push('  root cause: none reachable')
   }
+  // A route on the card whose traffic ingest could only join by the request path
+  // (#2286): say so before the agent fixes that route's handler.
+  for (const route of card.unverifiedRoutes ?? []) {
+    lines.push(`  route unverified: ${route} was joined by the request path, not the span's route; confirm the handler serves this path before fixing it`)
+  }
   if (card.blastRadius) {
     lines.push(
       `  blast radius: ${card.blastRadius.totalAffected} node(s); nearest ${card.blastRadius.nearest.map((n) => n.node).join(', ')}`,
@@ -640,15 +645,32 @@ export const investigationTools = [
     schema: {
       target: z
         .string()
+        .optional()
         .describe(
           'A service name ("payments"), a symptom ("why is checkout failing"), or a node id ("service:payments")',
         ),
+      // What agents reach for instead of `target` (#2271): each one is read as `target`.
+      symptom: z.string().optional().describe('Same as target'),
+      service: z.string().optional().describe('Same as target'),
+      nodeId: z.string().optional().describe('Same as target'),
       errorId: z
         .string()
         .optional()
         .describe('Pin a specific incident by its id; omit for the most recent'),
       project: projectField,
     },
-    build: (ctx) => async (input) => investigate(ctx.client, { ...input, project: ctx.projectFor(input) }),
+    build: (ctx) => async (input) => {
+      // investigate() answers an empty target with what to pass.
+      const target = investigateTarget(input) ?? ''
+      return investigate(ctx.client, { target, errorId: input.errorId, project: ctx.projectFor(input) })
+    },
   }),
 ]
+
+// The first non-empty of target and the names agents use for it (#2271).
+export function investigateTarget(input: { target?: string; symptom?: string; service?: string; nodeId?: string }): string | undefined {
+  for (const v of [input.target, input.symptom, input.service, input.nodeId]) {
+    if (typeof v === 'string' && v.trim().length > 0) return v
+  }
+  return undefined
+}
