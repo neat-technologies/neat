@@ -23,6 +23,7 @@ import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shar
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
 import { upsertRouteNode } from './route-node.js'
 import { canonicalizeTemplate } from '../identity/route.js'
+import { GRAMMAR_BY_EXT } from './symbols.js'
 import { declared } from './declare.js'
 
 // Server-route extraction (ADR-119). Reads a mainstream router's route table —
@@ -50,6 +51,25 @@ function makeJsParser(): Parser {
   const p = new Parser()
   p.setLanguage(JavaScript)
   return p
+}
+
+// A JS-family file is parsed with the grammar its extension names (`GRAMMAR_BY_EXT`, the one symbols.ts and
+// actions.ts use): `.ts` / `.tsx` through tree-sitter-typescript. Under the JavaScript grammar, TypeScript syntax is
+// a parse error, and tree-sitter's recovery can swallow a whole exported handler into an ERROR node (neat#2368).
+function jsFamilyParsers(): (file: string) => Parser {
+  const byGrammar = new Map<unknown, Parser>()
+  const fallback = makeJsParser()
+  return (file) => {
+    const grammar = GRAMMAR_BY_EXT[path.extname(file)]
+    if (!grammar) return fallback
+    let p = byGrammar.get(grammar)
+    if (!p) {
+      p = new Parser()
+      p.setLanguage(grammar)
+      byGrammar.set(grammar, p)
+    }
+    return p
+  }
 }
 
 function makePyParser(): Parser {
@@ -780,12 +800,20 @@ export function nestjsRoutesFromSource(source: string, parser: Parser): Extracte
 
     const body = node.childForFieldName('body')
     if (!body) return
+    // A method's decorators sit inside its `method_definition` under the JavaScript grammar, and just
+    // before it in the class body under the TypeScript one (neat#2368); both are read.
+    let preceding: Parser.SyntaxNode[] = []
     for (let i = 0; i < body.namedChildCount; i++) {
       const methodNode = body.namedChild(i)
+      if (methodNode?.type === 'decorator') {
+        preceding.push(methodNode)
+        continue
+      }
+      const before = preceding
+      preceding = []
       if (methodNode?.type !== 'method_definition') continue
-      for (let j = 0; j < methodNode.namedChildCount; j++) {
-        const decorator = methodNode.namedChild(j)
-        if (decorator?.type !== 'decorator') continue
+      const own = methodNode.namedChildren.filter((child) => child.type === 'decorator')
+      for (const decorator of [...before, ...own]) {
         const canonical = decoratorCanonicalName(decorator, imports)
         const method = canonical ? NESTJS_METHODS.get(canonical) : undefined
         const call = decoratorCall(decorator)
@@ -949,14 +977,27 @@ function nextPagesApiPathTemplate(relFile: string): string {
 }
 
 // The exported HTTP-method handler names in an app-router `route.*` file:
-// `export async function GET() {}` / `export const POST = …`. Each is one route.
+// `export async function GET() {}` / `export const POST = …`, and a handler
+// exported under method names, `export { handler as GET, handler as POST }`
+// (an exported name, alias or not, is what Next reads). Each is one route.
+// A re-export from another module (`export { GET } from './x'`) counts too:
+// the route is this file's.
 function nextAppMethods(root: Parser.SyntaxNode): { method: string; line: number }[] {
   const out: { method: string; line: number }[] = []
   walk(root, (node) => {
     if (node.type !== 'export_statement') return
+    const line = node.startPosition.row + 1
+    const clause = node.namedChildren.find((c) => c.type === 'export_clause')
+    if (clause) {
+      for (const spec of clause.namedChildren) {
+        if (spec.type !== 'export_specifier') continue
+        const exported = (spec.childForFieldName('alias') ?? spec.childForFieldName('name'))?.text
+        if (exported && NEXT_APP_METHODS.has(exported)) out.push({ method: exported, line })
+      }
+      return
+    }
     const decl = node.childForFieldName('declaration')
     if (!decl) return
-    const line = node.startPosition.row + 1
     if (decl.type === 'function_declaration') {
       const name = decl.childForFieldName('name')?.text
       if (name && NEXT_APP_METHODS.has(name)) out.push({ method: name, line })
@@ -2684,7 +2725,7 @@ export async function expressMountPrefixes(
   serviceDir: string,
   tsPaths: TsPathConfig | null,
 ): Promise<Map<string, string>> {
-  const jsParser = makeJsParser()
+  const jsParserFor = jsFamilyParsers()
   const fileInfo = new Map<string, FileRouterInfo>()
 
   for (const f of files) {
@@ -2693,7 +2734,7 @@ export async function expressMountPrefixes(
     if (isTestOrFixturePath(path.relative(serviceDir, f.path))) continue
     const rel = toPosix(path.relative(serviceDir, f.path))
     try {
-      const tree = parseSource(jsParser, f.content)
+      const tree = parseSource(jsParserFor(f.path), f.content)
       fileInfo.set(rel, analyzeExpressFile(tree.rootNode, path.dirname(f.path)))
     } catch {
       // A file that won't parse contributes no mounts; leave its routes bare.
@@ -2783,7 +2824,7 @@ export async function addRoutes(
   graph: NeatGraph,
   services: DiscoveredService[],
 ): Promise<{ nodesAdded: number; edgesAdded: number }> {
-  const jsParser = makeJsParser()
+  const jsParserFor = jsFamilyParsers()
   const pyParser = makePyParser()
   const goParser = makeGoParser()
   const rubyParser = makeRubyParser()
@@ -2972,11 +3013,11 @@ export async function addRoutes(
           // decorator shape, so a Django service's routes come from here too.
           if (hasDjango) routes = routes.concat(djangoRoutesFromSource(file.content, pyParser))
         } else if (hasNext && (isNextAppRouteFile(relFile) || isNextPagesApiFile(relFile))) {
-          routes = nextRoutesFromFile(file.content, relFile, jsParser)
+          routes = nextRoutesFromFile(file.content, relFile, jsParserFor(relFile))
         } else if (hasNestjs) {
-          routes = nestjsRoutesFromSource(file.content, jsParser)
+          routes = nestjsRoutesFromSource(file.content, jsParserFor(relFile))
         } else if (hasExpress || hasFastify || hasHono) {
-          routes = serverRoutesFromSource(file.content, jsParser, hasExpress, hasFastify, hasHono)
+          routes = serverRoutesFromSource(file.content, jsParserFor(relFile), hasExpress, hasFastify, hasHono)
         } else {
           routes = []
         }

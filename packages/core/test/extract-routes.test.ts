@@ -186,6 +186,20 @@ describe('route extraction + client↔route matching (ADR-119)', () => {
     expect((graph.getNodeAttributes(legacy) as RouteNode).framework).toBe('next')
   })
 
+  it('reads a Next.js handler through TypeScript syntax, and one exported under method names (neat#2368)', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, FIXTURES)
+
+    // A `.ts` route file is parsed as TypeScript: a return type and an `as` cast no longer hide the handler.
+    const receipt = routeId('next-app', 'GET', '/stores/:storeId/receipts/:file')
+    expect(graph.hasNode(receipt)).toBe(true)
+    expect((graph.getNodeAttributes(receipt) as RouteNode).line).toBe(3)
+    // `export { answer as GET, answer as POST }`: the exported names are the methods.
+    expect(graph.hasNode(routeId('next-app', 'GET', '/api/v1/:path'))).toBe(true)
+    expect(graph.hasNode(routeId('next-app', 'POST', '/api/v1/:path'))).toBe(true)
+    expect(graph.hasNode(routeId('next-app', 'DELETE', '/api/v1/:path'))).toBe(false)
+  })
+
   it('extracts FastAPI routes with in-file APIRouter prefix composition (Python)', async () => {
     const graph = getGraph()
     await extractFromDirectory(graph, FIXTURES)
