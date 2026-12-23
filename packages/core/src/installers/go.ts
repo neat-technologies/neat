@@ -2,11 +2,14 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { ApplyResult, DependencyEdit, EntrypointEdit, GeneratedFile, Installer, InstallPlan, PlanOptions } from './shared.js'
 import { OTELHTTP_IMPORT, OTELSQL_IMPORT, wrapGoSource } from './go-source-edit.js'
+import { goUnplacedLines, planGoStartPath } from './go-start-path.js'
 
-// The Go installer has two paths (ADR-290). The default is runtime attach by eBPF,
-// the ADR-232 default applied to Go: the plan writes only the service's `.env.neat`
-// (its name and the project's endpoint) and points at `neat attach go`, which runs the
-// pinned instrumenter against the built binary. No source file and no go.mod changes.
+// The Go installer has two paths (ADR-290). The default writes the service's `.env.neat`
+// (its name and the project's endpoint) and the start path (ADR-322): each `go build`
+// NEAT finds is rewritten to build with otelc, OpenTelemetry's compile-time
+// instrumentation (go-start-path.ts). Where no build is found, it points at
+// `neat attach go`, which runs the pinned eBPF instrumenter against the built binary.
+// No source file and no go.mod changes on either.
 // `--source-edit` instead instruments in the user's source: go.mod requires, one
 // generated neat_otel.go beside each main package, and otelhttp/otelsql wrapping, each
 // edit listed in the plan, idempotent, and rolled back if the apply fails.
@@ -228,8 +231,18 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
   }
   const empty = { language: 'go', serviceDir, dependencyEdits: [], entrypointEdits: [], envEdits: [] }
 
-  // Default: runtime attach by eBPF. Nothing in the source or go.mod changes.
-  if (!opts?.sourceEdit) return { ...empty, generatedFiles: envFiles, attach: 'go-ebpf', attachDirs: binaries.map((b) => b.dir) }
+  // Default: the start path (ADR-322). Each `go build` NEAT finds is rewritten to
+  // build with otelc, compile-time instrumentation, editing no source and go.mod. With
+  // no build placed or already carried, runtime attach by eBPF as before (ADR-290).
+  if (!opts?.sourceEdit) {
+    const startPath = await planGoStartPath(serviceDir, raw, binaries)
+    const unplaced = goUnplacedLines(startPath.unplaced, serviceDir)
+    const warnings = unplaced.length > 0 ? { warnings: unplaced } : {}
+    if (startPath.placed > 0 || startPath.carried > 0) {
+      return { ...empty, entrypointEdits: startPath.edits, generatedFiles: envFiles, ...warnings }
+    }
+    return { ...empty, generatedFiles: envFiles, attach: 'go-ebpf', attachDirs: binaries.map((b) => b.dir), ...warnings }
+  }
 
   // --source-edit.
   if (binaries.every((b) => b.mains.length === 0)) return { ...empty, libOnly: true }
@@ -314,8 +327,19 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
       await fs.writeFile(manifest, `${raw}${suffix}${edits.map((e) => `require ${e.name} ${e.version}`).join('\n')}\n`, 'utf8')
       writtenFiles.push(manifest)
     }
-    // The wrapping is recomputed from the file as it is now, so a re-run is a no-op.
-    for (const file of new Set(installPlan.entrypointEdits.map((e) => e.file))) {
+    // The start path and the wrapping are recomputed from the files as they are now,
+    // so a re-run is a no-op.
+    const startFiles = new Set(installPlan.entrypointEdits.map((e) => e.file).filter((f) => !f.endsWith('.go')))
+    if (startFiles.size > 0) {
+      const raw = await fs.readFile(path.join(serviceDir, 'go.mod'), 'utf8')
+      const startPath = await planGoStartPath(serviceDir, raw, await goBinaries(serviceDir, raw))
+      for (const f of startPath.files) {
+        if (!startFiles.has(f.file)) continue
+        await fs.writeFile(f.file, f.text, 'utf8')
+        writtenFiles.push(f.file)
+      }
+    }
+    for (const file of new Set(installPlan.entrypointEdits.map((e) => e.file).filter((f) => f.endsWith('.go')))) {
       const wrapped = wrapGoSource(originals.get(file)!)
       if (!wrapped.source) continue
       await fs.writeFile(file, wrapped.source, 'utf8')
@@ -335,7 +359,7 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     serviceDir,
     outcome: wrote ? 'instrumented' : 'already-instrumented',
     writtenFiles,
-    ...(wroteManifest || installPlan.entrypointEdits.length > 0 ? { followUpInstall: 'go mod tidy' } : {}),
+    ...(wroteManifest || installPlan.entrypointEdits.some((e) => e.file.endsWith('.go')) ? { followUpInstall: 'go mod tidy' } : {}),
   }
 }
 
