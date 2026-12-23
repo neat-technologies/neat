@@ -183,7 +183,8 @@ export function classifyChange(relPath: string, specFiles?: ReadonlySet<string>)
   if (
     base === '.env' ||
     base.startsWith('.env.') ||
-    base === 'schema.prisma' ||
+    base.endsWith('.prisma') ||
+    /^prisma\.config\.(?:ts|mts|cts|js|mjs|cjs)$/.test(base) ||
     /^knexfile\.(?:js|ts|cjs|mjs)$/.test(base) ||
     /^ormconfig\.(?:js|ts|json|ya?ml)$/.test(base)
   ) {
@@ -335,6 +336,11 @@ export async function runExtractPhases(
     edgesAdded += r.edgesAdded
     // An export decides which service runs n8n and which community packages it needs.
     n8nVersions = r.workflows > 0 || graph.someNode((id) => hasN8nVersionEdges(graph, id))
+    // The edited export's package imports were retired with its other edges. The
+    // dependencies phase below re-matches them itself.
+    if (r.workflows > 0 && !phases.has('dependencies')) {
+      edgesAdded += (await addDependencyImports(graph, services, scanPath)).edgesAdded
+    }
   }
   if (phases.has('calls')) {
     const r = await addCallEdges(graph, services)

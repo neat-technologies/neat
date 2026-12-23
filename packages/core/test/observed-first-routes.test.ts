@@ -39,10 +39,12 @@ function serverSpan(service: string, attrs: Record<string, string | number>): Ot
     ],
   }
 }
+// The request path agrees with the route the span names, as a real span's does
+// (ingest sets aside a route that can't produce its own path, otel-ingest.md).
 const gitea = (route: string | undefined, extra: Record<string, string | number> = {}) =>
   serverSpan('gitea', {
     'http.request.method': 'GET',
-    'url.path': '/api/v1/repos/neat/demo/issues',
+    'url.path': route ? route.replace(/\{[^}]+\}/g, 'neat') : '/api/v1/repos/neat/demo/issues',
     ...(route ? { 'http.route': route } : {}),
     ...extra,
   })

@@ -1226,6 +1226,50 @@ describe('checkPolicies with authored (the authored set and its sources)', () =>
     expect(text).toContain('Load errors:\n  • services/users/openapi.yaml: services/users/openapi.yaml: no such file')
   })
 
+  it('lists a discovered spec no rule names as not evaluated, and does not count it as a failed policy spec', async () => {
+    const { client } = clientFor({
+      '/policies': {
+        version: 1,
+        policies: [usersApi],
+        sources: {
+          specs: [
+            { file: 'services/users/openapi.yaml', service: 'users', policies: ['users-api'], loaded: true, operations: 2 },
+            { file: 'services/users/admin.yaml', service: 'users', policies: [], loaded: true, operations: 1 },
+            { file: 'legacy/api.yaml', policies: [], loaded: false },
+          ],
+          errors: [{ file: 'legacy/api.yaml', message: 'legacy/api.yaml: swagger 2.0 is not read; only OpenAPI 3.0 and 3.1 are read' }],
+          skipped: [],
+        },
+      },
+    })
+    const text = (await checkPolicies(client, { authored: true })).content[0].text
+    expect(text).toContain('1 authored policy (policy.json).')
+    expect(text).toContain('2 discovered OpenAPI specs no rule names are listed and not evaluated')
+    expect(text).not.toContain('failed to load, so')
+    expect(text).toContain('  • services/users/admin.yaml, owned by users: loaded, 1 operation; discovered, named by no rule, so not evaluated')
+    expect(text).toContain('  • legacy/api.yaml: FAILED TO LOAD; discovered, named by no rule, so not evaluated')
+    expect(text).toContain('Load errors:\n  • legacy/api.yaml: legacy/api.yaml: swagger 2.0 is not read')
+    expect(text).not.toContain('named by \n')
+    expect(text).not.toMatch(/named by ;|named by $/m)
+  })
+
+  it('lists the discovered specs when no policy is authored, and leaves them out of a one-policy read', async () => {
+    const { client } = clientFor({
+      '/policies': {
+        version: 1,
+        policies: [],
+        sources: { specs: [{ file: 'openapi.yaml', policies: [], loaded: true, operations: 3 }], errors: [], skipped: [] },
+      },
+    })
+    const text = (await checkPolicies(client, { authored: true })).content[0].text
+    expect(text).toContain('No policies are authored for this project')
+    expect(text).toContain('1 discovered OpenAPI spec no rule names is listed and not evaluated')
+    expect(text).toContain('Sources:\n  • openapi.yaml: loaded, 3 operations; discovered, named by no rule, so not evaluated')
+    const one = (await checkPolicies(client, { authored: true, scope: { policyId: 'users-api' } })).content[0].text
+    expect(one).toContain('No authored policy has the id users-api')
+    expect(one).not.toContain('openapi.yaml')
+  })
+
   it('reports a policy file the daemon cannot parse as an error, never as an empty set', async () => {
     const client: HttpClient = {
       async get<T>(): Promise<T> {
@@ -2187,6 +2231,21 @@ describe('deploy context from the workload node (ADR-243)', () => {
     const text = (await getIncidentHistory(client, { nodeId: svc })).content[0].text
     expect(text).toContain('deploy: crash-loop CrashLoopBackOff restarts=6')
     expect(text).toContain('NEO4J_PRODUCT_DATABASE_ENDPOINT=master-neo4j-productdb:7979')
+  })
+
+  it('get_incident_history and get_incident_card quote what the failing system said, on one line', async () => {
+    const errorDetail = 'HTTP 500: no quantity\nin order'
+    const { client } = clientFor({
+      [`/incidents/${svc}?limit=20`]: { count: 1, total: 1, events: [{ ...crash, errorDetail }] },
+      [`/graph/node/${svc}`]: { node: { id: svc, type: 'ServiceNode', name: 'recommendation' } },
+      [`/graph/incident-card/${svc}`]: {
+        kind: 'incident', id: crash.id, at: crash.timestamp, incidentKind: 'connector', service: 'recommendation',
+        affectedNode: svc, message: crash.errorMessage, detail: errorDetail, locus: null, rootCause: null, headline: 'h',
+      },
+    })
+    const line = 'the failing system said: "HTTP 500: no quantity in order"'
+    expect((await getIncidentHistory(client, { nodeId: svc })).content[0].text).toContain(line)
+    expect((await getIncidentCard(client, { nodeId: svc })).content[0].text).toContain(line)
   })
 
   it('get_incident_card renders the card deployContext it used to drop', async () => {
