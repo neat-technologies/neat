@@ -99,6 +99,35 @@ describe('failed gRPC calls (#2383 at 2b8dd53e)', () => {
     const ok: DbErrorSpan = { client: true, attributes: { ...rpc(0) }, status: { code: 0 } }
     expect(redactGrpcErrorText(ok)).toBe(false)
   })
+  it('reads semconv 1.45 (Go otelgrpc v0.73.0): rpc.system.name and a named rpc.status_code', () => {
+    const span: DbErrorSpan = { client: true, attributes: { 'rpc.system.name': 'grpc', 'rpc.status_code': 'UNKNOWN' }, status: { code: 2, message: PG_MSG } }
+    redactGrpcErrorText(span)
+    expect(span.status!.message).toBe('2 UNKNOWN')
+    const ok: DbErrorSpan = { client: true, attributes: { 'rpc.system.name': 'grpc', 'rpc.status_code': 'OK' }, status: { code: 0, message: 'fine' } }
+    expect(redactGrpcErrorText(ok)).toBe(false)
+  })
+  it('rewrites rpc.grpc.status_message and an RpcError exception that quotes the details', () => {
+    const details = `<_InactiveRpcError of RPC that terminated with:\n\tstatus = StatusCode.INVALID_ARGUMENT\n\tdetails = "${PG_MSG}"\n>`
+    const span: DbErrorSpan = {
+      client: true,
+      attributes: { ...rpc(3), 'rpc.grpc.status_message': PG_MSG },
+      status: { code: 2, message: `_InactiveRpcError: ${details}` },
+      events: [{ name: 'exception', attributes: { 'exception.type': 'grpc._channel._InactiveRpcError', 'exception.message': details, 'exception.stacktrace': `Traceback (most recent call last):\n  File "/app/c.py", line 3, in f\n    stub(x)\ngrpc._channel._InactiveRpcError: ${details}` } }],
+    }
+    redactDbErrorText(span)
+    redactGrpcErrorText(span)
+    expect(JSON.stringify(span)).not.toContain(CANARY)
+    expect(span.attributes!['rpc.grpc.status_message']).toBe('3 INVALID_ARGUMENT')
+    expect(span.events![0]!.attributes!['exception.message']).toBe('3 INVALID_ARGUMENT')
+    expect(span.events![0]!.attributes!['exception.stacktrace']).toContain('File "/app/c.py", line 3, in f')
+    expect(span.events![0]!.attributes!['exception.type']).toBe('grpc._channel._InactiveRpcError')
+  })
+  it('leaves an exception the database rule already redacted', () => {
+    const span = exceptionSpan({ attributes: rpc(2), type: '22P02', message: PG_MSG })
+    redactDbErrorText(span)
+    redactGrpcErrorText(span)
+    expect(span.events![0]!.attributes!['exception.message']).toBe(DB_ERROR_REDACTED)
+  })
 })
 
 describe('redactDbErrorText', () => {

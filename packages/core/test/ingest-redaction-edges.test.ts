@@ -31,7 +31,7 @@ const CAPTURES: Capture[] = [
   { name: 'otel-node-shop', files: ['otel-node-shop/failing.otlp.ndjson', 'otel-node-shop/healthy.otlp.ndjson'], extract: 'otel-node-shop/shop' },
   { name: 'db-span-pairs', files: ['db-span-pairs/knex-pg.otlp.json', 'db-span-pairs/sqlalchemy-psycopg.otlp.json'] },
   { name: 'express4-root-middleware', files: ['express4-root-middleware/spans.otlp.json'], extract: 'express4-root-middleware' },
-  { name: 'db-error-canary', files: ['db-error-canary/node.otlp.ndjson', 'db-error-canary/python.otlp.ndjson', 'db-error-canary/go.otlp.ndjson'] },
+  { name: 'db-error-canary', files: ['db-error-canary/node.otlp.ndjson', 'db-error-canary/python.otlp.ndjson', 'db-error-canary/go.otlp.ndjson', 'db-error-canary/python-grpc.otlp.ndjson'] },
 ]
 
 let tmp: string

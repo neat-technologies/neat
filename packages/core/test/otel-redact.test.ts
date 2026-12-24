@@ -86,4 +86,19 @@ describe('failed gRPC calls at ingest (#2383 rule)', () => {
     expect(s!.attributes['grpc.error_message']).toBe('2 UNKNOWN')
     expect(s!.errorMessage).toBe('2 UNKNOWN')
   })
+
+  it('rewrites rpc.grpc.status_message too', () => {
+    const grpcServer = span('t6', 'g2', {
+      kind: 2,
+      attributes: [
+        { key: 'rpc.system', value: str('grpc') },
+        { key: 'rpc.grpc.status_code', value: { intValue: '13' } },
+        { key: 'rpc.grpc.status_message', value: str(PG_MSG) },
+      ],
+      status: { code: 2 },
+    })
+    const [s] = parseOtlpRequest(body(grpcServer), { memory: new DbErrorMessages() })
+    expect(text(s)).not.toContain(CANARY)
+    expect(s!.attributes['rpc.grpc.status_message']).toBe('13 INTERNAL')
+  })
 })

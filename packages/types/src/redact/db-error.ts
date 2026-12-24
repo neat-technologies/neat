@@ -73,6 +73,28 @@ function isNodeNetworkError(type: unknown, message: unknown): boolean {
 }
 
 const GRPC_STATUS_NAMES = (grpcStatusCodes as { names: Record<string, string> }).names
+const GRPC_STATUS_CODES: Record<string, string> = Object.fromEntries(Object.entries(GRPC_STATUS_NAMES).map(([code, name]) => [name, code]))
+
+// An RPC span's status code under either semconv: `rpc.grpc.status_code` (a
+// number) or, from semconv 1.45 (Go's otelgrpc v0.73.0), `rpc.status_code`
+// (the canonical name). Undefined on a span that is not an RPC.
+function rpcStatusCode(attrs: Record<string, unknown> | undefined): string | undefined {
+  if (!attrs || (attrs['rpc.system'] === undefined && attrs['rpc.system.name'] === undefined)) return undefined
+  const raw = attrs['rpc.grpc.status_code'] ?? attrs['rpc.status_code']
+  return raw === undefined || raw === null ? undefined : String(raw)
+}
+
+// `<code> <NAME>` for a known gRPC status, by number or by name; else the
+// redaction line. Fail closed: only a known code keeps anything.
+function grpcLineFor(code: string): string {
+  const name = GRPC_STATUS_NAMES[code]
+  if (name) return `${code} ${name}`
+  const num = GRPC_STATUS_CODES[code]
+  return num ? `${num} ${code}` : DB_ERROR_REDACTED
+}
+
+// Span attributes that copy a failed gRPC call's error text.
+const GRPC_TEXT_ATTRIBUTES = ['grpc.error_message', 'rpc.grpc.status_message'] as const
 
 function nonEmpty(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0
@@ -93,10 +115,9 @@ export function isDbClientSpan(span: DbErrorSpan): boolean {
  * (`2 UNKNOWN`), from the status code table. Undefined for any other span.
  */
 export function grpcStatusLine(type: unknown, attrs: Record<string, unknown> | undefined): string | undefined {
-  if (typeof type !== 'string' || !attrs || attrs['rpc.system'] === undefined) return undefined
-  if (String(attrs['rpc.grpc.status_code']) !== type) return undefined
-  const name = GRPC_STATUS_NAMES[type]
-  return name ? `${type} ${name}` : DB_ERROR_REDACTED
+  if (typeof type !== 'string') return undefined
+  const code = rpcStatusCode(attrs)
+  return code !== undefined && code === type ? grpcLineFor(code) : undefined
 }
 
 /**
@@ -326,25 +347,35 @@ export function redactDbErrorText(span: DbErrorSpan, known: Iterable<string> = [
 }
 
 /**
- * A failed gRPC call's text, in place: the instrumentation copies the error
- * message to the `grpc.error_message` attribute and the status message on both
- * sides. On the server it is the handler's own error (a database error's text,
- * with its code as `rpc.grpc.status_code`, `22P02`); grpc-js then sends that
- * message to the caller as the status details, so the client's text carries it
- * too. Both become `<code> <NAME>` from the status code table (`2 UNKNOWN`) for
- * a known code (0 to 16), else the redaction line: fail closed. Returns
- * whether anything changed.
+ * A failed gRPC call's text, in place. The instrumentations copy the error
+ * message into the status message and a text attribute (`grpc.error_message`,
+ * `rpc.grpc.status_message`), and Python's client records the RpcError, whose
+ * message quotes the details. On the server it is the handler's own error (a
+ * database error's text, with its code as the status code, `22P02`); gRPC then
+ * sends that message to the caller as the status details, so the client's text
+ * carries it too. All become `<code> <NAME>` from the status code table
+ * (`2 UNKNOWN`) for a known code, by number or name, else the redaction line:
+ * fail closed. An exception the database rule already redacted is left as it
+ * is. Returns whether anything changed.
  */
 export function redactGrpcErrorText(span: DbErrorSpan): boolean {
   const a = span.attributes
-  if (!a || a['rpc.system'] === undefined || a['rpc.grpc.status_code'] === undefined) return false
-  const code = String(a['rpc.grpc.status_code'])
-  if (code === '0') return false
-  const name = GRPC_STATUS_NAMES[code]
-  const line = name ? `${code} ${name}` : DB_ERROR_REDACTED
+  const code = rpcStatusCode(a)
+  if (!a || code === undefined || code === '0' || code === 'OK') return false
+  const line = grpcLineFor(code)
   let changed = false
-  if (typeof a['grpc.error_message'] === 'string' && a['grpc.error_message'] !== line) {
-    a['grpc.error_message'] = line
+  for (const key of GRPC_TEXT_ATTRIBUTES) {
+    if (typeof a[key] === 'string' && a[key] !== line) {
+      a[key] = line
+      changed = true
+    }
+  }
+  for (const ev of span.events ?? []) {
+    const ea = ev?.attributes
+    if (ev?.name !== 'exception' || !ea) continue
+    const message = ea['exception.message']
+    if (typeof message === 'string' && (isRedactedText(message) || message === line)) continue
+    redactEvent(ea, line)
     changed = true
   }
   const status = span.status

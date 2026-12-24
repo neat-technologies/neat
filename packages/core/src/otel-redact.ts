@@ -26,7 +26,7 @@ const daemonMemory = new DbErrorMessages()
 
 const ERROR_TEXT_KEYS = ['exception.message', 'exception.stacktrace'] as const
 // Span attributes the rules rewrite: a failed gRPC call's copy of its error text.
-const SPAN_TEXT_KEYS = ['grpc.error_message'] as const
+const SPAN_TEXT_KEYS = ['grpc.error_message', 'rpc.grpc.status_message'] as const
 export const STATEMENT_KEYS = ['db.statement', 'db.query.text'] as const
 
 function stringOf(kv: OtlpKeyValue | undefined): string | undefined {

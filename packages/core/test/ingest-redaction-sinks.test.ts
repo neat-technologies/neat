@@ -33,7 +33,7 @@ const PROTO_ROOT = fileURLToPath(new URL('../proto/', import.meta.url))
 const TRACE_PROTO = 'opentelemetry/proto/collector/trace/v1/trace_service.proto'
 
 function bodies(): OtlpTracesRequest[] {
-  return ['node', 'python', 'go'].flatMap((l) =>
+  return ['node', 'python', 'go', 'python-grpc'].flatMap((l) =>
     readFileSync(path.join(FIXTURES, `${l}.otlp.ndjson`), 'utf8')
       .trim()
       .split('\n')
