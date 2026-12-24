@@ -30,7 +30,7 @@ import { toRequest } from './steps-provider.js'
 // seconds after the last request the sink is read back, and each side's scratch graph is built.
 
 /** The @neat.is/otel-node release a planned Node image installs. */
-export const OTEL_NODE_VERSION = '0.13.10'
+export const OTEL_NODE_VERSION = '0.14.0'
 /** Wait after the last request so the batch processors flush (recon-oracles.md section 2). */
 const FLUSH_MS = 2000
 
