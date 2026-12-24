@@ -284,6 +284,16 @@ Per-write idempotency (ADR-069 §6):
 - Dep already in `package.json` at any version → no-op.
   On main, see the `'upgrade'` edit above (packages/core/src/installers/javascript.ts:792).
 
+## NEAT's own packages resolve before they are written (#2420)
+
+An installer that writes one of NEAT's own packages into a project (`neat-otel` for Python, `@neat.is/otel-node` for Node; Go, Ruby and PHP write none) first asks the index whether a version satisfying the range it is about to write is served: PyPI's JSON API (`https://pypi.org/pypi/<name>/json`, a release counts when it has files and they are not all yanked) for Python, the npm registry (`npm_config_registry` when set, else `https://registry.npmjs.org/`) for Node, with a 5 second timeout. The range is the one the installer source writes, never a copy. The check runs at plan time, so `--dry-run` and `neat.patch` show the same answer the apply acts on. There are three answers:
+
+- **Served.** The plan is unchanged.
+- **Not served**: the index answered, and no version it serves satisfies the range (a 404 for the package counts). NEAT changes nothing in that service: no manifest line, no start path, no lock step, no `.env.neat`, no `.neat/services.json` entry. The plan lists the package as unplaced with the reason, naming the range, the index and what it does serve, and says what to do (run the latest NEAT and re-run `neat init --apply`; if this is the latest, report it). The apply counts the service as `failed` with that reason. This is the same for every Python manifest (`requirements.txt`, uv, poetry) and for Node.
+- **Not checked**: the index could not be reached or gave no answer (offline, a timeout, a server error, an unreadable body), or the project installs from an index NEAT can't query: for Python, `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX` or `UV_EXTRA_INDEX_URL` naming a host other than pypi.org, an `--index-url`/`-i`/`--extra-index-url` line in `requirements.txt`, or a `[[tool.uv.index]]`, `[tool.uv] index-url` or `[[tool.poetry.source]]` in `pyproject.toml`. NEAT writes the plan as it would have, and prints that the version wasn't verified and why. This answer never blocks: only a positive "the index answered and nothing satisfies the range" does.
+
+`NEAT_INDEX_CHECK=off` skips the check; it exists for a test that installs an unpublished build in place of the package NEAT writes, and the test suites set it so no unit test reaches the network.
+
 ## Patch is deterministic
 
 Same input → same patch. Reviewable byte-for-byte across runs.
@@ -300,7 +310,7 @@ The apply phase returns a per-package summary the CLI logs at the end of `neat i
 instrumented N, already-instrumented M, lib-only K
 ```
 
-On main, the line reads `apply: instrumented N, already-instrumented M, lib-only K`, with `browser-bundle`, `react-native`, `go-attach` and `start-unplaced` counts appended when non-zero (packages/core/src/cli.ts). `start-unplaced` counts the Node packages left untouched because none of their starts carries the preload (see Start path, Node). The install command and the stale-lockfile line follow it (see Lockfiles never touched).
+On main, the line reads `apply: instrumented N, already-instrumented M, lib-only K`, with `browser-bundle`, `react-native`, `go-attach` and `start-unplaced` counts appended when non-zero (packages/core/src/cli.ts). A `failed N` count is appended when any service's apply failed (a lock step refused or rolled back, a package NEAT writes not served by its index, a write error), and then `neat init --apply` exits 1, as does the bare `neat <path>` run, which still starts the daemon and prints its summary first (#2420). The GitHub Action runs `init` without `--apply`, so its exit is unchanged. `start-unplaced` counts the Node packages left untouched because none of their starts carries the preload (see Start path, Node). The install command and the stale-lockfile line follow it (see Lockfiles never touched).
 
 The structured shape lives in `installers/shared.ts` so successor language installers return the same.
 
