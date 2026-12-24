@@ -22,7 +22,7 @@ afterEach(async () => {
 })
 
 async function run(
-  failClosed: boolean | 'strip',
+  failClosed: boolean | 'strip' | 'noreorder',
   extra: Record<string, string> = {},
 ): Promise<{ hits: string[]; bodies: string[]; stderr: string }> {
   const hits: string[] = []
@@ -48,7 +48,7 @@ async function run(
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${port}/v1/traces`,
       OTEL_BSP_SCHEDULE_DELAY: '50',
       OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
-      FAIL_CLOSED: failClosed === 'strip' ? 'strip' : failClosed ? '1' : '0',
+      FAIL_CLOSED: typeof failClosed === 'string' ? failClosed : failClosed ? '1' : '0',
       ...extra,
     },
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -92,4 +92,61 @@ describe('fail closed when NEAT processors cannot attach', () => {
     expect(all).toContain('database error text redacted')
     expect(all).not.toContain('CANARY-5521')
   }, 20000)
+
+  // The strip attaches but can't go ahead of the exporter: on NEAT's own SDK
+  // that fails closed too, since its database-error work runs in onEnd.
+  it("sends no OTLP request when the strip can't be placed ahead of the exporter on NEAT's own SDK", async () => {
+    const { hits, stderr } = await run('noreorder', { FIRST_SPAN_DB_ERROR: '1' })
+    expect(hits).toEqual([])
+    expect(stderr.trim().split('\n')).toHaveLength(1)
+    expect(stderr).toContain('could not be placed ahead of the exporter, so tracing is off')
+  }, 20000)
+})
+
+// The app registered its own provider and exporter before the preload. NEAT
+// leaves it exporting exactly as it would without NEAT, and warns once.
+describe("an app's own provider registered before the preload", () => {
+  async function sink(): Promise<{ url: string; bodies: string[] }> {
+    const bodies: string[] = []
+    const s = createServer((req, res) => {
+      const c: Buffer[] = []
+      req.on('data', (d: Buffer) => c.push(d))
+      req.on('end', () => {
+        bodies.push(Buffer.concat(c).toString())
+        res.end('{}')
+      })
+    })
+    servers.push(s)
+    await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()))
+    return { url: `http://127.0.0.1:${(s.address() as { port: number }).port}/v1/traces`, bodies }
+  }
+  const spanCount = (bodies: string[]) => (bodies.join('\n').match(/"spanId"/g) ?? []).length
+
+  async function runApp(withPreload: boolean) {
+    const app = await sink()
+    const neat = await sink()
+    const env: Record<string, string | undefined> = { ...process.env }
+    for (const k of Object.keys(env)) if (k.startsWith('OTEL_') || k.startsWith('NEAT_')) delete env[k]
+    const args = ['--require', path.join(FIXTURES, 'app-own-provider.cjs')]
+    if (withPreload) args.push('--require', path.join(PKG_ROOT, 'register.cjs'))
+    args.push(path.join(FIXTURES, 'app-own-spans.cjs'))
+    const child = spawn(process.execPath, args, {
+      env: { ...env, APP_SINK: app.url, OTEL_SERVICE_NAME: 'app-own', OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: neat.url },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    })
+    let stderr = ''
+    child.stderr!.on('data', (d) => (stderr += d))
+    await new Promise((r) => child.on('exit', r))
+    await new Promise((r) => setTimeout(r, 200))
+    return { appSpans: spanCount(app.bodies), neatRequests: neat.bodies.length, stderr }
+  }
+
+  it('keeps exporting the same spans to the app\'s sink, with one warning', async () => {
+    const without = await runApp(false)
+    const withNeat = await runApp(true)
+    expect(without.appSpans).toBe(5)
+    expect(withNeat.appSpans).toBe(without.appSpans)
+    expect(withNeat.stderr.trim().split('\n')).toHaveLength(1)
+    expect(withNeat.stderr).toContain("the app's own TracerProvider was registered before the preload")
+  }, 30000)
 })
