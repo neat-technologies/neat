@@ -6,7 +6,7 @@ import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { runArgs, DEFAULT_LIMITS, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { planTests } from '../src/sandbox/runtime.js'
-import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
+import { databaseFailures, sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
 
 // The sandboxed tests condition (#1777). Docker is stood in for by a scripted `Exec`, so
 // these check the decisions (what counts as pass, fail and unknown, and that the container
@@ -194,6 +194,30 @@ describe('the sandboxed tests provider', () => {
     const r = await sandboxTestsProvider({ exec }).run(ctx())
     expect(r.status).toBe('pass')
     expect((r.evidence as SandboxTestsEvidence).needs).toBeUndefined()
+  })
+
+  // Real pytest 8.3.4 -q summary lines (COLUMNS=10000), captured in Docker for neat-c7's review.
+  const DB_LINE = 'ERROR tests/test_db.py::test_orders - psycopg.OperationalError: [Errno -2] Name or service not known'
+  const DB_LONG_ID = 'ERROR tests/test_db.py::test_a_very_long_test_name_that_pushes_the_summary_line_well_past_eighty_columns_for_sure[a b] - psycopg.OperationalError: [Errno -2] Name or service not known'
+  const SPACE_ID_BUG = "FAILED tests/test_app.py::test_x[a b] - AssertionError: assert 'a b' == 'c'"
+  const DID_NOT_RAISE = "FAILED tests/test_app.py::test_raises - Failed: DID NOT RAISE <class 'psycopg2.OperationalError'>"
+  const CUT_OFF = 'ERROR tests/test_db.py::test_a_very_long_test_name_that_pushes_the_summary_line_well_past_eighty_columns_for_sure[a b]'
+
+  it('reads real pytest summaries: database-only, a spaced nodeid bug, a DID NOT RAISE, and a cut-off line', () => {
+    expect(databaseFailures(`${DB_LINE}\n${DB_LONG_ID}`)).toBe('only')
+    expect(databaseFailures(`${DB_LINE}\n${SPACE_ID_BUG}`)).toBe('mixed')
+    expect(databaseFailures(`${DB_LINE}\n${DID_NOT_RAISE}`)).toBe('mixed')
+    expect(databaseFailures(DID_NOT_RAISE)).toBe('mixed')
+    // A line cut off before its exception can't be read as the database's.
+    expect(databaseFailures(`${DB_LINE}\n${CUT_OFF}`)).toBe('mixed')
+    expect(databaseFailures('Error: connect ECONNREFUSED 127.0.0.1:5432')).toBe('unclear')
+  })
+
+  it('keeps the Python image wide, so pytest never cuts the summary', async () => {
+    await write('requirements.txt', 'pytest\n')
+    const { planImage } = await import('../src/sandbox/runtime.js')
+    const p = await planImage(dir)
+    expect(p.ok && p.plan.dockerfile).toMatch(/^ENV .*\bCOLUMNS=10000\b/m)
   })
 
   it('names no database when only an ordinary failure fails both sides', async () => {

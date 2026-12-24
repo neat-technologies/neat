@@ -385,7 +385,8 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
   const pip = 'pip install --no-cache-dir'
   const dockerfile = [
     `FROM python:${version}-slim`,
-    'ENV CI=true PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 PATH=/home/sandbox/.local/bin:$PATH',
+    // COLUMNS: pytest cuts its short summary to the terminal width, and the tests check reads it whole.
+    'ENV CI=true PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 COLUMNS=10000 PATH=/home/sandbox/.local/bin:$PATH',
     'RUN useradd --create-home sandbox && mkdir /app && chown sandbox:sandbox /app',
     'WORKDIR /app',
     'USER sandbox',

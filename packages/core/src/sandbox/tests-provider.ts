@@ -122,15 +122,18 @@ export function databaseUnreachable(output: string): boolean {
 }
 
 // pytest's short summary (on by default, `-rfE`): one line per failed or errored test, ending in
-// the exception. A line names a database failure when its exception is a driver's connect error.
-const PYTEST_SUMMARY_LINE = /^(FAILED|ERROR) \S+(?: - (.*))?$/gm
-const DATABASE_EXCEPTION = /\b(psycopg2?|sqlalchemy\.exc|django\.db\.utils|pymysql\.err|MySQLdb|mysql\.connector\.errors|asyncpg\.exceptions)\.\w*(OperationalError|InterfaceError|Connection\w*|CannotConnectNow\w*)|\bcould not connect to server\b|\bconnection to server at\b/
+// ` - <exception>: <message>`. Every such line counts. One is the database's only when ` - ` is followed
+// directly by a driver's connect exception type: a nodeid may hold spaces, and a message may merely
+// mention a driver's exception (`DID NOT RAISE <class 'psycopg2.OperationalError'>`). The Python image
+// sets COLUMNS wide so pytest doesn't cut the message off (neat-c7's review of #2437).
+const PYTEST_SUMMARY_LINE = /^(?:FAILED|ERROR) .*$/gm
+const DATABASE_SUMMARY = / - (?:psycopg2?|sqlalchemy\.exc|django\.db\.utils|pymysql\.err|MySQLdb|mysql\.connector\.errors)\.(?:OperationalError|InterfaceError)(?::|$)| - asyncpg\.exceptions\.(?:ConnectionDoesNotExistError|ConnectionFailureError|CannotConnectNowError|InvalidAuthorizationSpecificationError)(?::|$)/
 
 /** Whether a failed run's listed failures are all the database's, partly, or not listed at all. */
 export function databaseFailures(output: string): 'only' | 'mixed' | 'unclear' {
-  const lines = [...output.matchAll(PYTEST_SUMMARY_LINE)]
+  const lines = output.match(PYTEST_SUMMARY_LINE) ?? []
   if (lines.length === 0) return 'unclear'
-  return lines.every((m) => DATABASE_EXCEPTION.test(m[2] ?? '')) ? 'only' : 'mixed'
+  return lines.every((line) => DATABASE_SUMMARY.test(line)) ? 'only' : 'mixed'
 }
 
 // The words a host shows for a test runner (neat-infra#736 renders the same).
@@ -265,7 +268,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             const over = set.skipped.length - SKIPPED_KEPT
             scoped = { kind: 'workspaces', workspaces: set.test, of: set.total, skipped: set.skipped.slice(0, SKIPPED_KEPT), ...(over > 0 ? { skippedLeftOut: over } : {}) }
           }
-          const run = await runInSandbox(exec, { image: tag, name: tag, command, limits })
+          // The tail too: the runner's closing summary is what says which failures are the database's.
+          const run = await runInSandbox(exec, { image: tag, name: tag, command, limits, keepTail: true })
           const output = `${run.stdout}\n${run.stderr}`
           const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
           const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs }
