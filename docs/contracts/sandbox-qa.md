@@ -143,6 +143,7 @@ Base, when it runs (head's tests failed), runs the same workspaces; one base doe
     - `drafts`: the new routes no recording reaches, `{ method, path, service }`.
     - Bounds: at most 100 flows, 100 skipped and 100 drafts. The rest are counted in `flowsLeftOut`, `skippedLeftOut` and `draftsLeftOut`. Flows are ordered regressed, then unknown, then passed.
     - A run stored before this shape has no `ui-replay` entry. A reader says per-flow evidence wasn't recorded; it never reads the absence as no flows.
+    - The control plane and the console read it from the terminal callback's `uiFlows`. The `recon_evidence` tool doesn't render it yet (neat#2414).
   - A run stored before these shapes has a `cases` entry without `target` and no `n8n-workflows` or `ui-replay` entry. A reader says per-node evidence wasn't recorded for that run; it never reads the absence as nothing having run.
 - **Flakes** (Recon D5, ADR-311). A required check that comes back `fail` is run once more, at once, against the same subject and the same built image, with nothing rebuilt (D5 decision 5). Only a `fail` is re-run; `unknown` is not.
   - Fails again: the check is `fail`.
