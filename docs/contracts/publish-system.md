@@ -13,6 +13,7 @@ governs:
   - "server.json"
   - "packages/vscode/package.json"
   - ".github/workflows/publish-vscode.yml"
+  - "scripts/check-release-pins.mjs"
 adr: [ADR-052, ADR-064, ADR-059, ADR-153, ADR-171, ADR-289]
 enforcement: [lint, review]
 ---
@@ -62,6 +63,15 @@ The installer writes `"@neat.is/otel-node": "^<core version>"` into each instrum
 - **A change to what the preload does on load** (`register.cjs`, `register.mjs`, `src/wire.ts`) is reported by the release check with its commits, for the person cutting the release to judge: redaction and fail-closed fixes in those files ship as patches, and a change to the SDK's wiring or start-up behaviour ships as a minor. Either way the release notes (`docs/releases/v<version>.md`) must mention otel-node; the check fails when they don't.
 
 On main, the check is `scripts/check-release-pins.mjs`, run by `.github/workflows/publish.yml` before publishing and by the contract test.
+
+## What the installer requires from another index is served (#2421)
+
+An npm release ships installers that write NEAT packages published from other indexes into users' projects. Today that is `neat-otel` on PyPI, at the range in `NEAT_OTEL_PACKAGE` in `packages/core/src/installers/python.ts`. The release check reads that constant from the installer source (never a copy; the check fails if it can't find it) and takes the version the range names as its floor (`>=0.1.1` names `0.1.1`). The npm release fails, naming the version, when:
+
+- PyPI does not serve that exact version (a release counts when it has files and they are not all yanked), or
+- the last `publish-python` workflow run for its tag (`neat-otel-v<version>`) did not succeed.
+
+A version PyPI serves with no `publish-python` run for its tag (published before the workflow existed) passes with a warning. A PyPI or GitHub API error fails the check rather than passing it: a release is cut online, and an unverified requirement is what this rule exists to stop. `@neat.is/otel-node` is in the lockstep set and published by the same run, so the smoke test covers it instead.
 
 Half-bumped state on `main` is a contract violation. The CI workflow's "Verify versions are in lockstep" step blocks publish; a contract test on `main` blocks merge.
 
