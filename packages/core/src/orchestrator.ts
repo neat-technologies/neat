@@ -22,6 +22,7 @@
  * the front-door run can never reach.
  */
 
+import { printPythonEndpointNotes } from './installers/python-otel-note.js'
 import { formatGraphSize, graphSize } from './graph-size.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError } from './project-identity.js'
 import { assertLocalBinding, HostedBindingError } from './project-resolve.js'
@@ -60,8 +61,10 @@ import { startPathEditLine, startPathNextSteps, type ServiceStartPath } from './
 import { goStartPathReport } from './installers/go-start-path.js'
 import {
   detectPackageManager,
+  installFollowUpLines,
   runPackageManagerInstall,
   type PackageManager,
+  type PackageManagerCommand,
   type PackageManagerInvocation,
 } from './installers/package-manager.js'
 
@@ -112,6 +115,8 @@ export interface OrchestratorResult {
       // ADR-322: per Node service, the start-path edits, the starts already
       // carrying the preload, and the starts left unplaced.
       startPaths?: ServiceStartPath[]
+      // #2420: services whose apply failed; the run exits 1 when non-zero.
+      failed?: number
     }
     daemon: 'spawned' | 'already-running' | 'timed-out' | 'skipped'
     // ADR-273 — the project's identity: the id in .neat/project.json, and whether
@@ -216,6 +221,8 @@ export interface ApplyInstallersTally {
   electron: number
   // ADR-290: Go services ready for `neat attach go`.
   goAttach: number
+  // #2373: Node packages left untouched because no start carries the preload.
+  startUnplaced: number
   // Issue #381 — package-manager invocations the orchestrator ran after
   // apply() mutated package.json. One entry per distinct lockfile-owning
   // directory (monorepos share a single install run regardless of how
@@ -233,6 +240,9 @@ export interface ApplyInstallersTally {
   // ADR-322: per Node service, what the start path placed, found already
   // carried, and left unplaced. Empty when no plan carried a start path.
   startPaths: ServiceStartPath[]
+  // #2420: services whose apply failed (a refused lock, a NEAT package its
+  // index doesn't serve, a write error). The bare run exits 1 when non-zero.
+  failed: number
 }
 
 // Knobs the test surface uses to swap the real spawn for a no-op. Default
@@ -240,7 +250,7 @@ export interface ApplyInstallersTally {
 // can be asserted without spawning npm against an unreliable registry.
 export interface ApplyInstallersOptions {
   runInstall?: (cmd: { pm: PackageManager; cwd: string; args: string[] }) => Promise<PackageManagerInvocation>
-  resolveManager?: (serviceDir: string) => Promise<{ pm: PackageManager; cwd: string; args: string[] }>
+  resolveManager?: (serviceDir: string) => Promise<PackageManagerCommand>
   // ADR-232 — pass through to each installer's plan; `true` selects source-edit
   // injection, default is attachment.
   sourceEdit?: boolean
@@ -266,16 +276,20 @@ export async function applyInstallersOver(
   let cloudflareWorkers = 0
   let electron = 0
   let goAttach = 0
+  let startUnplaced = 0
+  let failed = 0
   const goAttachPrinted = new Set<string>()
   // Distinct install commands keyed by `<pm>:<cwd>` so a monorepo with
   // multiple instrumented sub-packages still runs install exactly once at
   // its workspace root. The first plan that landed a dep edit for a given
   // root wins; later sub-packages skip the re-run.
-  const installPlans = new Map<string, { pm: PackageManager; cwd: string; args: string[] }>()
+  const installPlans = new Map<string, PackageManagerCommand>()
   // ADR-186 — native install commands to surface for non-JS services, keyed by
   // service dir so a re-detected service doesn't print twice.
   const dependencyInstructions = new Map<string, string>()
   const startPaths: ServiceStartPath[] = []
+  // Python services instrumented through neat-otel, for the endpoint note (sdk-install.md, "neat-otel's version").
+  const pythonAttached: Array<{ dir: string; name: string }> = []
   const serviceNames = Object.fromEntries(services.map((s) => [s.dir, runtimeServiceName(s)]))
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
@@ -290,12 +304,22 @@ export async function applyInstallersOver(
     })
     // An older .env.neat the plan won't overwrite (#1964): say so loudly.
     for (const w of planWarnings([plan])) console.warn(style.warn(w))
-    if (plan.startPath) startPaths.push({ serviceDir: svc.dir, ...plan.startPath })
+    if (plan.startPath) {
+      startPaths.push({
+        serviceDir: svc.dir,
+        ...plan.startPath,
+        ...(plan.startUnplaced ? { notAttached: plan.startUnplaced.packages } : {}),
+      })
+    }
     if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {
       already++
+      if (plan.language === 'python' && !options.sourceEdit) pythonAttached.push({ dir: svc.dir, name: runtimeServiceName(svc) })
       continue
     }
     const outcome = await installer.apply(plan)
+    if (plan.language === 'python' && !options.sourceEdit && (outcome.outcome === 'instrumented' || outcome.outcome === 'already-instrumented')) {
+      pythonAttached.push({ dir: svc.dir, name: plan.serviceNameEntry?.name ?? runtimeServiceName(svc) })
+    }
     // ADR-322: each start-path edit, and each start left alone with why.
     for (const line of startPathReport(plan)) console.log(line)
     for (const line of applyReport(outcome)) console.log(line)
@@ -303,7 +327,10 @@ export async function applyInstallersOver(
     if (plan.language === 'go') {
       for (const line of goStartPathReport(plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
     }
-    if (outcome.outcome === 'failed') console.error(`neat: ${svc.dir}: ${outcome.reason ?? 'apply failed'}`)
+    if (outcome.outcome === 'failed') {
+      failed++
+      console.error(`neat: ${svc.dir}: ${outcome.reason ?? 'apply failed'}`)
+    }
     if (outcome.outcome === 'instrumented') {
       instrumented++
       for (const e of plan.startPath?.edits ?? []) console.log(startPathEditLine(e))
@@ -330,6 +357,7 @@ export async function applyInstallersOver(
         }
       }
     } else if (outcome.outcome === 'already-instrumented') already++
+    else if (outcome.outcome === 'start-unplaced') startUnplaced++
     else if (outcome.outcome === 'lib-only') {
       libOnly++
       // Issue #545 / #570 — a lib-only package that carries a web-framework or
@@ -461,6 +489,9 @@ export async function applyInstallersOver(
           console.error(`  ${line}`)
         }
       }
+      for (const line of installFollowUpLines(cmd, { ok: false })) console.error(line)
+    } else {
+      for (const line of installFollowUpLines(cmd, { ok: true })) console.log(line)
     }
   }
 
@@ -474,6 +505,9 @@ export async function applyInstallersOver(
     )
   }
 
+  const daemon = options.repoRoot ? await readDaemonRecord(options.repoRoot) : null
+  await printPythonEndpointNotes(pythonAttached, { project, ...(daemon ? { otlpPort: daemon.ports.otlp } : {}) })
+
   return {
     instrumented,
     alreadyInstrumented: already,
@@ -485,9 +519,11 @@ export async function applyInstallersOver(
     cloudflareWorkers,
     electron,
     goAttach,
+    startUnplaced,
     packageManagerInstalls,
     dependencyInstructions: [...dependencyInstructions].map(([dir, command]) => ({ dir, command })),
     startPaths,
+    failed,
   }
 }
 
@@ -1318,10 +1354,13 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
       ...(!opts.sourceEdit && tally.instrumented > 0 ? { attached: true } : {}),
     }
     console.log(
-      `instrumented ${tally.instrumented}, already ${tally.alreadyInstrumented}, lib-only ${tally.libOnly}`,
+      `instrumented ${tally.instrumented}, already ${tally.alreadyInstrumented}, lib-only ${tally.libOnly}` +
+        (tally.startUnplaced > 0 ? `, start-unplaced ${tally.startUnplaced}` : '') +
+        (tally.failed > 0 ? `, failed ${tally.failed}` : ''),
     )
     const failedInstalls = tally.packageManagerInstalls.filter((i) => i.exitCode !== 0)
-    if (failedInstalls.length > 0) {
+    // #2420: a failed apply exits 1 too; the daemon still starts on the graph.
+    if (failedInstalls.length > 0 || tally.failed > 0) {
       result.exitCode = 1
     }
   }

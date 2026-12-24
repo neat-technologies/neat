@@ -32,6 +32,9 @@ export interface PackageManagerCommand {
   // to keep install output quiet on the happy path; failures still print
   // because stderr is streamed verbatim.
   args: string[]
+  // #2373: the lockfile that picked the manager (absolute), when one did. It
+  // no longer matches package.json until the install runs.
+  lockfile?: string
 }
 
 // Lockfile basename → package manager + the install args we run for it.
@@ -46,7 +49,8 @@ const LOCKFILE_PRIORITY: ReadonlyArray<{
   args: string[]
 }> = [
   { lockfile: 'bun.lockb', pm: 'bun', args: ['install', '--no-summary'] },
-  { lockfile: 'pnpm-lock.yaml', pm: 'pnpm', args: ['install', '--no-summary'] },
+  // pnpm has no `--no-summary` (bun's flag); pnpm 9 and 10 exit 1 on it.
+  { lockfile: 'pnpm-lock.yaml', pm: 'pnpm', args: ['install'] },
   { lockfile: 'yarn.lock', pm: 'yarn', args: ['install', '--silent'] },
   {
     lockfile: 'package-lock.json',
@@ -89,14 +93,83 @@ export async function detectPackageManager(
     for (const candidate of LOCKFILE_PRIORITY) {
       const lockPath = path.join(dir, candidate.lockfile)
       if (await exists(lockPath)) {
-        return { pm: candidate.pm, cwd: dir, args: [...candidate.args] }
+        return { pm: candidate.pm, cwd: dir, args: [...candidate.args], lockfile: lockPath }
       }
     }
     const parent = path.dirname(dir)
     if (parent === dir) break
     dir = parent
   }
+  // #2373: no lockfile yet, but a `packageManager` field (`pnpm@10.0.0`, the
+  // Corepack field) names the manager; the nearest package.json that has one
+  // owns the install, as a workspace root does.
+  const declared = await declaredPackageManager(serviceDir)
+  if (declared) {
+    const args = LOCKFILE_PRIORITY.find((c) => c.pm === declared.pm)!.args
+    return { pm: declared.pm, cwd: declared.dir, args: [...args] }
+  }
   return { pm: 'npm', cwd: path.resolve(serviceDir), args: [...NPM_FALLBACK_ARGS] }
+}
+
+// The nearest `packageManager` field walking up from `start`, read as its
+// manager name before the `@`. Unknown managers are ignored.
+async function declaredPackageManager(start: string): Promise<{ pm: PackageManager; dir: string } | undefined> {
+  let dir = path.resolve(start)
+  for (let i = 0; i < 64; i++) {
+    try {
+      const raw = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8')) as { packageManager?: unknown }
+      if (typeof raw.packageManager === 'string') {
+        const name = raw.packageManager.split('@')[0]!.trim()
+        if (name === 'npm' || name === 'pnpm' || name === 'yarn' || name === 'bun') return { pm: name, dir }
+      }
+    } catch {
+      // no package.json here, or not JSON
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+// #2373: the install command a person runs, without NEAT's quiet flags.
+export function installCommand(pm: PackageManager): string {
+  return `${pm} install`
+}
+
+// #2373: the install that refuses a lockfile not matching package.json, the
+// one CI and image builds run.
+const FROZEN_INSTALL: Record<PackageManager, string> = {
+  npm: '`npm ci`',
+  pnpm: '`pnpm install --frozen-lockfile`',
+  yarn: '`yarn install --immutable` (Yarn 1: `--frozen-lockfile`)',
+  bun: '`bun install --frozen-lockfile`',
+}
+
+/**
+ * #2373: what the summary says about an install root whose package.json files
+ * NEAT edited. `ran` is the install's outcome when NEAT ran it (`neat <path>`),
+ * absent when it didn't (`neat init --apply`). NEAT never writes the lockfile;
+ * these lines say when it no longer matches package.json.
+ */
+export function installFollowUpLines(cmd: PackageManagerCommand, ran?: { ok: boolean }): string[] {
+  const lock = cmd.lockfile ? path.basename(cmd.lockfile) : undefined
+  const install = installCommand(cmd.pm)
+  if (ran?.ok) {
+    return lock
+      ? [`neat: \`${install}\` updated ${cmd.lockfile}; commit it with the package.json changes, or ${FROZEN_INSTALL[cmd.pm]} fails in CI and image builds.`]
+      : []
+  }
+  const out =
+    ran === undefined
+      ? [`neat: dependencies added to package.json; run \`${install}\` in ${cmd.cwd} to install them.`]
+      : [`neat: run \`${install}\` in ${cmd.cwd} once the error above is fixed.`]
+  if (lock) {
+    out.push(
+      `  Until it runs, ${lock} no longer matches package.json: ${FROZEN_INSTALL[cmd.pm]} fails in CI and image builds until the updated ${lock} is committed.`,
+    )
+  }
+  return out
 }
 
 export interface PackageManagerInvocation {

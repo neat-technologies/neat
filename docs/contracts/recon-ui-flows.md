@@ -123,7 +123,7 @@ The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) f
 - **A flow the change edits always runs:** one whose recording head adds, removes or changes in any field (steps, inputs, `reach`, anchors). Removing the file runs base's recording (§4), and changed anchors are judged as a changed expectation, so either way a person sees it. A recording's own file, `.neat/recon/ui-flows/<name>.json`, is therefore left out of the changed paths `selectFlows` reads: it names the one flow it affects, and isn't a reason to run them all. Any other path under `.neat/` still runs every flow (recon-selection.md §2).
 - **When the pick can't be trusted, every flow runs:** selection's own fallbacks (recon-selection.md §2), a changed-file list cut at its cap, or a selection that errored. The verdict gives the reason.
 - **What the verdict shows.** Each picked flow with why: `route handler in the change radius`, `route service in the change radius`, `changed file has no inbound edge in the graph`, `no footprint in the graph`, `recording edited by this change`, `anchors edited by this change`, or `full suite` with the reason the whole suite ran. Each flow not selected is named, and never counted as passing.
-  - The detail lists at most 10 of each and counts the rest; the evidence (`UiReplayEvidenceSchema`, in the run's `sandbox` section) lists them all, with the radius size.
+  - The detail lists at most 10 of each and counts the rest; the evidence (`UiReplayEvidence`, sandbox-qa.md §6) keeps each judged flow and the ones skipped by name.
   - The condition's `coverage` gives the count replayed on both sides out of the flows recorded, so a picked flow that never ran isn't covered, and names the picked flows and why as far as one 200-character line holds, since the hosted worker sends the coverage note and not the detail (recon-worker.md rule 6).
 - **When no recorded flow reaches the change**, nothing boots, and `ui-replay` is a `pass` whose detail and coverage note both say "no recorded flow reaches this change", with `covered: 0` of the flows recorded. It is a pass and not an unknown because there was nothing to judge and a re-run would find the same (no-regression-gate.md §5, coverage notes).
 - **Static evidence is said to be static.** `neat gate` has no live graph, so its radius is the extracted graph's (recon-selection.md §1): a service one reaches only at runtime, such as through a URL in an environment variable, isn't in it. A selection made that way says "from static code only" beside its result.
@@ -134,6 +134,7 @@ The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) f
 
 - Flow names, step numbers, anchor indexes, roles, labels and reason codes.
 - Never an input's value, a screenshot, a page's text beyond the labels a recording names, or a concrete URL.
+- What a run keeps per flow for a reader and the console, `UiReplayEvidence`, is in [`sandbox-qa.md`](./sandbox-qa.md) section 6 (neat-infra#701). It holds only the above, plus each flow's route templates and why it ran.
 
 ## 6. Not built, and not decided here
 

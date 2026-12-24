@@ -1,0 +1,8 @@
+{
+  "name": "@mono/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node main.mjs" },
+  "dependencies": { "@mono/util": "workspace:*" }
+}

@@ -7,7 +7,7 @@ import { copyBuildContext } from './context.js'
 import { buildImage, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
-import { planImage } from './runtime.js'
+import { planImage, withBuildStep } from './runtime.js'
 
 // Booting a planned compose topology (sandbox-qa.md section 7). Each service is one
 // `docker run` under section 1's rules on one `--internal` network: an alias for its compose
@@ -46,7 +46,15 @@ export interface ComposeBootOptions {
    * attach layer's Dockerfile FROM its built image, and the variables it runs with. Applied to
    * planned Node services only; every other service runs unattached.
    */
-  attach?: { dockerfile: (image: string) => string; env: (serviceName: string) => Record<string, string> }
+  attach?: {
+    dockerfile: (image: string) => string
+    env: (serviceName: string, opts?: { ownPreload?: boolean }) => Record<string, string>
+    /**
+     * Whether a service's own start already loads otel-node (recon-oracles.md, "An app that carries its
+     * own preload"). Such a service gets no layer and no second preload, only the OTLP variables.
+     */
+    ownPreload?: (contextDir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> }) => Promise<boolean>
+  }
   readyTimeoutMs?: number
   buildTimeoutMs?: number
   /** Seconds a portless service must run without exiting. Section 7 says 5. */
@@ -176,6 +184,8 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   // Services whose image NEAT planned (sandbox-qa.md section 3, applied per service by section 7's
   // rule): their runtime and the start command the plan found.
   const plannedFor = new Map<string, { runtime: 'node' | 'python'; startCommand: string[] | null }>()
+  // Planned Node services whose own start loads otel-node: the variables without a preload.
+  const ownPreloaded = new Set<string>()
   // Services that run with the attach layer, so they get its variables.
   const attached = new Set<string>()
   let copied: string | null = null
@@ -204,7 +214,9 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
           const plan = await planImage(ctx)
           if (plan.ok) {
             const written = path.join(scratch, `Dockerfile-${slug(s)}`)
-            await fs.writeFile(written, plan.plan.dockerfile)
+            // A service with no command of its own starts from the start script, so its build runs first (sandbox-qa.md section 3).
+            const fromStartScript = s.command === undefined && !s.entrypoint && plan.plan.startCommand !== null
+            await fs.writeFile(written, withBuildStep(plan.plan.dockerfile, fromStartScript ? plan.plan.buildCommand : null))
             images.push(tag)
             const r = await buildImage(exec, { contextDir: ctx, dockerfile: written, tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
             if (r.code === 0) {
@@ -226,8 +238,18 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
         }
       }
     }
+    // A planned Node service whose own start already loads otel-node: no layer, no second preload.
+    const ownCtx = 'build' in s.source && copied ? path.resolve(copied, s.source.build.context) : null
+    const owns =
+      image && o.attach?.ownPreload && ownCtx && plannedFor.get(s.name)?.runtime === 'node'
+        ? await o.attach.ownPreload(ownCtx, { ...(s.entrypoint || s.command ? { command: [...(s.entrypoint ?? []), ...(s.command ?? [])] } : {}), env: s.env })
+        : false
+    if (owns) {
+      attached.add(s.name)
+      ownPreloaded.add(s.name)
+    }
     // The attach layer, FROM the planned image (the build is the only phase with network).
-    if (image && o.attach && plannedFor.get(s.name)?.runtime === 'node') {
+    if (image && o.attach && !owns && plannedFor.get(s.name)?.runtime === 'node') {
       const layerDir = path.join(scratch, `attach-${slug(s)}`)
       await fs.mkdir(layerDir, { recursive: true })
       await fs.writeFile(path.join(layerDir, 'Dockerfile'), o.attach.dockerfile(image))
@@ -287,7 +309,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       const port = s.expose[0] ?? envPort ?? PLANNED_PORT
       run = { ...s, ...(command ? { command } : {}), expose: [port], env: { PORT: String(port), ...s.env } }
     }
-    if (attached.has(s.name) && o.attach) run = { ...run, env: { ...run.env, ...o.attach.env(s.name) } }
+    if (attached.has(s.name) && o.attach) run = { ...run, env: { ...run.env, ...o.attach.env(s.name, { ownPreload: ownPreloaded.has(s.name) }) } }
     const asRoot = await imageRunsAsRoot(exec, image)
     const { volumes, ports } = await inspectImage(exec, image)
     const args = serviceRunArgs({ service: run, image, name: container, network, ...(asRoot ? { user: UNPRIVILEGED_USER } : {}), tmpfs: asRoot ? volumes : [], id, limits: { pids: 512 } })

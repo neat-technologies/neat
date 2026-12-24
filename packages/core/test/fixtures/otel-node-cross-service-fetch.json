@@ -1,0 +1,224 @@
+{
+  "client": {
+    "resource": {
+      "attributes": [
+        {
+          "key": "service.name",
+          "value": {
+            "stringValue": "cjs-svc"
+          }
+        },
+        {
+          "key": "telemetry.sdk.language",
+          "value": {
+            "stringValue": "nodejs"
+          }
+        }
+      ]
+    },
+    "scope": {
+      "name": "@opentelemetry/instrumentation-undici",
+      "version": "0.33.0"
+    },
+    "span": {
+      "traceId": "20e23a79d384974d999f75b19192fb96",
+      "spanId": "259c916aabe5ba5e",
+      "parentSpanId": "3e171709a8fb9761",
+      "name": "GET",
+      "kind": 3,
+      "startTimeUnixNano": "1798074180787000000",
+      "endTimeUnixNano": "1798074180794596583",
+      "attributes": [
+        {
+          "key": "http.request.method",
+          "value": {
+            "stringValue": "GET"
+          }
+        },
+        {
+          "key": "http.request.method_original",
+          "value": {
+            "stringValue": "GET"
+          }
+        },
+        {
+          "key": "url.full",
+          "value": {
+            "stringValue": "http://127.0.0.1:55373/ping"
+          }
+        },
+        {
+          "key": "url.path",
+          "value": {
+            "stringValue": "/ping"
+          }
+        },
+        {
+          "key": "url.scheme",
+          "value": {
+            "stringValue": "http"
+          }
+        },
+        {
+          "key": "server.address",
+          "value": {
+            "stringValue": "127.0.0.1"
+          }
+        },
+        {
+          "key": "server.port",
+          "value": {
+            "intValue": 55373
+          }
+        },
+        {
+          "key": "user_agent.original",
+          "value": {
+            "stringValue": "node"
+          }
+        },
+        {
+          "key": "code.file.path",
+          "value": {
+            "stringValue": "/srv/shop/cjs-app.cjs"
+          }
+        },
+        {
+          "key": "code.line.number",
+          "value": {
+            "intValue": 9
+          }
+        },
+        {
+          "key": "code.function.name",
+          "value": {
+            "stringValue": "Object.<anonymous>"
+          }
+        },
+        {
+          "key": "network.peer.address",
+          "value": {
+            "stringValue": "127.0.0.1"
+          }
+        },
+        {
+          "key": "network.peer.port",
+          "value": {
+            "intValue": 55373
+          }
+        },
+        {
+          "key": "network.protocol.version",
+          "value": {
+            "stringValue": "1.1"
+          }
+        },
+        {
+          "key": "http.response.status_code",
+          "value": {
+            "intValue": 200
+          }
+        }
+      ],
+      "status": {
+        "code": 0
+      }
+    }
+  },
+  "server": {
+    "resource": {
+      "attributes": [
+        {
+          "key": "service.name",
+          "value": {
+            "stringValue": "esm-svc"
+          }
+        },
+        {
+          "key": "telemetry.sdk.language",
+          "value": {
+            "stringValue": "nodejs"
+          }
+        }
+      ]
+    },
+    "scope": {
+      "name": "@opentelemetry/instrumentation-http",
+      "version": "0.223.3"
+    },
+    "span": {
+      "traceId": "20e23a79d384974d999f75b19192fb96",
+      "spanId": "35d21288ab87562a",
+      "parentSpanId": "259c916aabe5ba5e",
+      "name": "GET /ping",
+      "kind": 2,
+      "startTimeUnixNano": "1798074180791000000",
+      "endTimeUnixNano": "1798074180791550000",
+      "attributes": [
+        {
+          "key": "http.request.method",
+          "value": {
+            "stringValue": "GET"
+          }
+        },
+        {
+          "key": "url.scheme",
+          "value": {
+            "stringValue": "http"
+          }
+        },
+        {
+          "key": "server.address",
+          "value": {
+            "stringValue": "127.0.0.1"
+          }
+        },
+        {
+          "key": "network.protocol.version",
+          "value": {
+            "stringValue": "1.1"
+          }
+        },
+        {
+          "key": "url.path",
+          "value": {
+            "stringValue": "/ping"
+          }
+        },
+        {
+          "key": "server.port",
+          "value": {
+            "intValue": 55373
+          }
+        },
+        {
+          "key": "code.file.path",
+          "value": {
+            "stringValue": "/srv/shop/esm-app.mjs"
+          }
+        },
+        {
+          "key": "code.line.number",
+          "value": {
+            "intValue": 16
+          }
+        },
+        {
+          "key": "http.response.status_code",
+          "value": {
+            "intValue": 200
+          }
+        },
+        {
+          "key": "http.route",
+          "value": {
+            "stringValue": "/ping"
+          }
+        }
+      ],
+      "status": {
+        "code": 0
+      }
+    }
+  }
+}

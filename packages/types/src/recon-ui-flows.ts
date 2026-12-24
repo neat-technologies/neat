@@ -123,8 +123,8 @@ export const UiFlowPickReasonSchema = z.enum([
 ])
 export type UiFlowPickReason = z.infer<typeof UiFlowPickReasonSchema>
 
-/** What `ui-replay` keeps in the run's `sandbox` section (recon-ui-flows.md §4b): names, reasons and counts. */
-export const UiReplayEvidenceSchema = z
+/** Which recorded flows a run replays, and why (recon-ui-flows.md §4b). What the run keeps of it is `UiReplayEvidence` (recon-evidence.ts). */
+export const UiFlowPickSchema = z
   .object({
     mode: z.enum(['full', 'selected']),
     /** Why every flow ran: the scope, or the change selection couldn't narrow. */
@@ -137,4 +137,4 @@ export const UiReplayEvidenceSchema = z
     staticOnly: z.boolean(),
   })
   .strict()
-export type UiReplayEvidence = z.infer<typeof UiReplayEvidenceSchema>
+export type UiFlowPick = z.infer<typeof UiFlowPickSchema>

@@ -61,6 +61,15 @@ export interface EngineAlias {
   reason: string
 }
 
+// How a span's `db.namespace` gives the database name a local DatabaseNode is
+// keyed on, for an engine whose namespace isn't the bare database name (#2379).
+export interface DbNamespaceRule {
+  engine: string
+  use: 'ignore' | 'last-segment'
+  separator?: string
+  reason: string
+}
+
 export interface CompatMatrix {
   pairs: CompatPair[]
   nodeEngineConstraints?: NodeEngineConstraint[]
@@ -68,6 +77,7 @@ export interface CompatMatrix {
   deprecatedApis?: DeprecatedApi[]
   flagStores?: FlagStoreProvider[]
   engineAliases?: EngineAlias[]
+  dbNamespaceRules?: DbNamespaceRule[]
 }
 
 const bundledMatrix = compatData as CompatMatrix
@@ -245,6 +255,7 @@ function mergeMatrices(a: CompatMatrix, b: CompatMatrix): CompatMatrix {
     deprecatedApis: [...(a.deprecatedApis ?? []), ...(b.deprecatedApis ?? [])],
     flagStores: [...(a.flagStores ?? []), ...(b.flagStores ?? [])],
     engineAliases: [...(a.engineAliases ?? []), ...(b.engineAliases ?? [])],
+    dbNamespaceRules: [...(a.dbNamespaceRules ?? []), ...(b.dbNamespaceRules ?? [])],
   }
 }
 
@@ -359,4 +370,22 @@ export function canonicalEngine(engine: string | undefined): string {
   if (e.length === 0) return 'unknown'
   const hit = (currentMatrix().engineAliases ?? []).find((a) => a.alias === e)
   return hit ? hit.engine : e
+}
+
+/**
+ * The database name a span's `db.namespace` gives, for the engine it names
+ * (#2379). Most engines put the bare database name there, the same value
+ * `db.name` carried before semconv 1.26; `dbNamespaceRules` covers the ones
+ * that don't (SQL Server's `<instance>|<database>`, Redis's index). Undefined
+ * when there is no namespace or the engine's rule ignores it.
+ */
+export function databaseNameFromNamespace(engine: string | undefined, namespace: string | undefined): string | undefined {
+  if (namespace === undefined || namespace.length === 0) return undefined
+  const canonical = canonicalEngine(engine)
+  const rule = (currentMatrix().dbNamespaceRules ?? []).find((r) => r.engine === canonical)
+  if (!rule) return namespace
+  if (rule.use === 'ignore') return undefined
+  const parts = namespace.split(rule.separator ?? '|')
+  const last = parts[parts.length - 1]
+  return last && last.length > 0 ? last : undefined
 }

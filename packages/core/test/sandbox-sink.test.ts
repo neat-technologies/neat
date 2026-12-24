@@ -108,16 +108,74 @@ describe('the sink container', () => {
 })
 
 describe('attaching a planned Node image', () => {
-  it('installs the pinned otel-node in a layer FROM the planned image, and sets only the section 2 variables', () => {
-    expect(attachDockerfile('img:1')).toBe(`FROM img:1\nRUN npm install --no-save --no-audit --no-fund @neat.is/otel-node@${OTEL_NODE_VERSION}\n`)
+  it('installs the pinned otel-node as node in its own directory FROM the planned image, never the app tree and never as root, and sets only the section 2 variables', () => {
+    expect(attachDockerfile('img:1')).toBe(
+      `FROM img:1\nRUN test ! -e /home/node/.neat-otel && mkdir -m 0755 /home/node/.neat-otel && cd /home/node/.neat-otel && : > /home/node/.neat-otel/.npm-globalconfig && npm install --no-save --no-package-lock --no-audit --no-fund --prefix /home/node/.neat-otel --userconfig=/dev/null --globalconfig=/home/node/.neat-otel/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null @neat.is/otel-node@${OTEL_NODE_VERSION}\n`,
+    )
+    expect(attachDockerfile('img:1')).not.toContain('USER root')
     expect(otlpEnv('shop')).toEqual({
-      NODE_OPTIONS: '--require @neat.is/otel-node/register',
+      NODE_OPTIONS: '--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs',
       OTEL_EXPORTER_OTLP_ENDPOINT: 'http://neat-sink:4318',
       OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
       OTEL_SERVICE_NAME: 'shop',
       OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment.name=recon',
       OTEL_BSP_SCHEDULE_DELAY: '200',
     })
+  })
+
+  it("keeps the otel-node contract the sandbox loads by path: ./register.mjs published, an endpoint always set (neat#2375, neat#2397)", async () => {
+    // The attach layer requires register.cjs by its path inside the package, so the package must
+    // keep publishing it there, and must start its SDK when it is given an endpoint, which the
+    // sandbox always gives. A change to either breaks every Recon run's runtime conditions.
+    const pkg = JSON.parse(await fs.readFile(path.resolve(__dirname, '../../otel-node/package.json'), 'utf8')) as { exports: Record<string, { require?: string; import?: string }>; files: string[] }
+    expect((pkg.exports['./register'] as { import?: string } | undefined)?.import).toBe('./register.mjs')
+    expect(pkg.files).toContain('register.mjs')
+    const env = otlpEnv(null)
+    expect(env.NODE_OPTIONS).toBe('--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs')
+    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toMatch(/^http:\/\/\S+:\d+$/)
+    expect(attachDockerfile('img')).toContain(`@neat.is/otel-node@${OTEL_NODE_VERSION}`)
+  })
+
+  it("adds no preload of its own when the start or ANY package script names NEAT's, so real starts never get two (neat#2397)", async () => {
+    const { ownPreloadOf, startCarriesPreload } = await import('../src/sandbox/recon-oracle-run.js')
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-own-preload-'))
+    try {
+      const pkg = (scripts: Record<string, string>) => fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts }))
+      const prod = { 'start:prod': 'node --require @neat.is/otel-node/register dist/index.js' }
+      // The four starts the release check found crashing (#2429): each a real `neat init --apply` shape.
+      await pkg({ ...prod, build: 'tsc' })
+      expect(await startCarriesPreload(dir, { command: ['npm run start:prod'] })).toBe(true)
+      await pkg({ ...prod, build: 'tsc', start: 'npm run build && npm run start:prod' })
+      expect(await startCarriesPreload(dir)).toBe(true)
+      await pkg({ ...prod, start: 'NODE_ENV=production npm run start:prod' })
+      expect(await startCarriesPreload(dir)).toBe(true)
+      await pkg({ start: 'node --require @neat.is/otel-node/register server.js' })
+      expect(await startCarriesPreload(dir, { command: ['npm start'] })).toBe(true)
+      // Named in a script: the scripts are kept, for a side that then has no spans.
+      await pkg({ ...prod, start: 'node server.js' })
+      expect(await ownPreloadOf(dir)).toEqual({ carries: true, scripts: ['start:prod'] })
+      // Named by the start itself: nothing to explain.
+      expect(await ownPreloadOf(dir, { env: { NODE_OPTIONS: '--import @neat.is/otel-node/register' } })).toEqual({ carries: true, scripts: [] })
+      await pkg({ start: 'node --require ./node_modules/@neat.is/otel-node/register.cjs dist/main.js' })
+      expect(await startCarriesPreload(dir)).toBe(true)
+      // A workspace root whose start runs a member's, with the preload in the member (where init puts it).
+      await fs.mkdir(path.join(dir, 'apps', 'api'), { recursive: true })
+      await fs.writeFile(path.join(dir, 'apps', 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node --import @neat.is/otel-node/register dist/main.js' } }))
+      await fs.writeFile(path.join(dir, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n')
+      for (const rootStart of ['pnpm --filter api start', 'npm run start -w api', 'turbo run start']) {
+        await pkg({ start: rootStart })
+        expect(await ownPreloadOf(dir), rootStart).toEqual({ carries: true, scripts: ['apps/api:start'] })
+      }
+      await fs.rm(path.join(dir, 'pnpm-workspace.yaml'))
+      await fs.rm(path.join(dir, 'apps'), { recursive: true })
+      // No preload anywhere: the sandbox adds its own.
+      await pkg({ start: 'node server.js', build: 'tsc' })
+      expect(await ownPreloadOf(dir)).toEqual({ carries: false, scripts: [] })
+      expect(otlpEnv('svc', { ownPreload: true })).not.toHaveProperty('NODE_OPTIONS')
+      expect(otlpEnv('svc', { ownPreload: true }).OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://neat-sink:4318')
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('names the root service, else the only one', () => {

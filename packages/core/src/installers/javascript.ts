@@ -25,6 +25,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import semver from 'semver'
+import { withIndexCheck } from './index-check.js'
 import { readPackageVersion } from '../package-version.js'
 import { prismaTracingWarning } from './prisma-tracing.js'
 import { installedPrismaClientVersion } from '../extract/databases/prisma-schema.js'
@@ -1470,6 +1471,27 @@ async function planAttachment(
     extraInstrumentations,
   )
   let envCarries = startCarries
+
+  // #2373: the dependencies go only where a start carries the preload. A
+  // package whose every start is unplaced (a library with no start script, a
+  // Next app) gets no dependency edit and no `.env.neat`: the fallback's
+  // NODE_OPTIONS would name a package the app can't resolve, and a missing
+  // preload stops the app. One that already declares otel-node keeps the
+  // fallback, since the preload resolves there.
+  const startCarriesPreload = startPath.edits.length + startPath.carried.length > 0
+  if (!startCarriesPreload && !(ATTACH_PACKAGE_NAME in existingDeps)) {
+    const packages = dependencyEdits.map((d) => d.name)
+    return {
+      language: 'javascript',
+      serviceDir,
+      dependencyEdits: [],
+      entrypointEdits: [],
+      envEdits: [],
+      generatedFiles: [],
+      startPath,
+      startUnplaced: { packages },
+    }
+  }
   // ADR-322: a start NEAT placed runs with nothing sourced, so the preload
   // names the service from the repo's one service map, `.neat/services.json`,
   // shared with the Python installer. A package script can't carry
@@ -1986,6 +2008,16 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     }
   }
 
+  // #2373: no start carries the preload, so the plan touches nothing.
+  if (installPlan.startUnplaced) {
+    return {
+      serviceDir,
+      outcome: 'start-unplaced',
+      reason: 'no start command carries the preload',
+      writtenFiles: [],
+    }
+  }
+
   // Already-instrumented check: an empty plan means there's nothing to do.
   if (
     installPlan.dependencyEdits.length === 0 &&
@@ -2253,12 +2285,13 @@ export function injectInstrumentationHook(raw: string): string | null {
   return null
 }
 
-export const javascriptInstaller: Installer = {
+// #2420: the plan checks that npm serves the @neat.is/otel-node it writes.
+export const javascriptInstaller: Installer = withIndexCheck({
   name: 'javascript',
   detect,
   plan,
   apply,
-}
+})
 
 // Re-exports used by the contract test surface.
 export { NEXT_INSTRUMENTATION_HEADER, OTEL_INIT_HEADER }
