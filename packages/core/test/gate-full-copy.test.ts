@@ -70,6 +70,19 @@ describe('the full copy of a sandboxed gate run', () => {
     for (const gone of ['absolute', 'dotdot', 'via-here']) await expect(fs.lstat(path.join(out, gone))).rejects.toThrow()
   })
 
+  it('decides every link in one pass: 10k good and 10k escaping links in seconds', async () => {
+    await put('a.txt', 'hi')
+    await fs.symlink('.', path.join(repo, 'd'))
+    for (let i = 0; i < 10_000; i++) await fs.symlink('a.txt', path.join(repo, `a${String(i).padStart(5, '0')}`))
+    for (let i = 0; i < 10_000; i++) await fs.symlink('d/..', path.join(repo, `z${String(i).padStart(5, '0')}`))
+    const sha = commit()
+    const t = Date.now()
+    const report = await materializeRef(repo, sha, '', out, { full: true })
+    expect(Date.now() - t).toBeLessThan(30_000)
+    expect(report.linksLeftOut).toHaveLength(10_000)
+    expect(await fs.readFile(path.join(out, 'a09999'), 'utf8')).toBe('hi')
+  }, 120_000)
+
   it('never writes through a link already in the way', async () => {
     await put('sub/file.txt', 'x')
     const sha = commit()

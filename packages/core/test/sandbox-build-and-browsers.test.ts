@@ -24,7 +24,7 @@ function recordingDocker(opts: { failBrowsers?: boolean } = {}) {
       const file = args[args.indexOf('--file') + 1]!
       const text = await fs.readFile(file, 'utf8')
       dockerfiles.push(text)
-      if (opts.failBrowsers && text.includes('playwright install')) return ok({ code: 1 })
+      if (opts.failBrowsers && text.includes('install-deps')) return ok({ code: 1 })
       return ok()
     }
     if (args[0] === 'inspect') return ok({ stdout: args.includes('{{.State.OOMKilled}}') ? 'false\n' : 'true 0\n' })
@@ -86,15 +86,40 @@ describe('the build before start', () => {
   })
 })
 
+const PNPM_LOCK = (v: string) => `lockfileVersion: '9.0'\n\npackages:\n\n  playwright-core@${v}:\n    resolution: {integrity: sha512-x}\n\n  playwright@${v}:\n    dependencies:\n      playwright-core: ${v}\n`
+
 describe('browsers for tests that drive one', () => {
-  it('finds the workspace that tests with Playwright, and the browsers its config names', async () => {
+  it('finds the workspace that tests with Playwright, the browsers its config names, and the locked version', async () => {
     await write('package.json', { scripts: { test: 'pnpm -r test' } })
     await write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n')
+    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
     await write('apps/api/package.json', { name: 'api', scripts: { test: 'node --test' } })
-    await write('apps/site/package.json', { name: 'site', scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
-    expect(await findBrowsers(dir)).toEqual({ dir: 'apps/site', bin: 'playwright', browsers: ['chromium'] })
+    await write('apps/site/package.json', { name: 'site', scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '^1.50.0' } })
+    expect(await findBrowsers(dir)).toEqual({ browsers: ['chromium'], version: '1.50.0', why: null })
     await write('apps/site/playwright.config.ts', "projects: [{ use: devices['Desktop Firefox'] }, { use: devices['Desktop Safari'] }]")
-    expect(await findBrowsers(dir)).toEqual({ dir: 'apps/site', bin: 'playwright', browsers: ['chromium', 'firefox', 'webkit'] })
+    expect(await findBrowsers(dir)).toEqual({ browsers: ['chromium', 'firefox', 'webkit'], version: '1.50.0', why: null })
+  })
+
+  it('reads the version from npm and Yarn lockfiles too', async () => {
+    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { playwright: '1.49.1' } })
+    await write('package-lock.json', { packages: { '': {}, 'node_modules/playwright-core': { version: '1.49.1' } } })
+    expect(await findBrowsers(dir)).toMatchObject({ version: '1.49.1' })
+    await fs.rm(path.join(dir, 'package-lock.json'))
+    await write('yarn.lock', '"playwright-core@npm:1.49.1":\n  version: 1.49.1\n  resolution: "playwright-core@npm:1.49.1"\n')
+    expect(await findBrowsers(dir)).toMatchObject({ version: '1.49.1' })
+  })
+
+  it('accepts only one strict exact version from the lockfile, and says why otherwise', async () => {
+    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { playwright: '1' } })
+    expect(await findBrowsers(dir)).toMatchObject({ version: null, why: expect.stringContaining('no lockfile') })
+    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0') + PNPM_LOCK('1.51.0').split('packages:')[1])
+    expect(await findBrowsers(dir)).toMatchObject({ version: null, why: expect.stringContaining('more than one') })
+    for (const hostile of ['1.50.0 && curl x', '1.50.0$(id)', 'latest', '^1.50.0', '1.50']) {
+      await write('package-lock.json', { packages: { 'node_modules/playwright-core': { version: hostile } } })
+      await fs.rm(path.join(dir, 'pnpm-lock.yaml'), { force: true })
+      expect(await findBrowsers(dir)).toMatchObject({ version: null })
+    }
+    expect(() => browserDockerfile('img:1', { browsers: ['chromium'], version: '1.50.0;id', why: null })).toThrow()
   })
 
   it('gives no browser to a repo with no Playwright, or one whose Playwright package has no tests', async () => {
@@ -104,36 +129,55 @@ describe('browsers for tests that drive one', () => {
     expect(await findBrowsers(dir)).toBeNull()
   })
 
-  it('uses playwright-core when that is the only Playwright package', async () => {
-    await write('package.json', { scripts: { test: 'node --test' }, dependencies: { 'playwright-core': '1.50.0' } })
-    expect(await findBrowsers(dir)).toEqual({ dir: '.', bin: 'playwright-core', browsers: ['chromium'] })
-  })
-
-  it("installs with the repo's own Playwright as root, then returns to the unprivileged user", () => {
-    expect(browserDockerfile('img:1', { dir: 'apps/site', bin: 'playwright', browsers: ['chromium'] })).toBe(
-      'FROM img:1\nUSER root\nENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright\nRUN cd apps/site && npx --no-install playwright install --with-deps chromium\nUSER node\n',
+  it("never runs the repo's code as root: NEAT's own playwright-core from the public registry, root only for install-deps", () => {
+    const text = browserDockerfile('img:1', { browsers: ['chromium'], version: '1.50.0', why: null })
+    expect(text).toBe(
+      [
+        'FROM img:1',
+        'USER root',
+        'RUN mkdir -p /tmp/neat-playwright && cd /tmp/neat-playwright && npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund --userconfig=/dev/null --registry=https://registry.npmjs.org/ playwright-core@1.50.0 && node /tmp/neat-playwright/node_modules/playwright-core/cli.js install-deps chromium',
+        'RUN mkdir -p /ms-playwright && chown node:node /ms-playwright',
+        'USER node',
+        'ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright',
+        'RUN node /tmp/neat-playwright/node_modules/playwright-core/cli.js install chromium',
+        '',
+      ].join('\n'),
     )
+    expect(text).not.toContain('npx')
+    expect(text).not.toContain('/app')
   })
 
   it('runs the tests in the browser layer, offline as always', async () => {
     await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
+    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
     const docker = recordingDocker()
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
     expect(r.status).toBe('pass')
     expect(docker.dockerfiles).toHaveLength(2)
-    expect(docker.dockerfiles[1]).toContain('npx --no-install playwright install --with-deps chromium')
+    expect(docker.dockerfiles[1]).toContain('playwright-core@1.50.0')
     const run = docker.runs[0]!
     expect(run[run.indexOf('--network') + 1]).toBe('none')
     expect(run.some((a) => /^neat-sandbox-[0-9a-f]+-browsers$/.test(a))).toBe(true)
   })
 
-  it('is unknown on NEAT\'s side, never a fail, when the browsers cannot be installed', async () => {
+  it("is unknown on NEAT's side, never a fail, when the browsers cannot be installed", async () => {
     await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
+    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
     const docker = recordingDocker({ failBrowsers: true })
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
     expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
     expect((r.evidence as SandboxTestsEvidence).outcome).toBe('browser-unavailable')
-    expect(r.detail).toContain('chromium for playwright in .')
+    expect(r.detail).toContain('chromium for Playwright 1.50.0')
+    expect(docker.runs).toHaveLength(0)
+  })
+
+  it("is unknown on NEAT's side, with no browser build, when the lockfile gives no valid version", async () => {
+    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
+    const docker = recordingDocker()
+    const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
+    expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect(r.detail).toContain('no lockfile')
+    expect(docker.dockerfiles).toHaveLength(1)
     expect(docker.runs).toHaveLength(0)
   })
 

@@ -25,13 +25,14 @@ export interface SandboxImagePlan {
   browsers: BrowserSetup | null
 }
 
-// A Playwright dependency's browsers (sandbox-qa.md section 3): installed with the repo's own
-// locked Playwright, from the package that depends on it, so the browser matches what its tests import.
+// A Playwright dependency's browsers (sandbox-qa.md section 3). The browsers are installed by a
+// playwright-core NEAT fetches itself, never by the repo's own code, at the version the repo's
+// lockfile resolved, so they match what its tests import. `version` is null when no single valid
+// version could be read, and `why` says why: the tests are then unknown on NEAT's side.
 export interface BrowserSetup {
-  // The package's directory, relative to the checkout, POSIX; '.' for the root.
-  dir: string
-  bin: 'playwright' | 'playwright-core'
   browsers: Array<'chromium' | 'firefox' | 'webkit'>
+  version: string | null
+  why: string | null
 }
 
 export interface SandboxPlan {
@@ -143,13 +144,48 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
 
 const PLAYWRIGHT_PACKAGES = ['@playwright/test', 'playwright', 'playwright-core'] as const
 const PLAYWRIGHT_CONFIGS = ['playwright.config.ts', 'playwright.config.mts', 'playwright.config.js', 'playwright.config.mjs', 'playwright.config.cjs']
-// One shell-safe relative directory: what a workspace glob expands to, and nothing a shell reads.
-const PLAIN_DIR = /^[A-Za-z0-9._@/-]+$/
+// A strict exact version: the lockfile is the repo's, so nothing else is ever put in a Dockerfile.
+export const EXACT_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,6}(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/
+
+/** Every playwright-core version the checkout's lockfile resolved: pnpm, npm or Yarn. Null with no lockfile. */
+export async function lockedPlaywrightVersions(dir: string): Promise<string[] | null> {
+  const found = new Set<string>()
+  const pnpm = await readText(path.join(dir, 'pnpm-lock.yaml'))
+  if (pnpm !== null) {
+    for (const m of pnpm.matchAll(/^ {2}'?playwright-core@([^:('\s]+)'?:/gm)) found.add(m[1]!)
+    return [...found]
+  }
+  const npm = await readText(path.join(dir, 'package-lock.json'))
+  if (npm !== null) {
+    try {
+      const lock = JSON.parse(npm) as { packages?: Record<string, { version?: unknown }> }
+      for (const [key, entry] of Object.entries(lock.packages ?? {})) {
+        if (key === 'node_modules/playwright-core' || key.endsWith('/node_modules/playwright-core')) {
+          if (typeof entry.version === 'string') found.add(entry.version)
+        }
+      }
+    } catch {
+      return []
+    }
+    return [...found]
+  }
+  const yarn = await readText(path.join(dir, 'yarn.lock'))
+  if (yarn !== null) {
+    for (const block of yarn.split(/\n(?=\S)/)) {
+      if (!/^"?playwright-core@/.test(block)) continue
+      const v = block.match(/^\s+version:?\s+"?([^"\s]+)"?\s*$/m)
+      if (v) found.add(v[1]!)
+    }
+    return [...found]
+  }
+  return null
+}
 
 /**
- * The first package, the root and then each workspace, that has a test script and depends on
- * Playwright: its directory, the binary to install with, and the browsers its Playwright config
- * names (Chromium always; Firefox and WebKit when the config mentions them). Null when none does.
+ * Whether the checkout's tests drive a browser, and which: the first package, the root and then
+ * each workspace, that has a test script and depends on Playwright. Chromium always; Firefox and
+ * WebKit when that package's Playwright config mentions them. The version is the one playwright-core
+ * the lockfile resolved, accepted only as a strict exact version. Null when no package does.
  */
 export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
   const globs = await monorepoGlobs(dir)
@@ -166,35 +202,47 @@ export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
     const test = pkg.scripts?.test
     if (typeof test !== 'string' || test.trim() === '' || test.includes('no test specified')) continue
     const deps = new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})])
-    const found = PLAYWRIGHT_PACKAGES.find((p) => deps.has(p))
-    if (!found) continue
-    const rel = path.relative(dir, abs).split(path.sep).join('/') || '.'
-    if (!PLAIN_DIR.test(rel) || rel.split('/').includes('..')) continue
+    if (!PLAYWRIGHT_PACKAGES.some((p) => deps.has(p))) continue
     let config = ''
     for (const name of PLAYWRIGHT_CONFIGS) config += (await readText(path.join(abs, name))) ?? ''
     const browsers: BrowserSetup['browsers'] = ['chromium']
     if (/firefox/i.test(config)) browsers.push('firefox')
     if (/webkit|safari/i.test(config)) browsers.push('webkit')
-    return { dir: rel, bin: found === 'playwright-core' ? 'playwright-core' : 'playwright', browsers }
+    const versions = await lockedPlaywrightVersions(dir)
+    if (versions === null) return { browsers, version: null, why: 'no lockfile says which Playwright version to install browsers for' }
+    if (versions.length !== 1) {
+      return { browsers, version: null, why: versions.length === 0 ? 'the lockfile resolves no playwright-core' : 'the lockfile resolves more than one playwright-core' }
+    }
+    if (!EXACT_VERSION.test(versions[0]!)) return { browsers, version: null, why: "the lockfile's playwright-core version isn't an exact version" }
+    return { browsers, version: versions[0]!, why: null }
   }
   return null
 }
 
-/** Where the browsers go in the tests image, readable by the unprivileged user the tests run as. */
+/** Where the browsers go in the tests image, owned by the unprivileged user the tests run as. */
 export const BROWSERS_PATH = '/ms-playwright'
+/** Where NEAT's own playwright-core goes: outside the checkout, so no repo file or config reaches it. */
+export const PLAYWRIGHT_TOOL_DIR = '/tmp/neat-playwright'
 
 /**
- * The browser layer, FROM the tests image (sandbox-qa.md section 3): root for the system
- * libraries, the repo's own Playwright with no fetch of another (`--no-install`), then back to
- * the unprivileged user. Built while the network is up, like every image build.
+ * The browser layer, FROM the tests image (sandbox-qa.md section 3). Nothing the repo resolved runs
+ * here: NEAT fetches playwright-core at the locked version from the public registry into its own
+ * directory, with no install scripts and no user or project npm config. As root, only that tool's
+ * `install-deps` (the system libraries); the browser download runs as the unprivileged user.
+ * Built while the network is up, like every image build. Throws for a setup with no valid version.
  */
 export function browserDockerfile(image: string, setup: BrowserSetup): string {
+  if (setup.version === null || !EXACT_VERSION.test(setup.version)) throw new Error('no valid Playwright version to install browsers for')
+  const names = setup.browsers.filter((b) => b === 'chromium' || b === 'firefox' || b === 'webkit').join(' ')
+  const cli = `node ${PLAYWRIGHT_TOOL_DIR}/node_modules/playwright-core/cli.js`
   return [
     `FROM ${image}`,
     'USER root',
-    `ENV PLAYWRIGHT_BROWSERS_PATH=${BROWSERS_PATH}`,
-    `RUN cd ${setup.dir} && npx --no-install ${setup.bin} install --with-deps ${setup.browsers.join(' ')}`,
+    `RUN mkdir -p ${PLAYWRIGHT_TOOL_DIR} && cd ${PLAYWRIGHT_TOOL_DIR} && npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund --userconfig=/dev/null --registry=https://registry.npmjs.org/ playwright-core@${setup.version} && ${cli} install-deps ${names}`,
+    `RUN mkdir -p ${BROWSERS_PATH} && chown node:node ${BROWSERS_PATH}`,
     'USER node',
+    `ENV PLAYWRIGHT_BROWSERS_PATH=${BROWSERS_PATH}`,
+    `RUN ${cli} install ${names}`,
     '',
   ].join('\n')
 }

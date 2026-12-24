@@ -328,24 +328,18 @@ export async function materializeRef(repoRoot: string, ref: string, subdir: stri
     },
   })
   // Links through links can still leave the copy (one to `.`, another through it to `..`), so each
-  // made link is resolved on disk and removed when it lands outside. Removing one can only leave
-  // another dangling, never send it out, so one pass is enough; it runs until nothing changes anyway.
+  // made link is resolved on disk and removed when it lands outside. All are resolved first, then
+  // the ones outside removed: removing a link can only leave another dangling, never send it out,
+  // so one pass decides every link (linear in the links, neat#2375 review).
   if (links.length > 0) {
     const root = await fs.realpath(outDir)
-    let removed = true
-    while (removed) {
-      removed = false
-      for (const rel of links) {
-        const at = path.join(outDir, ...rel.split('/'))
-        const real = await fs.realpath(at).catch(() => null)
-        if (real === null || real === root || real.startsWith(root + path.sep)) continue
-        await fs.unlink(at)
-        links.splice(links.indexOf(rel), 1)
-        report.linksLeftOut.push(rel)
-        removed = true
-        break
-      }
+    const outside: string[] = []
+    for (const rel of links) {
+      const real = await fs.realpath(path.join(outDir, ...rel.split('/'))).catch(() => null)
+      if (real !== null && real !== root && !real.startsWith(root + path.sep)) outside.push(rel)
     }
+    for (const rel of outside) await fs.unlink(path.join(outDir, ...rel.split('/')))
+    report.linksLeftOut.push(...outside)
   }
   return report
 }

@@ -173,6 +173,12 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           // The browsers the tests drive, in a layer of their own FROM the tests image, so a
           // Playwright with no download for this platform is unknown, never a failed build.
           let image = tag
+          if (plan.browsers && plan.browsers.version === null) {
+            return result('unknown', `the tests drive a browser that could not be installed: ${plan.browsers.why}, so the tests could not run`, {
+              ...built,
+              outcome: 'browser-unavailable',
+            })
+          }
           if (plan.browsers) {
             const layer = path.join(scratch, 'browsers')
             await fs.mkdir(layer, { recursive: true })
@@ -181,7 +187,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             const installed = await buildImage(exec, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag: browserTag, id, timeoutMs: limits.buildTimeoutMs })
             built.buildMs = (built.buildMs ?? 0) + installed.durationMs
             if (installed.timedOut || installed.code !== 0) {
-              const what = `${plan.browsers.browsers.join(', ')} for ${plan.browsers.bin} in ${plan.browsers.dir}`
+              const what = `${plan.browsers.browsers.join(', ')} for Playwright ${plan.browsers.version}`
               return result('unknown', `the browsers the tests drive (${what}) could not be installed${installed.timedOut ? ` within ${seconds(limits.buildTimeoutMs)}` : ''}, so the tests could not run`, {
                 ...built,
                 outcome: 'browser-unavailable',
