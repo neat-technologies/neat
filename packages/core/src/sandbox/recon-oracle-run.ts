@@ -1,3 +1,4 @@
+import { NEAT_FETCH_FLAGS } from './runtime.js'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -67,21 +68,23 @@ export function otlpEnv(serviceName: string | null): Record<string, string> {
   }
 }
 
-/** Where the attach layer installs otel-node: its own directory, outside the app's tree. */
-export const OTEL_PREFIX = '/opt/neat-otel'
+/**
+ * Where the attach layer installs otel-node: a directory of its own in the unprivileged user's
+ * home, outside the app's tree, that must not exist yet (a repo's install script could have made it).
+ */
+export const OTEL_PREFIX = '/home/node/.neat-otel'
 
 /**
- * The attach layer FROM a planned Node image (recon-oracles.md). otel-node goes into a directory
- * of its own, never the app's node_modules: npm installing into a pnpm or Yarn workspace's tree
- * re-resolves the app's own dependencies and can fail on them (neat#2375). Root only to make the
- * directory; the app still runs as the planned image's unprivileged user.
+ * The attach layer FROM a planned Node image (recon-oracles.md). It runs as the image's
+ * unprivileged user, never root: the image already holds the repo's code, and no root step runs
+ * after that (sandbox-qa.md section 1). otel-node goes into a directory of its own, never the app's
+ * node_modules (npm in a pnpm or Yarn tree re-resolves and rebuilds the app's own dependencies,
+ * neat#2375), fetched with no user, project or global npm config, from the public registry.
  */
 export function attachDockerfile(image: string): string {
   return [
     `FROM ${image}`,
-    'USER root',
-    `RUN mkdir -p ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && npm install --no-save --no-audit --no-fund --no-package-lock @neat.is/otel-node@${OTEL_NODE_VERSION}`,
-    'USER node',
+    `RUN test ! -e ${OTEL_PREFIX} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && npm install ${NEAT_FETCH_FLAGS} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
     '',
   ].join('\n')
 }
@@ -204,7 +207,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   const service = rootServiceName(extracted)
   let sinkName: string | null = null
   let unattached: string | null = null
-  const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned }) => {
+  const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, hold }) => {
     sinkName = await startSink(x, network, id)
     if (!sinkName) return null
     const stopSink = async () => removeContainer(x, sinkName!)
@@ -216,6 +219,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     await fs.mkdir(layer, { recursive: true })
     await fs.writeFile(path.join(layer, 'Dockerfile'), attachDockerfile(image))
     const tag = `${image}-otel`
+    hold(tag)
     const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
     if (built.code !== 0) {
       await stopSink()

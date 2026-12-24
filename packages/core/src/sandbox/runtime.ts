@@ -219,32 +219,51 @@ export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
   return null
 }
 
-/** Where the browsers go in the tests image, owned by the unprivileged user the tests run as. */
+/** Where the browsers go in the tests image: written before the repo enters it, readable by all. */
 export const BROWSERS_PATH = '/ms-playwright'
-/** Where NEAT's own playwright-core goes: outside the checkout, so no repo file or config reaches it. */
-export const PLAYWRIGHT_TOOL_DIR = '/tmp/neat-playwright'
+/** Where NEAT's own playwright-core goes while it runs: root-owned, made fresh, removed after. */
+export const PLAYWRIGHT_TOOL_DIR = '/opt/neat-playwright'
 
 /**
- * The browser layer, FROM the tests image (sandbox-qa.md section 3). Nothing the repo resolved runs
- * here: NEAT fetches playwright-core at the locked version from the public registry into its own
- * directory, with no install scripts and no user or project npm config. As root, only that tool's
- * `install-deps` (the system libraries); the browser download runs as the unprivileged user.
- * Built while the network is up, like every image build. Throws for a setup with no valid version.
+ * npm flags for a package NEAT fetches itself (sandbox-qa.md section 1): the public registry
+ * only, no user, project or global config to steer it, TLS checked and no proxy.
  */
-export function browserDockerfile(image: string, setup: BrowserSetup): string {
+export const NEAT_FETCH_FLAGS = '--no-save --no-package-lock --no-audit --no-fund --userconfig=/dev/null --globalconfig=/dev/null --registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null'
+
+/**
+ * The browser base image (sandbox-qa.md section 3): FROM the plain runtime image, before any of the
+ * repo's content enters, so its root steps run with nothing of the repo's to steer them. NEAT
+ * fetches playwright-core at the locked version into a root-owned directory that must not exist
+ * yet, installs the system libraries and the browsers, and removes the tool. The tests image is
+ * then built FROM this one. Throws for a setup with no valid version.
+ */
+export function browserDockerfile(baseImage: string, setup: BrowserSetup): string {
   if (setup.version === null || !EXACT_VERSION.test(setup.version)) throw new Error('no valid Playwright version to install browsers for')
   const names = setup.browsers.filter((b) => b === 'chromium' || b === 'firefox' || b === 'webkit').join(' ')
   const cli = `node ${PLAYWRIGHT_TOOL_DIR}/node_modules/playwright-core/cli.js`
   return [
-    `FROM ${image}`,
+    `FROM ${baseImage}`,
     'USER root',
-    `RUN mkdir -p ${PLAYWRIGHT_TOOL_DIR} && cd ${PLAYWRIGHT_TOOL_DIR} && npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund --userconfig=/dev/null --registry=https://registry.npmjs.org/ playwright-core@${setup.version} && ${cli} install-deps ${names}`,
-    `RUN mkdir -p ${BROWSERS_PATH} && chown node:node ${BROWSERS_PATH}`,
-    'USER node',
+    [
+      `test ! -e ${PLAYWRIGHT_TOOL_DIR}`,
+      `install -d -o root -g root -m 0755 ${PLAYWRIGHT_TOOL_DIR}`,
+      `cd ${PLAYWRIGHT_TOOL_DIR}`,
+      `npm install ${NEAT_FETCH_FLAGS} --ignore-scripts playwright-core@${setup.version}`,
+      `${cli} install-deps ${names}`,
+      `PLAYWRIGHT_BROWSERS_PATH=${BROWSERS_PATH} ${cli} install ${names}`,
+      `rm -rf ${PLAYWRIGHT_TOOL_DIR}`,
+      `chmod -R a+rX ${BROWSERS_PATH}`,
+    ].reduce((line, step) => (line ? `${line} && ${step}` : `RUN ${step}`), ''),
     `ENV PLAYWRIGHT_BROWSERS_PATH=${BROWSERS_PATH}`,
-    `RUN ${cli} install ${names}`,
     '',
   ].join('\n')
+}
+
+/** The planned Dockerfile built FROM another image in place of its own first `FROM`. */
+export function fromImage(dockerfile: string, image: string): { dockerfile: string; base: string } | null {
+  const m = dockerfile.match(/^FROM (\S+)\n/)
+  if (!m) return null
+  return { dockerfile: `FROM ${image}\n${dockerfile.slice(m[0].length)}`, base: m[1]! }
 }
 
 /** The planned image with the package's build after the install, for an app that starts from its start script. */

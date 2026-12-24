@@ -6,7 +6,7 @@ import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { DEFAULT_LIMITS, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { withSandboxedApp } from '../src/sandbox/app.js'
-import { browserDockerfile, findBrowsers, planImage, planTests, withBuildStep } from '../src/sandbox/runtime.js'
+import { browserDockerfile, findBrowsers, fromImage, planImage, planTests, withBuildStep } from '../src/sandbox/runtime.js'
 import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
 
 // The planned Node image (sandbox-qa.md section 3, neat#2375): an app that starts from its start
@@ -129,22 +129,45 @@ describe('browsers for tests that drive one', () => {
     expect(await findBrowsers(dir)).toBeNull()
   })
 
-  it("never runs the repo's code as root: NEAT's own playwright-core from the public registry, root only for install-deps", () => {
-    const text = browserDockerfile('img:1', { browsers: ['chromium'], version: '1.50.0', why: null })
+  it("builds the browsers into a base image before the repo enters, with NEAT's own fetched Playwright", () => {
+    const text = browserDockerfile('node:22-slim', { browsers: ['chromium'], version: '1.50.0', why: null })
     expect(text).toBe(
       [
-        'FROM img:1',
+        'FROM node:22-slim',
         'USER root',
-        'RUN mkdir -p /tmp/neat-playwright && cd /tmp/neat-playwright && npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund --userconfig=/dev/null --registry=https://registry.npmjs.org/ playwright-core@1.50.0 && node /tmp/neat-playwright/node_modules/playwright-core/cli.js install-deps chromium',
-        'RUN mkdir -p /ms-playwright && chown node:node /ms-playwright',
-        'USER node',
+        'RUN test ! -e /opt/neat-playwright && install -d -o root -g root -m 0755 /opt/neat-playwright && cd /opt/neat-playwright && npm install --no-save --no-package-lock --no-audit --no-fund --userconfig=/dev/null --globalconfig=/dev/null --registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null --ignore-scripts playwright-core@1.50.0 && node /opt/neat-playwright/node_modules/playwright-core/cli.js install-deps chromium && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright node /opt/neat-playwright/node_modules/playwright-core/cli.js install chromium && rm -rf /opt/neat-playwright && chmod -R a+rX /ms-playwright',
         'ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright',
-        'RUN node /tmp/neat-playwright/node_modules/playwright-core/cli.js install chromium',
         '',
       ].join('\n'),
     )
-    expect(text).not.toContain('npx')
-    expect(text).not.toContain('/app')
+    expect(text).not.toContain('COPY')
+    expect(text).not.toContain('/tmp')
+  })
+
+  it('never runs a root step after the repo has entered the image, in any planned chain (sandbox-qa.md section 1)', async () => {
+    // Every chain NEAT plans: the browser base then the tests image, and the app image (with its
+    // build) then the attach layer. Once a COPY of the checkout has happened, no USER root may follow.
+    await write('package.json', { scripts: { start: 'next start', build: 'next build', test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
+    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
+    const tests = await planTests(dir)
+    const app = await planImage(dir)
+    if (!tests.ok || !app.ok) throw new Error('no plan')
+    const { attachDockerfile } = await import('../src/sandbox/recon-oracle-run.js')
+    const chains = [
+      [browserDockerfile('node:20-slim', tests.plan.browsers!), fromImage(tests.plan.dockerfile, 'browsers')!.dockerfile],
+      [withBuildStep(app.plan.dockerfile, app.plan.buildCommand), attachDockerfile('app')],
+    ]
+    for (const chain of chains) {
+      let repoIn = false
+      let user = 'root'
+      for (const line of chain.join('\n').split('\n')) {
+        if (/^COPY /.test(line)) repoIn = true
+        const u = line.match(/^USER (\S+)/)
+        if (u) user = u[1]!
+        if (repoIn) expect(user, `root after the repo's COPY: ${line}`).not.toBe('root')
+      }
+      expect(repoIn).toBe(true)
+    }
   })
 
   it('runs the tests in the browser layer, offline as always', async () => {
@@ -154,10 +177,11 @@ describe('browsers for tests that drive one', () => {
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
     expect(r.status).toBe('pass')
     expect(docker.dockerfiles).toHaveLength(2)
-    expect(docker.dockerfiles[1]).toContain('playwright-core@1.50.0')
+    expect(docker.dockerfiles[0]).toContain('playwright-core@1.50.0')
+    expect(docker.dockerfiles[1]).toMatch(/^FROM neat-sandbox-[0-9a-f]+-browsers\n/)
     const run = docker.runs[0]!
     expect(run[run.indexOf('--network') + 1]).toBe('none')
-    expect(run.some((a) => /^neat-sandbox-[0-9a-f]+-browsers$/.test(a))).toBe(true)
+    expect(run.some((a) => /^neat-sandbox-[0-9a-f]+$/.test(a))).toBe(true)
   })
 
   it("is unknown on NEAT's side, never a fail, when the browsers cannot be installed", async () => {
@@ -177,7 +201,7 @@ describe('browsers for tests that drive one', () => {
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
     expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
     expect(r.detail).toContain('no lockfile')
-    expect(docker.dockerfiles).toHaveLength(1)
+    expect(docker.dockerfiles).toHaveLength(0)
     expect(docker.runs).toHaveLength(0)
   })
 

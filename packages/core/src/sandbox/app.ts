@@ -149,6 +149,8 @@ export type BeforeStart = (ctx: {
   image: string
   id: string
   scratch: string
+  /** Register an image this step will build, before its build starts, so a stopped run removes it. */
+  hold: (image: string) => void
   /** The runtime of the image NEAT planned, or null when the image is the repo's own Dockerfile (never edited, sandbox-qa.md section 1). */
   planned: 'node' | 'python' | null
 }) => Promise<{
@@ -417,7 +419,7 @@ export async function withSandboxedApp<T>(
     let extraEnv: Record<string, string> = {}
     if (options.beforeStart) {
       const plannedRuntime = !useRepoDockerfile && planned.ok ? planned.plan.runtime : null
-      const before = await options.beforeStart({ exec, network, image, id, scratch, planned: plannedRuntime }).catch(() => null)
+      const before = await options.beforeStart({ exec, network, image, id, scratch, planned: plannedRuntime, hold: (img) => void resources.images.push(img) }).catch(() => null)
       if (!before) return fail('sandbox-failed', 'the containers beside the app could not be started')
       if (before.teardown) beforeTeardown = before.teardown
       if (before.image) runImage = before.image
