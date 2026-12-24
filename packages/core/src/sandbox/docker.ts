@@ -215,18 +215,32 @@ export async function buildImageRetryingFetch(
   return { ...(await buildImage(exec, opts)), retried: true }
 }
 
-// The flags every sandboxed run gets. No network, no added capabilities, no volumes and no
+// The flags every sandboxed run gets. No network (or, for tests that need services, the run's
+// internal one, which has no route out), no added capabilities, no volumes and no
 // host environment: the container sees the image and nothing else. The file system stays
 // writable because test runners write caches and snapshots; it is thrown away with the
 // container.
-export function runArgs(opts: { image: string; name: string; command: string[]; limits: SandboxLimits }): string[] {
+export interface SandboxRun {
+  image: string
+  name: string
+  command: string[]
+  limits: SandboxLimits
+  /** An `--internal` network the run's services are on. None when absent. */
+  network?: string
+  /** Literal values the repo's QA file declares, never the host's environment. */
+  env?: Record<string, string>
+  /** Keep the end of the output as well as the start (`Exec`). */
+  keepTail?: boolean
+}
+
+export function runArgs(opts: SandboxRun): string[] {
   const { limits } = opts
   return [
     'run',
     '--name',
     opts.name,
     '--network',
-    'none',
+    opts.network ?? 'none',
     '--memory',
     `${limits.memoryMb}m`,
     '--memory-swap',
@@ -239,6 +253,7 @@ export function runArgs(opts: { image: string; name: string; command: string[]; 
     'ALL',
     '--security-opt',
     'no-new-privileges',
+    ...Object.entries(opts.env ?? {}).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
     opts.image,
     ...opts.command,
   ]
@@ -255,7 +270,7 @@ export interface SandboxRunResult extends ExecResult {
  */
 export async function runInSandbox(
   exec: Exec,
-  opts: { image: string; name: string; command: string[]; limits: SandboxLimits; keepTail?: boolean },
+  opts: SandboxRun,
 ): Promise<SandboxRunResult> {
   reportStep('run')
   try {
