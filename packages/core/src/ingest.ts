@@ -45,7 +45,9 @@ import {
   ingestGrpcMethodSpan,
   ingestWebsocketChannelSpan,
 } from './ingest/serving.js'
-import { ingestPeerSpan } from './ingest/peer.js'
+import { ingestPeerSpan, resolveHeldChildren } from './ingest/peer.js'
+import { resetCallPairs } from './ingest/call-pair.js'
+import { resetParentSpanCache as resetParentSpanCacheOnly } from './ingest/service.js'
 import { ingestServerRoute } from './ingest/route.js'
 import { recordSessionStep } from './ingest/session-sequence.js'
 import { recordSpanErrors } from './ingest/error-events.js'
@@ -87,10 +89,16 @@ export {
   ensureInfraNode,
   ensureServiceNode,
   frontierIdFor,
-  resetParentSpanCache,
   resolveFusedServiceId,
   serviceIdForObservedAddress,
 } from './ingest/service.js'
+// Test seam: a clean slate for cross-service correlation, the parent-span cache and the
+// held callee spans and counted pairs that pair with it (otel-ingest.md, neat#2408).
+export function resetParentSpanCache(): void {
+  resetParentSpanCacheOnly()
+  resetCallPairs()
+}
+export { heldChildCount, resetCallPairs } from './ingest/call-pair.js'
 export { mergeDeclaredColumns, mergeObservedColumns } from './ingest/table-column.js'
 export { collapseNestedDbSpan, dbStatementKey, resetDbSpanPairs } from './ingest/db-span-pair.js'
 export { markNeatWrite, type NeatWriteRecordLike } from './ingest/connector-write.js'
@@ -463,6 +471,10 @@ export async function handleSpan(ctx: IngestContext, span: ParsedSpan): Promise<
   } else {
     ingestPeerSpan(s)
   }
+
+  // Callee spans that were waiting for this one as their parent (otel-ingest.md, neat#2408),
+  // after this span's own edges, so a pair its address path counted isn't counted again.
+  resolveHeldChildren(ctx, span, nowMs)
 
   const servedRoute = ingestServerRoute(s)
   // A served request with an OTel session.id adds a row to the sequence ledger (recon-flows.md).
