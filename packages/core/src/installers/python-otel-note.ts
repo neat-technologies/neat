@@ -6,7 +6,7 @@ import path from 'node:path'
 // failed with 0.1.2's. So a zero-setup local run under `opentelemetry-instrument` exports to the SDK
 // default, where no daemon listens, and NEAT sees nothing, silently. Until a newer version is served,
 // init and the bare `neat` say, per Python service, what to set. A deployed service that sets its own
-// endpoint needs nothing more.
+// endpoint also has to name the protocol: OpenTelemetry's Python distro defaults to gRPC, and NEAT takes HTTP.
 
 /** The first neat-otel that finds the local daemon by itself. */
 const DISCOVERY_VERSION = [0, 1, 1] as const
@@ -62,7 +62,7 @@ export function pythonEndpointNote(service: { dir: string; name: string; project
     `    OTEL_SERVICE_NAME=${service.name}`,
     ...portNote,
     `  or install neat-otel from its release tag first: ${NEAT_OTEL_TAG_INSTALL}`,
-    `  A deployed service that already sets its OTLP endpoint and service name needs nothing more.`,
+    `  A deployed service needs its own OTLP endpoint and OTEL_SERVICE_NAME, plus OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf (Python defaults to gRPC, which NEAT's endpoint does not take).`,
   ]
 }
 
