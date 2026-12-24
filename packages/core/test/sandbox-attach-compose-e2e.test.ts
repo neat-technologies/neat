@@ -1,0 +1,56 @@
+import { afterAll, describe, expect, it } from 'vitest'
+import { spawnSync } from 'node:child_process'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { extractFromDirectory } from '../src/extract.js'
+import { makeGraph } from '../src/graph.js'
+import { runReconOracles } from '../src/sandbox/recon-oracle-run.js'
+
+// A compose topology whose root service loads its own otel-node from its start (neat#2448). With a copy
+// from 0.13.12 on, the sandbox attaches its own as well; with an older one it leaves the app's alone. Both
+// must boot, be judged on real spans with their routes, and pass. Run through runReconOracles itself, so
+// the compose plan, the attach decision and the boot are the real ones. Opt in with NEAT_DOCKER_E2E=1.
+
+process.env.DOCKER_CONFIG ??= path.join(os.userInfo().homedir, '.docker')
+const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
+const run = process.env.NEAT_DOCKER_E2E === '1' && dockerUp
+const dirs: string[] = []
+afterAll(async () => {
+  for (const d of dirs) await fs.rm(d, { recursive: true, force: true })
+})
+
+async function app(root: string, side: string, ownVersion: string): Promise<string> {
+  const dir = path.join(root, side, 'shop')
+  await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
+  // The start as `neat init` writes it for an ES-module app.
+  await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'shop', private: true, type: 'module', scripts: { start: 'node --import @neat.is/otel-node/register server.js' }, dependencies: { express: '4.21.2', '@neat.is/otel-node': ownVersion } }, null, 2))
+  await fs.writeFile(path.join(dir, 'server.js'), "import express from 'express'\nconst app = express()\napp.get('/orders/:id', (req, res) => res.json({ id: req.params.id }))\napp.listen(3000)\n")
+  await fs.writeFile(path.join(dir, 'docker-compose.yml'), 'services:\n  shop:\n    build: .\n    ports:\n      - "3000:3000"\n')
+  await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ app: { port: 3000, ready: { path: '/orders/1', timeoutSeconds: 120 } }, steps: [{ name: 'order', request: { method: 'GET', path: '/orders/7' }, expect: { status: 200 } }] }))
+  const lock = spawnSync('npm', ['install', '--package-lock-only', '--no-audit', '--no-fund'], { cwd: dir, stdio: 'pipe', timeout: 300_000 })
+  expect(lock.status, String(lock.stderr)).toBe(0)
+  return dir
+}
+
+describe.skipIf(!run)('a compose root service that loads its own otel-node, in real Docker (neat#2448)', () => {
+  for (const ownVersion of ['0.14.1', '0.13.10']) {
+    it(`boots and judges the root service with its own copy at ${ownVersion}`, async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-attach-compose-'))
+      dirs.push(root)
+      const baseDir = await app(root, 'base', ownVersion)
+      const headDir = await app(root, 'head', ownVersion)
+      const baseGraph = makeGraph()
+      const headGraph = makeGraph()
+      await extractFromDirectory(baseGraph, baseDir, { source: 'e2e', announce: false })
+      await extractFromDirectory(headGraph, headDir, { source: 'e2e', announce: false })
+      const r = await runReconOracles({ baseDir, headDir, baseGraph, headGraph, changedPaths: [] } as never)
+      for (const name of ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const) {
+        expect(r[name], `${name}: ${JSON.stringify(r[name])}`).toMatchObject({ status: 'pass' })
+      }
+      // Judged on routed server spans, not on a bare count: the pass says what the run saw.
+      expect(JSON.stringify(r['recon-errors'])).not.toMatch(/no routed server spans/)
+      expect(JSON.stringify(r['recon-errors'])).toMatch(/head saw [1-9]\d* server spans? \([1-9]\d* with a route\)/)
+    }, 1_800_000)
+  }
+})
