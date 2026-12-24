@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { printPythonEndpointNotes } from './installers/python-otel-note.js'
+import { readDaemonRecord } from './daemon.js'
 import { runAssessCommand } from './assess-cli.js'
 import { runGateCommand } from './gate-cli.js'
 import { runReconCommand } from './recon-cli.js'
@@ -879,6 +881,8 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       const goAttachPrinted = new Set<string>()
       // Install commands left for the operator, per service (ADR-186, ADR-322).
       const followUps: Array<{ dir: string; command: string }> = []
+      // Python services instrumented through neat-otel, for the endpoint note (sdk-install.md, "neat-otel's version").
+      const pythonAttached: Array<{ dir: string; name: string }> = []
       let failed = 0
       for (const section of sections) {
         const installer = INSTALLERS.find((i) => i.name === section.installer)
@@ -892,6 +896,10 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
           for (const line of goStartPathReport(section.plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
         }
         if (outcome.followUpInstall) followUps.push({ dir: section.plan.serviceDir, command: outcome.followUpInstall })
+        if (section.plan.language === 'python' && !opts.sourceEdit && (outcome.outcome === 'instrumented' || outcome.outcome === 'already-instrumented')) {
+          const svc = services.find((x) => x.dir === section.plan.serviceDir)
+          pythonAttached.push({ dir: section.plan.serviceDir, name: section.plan.serviceNameEntry?.name ?? (svc ? runtimeServiceName(svc) : path.basename(section.plan.serviceDir)) })
+        }
         if (outcome.outcome === 'failed') {
           failed++
           console.error(`neat init: ${section.plan.serviceDir}: ${outcome.reason ?? 'apply failed'}`)
@@ -962,6 +970,8 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
           console.log('next: start your app with NEAT attached.')
           for (const line of startPathNextSteps(startPaths)) console.log(line)
         }
+        const daemon = await readDaemonRecord(opts.scanPath)
+        await printPythonEndpointNotes(pythonAttached, { project: opts.project, ...(daemon ? { otlpPort: daemon.ports.otlp } : {}) })
       }
     } else {
       await fs.writeFile(patchPath, patch, 'utf8')
