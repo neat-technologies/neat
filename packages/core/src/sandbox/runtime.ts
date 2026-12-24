@@ -225,10 +225,16 @@ export const BROWSERS_PATH = '/ms-playwright'
 export const PLAYWRIGHT_TOOL_DIR = '/opt/neat-playwright'
 
 /**
- * npm flags for a package NEAT fetches itself (sandbox-qa.md section 1): the public registry
- * only, no user, project or global config to steer it, TLS checked and no proxy.
+ * npm flags for a package NEAT fetches itself into `dir` (sandbox-qa.md section 1): the public
+ * registry only (the @neat.is scope pinned too), installed into `dir` itself (--prefix: without it npm
+ * installs into a parent holding a package.json), no user, project or global config to steer it,
+ * TLS checked and no proxy. npm
+ * won't load one file as both user and global config, so the global one is an empty file NEAT
+ * makes inside `dir`, which NEAT made fresh; it isn't named .npmrc, so it is never read as project config.
  */
-export const NEAT_FETCH_FLAGS = '--no-save --no-package-lock --no-audit --no-fund --userconfig=/dev/null --globalconfig=/dev/null --registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null'
+export function neatFetchFlags(dir: string): string {
+  return `--no-save --no-package-lock --no-audit --no-fund --prefix ${dir} --userconfig=/dev/null --globalconfig=${dir}/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null`
+}
 
 /**
  * The browser base image (sandbox-qa.md section 3): FROM the plain runtime image, before any of the
@@ -248,7 +254,8 @@ export function browserDockerfile(baseImage: string, setup: BrowserSetup): strin
       `test ! -e ${PLAYWRIGHT_TOOL_DIR}`,
       `install -d -o root -g root -m 0755 ${PLAYWRIGHT_TOOL_DIR}`,
       `cd ${PLAYWRIGHT_TOOL_DIR}`,
-      `npm install ${NEAT_FETCH_FLAGS} --ignore-scripts playwright-core@${setup.version}`,
+      `: > ${PLAYWRIGHT_TOOL_DIR}/.npm-globalconfig`,
+      `npm install ${neatFetchFlags(PLAYWRIGHT_TOOL_DIR)} --ignore-scripts playwright-core@${setup.version}`,
       `${cli} install-deps ${names}`,
       `PLAYWRIGHT_BROWSERS_PATH=${BROWSERS_PATH} ${cli} install ${names}`,
       `rm -rf ${PLAYWRIGHT_TOOL_DIR}`,

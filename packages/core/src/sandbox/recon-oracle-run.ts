@@ -1,4 +1,4 @@
-import { NEAT_FETCH_FLAGS } from './runtime.js'
+import { neatFetchFlags } from './runtime.js'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -84,7 +84,7 @@ export const OTEL_PREFIX = '/home/node/.neat-otel'
 export function attachDockerfile(image: string): string {
   return [
     `FROM ${image}`,
-    `RUN test ! -e ${OTEL_PREFIX} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && npm install ${NEAT_FETCH_FLAGS} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
+    `RUN test ! -e ${OTEL_PREFIX} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && : > ${OTEL_PREFIX}/.npm-globalconfig && npm install ${neatFetchFlags(OTEL_PREFIX)} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
     '',
   ].join('\n')
 }

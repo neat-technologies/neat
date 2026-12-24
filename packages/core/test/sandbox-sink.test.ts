@@ -110,7 +110,7 @@ describe('the sink container', () => {
 describe('attaching a planned Node image', () => {
   it('installs the pinned otel-node as node in its own directory FROM the planned image, never the app tree and never as root, and sets only the section 2 variables', () => {
     expect(attachDockerfile('img:1')).toBe(
-      `FROM img:1\nRUN test ! -e /home/node/.neat-otel && mkdir -m 0755 /home/node/.neat-otel && cd /home/node/.neat-otel && npm install --no-save --no-package-lock --no-audit --no-fund --userconfig=/dev/null --globalconfig=/dev/null --registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null @neat.is/otel-node@${OTEL_NODE_VERSION}\n`,
+      `FROM img:1\nRUN test ! -e /home/node/.neat-otel && mkdir -m 0755 /home/node/.neat-otel && cd /home/node/.neat-otel && : > /home/node/.neat-otel/.npm-globalconfig && npm install --no-save --no-package-lock --no-audit --no-fund --prefix /home/node/.neat-otel --userconfig=/dev/null --globalconfig=/home/node/.neat-otel/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null @neat.is/otel-node@${OTEL_NODE_VERSION}\n`,
     )
     expect(attachDockerfile('img:1')).not.toContain('USER root')
     expect(otlpEnv('shop')).toEqual({

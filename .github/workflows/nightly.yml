@@ -57,6 +57,15 @@ jobs:
       - name: Prove the Dockerfile start path in real images
         run: ./e2e/start-path-images/run.sh
 
+      # The layers the Recon sandbox builds for itself, built for real: the browser base
+      # launches Chromium offline, and the attach layer traces a pnpm workspace app's own
+      # http and pg from outside its tree (#2375).
+      - name: Prove the sandbox's own layers in real images
+        working-directory: packages/core
+        env:
+          NEAT_DOCKER_E2E: '1'
+        run: npx vitest run test/sandbox-layers-e2e.test.ts
+
       - name: Publish the lockstep packages under @nightly
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
