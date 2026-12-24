@@ -54,19 +54,27 @@
       {
         "prefix": "pymysql.err.",
         "seen": [
-          "PyMySQL 2.2.8 pymysql.err.DataError (1366, an integer column given the value in strict mode) and pymysql.err.IntegrityError (1062, duplicate key), on the pymysql CLIENT span and the FastAPI SERVER span, opentelemetry-instrumentation-pymysql 0.67b2 against MySQL 9.7.4 (#2384, test/fixtures/db-error-canary/python-mysql.otlp.ndjson)"
+          "PyMySQL 2.2.8 pymysql.err.DataError (1366, an integer column given the value in strict mode) and pymysql.err.IntegrityError (1062, duplicate key), on the pymysql CLIENT span and the FastAPI SERVER span, opentelemetry-instrumentation-pymysql 0.67b2 against MySQL 9.7.4 (#2384, test/fixtures/db-error-canary/python-mysql.otlp.ndjson)",
+          "PyMySQL 1.2.4 pymysql.err.DataError (1366) on the pymysql CLIENT span and the FastAPI, Flask and Django SERVER spans, against MySQL 9.7.4 in strict mode (#2410 captures)"
         ]
       },
       {
         "prefix": "MySQLdb.",
         "seen": [
-          "mysqlclient 2.3.2 MySQLdb.OperationalError (1366, strict mode) and MySQLdb.IntegrityError (1062, duplicate key), on the mysqlclient CLIENT span and the FastAPI SERVER span, opentelemetry-instrumentation-mysqlclient 0.67b2 against MySQL 9.7.4 (#2384)"
+          "mysqlclient 2.3.2 MySQLdb.OperationalError (1366, strict mode) and MySQLdb.IntegrityError (1062, duplicate key), on the mysqlclient CLIENT span and the FastAPI SERVER span, opentelemetry-instrumentation-mysqlclient 0.67b2 against MySQL 9.7.4 (#2384)",
+          "mysqlclient 2.3.2 MySQLdb.OperationalError (1366) on the mysqlclient CLIENT span and the FastAPI, Flask and Django SERVER spans, against MySQL 9.7.4 in strict mode (#2410 captures)"
         ]
       },
       {
         "prefix": "asyncpg.exceptions.",
         "seen": [
           "asyncpg 0.32.0 asyncpg.exceptions.InvalidTextRepresentationError (a server cast error) and asyncpg.exceptions.DataError (a client-side encode error, no SQLSTATE), on the asyncpg CLIENT span and the FastAPI SERVER span (#2384)"
+        ]
+      },
+      {
+        "prefix": "django.db.utils.",
+        "seen": [
+          "Django 6.1.4 ORM over psycopg 3.3.11, a cast of a bound value: django.db.utils.DataError on the Django SERVER span, whose message is the driver's (#2410 captures)"
         ]
       }
     ],
