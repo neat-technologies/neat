@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { expandWorkspaceGlobs } from '../extract/services.js'
 import { monorepoGlobs } from './test-scope.js'
+import type { GateTestRunner } from '@neat.is/types'
 
 // Works out how to run a checkout's own tests in a container (#1777): which runtime it is,
 // how its dependencies install, and what the test command is. Node and Python for now. It
@@ -15,6 +16,8 @@ export interface SandboxImagePlan {
   runtime: SandboxRuntime
   dockerfile: string
   testCommand: string[] | null
+  // Which runner the test command is, from NEAT's own plan (a host names it without the command).
+  testRunner: GateTestRunner | null
   // Why there is no test command, for the condition's detail.
   noTestsReason: string | null
   startCommand: string[] | null
@@ -39,6 +42,7 @@ export interface SandboxPlan {
   runtime: SandboxRuntime
   dockerfile: string
   testCommand: string[]
+  testRunner: GateTestRunner | null
   browsers: BrowserSetup | null
 }
 
@@ -134,6 +138,7 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
       runtime: 'node',
       dockerfile,
       testCommand: hasTests ? [pm, 'test'] : null,
+      testRunner: hasTests ? (`${pm}-test` as GateTestRunner) : null,
       noTestsReason: hasTests ? null : 'package.json has no test script',
       startCommand: hasStart ? [pm, 'start'] : null,
       buildCommand: hasStart && hasBuild ? [pm, 'run', 'build'] : null,
@@ -281,10 +286,77 @@ export function withBuildStep(dockerfile: string, buildCommand: readonly string[
 
 const PYTHON_REQUIREMENTS = ['requirements.txt', 'requirements-dev.txt', 'requirements-test.txt', 'dev-requirements.txt']
 
-async function hasPythonTests(dir: string): Promise<boolean> {
-  if ((await exists(path.join(dir, 'tests'))) || (await exists(path.join(dir, 'test')))) return true
-  const entries = await fs.readdir(dir).catch(() => [] as string[])
-  return entries.some((name) => /^test_.*\.py$|_test\.py$/.test(name))
+// Where a Python checkout keeps its tests: `tests/`, `test/`, or test modules at the root.
+const PYTHON_TEST_DIRS = ['tests', 'test']
+const PYTHON_TEST_FILE = /^test_.*\.py$|_test\.py$/
+// How much of a checkout the test-runner choice reads (sandbox-qa.md section 3).
+const PYTHON_SCAN_FILES = 200
+const PYTHON_SCAN_BYTES = 64 * 1024
+
+/** The test files and conftest.py files under `rel`, at most PYTHON_SCAN_FILES, skipping dot and venv directories. */
+async function pythonTestFiles(dir: string, rel: string, out: string[], depth = 0): Promise<void> {
+  if (out.length >= PYTHON_SCAN_FILES || depth > 6) return
+  const entries = await fs.readdir(path.join(dir, rel), { withFileTypes: true }).catch(() => [])
+  for (const e of entries) {
+    if (out.length >= PYTHON_SCAN_FILES) return
+    const child = rel ? `${rel}/${e.name}` : e.name
+    if (e.isDirectory()) {
+      if (!e.name.startsWith('.') && e.name !== '__pycache__' && e.name !== 'node_modules' && !/^(venv|env)$/.test(e.name)) await pythonTestFiles(dir, child, out, depth + 1)
+    } else if (e.isFile() && (PYTHON_TEST_FILE.test(e.name) || e.name === 'conftest.py')) {
+      out.push(child)
+    }
+  }
+}
+
+interface PythonTestLayout {
+  // The folder test discovery starts in ('.' for test modules at the root), or null with no tests.
+  root: string | null
+  // Something in the tests themselves says pytest: a conftest.py, `import pytest`, or a top-level
+  // `def test_` function, which unittest's discovery never collects.
+  pytestByFiles: boolean
+}
+
+async function pythonTestLayout(dir: string): Promise<PythonTestLayout> {
+  const files: string[] = []
+  // The first of tests/ and test/ that holds a test module, else the first that exists (running it
+  // says what it found), else the root when test modules sit there.
+  let withTests: string | null = null
+  let present: string | null = null
+  for (const d of PYTHON_TEST_DIRS) {
+    if (!(await exists(path.join(dir, d)))) continue
+    present ??= d
+    const before = files.length
+    await pythonTestFiles(dir, d, files)
+    if (withTests === null && files.slice(before).some((f) => PYTHON_TEST_FILE.test(path.basename(f)))) withTests = d
+  }
+  const rootModules = (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => PYTHON_TEST_FILE.test(n) || n === 'conftest.py')
+  files.push(...rootModules)
+  const root = withTests ?? present ?? (rootModules.some((n) => PYTHON_TEST_FILE.test(n)) ? '.' : null)
+  let pytestByFiles = false
+  for (const f of files) {
+    if (path.basename(f) === 'conftest.py') {
+      pytestByFiles = true
+      break
+    }
+    const text = await readHead(path.join(dir, f))
+    if (text !== null && (/^\s*(import pytest\b|from pytest\b)/m.test(text) || /^(async\s+)?def test_\w*\s*\(/m.test(text))) {
+      pytestByFiles = true
+      break
+    }
+  }
+  return { root, pytestByFiles }
+}
+
+async function readHead(file: string): Promise<string | null> {
+  const handle = await fs.open(file, 'r').catch(() => null)
+  if (!handle) return null
+  try {
+    const buf = Buffer.alloc(PYTHON_SCAN_BYTES)
+    const { bytesRead } = await handle.read(buf, 0, PYTHON_SCAN_BYTES, 0)
+    return buf.subarray(0, bytesRead).toString('utf8')
+  } finally {
+    await handle.close()
+  }
 }
 
 async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
@@ -295,7 +367,8 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
     if (await exists(path.join(dir, name))) requirements.push(name)
   }
   if (pyproject === null && !hasSetup && requirements.length === 0) return null
-  const hasTests = await hasPythonTests(dir)
+  const layout = await pythonTestLayout(dir)
+  const hasTests = layout.root !== null
 
   const pinned = (await readText(path.join(dir, '.python-version')))?.match(/^3\.(\d{1,2})/)
   const version = pinned ? `3.${pinned[1]}` : DEFAULT_PYTHON
@@ -306,6 +379,8 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
     if ((await readText(path.join(dir, name)))?.includes('pytest')) mentionsPytest = true
   }
   if ((await exists(path.join(dir, 'pytest.ini'))) || (await exists(path.join(dir, 'conftest.py')))) mentionsPytest = true
+  if (/^\[(tool:pytest|pytest)\]/m.test(((await readText(path.join(dir, 'setup.cfg'))) ?? '') + '\n' + ((await readText(path.join(dir, 'tox.ini'))) ?? ''))) mentionsPytest = true
+  if (layout.pytestByFiles) mentionsPytest = true
 
   const pip = 'pip install --no-cache-dir'
   const dockerfile = [
@@ -320,13 +395,18 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
     ...(mentionsPytest ? [`RUN python -c "import pytest" || ${pip} pytest`] : []),
     '',
   ].join('\n')
-  const testCommand = mentionsPytest ? ['python', '-m', 'pytest', '-q'] : ['python', '-m', 'unittest', 'discover']
+  // unittest only when nothing says pytest: its discovery starts in the tests folder, which needs no
+  // __init__.py there (a plain `discover` from the root only walks packages).
+  const testCommand = mentionsPytest
+    ? ['python', '-m', 'pytest', '-q']
+    : ['python', '-m', 'unittest', 'discover', ...(layout.root && layout.root !== '.' ? ['-s', layout.root] : [])]
   return {
     ok: true,
     plan: {
       runtime: 'python',
       dockerfile,
       testCommand: hasTests ? testCommand : null,
+      testRunner: hasTests ? (mentionsPytest ? 'pytest' : 'unittest') : null,
       noTestsReason: hasTests ? null : 'no Python tests were found',
       // A Python checkout does not name a start command anywhere NEAT can read it.
       startCommand: null,
@@ -352,7 +432,7 @@ export async function planImage(dir: string, opts: PlanOptions = {}): Promise<Sa
 export async function planTests(dir: string, opts: PlanOptions = {}): Promise<SandboxPlanResult> {
   const image = await planImage(dir, opts)
   if (!image.ok) return image
-  const { runtime, dockerfile, testCommand, noTestsReason, browsers } = image.plan
+  const { runtime, dockerfile, testCommand, testRunner, noTestsReason, browsers } = image.plan
   if (testCommand === null) return { ok: false, reason: noTestsReason ?? 'no tests were found', noTests: true }
-  return { ok: true, plan: { runtime, dockerfile, testCommand, browsers } }
+  return { ok: true, plan: { runtime, dockerfile, testCommand, testRunner, browsers } }
 }
