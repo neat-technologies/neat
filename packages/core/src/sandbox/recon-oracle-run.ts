@@ -28,7 +28,7 @@ import { toRequest } from './steps-provider.js'
 // seconds after the last request the sink is read back, and each side's scratch graph is built.
 
 /** The @neat.is/otel-node release a planned Node image installs. */
-export const OTEL_NODE_VERSION = '0.13.10'
+export const OTEL_NODE_VERSION = '0.12.6'
 /** Wait after the last request so the batch processors flush (recon-oracles.md section 2). */
 const FLUSH_MS = 2000
 
@@ -56,43 +56,16 @@ export function rootServiceName(graph: NeatGraph): string | null {
   return pick ? (pick as { name: string }).name : null
 }
 
-/**
- * The OTLP variables a planned, attached service gets (recon-oracles.md section 2). With
- * `ownPreload`, the app's own start already loads otel-node, so the sandbox adds no preload of its
- * own: a second copy of the ESM loader hook stops the app at boot.
- */
-export function otlpEnv(serviceName: string | null, opts: { ownPreload?: boolean } = {}): Record<string, string> {
+/** The OTLP variables a planned, attached service gets (recon-oracles.md section 2). */
+export function otlpEnv(serviceName: string | null): Record<string, string> {
   return {
-    // --import, not --require: it installs the ESM loader hook, so an ES-module app's own imports are
-    // traced too; a CommonJS app gets the same spans either way (recon-oracles.md, neat#2397).
-    ...(opts.ownPreload ? {} : { NODE_OPTIONS: `--import ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.mjs` }),
+    NODE_OPTIONS: `--require ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.cjs`,
     OTEL_EXPORTER_OTLP_ENDPOINT: `http://${SINK_ALIAS}:${SINK_PORT}`,
     OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
     ...(serviceName ? { OTEL_SERVICE_NAME: serviceName } : {}),
     OTEL_RESOURCE_ATTRIBUTES: `deployment.environment.name=${RECON_ENV}`,
     OTEL_BSP_SCHEDULE_DELAY: '200',
   }
-}
-
-// NEAT's preload, however it was written: `neat init` writes `--require` or `--import` of
-// `@neat.is/otel-node/register`, by name or by a path to register.cjs or register.mjs.
-const OWN_PRELOAD = /@neat\.is\/otel-node\/register|otel-node\/register\.(?:c|m)?js/
-
-/**
- * Whether the app's own start already loads otel-node (recon-oracles.md, "An app that carries its own
- * preload"): in the command it runs, in its NODE_OPTIONS, or, with no explicit command, in the
- * package's start script (else dev), following one `npm run`, `pnpm run`, `yarn run` or `bun run`.
- */
-export async function startCarriesPreload(dir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> } = {}): Promise<boolean> {
-  if (OWN_PRELOAD.test(start.env?.['NODE_OPTIONS'] ?? '')) return true
-  if (start.command && start.command.length > 0) return OWN_PRELOAD.test(start.command.join(' '))
-  const pkg = await fs.readFile(path.join(dir, 'package.json'), 'utf8').then((t) => JSON.parse(t) as { scripts?: Record<string, unknown> }).catch(() => null)
-  const scripts = pkg?.scripts ?? {}
-  const script = (name: string): string => (typeof scripts[name] === 'string' ? (scripts[name] as string) : '')
-  const startScript = script('start') || script('dev')
-  if (OWN_PRELOAD.test(startScript)) return true
-  const ran = /^\s*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)/.exec(startScript)?.[1]
-  return ran !== undefined && OWN_PRELOAD.test(script(ran))
 }
 
 /**
@@ -181,7 +154,7 @@ async function runComposeSide(
   try {
     sinkName = await startSink(exec, network, id)
     if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be started` } }
-    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv, ownPreload: startCarriesPreload } })
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv } })
     const root = composeRootService(plan.services)
     const target = boot.services.find((s) => s.name === root.name)
     if (!target || target.state !== 'ready' || target.port === undefined) {
@@ -234,9 +207,6 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   const service = rootServiceName(extracted)
   let sinkName: string | null = null
   let unattached: string | null = null
-  const qaApp = await readQaConfig(dir).catch(() => null)
-  const appConfig = qaApp && qaApp.ok ? (qaApp.config.app ?? {}) : {}
-  const ownPreload = await startCarriesPreload(dir, { ...(appConfig.start ? { command: [appConfig.start] } : {}), ...(appConfig.env ? { env: appConfig.env } : {}) })
   const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, hold }) => {
     sinkName = await startSink(x, network, id)
     if (!sinkName) return null
@@ -245,9 +215,6 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       unattached = service ?? which
       return { teardown: stopSink }
     }
-    // The app's own start already loads otel-node (what `neat init` writes): no layer and no second
-    // preload, only where to send the spans.
-    if (ownPreload) return { env: otlpEnv(service, { ownPreload: true }), teardown: stopSink }
     const layer = path.join(scratch, 'attach')
     await fs.mkdir(layer, { recursive: true })
     await fs.writeFile(path.join(layer, 'Dockerfile'), attachDockerfile(image))
