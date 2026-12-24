@@ -1,7 +1,7 @@
 {
   "name": "@neat.is/types",
-  "version": "0.13.9",
-  "description": "Shared Zod schemas, types, and runtime constants for NEAT",
+  "version": "0.13.12",
+  "description": "Shared schemas, types, constants, and the pure functions several NEAT packages must compute identically (identity, confidence, redaction)",
   "license": "Apache-2.0",
   "homepage": "https://neat.is",
   "repository": {
@@ -24,6 +24,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
+    },
+    "./redact": {
+      "types": "./dist/redact/index.d.ts",
+      "import": "./dist/redact/index.js",
+      "require": "./dist/redact/index.cjs"
     }
   },
   "files": [

@@ -208,6 +208,25 @@ export function ensureObservedRouteNode(
   return id
 }
 
+// An observed RouteNode minted from a span with no call site takes `path` /
+// `line` from the first later span for the route that has one; a node that has
+// a location keeps it (otel-ingest.md, ADR-275 rules, #2380). Fastify's own
+// INTERNAL request span names the route but carries no `code.*`, and it is
+// ingested before the http SERVER span that does.
+export function fillObservedRouteLocation(
+  graph: NeatGraph,
+  id: string,
+  callSite: { file: string; line?: number } | undefined,
+): void {
+  if (!callSite || !graph.hasNode(id)) return
+  const node = graph.getNodeAttributes(id) as RouteNode
+  if (node.discoveredVia !== 'otel' || node.path !== undefined) return
+  graph.mergeNodeAttributes(id, {
+    path: callSite.file,
+    ...(callSite.line !== undefined && node.line === undefined ? { line: callSite.line } : {}),
+  } as Partial<RouteNode>)
+}
+
 /**
  * Count one response status code on a route edge (ADR-297, otel-ingest.md). Keeps at
  * most ROUTE_STATUS_CODES_LIMIT distinct codes and counts any further one under
@@ -266,6 +285,8 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
     const template = fusionRoute ? observedRouteTemplate(fusionRoute) : undefined
     if (!routeNodeId && template && method && ROUTE_METHODS.has(method) && !span.rpcService) {
       routeNodeId = ensureObservedRouteNode(ctx.graph, span.service, method, template, callSiteEvidence)
+    } else if (routeNodeId) {
+      fillObservedRouteLocation(ctx.graph, routeNodeId, callSiteEvidence)
     }
     if (routeNodeId) {
       const routeSvc = (ctx.graph.getNodeAttributes(routeNodeId) as RouteNode).service

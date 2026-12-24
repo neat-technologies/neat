@@ -100,7 +100,7 @@ describe('a database error recorded on another span', () => {
     expect(span.events[0]!.attributes['exception.stacktrace']).toBe([`PostgresError: ${DB_ERROR_REDACTED}`, ...FRAMES].join('\n'))
   })
 
-  // The exception.type values captured from real driver errors (db-error-types.json).
+  // The exception.type values captured from real driver errors (@neat.is/types/redact, db-error-types.json).
   it.each(['22P02', '23505', '42601', '42P01', 'P2010', 'P2002', 'PrismaClientValidationError', '11000', '121', 'ER_DUP_ENTRY', 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', 'ER_PARSE_ERROR'])(
     'treats %s as a database error type',
     (t) => expect(isDbErrorType(t)).toBe(true),

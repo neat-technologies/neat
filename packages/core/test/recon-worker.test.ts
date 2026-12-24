@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GateRunRecord } from '@neat.is/types'
 import { advisoryConditionNames } from '../src/pr-verdict.js'
-import { CONDITIONS_DROPPED, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
+import { CONDITIONS_DROPPED, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, uiFlowsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
 
 const HEAD = 'a'.repeat(40)
 const BASE = 'b'.repeat(40)
@@ -352,6 +352,39 @@ describe('recon worker (recon-worker.md)', () => {
     expect(terminal).toHaveLength(2)
     expect(terminal[1].cases.cases).toEqual([{ name: 'checkout pays', status: 'fail', target: { kind: 'service', service: 'api' } }])
     expect(terminal[1]).toHaveProperty('workflows')
+  })
+
+  // ui-replay's per-flow evidence (recon-worker.md rule 7, neat-infra#701).
+  const UI_FLOWS = {
+    flows: [
+      {
+        name: 'add-todo', platform: 'web', steps: 3, start: '/', reach: ['POST /api/todos'], picked: 'selected', outcome: 'regressed',
+        base: { status: 'passed' }, head: { status: 'anchor-failed' },
+        anchors: [{ index: 0, kind: 'present', role: 'link', label: 'Active', base: 'held', head: 'failed' }],
+      },
+    ],
+    flowsLeftOut: 0, skipped: ['settings'], skippedLeftOut: 0, drafts: [{ method: 'GET', path: '/about', service: 'web' }], draftsLeftOut: 0,
+  }
+
+  it("sends ui-replay's evidence as uiFlows, and leaves it off, saying why, when a name would be refused", () => {
+    expect(uiFlowsOf(record({ sandbox: { 'ui-replay': UI_FLOWS } }))).toEqual({ uiFlows: UI_FLOWS })
+    expect(uiFlowsOf(record({ sandbox: {} }))).toEqual({})
+    const badLabel = { ...UI_FLOWS, flows: [{ ...UI_FLOWS.flows[0], anchors: [{ ...UI_FLOWS.flows[0]!.anchors[0], label: 'a\nb' }] }] }
+    expect(uiFlowsOf(record({ sandbox: { 'ui-replay': badLabel } })).why).toMatch(/name/)
+    expect(uiFlowsOf(record({ sandbox: { 'ui-replay': { ...UI_FLOWS, flowsLeftOut: 1_000_001 } } })).why).toMatch(/count/)
+    expect(uiFlowsOf(record({ sandbox: { 'ui-replay': { flows: 'x' } } })).why).toMatch(/parse/)
+  })
+
+  it("first drops only uiFlows when the control plane doesn't take it yet, keeping the other evidence", async () => {
+    const cp = fakeCp((c) => (c.url.endsWith('rcn_abc') && /"uiFlows"/.test(c.body) ? { status: 400, body: { error: 'invalid recon request' } } : { status: 200, body: {} }))
+    const run = { ...withEvidence(), sandbox: { ...withEvidence().sandbox, 'ui-replay': UI_FLOWS } }
+    expect(await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(run) }) })).toBe(0)
+    const terminal = cp.callbacks().filter((b) => b.completed)
+    expect(terminal).toHaveLength(2)
+    expect(terminal[0]).toHaveProperty('uiFlows')
+    expect(terminal[1]).not.toHaveProperty('uiFlows')
+    expect(terminal[1]).toHaveProperty('workflows')
+    expect(terminal[1]).toHaveProperty('cases')
   })
 
   it('does not retry a 400 to a terminal callback that carried nothing extra', async () => {

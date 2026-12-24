@@ -16,6 +16,13 @@ import {
 } from './otlp-wire.js'
 import { normalizeEnv } from '@neat.is/types'
 import { tableFromSqlStatement, columnsFromSqlStatement } from './identity/sql-table.js'
+import {
+  ingestRedactionEnabled,
+  maskStatementAttributes,
+  redactDbErrorsInRequest,
+  statementPairKey,
+} from './otel-redact.js'
+import type { DbErrorMessages } from '@neat.is/types/redact'
 
 export type { OtlpTracesRequest } from './otlp-wire.js'
 
@@ -76,6 +83,8 @@ export interface ParsedSpan {
   // Convenience accessors for the attributes #8 cares about.
   dbSystem?: string
   dbName?: string
+  // `db.namespace` as sent (semconv 1.26+); ingest maps it to a database name.
+  dbNamespace?: string
   // The collection a `db.system: mongodb` span operated on (ADR-148). The
   // mongodb / mongoose instrumentation sets `db.collection.name` in the stable
   // convention, `db.mongodb.collection` in the older one — read the first, fall
@@ -92,6 +101,10 @@ export interface ParsedSpan {
   // subquery degrade, or a shape the parser doesn't read). Merged onto the
   // `sql-table` node as OBSERVED column attributes in handleSpan.
   dbColumns?: string[]
+  // The nested-span pairing key for this span's statement (ingest/db-span-pair.ts):
+  // a hash of the statement's shape taken before its literals were masked, so the
+  // pairing is the same with ingest redaction on or off (otel-ingest.md, #2384).
+  dbStatementKey?: string
   // A Prisma engine query span with no `db.system` (Prisma before 6: scope
   // `prisma`, name `prisma:engine:db_query`, only `db.statement`). Ingest maps
   // it onto the service's declared Prisma datasource (otel-ingest.md, #2271).
@@ -534,8 +547,21 @@ function grpcFromHttpRoute(
 const PRISMA_SCOPE = 'prisma'
 const PRISMA_DB_QUERY_SPAN = 'prisma:engine:db_query'
 
-export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
+export interface ParseOtlpOptions {
+  // Ingest redaction of database error text and statement literals
+  // (otel-ingest.md, #2384). Defaults to NEAT_INGEST_REDACT_DB, on unless off.
+  redact?: boolean
+  // The per-trace memory of redacted messages. Defaults to the daemon's own.
+  memory?: DbErrorMessages
+}
+
+export function parseOtlpRequest(body: OtlpTracesRequest, opts: ParseOtlpOptions = {}): ParsedSpan[] {
   const out: ParsedSpan[] = []
+  // Before anything reads a span: every door calls this function, and every
+  // sink reads what it returns (otel-ingest.md, §Ingest redacts database error
+  // text and statement literals before anything is stored).
+  const redact = opts.redact ?? ingestRedactionEnabled()
+  const replaced = redact ? redactDbErrorsInRequest(body, opts.memory) : undefined
   for (const rs of body.resourceSpans ?? []) {
     const resourceAttrs = attrsToRecord(rs.resource?.attributes)
     // OTel spec requires SDKs to set `service.name`, but customised exporters
@@ -557,7 +583,8 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
         : undefined
 
     for (const ss of rs.scopeSpans ?? []) {
-      for (const span of ss.spans ?? []) {
+      for (const original of ss.spans ?? []) {
+        const span = replaced?.get(original) ?? original
         const attrs = attrsToRecord(span.attributes)
         // Opentracing / Jaeger gRPC spans name the method in the operation name, not
         // rpc.* — recover it so the gRPC method fusion reaches them (#1427).
@@ -575,6 +602,12 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
               ? (attrs['db.query.text'] as string)
               : undefined
         const dbSystemName = normalizeDbSystem(attrs)
+        // Read from the unmasked statement here, then mask: the table, the
+        // columns and the pairing key never see the masked text.
+        const dbTableFromSql = dbSqlText ? (tableFromSqlStatement(dbSqlText) ?? undefined) : undefined
+        const dbColumnsFromSql = dbSqlText ? columnsFromSqlStatement(dbSqlText) : undefined
+        const dbStatementKey = dbSqlText !== undefined ? statementPairKey(dbSqlText) : undefined
+        if (redact) maskStatementAttributes(attrs, ss.scope?.name)
         // The ORM's own resolved table, emitted directly as `db.sql.table` (old
         // semconv) or, for a relational system, `db.collection.name` (new semconv).
         // Ground truth — no SELECT*/join/CTE parse degradation. mongodb keeps
@@ -602,14 +635,18 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
           attributes: attrs,
           dbSystem: dbSystemName,
           dbName: typeof attrs['db.name'] === 'string' ? (attrs['db.name'] as string) : undefined,
+          // The stable name current instrumentations emit; what it means per
+          // engine is ingest's call (databaseNameFromNamespace, #2379).
+          dbNamespace: typeof attrs['db.namespace'] === 'string' ? (attrs['db.namespace'] as string) : undefined,
           dbCollection:
             typeof attrs['db.collection.name'] === 'string'
               ? (attrs['db.collection.name'] as string)
               : typeof attrs['db.mongodb.collection'] === 'string'
                 ? (attrs['db.mongodb.collection'] as string)
                 : undefined,
-          dbTable: directDbTable ?? (dbSqlText ? (tableFromSqlStatement(dbSqlText) ?? undefined) : undefined),
-          dbColumns: dbSqlText ? columnsFromSqlStatement(dbSqlText) : undefined,
+          dbTable: directDbTable ?? dbTableFromSql,
+          dbColumns: dbColumnsFromSql,
+          ...(dbStatementKey !== undefined ? { dbStatementKey } : {}),
           prismaQuery:
             ss.scope?.name === PRISMA_SCOPE && span.name === PRISMA_DB_QUERY_SPAN && dbSystemName === undefined
               ? true

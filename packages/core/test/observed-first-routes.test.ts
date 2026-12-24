@@ -94,6 +94,25 @@ describe('observed-first routes (ADR-275)', () => {
     expect(node.line).toBeUndefined()
   })
 
+  // Fastify under @fastify/otel: its INTERNAL `request` span (route + method, no
+  // code.*) is ingested before the http SERVER span that carries the handler's
+  // call site (#2380).
+  it('takes the location from a later span when the minting span had none', async () => {
+    await ingest(gitea('/api/v1/version'))
+    await ingest(gitea('/api/v1/version', { 'code.filepath': 'routers/api/v1/api.go', 'code.lineno': 900 }))
+    const node = getGraph().getNodeAttributes(routeId('gitea', 'GET', '/api/v1/version')) as RouteNode
+    expect(node.path).toContain('api.go')
+    expect(node.line).toBe(900)
+  })
+
+  it('keeps a location it already has', async () => {
+    await ingest(gitea('/api/v1/version', { 'code.filepath': 'routers/api/v1/api.go', 'code.lineno': 900 }))
+    await ingest(gitea('/api/v1/version', { 'code.filepath': 'routers/web/web.go', 'code.lineno': 12 }))
+    const node = getGraph().getNodeAttributes(routeId('gitea', 'GET', '/api/v1/version')) as RouteNode
+    expect(node.path).toContain('api.go')
+    expect(node.line).toBe(900)
+  })
+
   it('is one node however many requests hit it', async () => {
     for (let i = 0; i < 3; i++) await ingest(gitea('/api/v1/repos/{username}/{reponame}'))
     expect(routes()).toHaveLength(1)
