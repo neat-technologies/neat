@@ -110,3 +110,62 @@ test('gateOutcome: no verdict at all fails closed and never merges', () => {
 test('gateOutcome: merge-on-pass off leaves auto-merge alone', () => {
   assert.equal(gateOutcome(verdict(), 'fail', 'off').merge, 'none')
 })
+
+// ADR-325 (Deniz, 2026-12-24): a blast radius over NEAT's default limit, with no limit set, is in the
+// verdict's `advisory` and never blocks. The row says so and names the inputs that make it block.
+const warned = (over = {}) =>
+  verdict({
+    conditions: [
+      { name: 'blast-radius', status: 'fail', detail: '63 file(s) (41 changed, 22 depend on them), 4 service(s) (ceiling 50/10)' },
+      { name: 'tests', status: 'pass', detail: 'test suite: pass' },
+      { name: 'no-new-divergence', status: 'pass', detail: 'no new divergence' },
+      { name: 'security', status: 'pass', detail: 'no known vulnerability introduced' },
+    ],
+    passed: true,
+    advisory: ['blast-radius'],
+    ...over,
+  })
+
+test('an advisory blast radius shows its count, says it only warns, and does not block', () => {
+  const { body, blocks } = renderGate(warned(), 'fail')
+  assert.equal(blocks, false)
+  assert.ok(body.includes('### NEAT no-regression gate: passed'))
+  assert.ok(
+    body.includes(
+      "| ⚠️ | Blast radius bounded | 63 file(s) (41 changed, 22 depend on them), 4 service(s) (ceiling 50/10) Over NEAT's default limit, which only warns. Set `gate-max-files` / `gate-max-services` to make it block. |",
+    ),
+  )
+})
+
+test('gateOutcome: an advisory blast radius is a success check with the warning in the title, and merges on pass', () => {
+  const o = gateOutcome(warned(), 'fail', 'auto')
+  assert.equal(o.conclusion, 'success')
+  assert.equal(o.title, 'Passed; blast radius over the default limit, which only warns')
+  assert.equal(o.merge, 'enable')
+})
+
+test('gateOutcome: another condition failing still fails, and the count leaves the advisory one out', () => {
+  const v = warned({
+    passed: false,
+    conditions: [
+      { name: 'blast-radius', status: 'fail', detail: '63 file(s), 4 service(s) (ceiling 50/10)' },
+      { name: 'tests', status: 'fail', detail: 'test suite: fail' },
+      { name: 'no-new-divergence', status: 'pass', detail: 'no new divergence' },
+      { name: 'security', status: 'pass', detail: 'no known vulnerability introduced' },
+    ],
+  })
+  const o = gateOutcome(v, 'fail', 'auto')
+  assert.equal(o.conclusion, 'failure')
+  assert.equal(o.title, 'Did not pass: 1 condition(s) not passing')
+  assert.equal(o.merge, 'disable')
+})
+
+test('a blast radius failing on a limit the repo set is a plain fail row, not a warning', () => {
+  const { body, blocks } = renderGate(
+    verdict({ passed: false, conditions: [{ name: 'blast-radius', status: 'fail', detail: '63 file(s), 4 service(s) (ceiling 50/10)' }] }),
+    'fail',
+  )
+  assert.equal(blocks, true)
+  assert.ok(body.includes('| ❌ | Blast radius bounded |'))
+  assert.doesNotMatch(body, /only warns/)
+})

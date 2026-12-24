@@ -30,6 +30,7 @@ import {
   type GateTestRunner,
   type GateTestNeeds,
   gateTestFields,
+  GateConditionNameSchema,
 } from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
@@ -57,6 +58,8 @@ export interface WorkerCondition {
   /** The tests check's, beside the reasons that allow them (neat#2441). */
   testRunner?: GateTestRunner
   testNeeds?: GateTestNeeds
+  /** A built-in condition the gate listed in `advisory` (ADR-325): shown, never failing the run. */
+  advisory?: true
 }
 
 /** A case as the control plane takes it: its `detail` line is prose the control plane drops, so it isn't sent. */
@@ -131,6 +134,8 @@ export const CONDITIONS_DROPPED = 'worker:conditions-dropped'
  * `unknown` oracle condition takes the last place, so the run can't derive `passed` from the
  * conditions that remained (recon-worker.md rule 6).
  */
+const BUILTIN_NAMES: ReadonlySet<string> = new Set(GateConditionNameSchema.options)
+
 export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const advisory = new Set(record.advisory ?? [])
   const all = record.verdict.conditions
@@ -138,10 +143,14 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const mapped = sendable.map((c): WorkerCondition => {
     const coverage = coverageOf(c.coverage)
     // The reason, never the detail: the control plane stores no free text (neat-infra recon-runs rule 10).
+    // A built-in in `advisory` (an advisory blast radius, ADR-325) stays `oracle` and says so; a
+    // non-required provider's condition is `agent`, as before (recon-worker.md rule 6).
+    const builtin = BUILTIN_NAMES.has(c.name)
     return {
       name: c.name,
       status: c.status,
-      source: advisory.has(c.name) ? 'agent' : 'oracle',
+      source: advisory.has(c.name) && !builtin ? 'agent' : 'oracle',
+      ...(advisory.has(c.name) && builtin ? { advisory: true as const } : {}),
       ...(coverage ? { coverage } : {}),
       ...(c.status === 'unknown' && c.reason ? { reason: c.reason } : {}),
       ...(c.status === 'unknown' ? gateTestFields(c) : {}),
@@ -407,14 +416,17 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       t.workflows !== undefined ||
       t.cases !== undefined ||
       t.uiFlows !== undefined ||
-      (t.conditions ?? []).some((c) => c.coverage !== undefined || c.reason !== undefined || c.testRunner !== undefined || c.testNeeds !== undefined)
+      (t.conditions ?? []).some((c) => c.coverage !== undefined || c.reason !== undefined || c.testRunner !== undefined || c.testNeeds !== undefined || c.advisory !== undefined)
     if (lastStatus !== 400 || !extras) return 1
     err('neat recon worker: the control plane refused the evidence, so the conditions are sent without it\n')
     const plain = {
       completed: true as const,
       ...(t.reason ? { reason: t.reason } : {}),
       // A control plane that doesn't take a condition's reason yet still gets the verdict (neat#2238).
-      ...(t.conditions ? { conditions: t.conditions.map(({ coverage: _coverage, reason: _reason, testRunner: _runner, testNeeds: _needs, ...c }) => c) } : {}),
+      // One that doesn't take `advisory` yet already never fails a run on an `agent` condition (ADR-325).
+      ...(t.conditions
+        ? { conditions: t.conditions.map(({ coverage: _coverage, reason: _reason, testRunner: _runner, testNeeds: _needs, advisory, ...c }) => (advisory ? { ...c, source: 'agent' as const } : c)) }
+        : {}),
       ...(t.directives ? { directives: t.directives } : {}),
     }
     return (await callback(plain)) ? 0 : 1
@@ -493,7 +505,12 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       NEAT_GATE_SCOPE: dispatch.scope === 'full' ? 'full' : 'blast-radius',
     }
     const watch = progressWatch({ now, send: (p) => callback({ phase: 'exercise', progress: p }) })
-    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, '--json'], {
+    // The project's own ceilings, only those it set: an unset one is measured at its default and warns (ADR-325).
+    const ceilings = [
+      ...(dispatch.blastRadius?.maxFiles !== undefined ? ['--max-files', String(dispatch.blastRadius.maxFiles)] : []),
+      ...(dispatch.blastRadius?.maxServices !== undefined ? ['--max-services', String(dispatch.blastRadius.maxServices)] : []),
+    ]
+    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, ...ceilings, '--json'], {
       cwd: repo,
       timeoutMs: budget,
       env,

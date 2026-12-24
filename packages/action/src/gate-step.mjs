@@ -38,17 +38,7 @@ export function runGate(baseSha, { run = runEngineJson, git = sh } = {}) {
     git('git', ['worktree', 'add', '--detach', baseRoot, baseSha], { cwd: WORKSPACE })
     const baseDir = SCAN_SUBPATH ? path.join(baseRoot, SCAN_SUBPATH) : baseRoot
     if (!existsSync(baseDir)) return null
-    const args = [
-      'gate',
-      '--base',
-      baseDir,
-      '--head',
-      headDir,
-      '--max-files',
-      String(GATE_MAX_FILES),
-      '--max-services',
-      String(GATE_MAX_SERVICES),
-    ]
+    const args = ['gate', '--base', baseDir, '--head', headDir, ...ceilingArgs(GATE_MAX_FILES, GATE_MAX_SERVICES)]
     if (GATE_TESTS) args.push('--tests', GATE_TESTS)
     // Exit 1 carries a verdict that did not pass (no-regression-gate.md).
     return run(args, headDir, { resultOnExit1: true })
@@ -67,6 +57,15 @@ export function runGate(baseSha, { run = runEngineJson, git = sh } = {}) {
       /* best-effort */
     }
   }
+}
+
+// Only the limits the repo set go to the engine: an unset one is measured at the gate's default and
+// only warns (ADR-325).
+export function ceilingArgs(maxFiles, maxServices) {
+  return [
+    ...(maxFiles !== undefined ? ['--max-files', String(maxFiles)] : []),
+    ...(maxServices !== undefined ? ['--max-services', String(maxServices)] : []),
+  ]
 }
 
 export async function noRegressionGateStep(owner, repo, pr, baseSha, { gate = runGate, api } = {}) {

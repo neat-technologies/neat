@@ -126,6 +126,70 @@ describe('recon worker (recon-worker.md)', () => {
     ])
   })
 
+  // An advisory blast radius (ADR-325): a built-in the gate listed in `advisory` stays oracle and says so.
+  const advisoryBlast = (): GateRunRecord =>
+    record({
+      verdict: {
+        conditions: [
+          { name: 'blast-radius', status: 'fail', detail: '63 file(s) (41 changed, 22 depend on them), 4 service(s) (ceiling 50/10)' },
+          { name: 'recon-errors', status: 'pass', detail: 'x' },
+          { name: 'visual', status: 'fail', detail: 'x' },
+        ],
+        findings: [],
+        passed: true,
+        advisory: ['blast-radius', 'visual'],
+      },
+      advisory: ['blast-radius', 'visual'],
+    })
+
+  it('marks an advisory blast radius advisory: true on an oracle condition, and keeps a non-required provider agent (rule 6, ADR-325)', () => {
+    expect(conditionsOf(advisoryBlast())).toEqual([
+      { name: 'blast-radius', status: 'fail', source: 'oracle', advisory: true },
+      { name: 'recon-errors', status: 'pass', source: 'oracle' },
+      { name: 'visual', status: 'fail', source: 'agent' },
+    ])
+  })
+
+  it('sends advisory on the terminal callback, and resends it as agent when the control plane answers 400 (rule 7, ADR-325)', async () => {
+    const cp = fakeCp((c) => {
+      if (!c.url.endsWith('rcn_abc')) return { status: 200, body: {} }
+      return /"advisory"/.test(c.body) ? { status: 400, body: { error: 'invalid recon request' } } : { status: 200, body: {} }
+    })
+    const code = await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ code: 0, stdout: JSON.stringify(advisoryBlast()) }) })
+    expect(code).toBe(0)
+    const terminal = cp.callbacks().filter((b) => b.completed)
+    expect(terminal).toHaveLength(2)
+    expect(terminal[0].conditions[0]).toEqual({ name: 'blast-radius', status: 'fail', source: 'oracle', advisory: true })
+    // A control plane that doesn't take `advisory` already never fails a run on an `agent` condition.
+    expect(terminal[1].conditions).toEqual([
+      { name: 'blast-radius', status: 'fail', source: 'agent' },
+      { name: 'recon-errors', status: 'pass', source: 'oracle' },
+      { name: 'visual', status: 'fail', source: 'agent' },
+    ])
+  })
+
+  it("passes only the ceilings the dispatch set to neat gate --sandbox (rule 1, ADR-325)", async () => {
+    const argsOf = async (d: ReconDispatch) => {
+      const seen: Array<{ cmd: string; args: readonly string[] }> = []
+      await runReconWorker(d, 't', { ...base, fetch: fakeCp().doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }, seen) })
+      return seen.find((s) => s.args.includes('gate'))!.args
+    }
+    const none = await argsOf(dispatch())
+    expect(none).not.toContain('--max-files')
+    expect(none).not.toContain('--max-services')
+    const files = await argsOf(dispatch({ blastRadius: { maxFiles: 80 } }))
+    expect(files.slice(files.indexOf('--max-files'), files.indexOf('--max-files') + 2)).toEqual(['--max-files', '80'])
+    expect(files).not.toContain('--max-services')
+    const both = await argsOf(dispatch({ blastRadius: { maxFiles: 80, maxServices: 3 } }))
+    expect(both).toEqual(expect.arrayContaining(['--max-files', '80', '--max-services', '3']))
+  })
+
+  it('reads a dispatch blastRadius, and still parses one without it', async () => {
+    const { ReconDispatchSchema } = await import('../src/recon-worker.js')
+    expect(ReconDispatchSchema.parse({ ...dispatch(), blastRadius: { maxServices: 4 } }).blastRadius).toEqual({ maxServices: 4 })
+    expect(ReconDispatchSchema.parse(dispatch()).blastRadius).toBeUndefined()
+  })
+
   it('runs the gate on base and head and completes with its conditions, revision chained (rules 5-7)', async () => {
     const cp = fakeCp()
     const seen: Array<{ cmd: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = []

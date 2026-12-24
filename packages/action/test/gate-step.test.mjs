@@ -84,3 +84,48 @@ test('a verdict that did not pass never reaches the merge API, whatever GitHub s
   assert.equal(calls.some((c) => c[0] === 'merge'), false)
   process.exitCode = 0
 })
+
+// ADR-325: the engine gets only the limits the repo set; unset, it measures against its default and warns.
+test('runGate passes no ceiling flags when the repo set none', async () => {
+  const { runGate } = await import('../src/gate-step.mjs')
+  const seen = []
+  const { mkdirSync } = await import('node:fs')
+  // The stub git makes the base worktree directory, as `git worktree add` would.
+  const git = (_cmd, args) => (args[1] === 'add' ? mkdirSync(args[3], { recursive: true }) : undefined, '')
+  runGate('basesha', { run: (args) => (seen.push(args), passing), git })
+  assert.equal(seen.length, 1)
+  assert.ok(!seen[0].includes('--max-files'))
+  assert.ok(!seen[0].includes('--max-services'))
+})
+
+test('ceilingArgs and ceilingInput carry only what was set', async () => {
+  const { ceilingArgs } = await import('../src/gate-step.mjs')
+  const { ceilingInput } = await import('../src/config.mjs')
+  assert.deepEqual(ceilingArgs(undefined, undefined), [])
+  assert.deepEqual(ceilingArgs(80, undefined), ['--max-files', '80'])
+  assert.deepEqual(ceilingArgs(undefined, 3), ['--max-services', '3'])
+  assert.equal(ceilingInput(''), undefined)
+  assert.equal(ceilingInput(undefined), undefined)
+  assert.equal(ceilingInput('0'), undefined)
+  assert.equal(ceilingInput('80'), 80)
+})
+
+test('an advisory blast radius posts a success check and merges on pass', async () => {
+  const { calls, api } = fakeApi()
+  process.exitCode = 0
+  const warned = {
+    conditions: [
+      { name: 'blast-radius', status: 'fail', detail: '63 file(s), 4 service(s) (ceiling 50/10)' },
+      { name: 'tests', status: 'pass', detail: 'test suite: pass' },
+    ],
+    findings: [],
+    passed: true,
+    advisory: ['blast-radius'],
+  }
+  await noRegressionGateStep('o', 'r', pr, 'basesha', { gate: () => warned, api })
+  const check = calls.find((c) => c[0] === 'check')
+  assert.equal(check[4].conclusion, 'success')
+  assert.match(check[4].title, /only warns/)
+  assert.deepEqual(calls.at(-1), ['enable', 'PR_node'])
+  assert.equal(process.exitCode, 0)
+})
