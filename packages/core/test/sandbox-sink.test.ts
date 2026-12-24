@@ -114,7 +114,7 @@ describe('attaching a planned Node image', () => {
     )
     expect(attachDockerfile('img:1')).not.toContain('USER root')
     expect(otlpEnv('shop')).toEqual({
-      NODE_OPTIONS: '--require /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.cjs',
+      NODE_OPTIONS: '--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs',
       OTEL_EXPORTER_OTLP_ENDPOINT: 'http://neat-sink:4318',
       OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
       OTEL_SERVICE_NAME: 'shop',
@@ -123,15 +123,15 @@ describe('attaching a planned Node image', () => {
     })
   })
 
-  it("keeps the otel-node contract the sandbox loads by path: ./register.cjs published, an endpoint always set (neat#2375)", async () => {
+  it("keeps the otel-node contract the sandbox loads by path: ./register.mjs published, an endpoint always set (neat#2375, neat#2397)", async () => {
     // The attach layer requires register.cjs by its path inside the package, so the package must
     // keep publishing it there, and must start its SDK when it is given an endpoint, which the
     // sandbox always gives. A change to either breaks every Recon run's runtime conditions.
-    const pkg = JSON.parse(await fs.readFile(path.resolve(__dirname, '../../otel-node/package.json'), 'utf8')) as { exports: Record<string, { require?: string }>; files: string[] }
-    expect(pkg.exports['./register']?.require).toBe('./register.cjs')
-    expect(pkg.files).toContain('register.cjs')
+    const pkg = JSON.parse(await fs.readFile(path.resolve(__dirname, '../../otel-node/package.json'), 'utf8')) as { exports: Record<string, { require?: string; import?: string }>; files: string[] }
+    expect((pkg.exports['./register'] as { import?: string } | undefined)?.import).toBe('./register.mjs')
+    expect(pkg.files).toContain('register.mjs')
     const env = otlpEnv(null)
-    expect(env.NODE_OPTIONS).toBe('--require /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.cjs')
+    expect(env.NODE_OPTIONS).toBe('--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs')
     expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toMatch(/^http:\/\/\S+:\d+$/)
     expect(attachDockerfile('img')).toContain(`@neat.is/otel-node@${OTEL_NODE_VERSION}`)
   })

@@ -28,7 +28,7 @@ import { toRequest } from './steps-provider.js'
 // seconds after the last request the sink is read back, and each side's scratch graph is built.
 
 /** The @neat.is/otel-node release a planned Node image installs. */
-export const OTEL_NODE_VERSION = '0.12.6'
+export const OTEL_NODE_VERSION = '0.13.10'
 /** Wait after the last request so the batch processors flush (recon-oracles.md section 2). */
 const FLUSH_MS = 2000
 
@@ -59,7 +59,9 @@ export function rootServiceName(graph: NeatGraph): string | null {
 /** The OTLP variables a planned, attached service gets (recon-oracles.md section 2). */
 export function otlpEnv(serviceName: string | null): Record<string, string> {
   return {
-    NODE_OPTIONS: `--require ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.cjs`,
+    // --import, not --require: it installs the ESM loader hook, so an ES-module app's own imports are
+    // traced too; a CommonJS app gets the same spans either way (recon-oracles.md, neat#2397).
+    NODE_OPTIONS: `--import ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.mjs`,
     OTEL_EXPORTER_OTLP_ENDPOINT: `http://${SINK_ALIAS}:${SINK_PORT}`,
     OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
     ...(serviceName ? { OTEL_SERVICE_NAME: serviceName } : {}),

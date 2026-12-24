@@ -109,6 +109,23 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     expect(reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head }).status).toBe('pass')
   })
 
+  it('says what each side saw when it passes, never a bare "nothing new" (neat#2397)', async () => {
+    const head = await side(stat, await sinkText('healthy', shop), shop)
+    const errors = reconErrors(base, head)
+    expect(errors.detail).toMatch(/^no error the base run did not raise \(head saw \d+ server spans? \(\d+ with a route\), \d+ outbound, \d+ database, \d+ messaging/)
+    expect(head.observed.database).toBeGreaterThan(0)
+    expect((errors.evidence as { observed: { head: unknown } }).observed.head).toEqual(head.observed)
+    const divergences = reconDivergences(base, head)
+    expect(divergences.detail).toMatch(/head saw .* base saw /)
+    expect((divergences.evidence as { observed?: unknown }).observed).toEqual({ base: base.observed, head: head.observed })
+  })
+
+  it('names what a side could not see: no database calls, no routed server spans', async () => {
+    const blind = { ...base, observed: { server: 3, routed: 0, outbound: 0, database: 0, messaging: 0 } }
+    const detail = reconErrors(blind, blind).detail
+    expect(detail).toContain('head saw 3 server spans (0 with a route), 0 outbound, 0 database, 0 messaging; no database calls and no routed server spans seen')
+  })
+
   it('gives the same outcomes on the same inputs', async () => {
     const a = await side(stat, await sinkText('failing', shop), shop)
     const b = await side(stat, await sinkText('failing', shop), shop)
