@@ -424,6 +424,8 @@ The unrouted-span ledger (`<NEAT_HOME>/errors.ndjson`) records only service name
 
 **The switch.** `NEAT_INGEST_REDACT_DB=0` (or `false`, `off`, `no`) on the daemon turns both off; unset means on. It mirrors `NEAT_OTEL_STRIP_DB_ERRORS`.
 
+**Cost, measured.** `scripts/bench-ingest-redaction.mjs` drives the real HTTP receiver with 512-span batches. On a production-like mix over protobuf (HTTP server and client spans, one or two database spans per trace with statements of about 250 characters, about 3% of database calls failing), five alternating off/on pairs of 30 seconds each, each in its own process at a 1-minute load below 4, gave a median of 87.3k spans/s off and 77.0k on. Every pair was slower with redaction on, by 4% to 17% (median 12.6%). Median p50 per request went from 5.73 to 6.48 ms and median p99 from 8.46 to 9.65 ms. Almost all of it is the statement tokenizer: the same pairs with statements replaced whole instead showed no difference beyond noise. Heap after GC does not grow over a sustained run either way. On hostile input (8 KB inlined statements and 400-frame stacks on every database span), two pairs gave 15.0k spans/s off and 8.1k to 9.0k on, about 1.75x, with p50 going from 33 to about 59 ms.
+
 **What it can't do.**
 - Values still cross the network: an app on an older SDK, or with no NEAT code in its process, still sends the text from the app to the daemon (or to hosted ingest). Redaction at ingest decides what NEAT keeps, not what was sent.
 - Anything already stored stays stored: a ledger, snapshot or archive written before this rule keeps the text it holds. Nothing rewrites it.
