@@ -7,7 +7,7 @@ import {
   NodeType,
   Provenance,
 } from '@neat.is/types'
-import { canonicalEngine } from '../compat.js'
+import { canonicalEngine, databaseNameFromNamespace } from '../compat.js'
 import { databaseIdentity, localDatabaseIdentity } from '../identity/database.js'
 import { nodeScope, type NeatGraph } from '../graph.js'
 import type { SpanIngest } from './context.js'
@@ -126,7 +126,7 @@ export function databaseTarget(
   if (host) return { id: databaseIdentity(span.dbSystem, host).id, host }
   const declared = findDeclaredDatabaseForService(graph, serviceNodeId, span.dbSystem)
   if (declared) return { id: declared, declared: true }
-  const localName = span.dbName ?? span.dbSystem
+  const localName = span.dbName ?? databaseNameFromNamespace(span.dbSystem, span.dbNamespace) ?? span.dbSystem
   return { id: localDatabaseIdentity(span.service, localName).id, localName }
 }
 

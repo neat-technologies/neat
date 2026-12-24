@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
+import { DB_ERROR_REDACTED } from '@neat.is/types/redact'
 import {
   buildOtelReceiver,
   parseOtlpRequest,
@@ -90,6 +91,42 @@ describe('parseOtlpRequest', () => {
     expect(spans[0].dbSystem).toBeUndefined()
     expect(spans[1].dbSystem).toBe('postgresql')
     expect(spans[1].dbName).toBe('neatdemo')
+  })
+
+  // The stable semconv names (instrumentation-pg 0.76: db.system.name, db.namespace) (#2379).
+  function dbSpanBody(attributes: { key: string; value: { stringValue: string } }[]): OtlpTracesRequest {
+    return {
+      resourceSpans: [
+        {
+          resource: { attributes: [{ key: 'service.name', value: { stringValue: 'service-a' } }] },
+          scopeSpans: [{ spans: [{ traceId: 't', spanId: 's', name: 'pg.query:SELECT orders', kind: 3, attributes }] }],
+        },
+      ],
+    }
+  }
+
+  it('carries db.namespace as sent beside db.name (#2379)', () => {
+    const [span] = parseOtlpRequest(
+      dbSpanBody([
+        { key: 'db.system.name', value: { stringValue: 'postgresql' } },
+        { key: 'db.namespace', value: { stringValue: 'orders' } },
+      ]),
+    )
+    expect(span!.dbSystem).toBe('postgresql')
+    expect(span!.dbName).toBeUndefined()
+    expect(span!.dbNamespace).toBe('orders')
+  })
+
+  it('keeps db.name and db.namespace apart when a span carries both (#2379)', () => {
+    const [span] = parseOtlpRequest(
+      dbSpanBody([
+        { key: 'db.system', value: { stringValue: 'postgresql' } },
+        { key: 'db.name', value: { stringValue: 'legacy' } },
+        { key: 'db.namespace', value: { stringValue: 'stable' } },
+      ]),
+    )
+    expect(span!.dbName).toBe('legacy')
+    expect(span!.dbNamespace).toBe('stable')
   })
 
   it('hoists messaging.system and the canonical destination onto the parsed span', () => {
@@ -330,10 +367,18 @@ describe('parseOtlpRequest', () => {
   })
 
   it('preserves the full attribute bag', () => {
-    const spans = parseOtlpRequest(SAMPLE_BODY)
+    const spans = parseOtlpRequest(SAMPLE_BODY, { redact: false })
     expect(spans[0].attributes['http.method']).toBe('GET')
     expect(spans[0].attributes['http.status_code']).toBe(500)
     expect(spans[1].attributes['db.statement']).toBe('SELECT now()')
+  })
+
+  it('masks the statement at ingest, after reading its table and columns (#2384)', () => {
+    const spans = parseOtlpRequest(SAMPLE_BODY)
+    // No literal in it, so the mask leaves it as written.
+    expect(spans[1].attributes['db.statement']).toBe('SELECT now()')
+    expect(spans[1].dbColumns).toEqual([])
+    expect(spans[1].dbStatementKey).toBe(parseOtlpRequest(SAMPLE_BODY, { redact: false })[1].dbStatementKey)
   })
 
   it('parses dbTable + dbColumns off a SQL db.statement (ADR-152 / ADR-157)', () => {
@@ -420,7 +465,10 @@ describe('parseOtlpRequest', () => {
     const spans = parseOtlpRequest(SAMPLE_BODY)
     expect(spans[0].statusCode).toBe(0)
     expect(spans[1].statusCode).toBe(2)
-    expect(spans[1].errorMessage).toMatch(/SCRAM/)
+    // A database client span's status is database error text: redacted at
+    // ingest unless NEAT_INGEST_REDACT_DB is off (#2384).
+    expect(spans[1].errorMessage).toBe(DB_ERROR_REDACTED)
+    expect(parseOtlpRequest(SAMPLE_BODY, { redact: false })[1].errorMessage).toMatch(/SCRAM/)
   })
 
   it('computes durationNanos as endTime - startTime', () => {

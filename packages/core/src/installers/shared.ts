@@ -103,6 +103,18 @@ export interface GeneratedFile {
   skipIfExists?: boolean
 }
 
+// #2420: one of NEAT's own packages the plan would have written, which its
+// index answered it doesn't serve in the range. The plan then changes nothing.
+export type PackageIndex = 'PyPI' | 'npm'
+export interface UnservedPackage {
+  file: string
+  name: string
+  range: string
+  index: PackageIndex
+  // Every version the index does serve.
+  served: string[]
+}
+
 export interface InstallPlan {
   // Free-form language tag matching the service node's language: `'javascript'`,
   // `'python'`, …
@@ -157,6 +169,14 @@ export interface InstallPlan {
   // edit (`uv lock`, `poetry lock`) so an image that installs from the
   // lockfile gets the new packages. NEAT never writes the lockfile itself.
   lockCommand?: { cwd: string; argv: string[]; lockfile: string; tool: 'uv' | 'poetry' | 'pdm' }
+  // #2373: by attachment, no start of this package carries the preload, so the
+  // plan adds no dependency and writes no `.env.neat`; the packages listed are
+  // what the NODE_OPTIONS fallback would need declared first. Apply counts the
+  // package as `start-unplaced` and writes nothing.
+  startUnplaced?: { packages: string[] }
+  // #2420: NEAT packages the index doesn't serve in the planned range. Set only
+  // on a plan that changes nothing; its apply is `failed`.
+  unserved?: UnservedPackage[]
   // ADR-073 §1 — Next.js' `next.config.{js,ts,mjs}` may need the
   // `experimental.instrumentationHook: true` flag set when the major
   // version is < 15. The apply phase mutates the file in place when this
@@ -188,6 +208,8 @@ export type ApplyOutcome =
   | 'electron'
   // ADR-290: a Go service ready for `neat attach go`; nothing in its source changed.
   | 'go-attach'
+  // #2373: a Node package none of whose starts carries the preload; nothing written.
+  | 'start-unplaced'
 
 export interface ApplyResult {
   serviceDir: string
@@ -286,6 +308,7 @@ export function startPathReport(plan: InstallPlan): string[] {
   for (const u of plan.unplaced ?? []) {
     out.push(`start path unplaced: ${u.file}${u.line ? `:${u.line}` : ''}: ${u.start} (${u.reason})`)
   }
+  out.push(...startUnplacedLines(plan))
   return out
 }
 
@@ -316,6 +339,19 @@ export function applyReport(result: ApplyResult): string[] {
   return out
 }
 
+// #2373: what a plan with no start carrying the preload says about the
+// dependency it left out. Empty for any other plan.
+export function startUnplacedLines(plan: InstallPlan): string[] {
+  if (!plan.startUnplaced) return []
+  const pkgs = plan.startUnplaced.packages
+  return [
+    `not attached: ${plan.serviceDir}: no start command carries the preload, so NEAT added no dependency to its package.json and wrote no .env.neat.`,
+    ...(pkgs.length > 0
+      ? [`  To use the NODE_OPTIONS fallback there, add ${pkgs.join(', ')} to its dependencies, install, then re-run \`neat init --apply\`.`]
+      : []),
+  ]
+}
+
 export function isEmptyPlan(plan: InstallPlan): boolean {
   return (
     plan.dependencyEdits.length === 0 &&
@@ -325,6 +361,8 @@ export function isEmptyPlan(plan: InstallPlan): boolean {
     (plan.unplaced?.length ?? 0) === 0 &&
     plan.serviceNameEntry === undefined &&
     plan.lockCommand === undefined &&
+    plan.startUnplaced === undefined &&
+    (plan.unserved?.length ?? 0) === 0 &&
     (plan.startPath?.edits.length ?? 0) === 0 &&
     plan.nextConfigEdit === undefined
   )

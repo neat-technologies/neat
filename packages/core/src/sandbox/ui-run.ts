@@ -17,7 +17,7 @@ import {
   type UiFlowRecording,
 } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
-import { DRIVER_IMAGE, withSandboxedApp, type AppResponse, type BootedApp } from './app.js'
+import { bootFailureReason, DRIVER_IMAGE, withSandboxedApp, type AppResponse, type BootedApp } from './app.js'
 import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { copyBuildContext } from './context.js'
 import { parseFlowStepName, planQaSteps } from './flow-steps.js'
@@ -390,7 +390,7 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
   })
   if (!ran.ok) {
     await removeShotsDir(shotsDir)
-    return { side: { reason: ran.failure === 'no-docker' ? 'sandbox-unavailable' : undefined, detail: `the app could not be booted in the sandbox: ${ran.detail}` }, shotsDir: null, planned: pagesFrom?.planned ?? {}, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
+    return { side: { reason: bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}` }, shotsDir: null, planned: pagesFrom?.planned ?? {}, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
   }
   return ran.value
 }

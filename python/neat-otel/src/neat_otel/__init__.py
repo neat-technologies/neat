@@ -24,6 +24,10 @@ service and call site that read it. The evaluation context is never recorded.
 If OpenTelemetry is absent the module degrades to a no-op rather than
 breaking the host app (the ADR-144 discipline). Set
 ``NEAT_CALLSITE_DISABLED=1`` to turn the processor off.
+
+Database error text (a server message quoting a bound value) is redacted from
+every exported span by default (``_redact.py``); ``NEAT_OTEL_STRIP_DB_ERRORS=0``
+keeps it.
 """
 
 from __future__ import annotations
@@ -305,6 +309,15 @@ if _NEAT_OTEL:
         """
         global _NEAT_REGISTERED
         attach_flag_hook()
+        # Database error text redaction stands in front of every exporter on
+        # the provider (otel-ingest.md, #2393). Its own switch,
+        # NEAT_OTEL_STRIP_DB_ERRORS, not NEAT_CALLSITE_DISABLED, turns it off.
+        try:
+            from ._redact import install as _neat_install_redaction
+
+            _neat_install_redaction()
+        except Exception:
+            pass
         if _NEAT_REGISTERED:
             return True
         if os.environ.get("NEAT_CALLSITE_DISABLED", "") == "1":

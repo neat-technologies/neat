@@ -1,0 +1,106 @@
+{
+  "$comment": "exception.type values that mark a database error, on any span (otel-ingest.md, #2370, #2384, #2393). Grouped by the language whose SDK records them, and matched together: ingest can't always tell a span's language. OpenTelemetry's Node recordException sets exception.type to the error's code when it has one, else to its class name; Python's records the module-qualified class name; Go's the error's type name. Every entry lists the real driver errors it was captured from, recorded by the SDK against a real server, never guessed. A code pattern is matched against the whole value; a module prefix against the start of it. An RPC span whose own gRPC status code is the exception's type is a native gRPC failure, handled by the gRPC rule (grpc-status-codes.json) before these are read.",
+  "node": {
+    "codes": [
+      {
+        "what": "SQLSTATE: five digits or capitals; never starting with E, so Node's EPIPE and EPERM don't match",
+        "pattern": "^(?!E)[0-9A-Z]{5}$",
+        "seen": [
+          "postgres.js 3.4.11 PostgresError 22P02, 23505, 42601, 42P01 (#2383)",
+          "pg 8.23.1 DatabaseError 22P02, 23505, 42601 (#2383)",
+          "knex 3.3.0 (pg) DatabaseError 22P02, 23505 (#2383)",
+          "Prisma 6.19.3 PrismaClientKnownRequestError P2010, P2002 (#2383)",
+          "postgres.js 3.4.11 PostgresError 22P02 on its CLIENT span and on the Express 4.22.3 middleware span, @neat.is/otel-node 0.13.8 against Postgres 18.3 (#2384, test/fixtures/db-error-canary/node.otlp.ndjson)"
+        ]
+      },
+      {
+        "what": "MySQL server error code",
+        "pattern": "^ER_[A-Z0-9_]+$",
+        "seen": [
+          "mysql2 3.27.0 (MySQL 9.7.4) Error ER_DUP_ENTRY, ER_TRUNCATED_WRONG_VALUE_FOR_FIELD, ER_PARSE_ERROR (#2383)"
+        ]
+      },
+      {
+        "what": "MongoDB server error code",
+        "pattern": "^[0-9]+$",
+        "seen": [
+          "mongodb 6.22.0 MongoServerError 11000 (duplicate key), 121 (document validation) (#2383)"
+        ]
+      }
+    ],
+    "classes": [
+      {
+        "name": "PrismaClientValidationError",
+        "seen": [
+          "Prisma 6.19.3, a value of the wrong type for a field: no code, the message quotes the value (#2383)"
+        ]
+      }
+    ]
+  },
+  "python": {
+    "modules": [
+      {
+        "prefix": "psycopg.errors.",
+        "seen": [
+          "psycopg 3.3.11 psycopg.errors.InvalidTextRepresentation (22P02), psycopg.errors.UniqueViolation (23505), on the psycopg CLIENT span and the FastAPI 0.168.4 SERVER span, opentelemetry-instrumentation 0.67b2 against Postgres 18.3 (#2384)"
+        ]
+      },
+      {
+        "prefix": "psycopg2.errors.",
+        "seen": [
+          "psycopg2 2.9.13 psycopg2.errors.InvalidTextRepresentation (22P02), on the psycopg2 CLIENT span and the FastAPI SERVER span (#2384)"
+        ]
+      },
+      {
+        "prefix": "pymysql.err.",
+        "seen": [
+          "PyMySQL 2.2.8 pymysql.err.DataError (1366, an integer column given the value in strict mode) and pymysql.err.IntegrityError (1062, duplicate key), on the pymysql CLIENT span and the FastAPI SERVER span, opentelemetry-instrumentation-pymysql 0.67b2 against MySQL 9.7.4 (#2384, test/fixtures/db-error-canary/python-mysql.otlp.ndjson)",
+          "PyMySQL 1.2.4 pymysql.err.DataError (1366) on the pymysql CLIENT span and the FastAPI, Flask and Django SERVER spans, against MySQL 9.7.4 in strict mode (#2410 captures)"
+        ]
+      },
+      {
+        "prefix": "MySQLdb.",
+        "seen": [
+          "mysqlclient 2.3.2 MySQLdb.OperationalError (1366, strict mode) and MySQLdb.IntegrityError (1062, duplicate key), on the mysqlclient CLIENT span and the FastAPI SERVER span, opentelemetry-instrumentation-mysqlclient 0.67b2 against MySQL 9.7.4 (#2384)",
+          "mysqlclient 2.3.2 MySQLdb.OperationalError (1366) on the mysqlclient CLIENT span and the FastAPI, Flask and Django SERVER spans, against MySQL 9.7.4 in strict mode (#2410 captures)"
+        ]
+      },
+      {
+        "prefix": "asyncpg.exceptions.",
+        "seen": [
+          "asyncpg 0.32.0 asyncpg.exceptions.InvalidTextRepresentationError (a server cast error) and asyncpg.exceptions.DataError (a client-side encode error, no SQLSTATE), on the asyncpg CLIENT span and the FastAPI SERVER span (#2384)"
+        ]
+      },
+      {
+        "prefix": "django.db.utils.",
+        "seen": [
+          "Django 6.1.4 ORM over psycopg 3.3.11, a cast of a bound value: django.db.utils.DataError on the Django SERVER span, whose message is the driver's (#2410 captures)"
+        ]
+      }
+    ],
+    "classes": [
+      {
+        "name": "sqlalchemy.exc.DataError",
+        "seen": [
+          "SQLAlchemy 2.1.10 over psycopg 3.3.11, a cast error, on the FastAPI SERVER span: the message carries [SQL: ...] and [parameters: ...] (#2384)"
+        ]
+      },
+      {
+        "name": "sqlalchemy.exc.IntegrityError",
+        "seen": [
+          "SQLAlchemy 2.1.10 over psycopg 3.3.11, a unique violation, on the FastAPI SERVER span (#2384)"
+        ]
+      }
+    ]
+  },
+  "go": {
+    "classes": [
+      {
+        "name": "*pgconn.PgError",
+        "seen": [
+          "pgx v5.13.0 through database/sql (pgx/v5/stdlib), built with otelc v1.3.0, on the otelcsql CLIENT span, 22P02 and 23505 against Postgres 18.3 (#2384)"
+        ]
+      }
+    ]
+  }
+}

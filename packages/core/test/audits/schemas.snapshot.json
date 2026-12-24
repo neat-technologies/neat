@@ -522,6 +522,9 @@
                                   ]
                                 }
                               },
+                              "pairCountedSince": {
+                                "_optional": "_string"
+                              },
                               "spanCount": {
                                 "_number": [
                                   "int",
@@ -927,6 +930,9 @@
                                     "min"
                                   ]
                                 }
+                              },
+                              "pairCountedSince": {
+                                "_optional": "_string"
                               },
                               "spanCount": {
                                 "_number": [
@@ -1369,6 +1375,9 @@
                                     "min"
                                   ]
                                 }
+                              },
+                              "pairCountedSince": {
+                                "_optional": "_string"
                               },
                               "spanCount": {
                                 "_number": [
@@ -1836,6 +1845,9 @@
                                   "min"
                                 ]
                               }
+                            },
+                            "pairCountedSince": {
+                              "_optional": "_string"
                             },
                             "spanCount": {
                               "_number": [
@@ -2410,6 +2422,9 @@
                                     "min"
                                   ]
                                 }
+                              },
+                              "pairCountedSince": {
+                                "_optional": "_string"
                               },
                               "spanCount": {
                                 "_number": [
@@ -3217,6 +3232,9 @@
                             ]
                           }
                         },
+                        "pairCountedSince": {
+                          "_optional": "_string"
+                        },
                         "spanCount": {
                           "_number": [
                             "int",
@@ -3622,6 +3640,9 @@
                               "min"
                             ]
                           }
+                        },
+                        "pairCountedSince": {
+                          "_optional": "_string"
                         },
                         "spanCount": {
                           "_number": [
@@ -4064,6 +4085,9 @@
                               "min"
                             ]
                           }
+                        },
+                        "pairCountedSince": {
+                          "_optional": "_string"
                         },
                         "spanCount": {
                           "_number": [
@@ -4531,6 +4555,9 @@
                             "min"
                           ]
                         }
+                      },
+                      "pairCountedSince": {
+                        "_optional": "_string"
                       },
                       "spanCount": {
                         "_number": [
@@ -5105,6 +5132,9 @@
                               "min"
                             ]
                           }
+                        },
+                        "pairCountedSince": {
+                          "_optional": "_string"
                         },
                         "spanCount": {
                           "_number": [
@@ -5884,6 +5914,9 @@
                   "min"
                 ]
               }
+            },
+            "pairCountedSince": {
+              "_optional": "_string"
             },
             "spanCount": {
               "_number": [

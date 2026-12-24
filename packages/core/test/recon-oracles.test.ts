@@ -109,6 +109,23 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     expect(reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head }).status).toBe('pass')
   })
 
+  it('says what each side saw when it passes, never a bare "nothing new" (neat#2397)', async () => {
+    const head = await side(stat, await sinkText('healthy', shop), shop)
+    const errors = reconErrors(base, head)
+    expect(errors.detail).toMatch(/^no error the base run did not raise \(head saw \d+ server spans? \(\d+ with a route\), \d+ outbound, \d+ database, \d+ messaging/)
+    expect(head.observed.database).toBeGreaterThan(0)
+    expect((errors.evidence as { observed: { head: unknown } }).observed.head).toEqual(head.observed)
+    const divergences = reconDivergences(base, head)
+    expect(divergences.detail).toMatch(/head saw .* base saw /)
+    expect((divergences.evidence as { observed?: unknown }).observed).toEqual({ base: base.observed, head: head.observed })
+  })
+
+  it('names what a side could not see: no database calls, no routed server spans', async () => {
+    const blind = { ...base, observed: { server: 3, routed: 0, outbound: 0, database: 0, messaging: 0 } }
+    const detail = reconErrors(blind, blind).detail
+    expect(detail).toContain('head saw 3 server spans (0 with a route), 0 outbound, 0 database, 0 messaging; no database calls and no routed server spans seen')
+  })
+
   it('gives the same outcomes on the same inputs', async () => {
     const a = await side(stat, await sinkText('failing', shop), shop)
     const b = await side(stat, await sinkText('failing', shop), shop)
@@ -198,6 +215,13 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     for (const c of [reconErrors(base, empty), reconDivergences(empty, base), reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head: empty })]) {
       expect(c).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
     }
+  })
+
+  it("says why a side has no spans when the sandbox added no preload because a script names NEAT's (neat#2397)", () => {
+    const quiet = { ...base, spans: 0, preloadScripts: ['start:prod'] }
+    const r = reconErrors(base, quiet)
+    expect(r).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+    expect(r.detail).toBe("no spans from the head run; the app's package.json names NEAT's preload in start:prod, so the sandbox added none of its own, and the start that ran may not use that script")
   })
 
   it('with no production graph the break oracle passes with a coverage note', async () => {

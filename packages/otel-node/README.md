@@ -41,6 +41,10 @@ NEAT_OTEL_FORCE=1   # start the SDK in a listed process anyway
 NEAT_OTEL_DEBUG=1   # print one line naming the entry that was skipped
 ```
 
+## Two copies in one process
+
+If a process loads `@neat.is/otel-node` twice from different install paths (your app's own copy on its start command, and another from `NODE_OPTIONS` or an attach layer), only one SDK starts and only one ESM loader hook is registered, so the app boots and each span is exported once. The first copy starts the SDK; the first `--import` copy registers the loader hook. Node loads every `--require` before any `--import`, and `NODE_OPTIONS` preloads before the command line's, so that decides which copy is first. With `NEAT_OTEL_DEBUG=1` the copy that stepped aside prints one line with the version and path of the copy that won. A copy without this check (0.13.12 and earlier) doesn't take part: loaded with `--import` after another copy, it still registers a second hook and an ESM app fails at boot, so upgrade it or load only one.
+
 ## Query strings are stripped by default
 
 The preload removes the query string (and any fragment) from `url.full`, `http.url` and `http.target`, and drops `url.query`, on every span before it is exported. That covers outbound `http`/`https`, `fetch` and undici calls, and inbound server spans. A PostgREST call such as Supabase's `GET /rest/v1/users?email=eq.someone@example.com` is exported as `/rest/v1/users`, so filter values, search terms and signed-URL tokens never leave the process.
@@ -64,7 +68,9 @@ To keep concrete paths, set `NEAT_OTEL_STRIP_PATH=0`.
 
 A server span whose router sets no `http.route` keeps its path: the preload can't template what the router didn't. Express 5 is in this group today, because the bundled Express instrumentation doesn't cover it. Paths on other client spans are kept too, such as a geocoding call with coordinates in the path. Use your own redaction (below) for both.
 
-On Redis spans (`db.system` or `db.system.name` is `redis`) the preload keeps the command name in `db.statement` and `db.query.text` and drops the arguments. The Redis instrumentations keep every argument of `EVAL`, `EVALSHA`, `GET`, `DEL` and others, so a queue job's payload would otherwise be exported whole. NEAT reads the database system and the peer from a Redis span, never the arguments. To keep them, set `NEAT_OTEL_STRIP_REDIS=0`. SQL statements are not touched: NEAT reads tables and columns from them.
+On Redis spans (`db.system` or `db.system.name` is `redis`) the preload keeps the command name in `db.statement` and `db.query.text` and drops the arguments. The Redis instrumentations keep every argument of `EVAL`, `EVALSHA`, `GET`, `DEL` and others, so a queue job's payload would otherwise be exported whole. NEAT reads the database system and the peer from a Redis span, never the arguments. To keep them, set `NEAT_OTEL_STRIP_REDIS=0`.
+
+Every other database statement (`db.statement`, `db.query.text`) has its literals masked: strings, numbers, hex and blob literals, and `IN (...)` / `VALUES (...)` lists of them read `?`, and comments are dropped. Table and column names, quoted identifiers and placeholders such as `$1` and `?` stay, so NEAT still reads the tables and columns. A statement that can't be read safely (an unterminated quote) is cut to its verb and tables. The quoting rules follow `db.system` (MySQL, Postgres, SQL Server, SQLite, BigQuery, ClickHouse, Snowflake, Oracle); any other database, or a span with no `db.system`, is read conservatively, so a double-quoted identifier there reads `?` too. MongoDB command documents keep their keys and lose their values, and memcached spans keep their command but lose the cache key (`db.memcached.key`). To keep statements as the instrumentation wrote them, set `NEAT_OTEL_STRIP_STATEMENTS=0`.
 
 Exception messages recorded on a failed span are exported as they are, so don't put personal data in error messages.
 
@@ -86,7 +92,7 @@ module.exports = function redact(span) {
 
 It can also export a span processor (an object with `onEnd`, and optionally `onStart`). The module is loaded with `require`, so write it as CommonJS unless your Node version can `require` an ES module. If it can't be loaded, the preload prints a warning that says its redaction is not applied and the app starts without it, so check the first lines of the log after you set it. A rule that throws is ignored for that span.
 
-**In code,** add a span processor with `addSpanProcessorFirst`, which puts it ahead of the exporter. Order matters: the batch exporter can serialise a span inside its own `onEnd`, so a processor added after it with `addSpanProcessor` would miss anything set after the span started, including recorded exceptions.
+**In code,** add a span processor with `addSpanProcessorFirst`. Every processor added this way, or with `addSpanProcessor`, runs after NEAT's own privacy strip and before the exporter, so it sees each span before it is serialised, including anything set after the span started, such as recorded exceptions. `addSpanProcessorFirst` puts yours ahead of the others added in code.
 
 ```js
 import { addSpanProcessorFirst } from '@neat.is/otel-node'
@@ -95,7 +101,7 @@ const scrub = (span) => {
   /* change or delete span.attributes and span.events here */
 }
 if (!addSpanProcessorFirst({ onStart: scrub, onEnd: scrub, forceFlush: async () => {}, shutdown: async () => {} })) {
-  // Tracing isn't running, or the processor couldn't go first. Fail closed if that matters.
+  // Tracing isn't running. Fail closed if that matters.
 }
 ```
 
@@ -160,7 +166,7 @@ Sentry.init({
 addSpanProcessor(new SentrySpanProcessor()) // false if the NEAT preload isn't active
 ```
 
-`@sentry/opentelemetry` ships with `@sentry/node`, but add it to the app's own dependencies so the import resolves. `addSpanProcessor` adds a processor to the provider the preload started. Without it you would need SDK internals that change between OpenTelemetry versions.
+`@sentry/opentelemetry` ships with `@sentry/node`, but add it to the app's own dependencies so the import resolves. `addSpanProcessor` adds a processor to the pipeline the preload started, after NEAT's own processors and before the exporter. Without it you would need SDK internals that change between OpenTelemetry versions.
 
 In this setup **one sampler decides for both**. Sentry's `tracesSampleRate` is ignored, as Sentry warns at startup in debug mode, because its sampler can't replace the one inside an already-started SDK. Set the rate with `OTEL_TRACES_SAMPLER=parentbased_traceidratio` and `OTEL_TRACES_SAMPLER_ARG`. We confirmed that a ratio of 0 sends neither NEAT nor Sentry any traces, while errors still reach Sentry. Sentry also logs, in debug mode, that its context manager and propagator aren't installed. In our test its `sentry-trace` and `baggage` headers still went out on outbound calls, and errors and transactions arrived.
 

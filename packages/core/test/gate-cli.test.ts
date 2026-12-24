@@ -238,6 +238,48 @@ describe('runGateCommand, the ref form', () => {
     expect(await fs.readdir(tmpRoot)).toEqual([])
   })
 
+  it('gives a sandboxed run the whole tree on base and head alike, and makes every condition capacity past the cap (neat#2375)', async () => {
+    sh(['checkout', '-q', '-b', 'big', 'main'])
+    await fs.writeFile(path.join(repo, 'big.bin'), Buffer.alloc(3 * 1024 * 1024, 0x61))
+    sh(['add', 'big.bin'])
+    sh(['commit', '-q', '-m', 'big'])
+    sh(['checkout', '-q', '-b', 'big-head'])
+    await fs.writeFile(path.join(repo, 'c.ts'), 'export const c = 3\n')
+    sh(['add', 'c.ts'])
+    sh(['commit', '-q', '-m', 'head'])
+    try {
+      const sizes: number[] = []
+      await runGateCommand(['--json', '--sandbox', '--base', 'big', '--head', 'big-head'], {
+        cwd: repo,
+        tmpRoot,
+        out: () => undefined,
+        err: () => undefined,
+        gate: async (input) => {
+          for (const d of [input.baseDir, input.headDir]) sizes.push((await fs.stat(path.join(d, 'big.bin'))).size)
+          return greenVerdict()
+        },
+      })
+      expect(sizes).toEqual([3 * 1024 * 1024, 3 * 1024 * 1024])
+
+      const results: Array<{ status: string; reason?: string }> = []
+      await runGateCommand(['--json', '--sandbox', '--base', 'big', '--head', 'big-head'], {
+        cwd: repo,
+        tmpRoot,
+        fullCopyMaxBytes: 1024,
+        out: () => undefined,
+        err: () => undefined,
+        gate: async (input) => {
+          for (const p of input.providers ?? []) results.push(await p.run({ baseDir: input.baseDir, headDir: input.headDir } as never))
+          return greenVerdict()
+        },
+      })
+      expect(results.length).toBeGreaterThan(0)
+      for (const r of results) expect(r).toMatchObject({ status: 'unknown', reason: 'capacity' })
+    } finally {
+      sh(['checkout', '-q', 'feature'])
+    }
+  })
+
   it('records a sandbox run on the working tree with its Recon subject, as full, and the run id the daemon handed it', async () => {
     const subject = { owner: 'acme', name: 'shop', commit: 'a'.repeat(40), clean: false, pushed: false, subjectDigest: 'd'.repeat(64) }
     const run = async (env: NodeJS.ProcessEnv, args: string[]) => {

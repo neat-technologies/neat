@@ -7,7 +7,7 @@ import { extractFromDirectory } from '../src/extract.js'
 import { evaluateGateProviders, type GateContext } from '../src/gate-providers.js'
 import { makeGraph, type NeatGraph } from '../src/graph.js'
 import { draftUiFlows, uiSelectionFlows } from '../src/sandbox/ui-flows.js'
-import { runUiReplay, sandboxUiReplayProvider, UI_FLOWS_DIR } from '../src/sandbox/ui-replay-run.js'
+import { runUiReplay, sandboxUiReplayProvider, uiReplayEvidence, UI_FLOWS_DIR } from '../src/sandbox/ui-replay-run.js'
 import { NO_FLOW_REACHED, pickCoverage, pickDetail, pickUiFlows } from '../src/sandbox/ui-replay-select.js'
 import { changedPathsBetween, MAX_CHANGED_FILES } from '../src/pr-verdict.js'
 import { coverageOf } from '../src/recon-worker.js'
@@ -127,7 +127,7 @@ describe('runUiReplay picks the flows a change reaches (recon-ui-flows.md §4b, 
     expect(v!.detail).toContain('picked 1 of 2 recorded flows (from static code only): settings (route handler in the change radius)')
     expect(v!.detail).toContain('not selected for this change: todos')
     expect(f.replayed).toEqual(['settings', 'settings'])
-    expect(UiReplayEvidenceSchema.parse(v!.evidence)).toMatchObject({ mode: 'selected', picked: [{ flow: 'settings', why: 'route handler in the change radius' }], notSelected: ['todos'], staticOnly: true })
+    expect(UiReplayEvidenceSchema.parse(v!.evidence)).toMatchObject({ flows: [{ name: 'settings', picked: 'selected', outcome: 'passed' }], skipped: ['todos'] })
   })
 
   it('fails the gate when the picked flow regresses', async () => {
@@ -193,10 +193,10 @@ describe('runUiReplay picks the flows a change reaches (recon-ui-flows.md §4b, 
     expect(pickUiFlows('blast-radius', { ...ctx, baseGraph: null as never }, [todos], [todos])).toMatchObject({ mode: 'full', fullBecause: 'the change could not be mapped to flows', picked: [{ flow: 'todos', why: 'full suite' }] })
   })
 
-  it('files the pick as sandbox evidence through the provider', async () => {
+  it('files what was skipped as sandbox evidence through the provider', async () => {
     const provider = sandboxUiReplayProvider({ checks: {}, ...fakes(), ...pr })
     const { evaluated } = await evaluateGateProviders([provider], await change({ 'report.js': "module.exports = () => 'weekly'\n" }))
-    expect(evaluated).toMatchObject([{ required: true, section: 'sandbox', condition: { name: 'ui-replay', status: 'pass' }, evidence: { picked: [], notSelected: ['settings', 'todos'] } }])
+    expect(evaluated).toMatchObject([{ required: true, section: 'sandbox', condition: { name: 'ui-replay', status: 'pass' }, evidence: { flows: [], skipped: ['settings', 'todos'] } }])
   })
 
   it('keeps the coverage note inside what the hosted worker sends on, never cutting a name', () => {
@@ -212,5 +212,84 @@ describe('runUiReplay picks the flows a change reaches (recon-ui-flows.md §4b, 
     const v = await runUiReplay(ctx, fakes())
     expect(v).toMatchObject({ status: 'pass' })
     expect(v!.detail).toMatch(/1 new route with no recorded flow: GET \/about \(shop\)/)
+  })
+})
+
+// What ui-replay keeps per flow for a reader and the console (sandbox-qa.md section 6, neat-infra#701).
+describe('the ui-replay evidence record', () => {
+  const failingHead = (): UiDriver => {
+    let side = 0
+    return {
+      visit: async () => ({ detail: 'unused' }),
+      compare: async () => null,
+      // head is replayed first: its add-todo fails anchor present[0]; base passes everything.
+      replay: async (_app, plan) => {
+        const head = side++ === 0
+        return plan.flows.map((f) => ({
+          name: f.name,
+          result: head && f.name === 'add-todo' ? { status: 'anchor-failed' as const, anchors: [{ index: 0, kind: 'present' as const }] } : { status: 'passed' as const },
+        }))
+      },
+    }
+  }
+
+  it('keeps each judged flow with its routes, why it ran, each side and each anchor, regressed first', async () => {
+    const recs = [recording({ start: '/todos', reach: [{ method: 'POST', path: '/api/todos' }] }), recording({ name: 'settings', start: '/settings', anchors: { present: [], absent: [{ role: 'alert', label: 'Error' }] } })]
+    const ctx = await change({ 'todos.js': APP['todos.js']! + '// x\n', 'settings.js': APP['settings.js']! + '// x\n' }, { base: recs, head: recs })
+    const v = await runUiReplay(ctx, { boot: fakes().boot, driver: failingHead(), ...pr })
+    expect(v).toMatchObject({ status: 'fail' })
+    const ev = UiReplayEvidenceSchema.parse(v!.evidence)
+    expect(ev.flows.map((f) => [f.name, f.outcome])).toEqual([['add-todo', 'regressed'], ['settings', 'passed']])
+    expect(ev.flows[0]).toEqual({
+      name: 'add-todo',
+      platform: 'web',
+      steps: 1,
+      start: '/todos',
+      reach: ['POST /api/todos'],
+      picked: 'selected',
+      outcome: 'regressed',
+      base: { status: 'passed' },
+      head: { status: 'anchor-failed' },
+      anchors: [{ index: 0, kind: 'present', role: 'link', label: 'Active', base: 'held', head: 'failed' }],
+    })
+    expect(ev.flows[1]!.anchors).toEqual([{ index: 0, kind: 'absent', role: 'alert', label: 'Error', base: 'held', head: 'held' }])
+    expect(ev).toMatchObject({ skipped: [], skippedLeftOut: 0, drafts: [], draftsLeftOut: 0, flowsLeftOut: 0 })
+  })
+
+  it('names the skipped flows and the drafts, and says a full run picked every flow', async () => {
+    const ctx = await change({ 'settings.js': APP['settings.js']!.replace('module.exports', "r.get('/about', (q, s) => s.send('about'))\nmodule.exports") })
+    const picked = UiReplayEvidenceSchema.parse((await runUiReplay(ctx, { ...fakes(), ...pr }))!.evidence)
+    expect(picked.skipped).toEqual(['todos'])
+    expect(picked.drafts).toEqual([{ method: 'GET', path: '/settings/about', service: 'shop' }])
+    expect(picked.flows.map((f) => f.picked)).toEqual(['selected'])
+    const full = UiReplayEvidenceSchema.parse((await runUiReplay(ctx, fakes()))!.evidence)
+    expect(full.flows.map((f) => f.picked)).toEqual(['all', 'all'])
+  })
+
+  it('keeps a changed expectation as unknown with its reason and no side results, whatever the selection', async () => {
+    const changed = recording({ name: 'todos', start: '/todos', anchors: { present: [{ role: 'link', label: 'Something else' }], absent: [] } })
+    const ctx = await change({}, { base: [todos], head: [changed] })
+    const ev = UiReplayEvidenceSchema.parse((await runUiReplay(ctx, { ...fakes(), ...pr }))!.evidence)
+    expect(ev.flows).toEqual([
+      { name: 'todos', platform: 'web', steps: 1, start: '/todos', reach: [], picked: 'expectation-changed', outcome: 'unknown', reason: 'expectation-changed', anchors: [{ index: 0, kind: 'present', role: 'link', label: 'Something else' }] },
+    ])
+  })
+
+  it('keeps an empty record, never none, when no flow was in the change radius', async () => {
+    const ctx = await change({ 'report.js': "module.exports = () => 'weekly'\n" })
+    const ev = UiReplayEvidenceSchema.parse((await runUiReplay(ctx, { ...fakes(), ...pr }))!.evidence)
+    expect(ev).toEqual({ flows: [], flowsLeftOut: 0, skipped: ['settings', 'todos'], skippedLeftOut: 0, drafts: [], draftsLeftOut: 0 })
+  })
+
+  it('lists at most 100 flows and counts the rest', () => {
+    const plan = (n: number) => {
+      const r = recording({ name: `f${String(n).padStart(3, '0')}` })
+      return { plan: { name: r.name, base: r, head: r, expectationChanged: false }, base: { status: 'passed' as const }, head: { status: 'passed' as const } }
+    }
+    const ev = uiReplayEvidence(Array.from({ length: 130 }, (_, i) => plan(i)), () => 'all', Array.from({ length: 105 }, (_, i) => `s${i}`), [])
+    expect(ev.flows).toHaveLength(100)
+    expect(ev.flowsLeftOut).toBe(30)
+    expect(ev.skipped).toHaveLength(100)
+    expect(ev.skippedLeftOut).toBe(5)
   })
 })

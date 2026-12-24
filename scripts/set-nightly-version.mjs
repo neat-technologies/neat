@@ -12,7 +12,7 @@
 // Prints the computed version to stdout so the workflow can capture it.
 //
 // Scope: the six version-locked packages only. `@neat.is/instrumentation-registry`
-// rides its own version line (1.0.0) and is already on the registry, so the dev
+// rides its own version line (1.x) and is already on the registry, so the dev
 // packages keep referencing it via `^1.0.0` and the nightly leaves it untouched.
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -50,11 +50,10 @@ for (const dir of LOCKSTEP_DIRS) {
     const deps = pkg[field]
     if (!deps) continue
     for (const name of Object.keys(deps)) {
-      // Caret-pin, matching the release convention the ADR-052 lockstep audit
-      // enforces. For same-tuple prereleases (all `0.4.20-dev.*`) caret resolves
-      // to the highest matching nightly, so a fresh `@nightly` install stays
-      // internally consistent.
-      if (LOCKSTEP_NAMES.has(name)) deps[name] = `^${devVersion}`
+      // Exact pin, matching the release convention the lockstep audit enforces
+      // (publish-system.md, #2406): a nightly umbrella runs exactly the core,
+      // mcp and types built with it, never a later nightly's.
+      if (LOCKSTEP_NAMES.has(name)) deps[name] = devVersion
     }
   }
   // Ephemeral reformatting is fine — this file is never committed.

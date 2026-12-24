@@ -153,6 +153,10 @@ export const EdgeSignalSchema = z.object({
   // the edge first fails.
   lastErrorAt: z.string().optional(),
   okSinceError: z.number().int().nonnegative().optional(),
+  // One count per cross-service call (otel-ingest.md, neat#2408): the span time from which
+  // this service edge's counts follow that rule. Absent on an edge that predates it, or that
+  // isn't a cross-service service edge. Counts before it are not reliable volumes.
+  pairCountedSince: z.string().optional(),
 })
 export type EdgeSignal = z.infer<typeof EdgeSignalSchema>
 

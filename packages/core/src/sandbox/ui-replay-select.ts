@@ -1,5 +1,5 @@
 import path from 'node:path'
-import type { GateCoverageNote, UiFlowPickReason, UiFlowRecording, UiReplayEvidence } from '@neat.is/types'
+import type { GateCoverageNote, UiFlowPick, UiFlowPickReason, UiFlowRecording } from '@neat.is/types'
 import type { GateContext } from '../gate-providers.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { selectFlows, type Selection } from '../recon-selection.js'
@@ -30,11 +30,11 @@ export function editedUiFlows(base: readonly UiFlowRecording[], head: readonly U
   return out
 }
 
-/** The pick, as the evidence keeps it. `picked` and `notSelected` together name every recorded flow once, sorted. */
-export function pickUiFlows(scope: GateScope, ctx: UiReplayPickContext, base: readonly UiFlowRecording[], head: readonly UiFlowRecording[]): UiReplayEvidence {
+/** The pick. `picked` and `notSelected` together name every recorded flow once, sorted. */
+export function pickUiFlows(scope: GateScope, ctx: UiReplayPickContext, base: readonly UiFlowRecording[], head: readonly UiFlowRecording[]): UiFlowPick {
   // One recording per flow: head's, else base's for a flow head removed. An edited flow runs whatever its footprint.
   const flows = [...new Map([...base, ...head].map((r) => [r.name, r])).values()].sort((a, b) => (a.name < b.name ? -1 : 1))
-  const everyFlow = (because: string): UiReplayEvidence => ({
+  const everyFlow = (because: string): UiFlowPick => ({
     mode: 'full',
     fullBecause: because,
     picked: flows.map((f) => ({ flow: f.name, why: 'full suite' })),
@@ -82,7 +82,7 @@ const NOTE_CAP = 200
 const listed = (items: readonly string[]): string => `${items.slice(0, LISTED).join(', ')}${items.length > LISTED ? ` and ${items.length - LISTED} more` : ''}`
 
 /** The detail's lines about the pick: each picked flow with why, then the ones not selected. */
-export function pickDetail(pick: UiReplayEvidence): string[] {
+export function pickDetail(pick: UiFlowPick): string[] {
   const from = pick.staticOnly ? ' (from static code only)' : ''
   if (pick.mode === 'full') return [`every recorded flow is picked: ${pick.fullBecause}`]
   const total = pick.picked.length + pick.notSelected.length
@@ -96,7 +96,7 @@ export function pickDetail(pick: UiReplayEvidence): string[] {
  * The condition's coverage, on one line the hosted worker takes: which flows were picked, and `ran`,
  * how many of the recorded ones replayed on both sides. A picked flow that never ran isn't covered.
  */
-export function pickCoverage(pick: UiReplayEvidence, ran: number): GateCoverageNote {
+export function pickCoverage(pick: UiFlowPick, ran: number): GateCoverageNote {
   const total = pick.picked.length + pick.notSelected.length
   const counts = { covered: ran, total }
   if (pick.picked.length === 0) return { note: `${NO_FLOW_REACHED}${pick.staticOnly ? ' (from static code only)' : ''}`, ...counts }
