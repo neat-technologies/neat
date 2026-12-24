@@ -48,6 +48,7 @@ import { appPackages, diffLocks, lockDependencies, lockedPackages, refusedChange
 import { BOOTSTRAP_DEFAULTS, BOOTSTRAP_LIBRARIES, DRIVER_LIBRARIES, DRIVER_MODULES, ORM_COVERS } from './python-instrumentations.js'
 import { scanPythonSources, type SourceScan } from './python-imports.js'
 import { satisfies } from './python-version-spec.js'
+import { withIndexCheck } from './index-check.js'
 import { parse as parseToml } from 'smol-toml'
 import {
   findPythonLock,
@@ -1044,9 +1045,10 @@ async function rollback(
   await fs.writeFile(rollbackPath, lines.join('\n'), 'utf8')
 }
 
-export const pythonInstaller: Installer = {
+// #2420: the plan checks that PyPI serves the neat-otel it writes.
+export const pythonInstaller: Installer = withIndexCheck({
   name: 'python',
   detect,
   plan,
   apply,
-}
+})

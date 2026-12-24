@@ -66,6 +66,11 @@ try {
   // Best effort: a test that needs an identity sets its own.
 }
 
+// The installers ask PyPI and npm whether the NEAT package version they write is
+// served (#2420). No unit test should reach the network for that: the tests of
+// the check set their own fake lookup and clear this.
+process.env.NEAT_INDEX_CHECK = 'off'
+
 process.on('exit', () => {
   try {
     rmSync(home, { recursive: true, force: true })
