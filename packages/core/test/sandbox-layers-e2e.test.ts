@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { buildImage, createInternalNetwork, removeBuild, removeContainer, removeNetwork, spawnExec } from '../src/sandbox/docker.js'
-import { attachDockerfile, otlpEnv, ownPreloadOf } from '../src/sandbox/recon-oracle-run.js'
+import { OTEL_PREFIX, attachDockerfile, otlpEnv, ownPreloadOf } from '../src/sandbox/recon-oracle-run.js'
 import { browserDockerfile, planImage, withBuildStep } from '../src/sandbox/runtime.js'
 import { POSTGRES_IMAGE } from '../src/sandbox/seeded-postgres.js'
 import { readSink, startSink } from '../src/sandbox/sink.js'
@@ -37,15 +37,25 @@ const scratch = async () => {
 // Test-only: NEAT_E2E_OTEL_NODE_TGZ names a local otel-node tarball (an unpublished build under review).
 // An attach layer then installs it in place of `@neat.is/otel-node@<pinned version>` from npm: the
 // tarball is COPYed into that build's own context, and the install keeps its flags and --prefix, so
-// the layer is the sandbox's own in every other respect. Never read outside this file: the product
+// the layer is the sandbox's own in every other respect. The layer then fails to build unless the
+// otel-node it installed is the tarball's version, and a layer with no install line to replace throws.
+// The tarball's own @neat.is/* dependencies still come from npm, so one that names an unpublished
+// version fails the layer's install. Never read outside this file: the product
 // installs only the pinned, published version (recon-oracles.md).
 const OTEL_NODE_TGZ = process.env.NEAT_E2E_OTEL_NODE_TGZ
 const ATTACH_INSTALL = /@neat\.is\/otel-node@\S+/
 async function withLocalOtelNode(dockerfile: string, contextDir: string): Promise<string> {
-  if (!OTEL_NODE_TGZ || !ATTACH_INSTALL.test(dockerfile)) return dockerfile
+  if (!OTEL_NODE_TGZ || !dockerfile.includes(OTEL_PREFIX)) return dockerfile
+  // An attach layer whose install line no longer has the expected shape would quietly test the npm pin.
+  if (!ATTACH_INSTALL.test(dockerfile)) throw new Error('NEAT_E2E_OTEL_NODE_TGZ is set, but the attach layer has no @neat.is/otel-node@<version> install to replace')
+  const read = spawnSync('tar', ['-xOzf', OTEL_NODE_TGZ, 'package/package.json'], { encoding: 'utf8' })
+  if (read.status !== 0) throw new Error(`NEAT_E2E_OTEL_NODE_TGZ is not an npm package tarball: ${read.stderr}`)
+  const version = (JSON.parse(read.stdout) as { version: string }).version
   await fs.copyFile(OTEL_NODE_TGZ, path.join(contextDir, 'neat-otel-node.tgz'))
   const [from, ...rest] = dockerfile.split('\n')
-  return [from, 'COPY --chown=node:node neat-otel-node.tgz /tmp/neat-otel-node.tgz', ...rest].join('\n').replace(ATTACH_INSTALL, '/tmp/neat-otel-node.tgz')
+  // The positive control: the layer fails to build unless the otel-node it installed is the tarball's.
+  const check = `RUN node -e "const v = require('${OTEL_PREFIX}/node_modules/@neat.is/otel-node/package.json').version; console.log('neat-e2e: otel-node ' + v); if (v !== '${version}') process.exit(1)"`
+  return [from, 'COPY --chown=node:node neat-otel-node.tgz /tmp/neat-otel-node.tgz', ...rest, check].join('\n').replace(ATTACH_INSTALL, '/tmp/neat-otel-node.tgz')
 }
 
 const build = async (dockerfile: string, contextDir: string, tag: string) => {
