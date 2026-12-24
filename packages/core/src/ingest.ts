@@ -98,7 +98,7 @@ export function resetParentSpanCache(): void {
   resetParentSpanCacheOnly()
   resetCallPairs()
 }
-export { heldChildCount, resetCallPairs } from './ingest/call-pair.js'
+export { heldChildrenOf, heldChildStats, resetCallPairs, sweepHeldChildren } from './ingest/call-pair.js'
 export { mergeDeclaredColumns, mergeObservedColumns } from './ingest/table-column.js'
 export { collapseNestedDbSpan, dbStatementKey, resetDbSpanPairs } from './ingest/db-span-pair.js'
 export { markNeatWrite, type NeatWriteRecordLike } from './ingest/connector-write.js'

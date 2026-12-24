@@ -4,9 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { makeGraph, type NeatGraph } from '../src/graph.js'
 import { parseOtlpRequest, type ParsedSpan } from '../src/otel.js'
-import { handleSpan, heldChildCount, resetParentSpanCache } from '../src/ingest.js'
+import { handleSpan, heldChildrenOf, heldChildStats, resetParentSpanCache, sweepHeldChildren } from '../src/ingest.js'
 import { resetDbSpanPairs } from '../src/ingest/db-span-pair.js'
-import { CALL_PAIR_LIMIT, CALL_PAIR_TTL_MS } from '../src/ingest/call-pair.js'
+import { CALL_PAIR_HELD_MAX_BYTES, CALL_PAIR_LIMIT, CALL_PAIR_TTL_MS, HELD_ERROR_TYPE_MAX } from '../src/ingest/call-pair.js'
 
 // One count per cross-service call, whichever span arrives first (otel-ingest.md, neat#2408).
 // The two sides of a call reach the daemon in whatever order their exporters flush. These check
@@ -145,7 +145,7 @@ describe('every arrival order gives the same graph', () => {
           host === 'callee' ? Object.fromEntries(Object.entries(edges).filter(([id]) => !id.includes('->frontier:callee'))) : edges
         expect(stable(r.edges), `${shape}, order ${order.join('')}`).toEqual(stable(expected.edges))
         expect(r.incidents).toBe(expected.incidents)
-        expect(heldChildCount()).toBe(0)
+        expect(heldChildStats(r.graph).count).toBe(0)
       }
     })
   }
@@ -173,6 +173,13 @@ describe('what counts', () => {
     for (const order of [[client!, failing], [failing, client!]]) {
       const r = await ingest(order)
       expect(serviceEdge(r.edges)?.[1]).toBe('1/1')
+    }
+  })
+
+  it('counts a resent caller span once, whichever path counted the pair (Compose host)', async () => {
+    const [client, server] = call('t1', 'callee')
+    for (const order of [[client!, client!, server!], [server!, client!, client!], [client!, server!, client!]]) {
+      expect(serviceEdge((await ingest(order)).edges)?.[1]).toBe('1/0')
     }
   })
 
@@ -216,7 +223,7 @@ describe('what counts', () => {
     const graph = makeGraph()
     const ctx = { graph, errorsPath: path.join(dir, 'e.ndjson'), now }
     await handleSpan(ctx as never, server!)
-    expect(heldChildCount()).toBe(1)
+    expect(heldChildStats(graph).count).toBe(1)
     clock += CALL_PAIR_TTL_MS + 1
     await handleSpan(ctx as never, client!)
     expect(graph.edges().filter((e) => e.includes('->service:callee'))).toEqual([])
@@ -232,13 +239,76 @@ describe('what counts', () => {
     expect(graph.edges().filter((e) => e.includes('->service:callee'))).toEqual([])
   })
 
+  it('holds no error message and stays under its caps for 10k hostile orphans, then empties after expiry', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const graph = makeGraph()
+      // The incidents these failing spans write are another store's; /dev/null keeps the test on the held one.
+      const ctx = { graph, errorsPath: '/dev/null', now }
+      for (let i = 0; i < 10_000; i++) {
+        // A failing callee span with a long service name, a long type and a message, whose caller never comes.
+        const s = span({
+          service: `svc-${'y'.repeat(1000)}-${i % 50}`,
+          traceId: `orphan-${i}`,
+          spanId: `s-${i}`,
+          parentSpanId: `never-${i}`,
+          kind: 2,
+          statusCode: 2,
+          attributes: { 'http.response.status_code': 500 },
+          exception: { type: `T${'z'.repeat(500)}`, message: `MESSAGE-MARKER-${i}` },
+        } as never)
+        await handleSpan(ctx as never, s)
+      }
+      const stats = heldChildStats(graph)
+      expect(stats.bytes).toBeLessThanOrEqual(CALL_PAIR_HELD_MAX_BYTES)
+      expect(stats.count).toBeGreaterThan(0)
+      expect(stats.count).toBeLessThanOrEqual(CALL_PAIR_LIMIT)
+      // What is held carries no message, and the type is clipped.
+      const kept = heldChildrenOf(graph)
+      expect(JSON.stringify(kept)).not.toContain('MESSAGE-MARKER')
+      expect(kept.every((c) => (c.errorType?.length ?? 0) <= HELD_ERROR_TYPE_MAX)).toBe(true)
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('held-span store is full'))).toBe(true)
+      // Expired, swept as the timer sweeps, with no new traffic: the store is empty.
+      sweepHeldChildren(clock + CALL_PAIR_TTL_MS + 1)
+      expect(heldChildStats(graph)).toEqual({ count: 0, bytes: 0 })
+    } finally {
+      warn.mockRestore()
+    }
+  }, 120_000)
+
+  it("keeps an error's type, clipped, and never its message, on an edge counted from a held span", async () => {
+    const [client, server] = call('t1', '127.0.0.1')
+    const failing = { ...server!, statusCode: 2, exception: { type: 'E'.repeat(300), message: 'secret value 4111-1111' } } as never
+    const r = await ingest([failing, client!])
+    const edge = serviceEdge(r.edges)!
+    const last = (r.graph.getEdgeAttributes(edge[0]) as { signal: { lastError?: { exceptionType?: string; message?: string } } }).signal.lastError
+    expect(last?.exceptionType).toHaveLength(HELD_ERROR_TYPE_MAX)
+    expect(last?.message).toBeUndefined()
+  })
+
+  it("keeps each project's held spans its own: a busy project can't push out another's", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const quiet = makeGraph()
+      const busy = makeGraph()
+      const [client, server] = call('q1', '127.0.0.1')
+      await handleSpan({ graph: quiet, errorsPath: path.join(dir, 'q.ndjson'), now } as never, server!)
+      for (let i = 0; i <= CALL_PAIR_LIMIT; i++) await handleSpan({ graph: busy, errorsPath: path.join(dir, 'b.ndjson'), now } as never, call(`b${i}`, '127.0.0.1')[1]!)
+      expect(heldChildStats(quiet).count).toBe(1)
+      await handleSpan({ graph: quiet, errorsPath: path.join(dir, 'q.ndjson'), now } as never, client!)
+      expect(quiet.edges().filter((e) => e.includes('->service:callee'))).toHaveLength(1)
+    } finally {
+      warn.mockRestore()
+    }
+  }, 60_000)
+
   it('drops the oldest held callee at the cap, and says so in the log', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const graph = makeGraph()
       const ctx = { graph, errorsPath: path.join(dir, 'e.ndjson'), now }
       for (let i = 0; i <= CALL_PAIR_LIMIT; i++) await handleSpan(ctx as never, call(`t${i}`, '127.0.0.1')[1]!)
-      expect(heldChildCount()).toBe(CALL_PAIR_LIMIT)
+      expect(heldChildStats(graph).count).toBe(CALL_PAIR_LIMIT)
       expect(warn.mock.calls.some((c) => String(c[0]).includes('held-span store is full'))).toBe(true)
       // The newest is still held and pairs when its caller arrives; the dropped oldest doesn't.
       await handleSpan(ctx as never, call(`t${CALL_PAIR_LIMIT}`, '127.0.0.1')[0]!)

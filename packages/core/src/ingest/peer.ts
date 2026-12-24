@@ -6,7 +6,7 @@ import { knownDatastoreEngine } from '../extract/infra/shared.js'
 import type { SpanIngest } from './context.js'
 import { ensureObservedFileNode, reconcileObservedRelPath } from './call-site.js'
 import { ensureDatabaseNode } from './database.js'
-import { addErrorToObservedEdge, upsertObservedEdge } from './edges.js'
+import { upsertObservedEdge } from './edges.js'
 import { ensureGrpcMethodNode } from './serving.js'
 import {
   ensureFrontierNode,
@@ -16,7 +16,7 @@ import {
   serviceIdForObservedAddress,
 } from './service.js'
 import { calleeAddress, isLoopbackHost, WIRE_SPAN_KIND_SERVER } from './span.js'
-import { CALL_PAIR_TTL_MS, countedPair, holdChild, markPairCounted, pairKey, takeHeldChildren, type HeldChild } from './call-pair.js'
+import { CALL_PAIR_TTL_MS, countOnce, heldError, holdChild, pairKey, takeHeldChildren, type HeldChild } from './call-pair.js'
 import type { IngestContext } from './context.js'
 import { findRouteNodeByRequestPath, serverRequestPath } from './route.js'
 
@@ -207,18 +207,19 @@ export function ingestPeerSpan(s: SpanIngest): void {
       // side (otel-ingest.md, neat#2408): the callee's fallback won't count it again, in either order.
       const callee = ctx.graph.hasNode(targetId) ? (ctx.graph.getNodeAttributes(targetId) as { type?: string; name?: string }) : undefined
       const calleeName = callee?.type === NodeType.ServiceNode ? callee.name : undefined
-      const counted = upsertObservedEdge(
-        ctx.graph,
-        EdgeType.CALLS,
-        observedSource(),
-        targetId,
-        ts,
-        isError,
-        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, ...(calleeName ? { pairCounted: true } : {}) },
-      )
-      if (calleeName && span.traceId && span.spanId) {
-        markPairCounted(ctx.graph, pairKey(span.traceId, span.spanId, calleeName), nowMs, counted?.edge.id, isError)
-      }
+      const mint = (): string | undefined =>
+        upsertObservedEdge(
+          ctx.graph,
+          EdgeType.CALLS,
+          observedSource(),
+          targetId,
+          ts,
+          isError,
+          { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, ...(calleeName ? { pairCounted: true } : {}) },
+        )?.edge.id
+      // A ServiceNode callee is one side of a pair, counted once whichever side or resent span comes.
+      if (calleeName && span.traceId && span.spanId) countOnce(ctx.graph, pairKey(span.traceId, span.spanId, calleeName), nowMs, { ts, isError, errorDetail }, mint)
+      else mint()
       // The route grain rides alongside the service grain, the way the gRPC
       // method does above: both edges are minted.
       const routeId = peerRouteTarget(ctx.graph, span, targetId)
@@ -262,7 +263,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
     // The common case, a child of its own service's span, needs nothing further.
     if (parent ? parent.service !== span.service : holdsForParent(span.kind)) {
       const child: HeldChild = {
-        ctx,
+        graph: ctx.graph,
         traceId: span.traceId,
         parentSpanId: span.parentSpanId,
         calleeService: span.service,
@@ -270,11 +271,12 @@ export function ingestPeerSpan(s: SpanIngest): void {
         ts,
         isError,
         ...(durationMs !== undefined ? { durationMs } : {}),
-        ...(errorDetail ? { errorDetail } : {}),
+        ...heldError(errorDetail),
         ...(s.env !== undefined ? { env: s.env } : {}),
         expiresAt: nowMs + CALL_PAIR_TTL_MS,
       }
-      if (parent) mintFromParent(parent, child, nowMs)
+      // A child counted on arrival keeps its full error detail; only a held one is reduced.
+      if (parent) mintFromParent(parent, child, nowMs, errorDetail)
       else holdChild(child, nowMs)
     }
   }
@@ -291,41 +293,35 @@ function mintFromParent(
   parent: NonNullable<ReturnType<typeof lookupParentSpan>>,
   child: HeldChild,
   nowMs: number,
+  fullErrorDetail?: { exceptionType?: string; message?: string; httpStatusCode?: number },
 ): void {
   if (parent.service === child.calleeService) return
-  const key = pairKey(child.traceId, child.parentSpanId, child.calleeService)
-  const graph = child.ctx.graph
-  const already = countedPair(graph, key, nowMs)
-  if (already) {
-    // Counted by the caller already: a callee that failed where the caller's span didn't adds
-    // its error to that edge, never another call.
-    if (child.isError && !already.errored && already.edgeId) {
-      addErrorToObservedEdge(graph, already.edgeId, child.ts, child.errorDetail)
-      already.errored = true
-    }
-    return
-  }
+  const graph = child.graph
   if (!graph.hasNode(child.sourceId)) return
-  const parentId = ensureServiceNode(graph, parent.service, parent.env)
-  // When the parent span carried a `code.*` call site, originate the edge
-  // from the parent's FileNode so it anchors to file:line instead of the
-  // bare parent ServiceNode (issue #536). Without a cached call site the
-  // edge stays service-coarse, never fabricated (file-awareness.md §6).
-  const source = parent.callSite ? ensureObservedFileNode(graph, parent.service, parentId, parent.callSite) : parentId
-  const evidence: { file: string; line?: number } | undefined = parent.callSite
-    ? {
-        file: reconcileObservedRelPath(graph, parent.service, parent.callSite.relPath),
-        ...(parent.callSite.line !== undefined ? { line: parent.callSite.line } : {}),
-      }
-    : undefined
-  const minted = upsertObservedEdge(graph, EdgeType.CALLS, source, child.sourceId, child.ts, child.isError, {
-    evidence,
-    ...(child.durationMs !== undefined ? { durationMs: child.durationMs } : {}),
-    ...(child.errorDetail ? { errorDetail: child.errorDetail } : {}),
-    ...(child.env !== undefined ? { env: child.env } : {}),
-    pairCounted: true,
+  const errorDetail = fullErrorDetail ?? (child.errorType !== undefined || child.httpStatusCode !== undefined
+    ? { ...(child.errorType !== undefined ? { exceptionType: child.errorType } : {}), ...(child.httpStatusCode !== undefined ? { httpStatusCode: child.httpStatusCode } : {}) }
+    : undefined)
+  countOnce(graph, pairKey(child.traceId, child.parentSpanId, child.calleeService), nowMs, { ts: child.ts, isError: child.isError, ...(errorDetail ? { errorDetail } : {}) }, () => {
+    const parentId = ensureServiceNode(graph, parent.service, parent.env)
+    // When the parent span carried a `code.*` call site, originate the edge
+    // from the parent's FileNode so it anchors to file:line instead of the
+    // bare parent ServiceNode (issue #536). Without a cached call site the
+    // edge stays service-coarse, never fabricated (file-awareness.md §6).
+    const source = parent.callSite ? ensureObservedFileNode(graph, parent.service, parentId, parent.callSite) : parentId
+    const evidence: { file: string; line?: number } | undefined = parent.callSite
+      ? {
+          file: reconcileObservedRelPath(graph, parent.service, parent.callSite.relPath),
+          ...(parent.callSite.line !== undefined ? { line: parent.callSite.line } : {}),
+        }
+      : undefined
+    return upsertObservedEdge(graph, EdgeType.CALLS, source, child.sourceId, child.ts, child.isError, {
+      evidence,
+      ...(child.durationMs !== undefined ? { durationMs: child.durationMs } : {}),
+      ...(errorDetail ? { errorDetail } : {}),
+      ...(child.env !== undefined ? { env: child.env } : {}),
+      pairCounted: true,
+    })?.edge.id
   })
-  markPairCounted(graph, key, nowMs, minted?.edge.id, child.isError)
 }
 
 /**
@@ -333,9 +329,9 @@ function mintFromParent(
  * now as the fallback would have resolved it on arrival. Runs after this span's own handling, so a
  * pair its address path counted is already marked and isn't counted again.
  */
-export function resolveHeldChildren(_ctx: IngestContext, span: ParsedSpan, nowMs: number): void {
+export function resolveHeldChildren(ctx: IngestContext, span: ParsedSpan, nowMs: number): void {
   if (!span.traceId || !span.spanId) return
-  const children = takeHeldChildren(span.traceId, span.spanId, nowMs)
+  const children = takeHeldChildren(ctx.graph, span.traceId, span.spanId, nowMs)
   if (children.length === 0) return
   const parent = lookupParentSpan(span.traceId, span.spanId, nowMs)
   if (!parent) return
