@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { NodeType, UiFlowRecordingSchema, type UiFlowRecording } from '@neat.is/types'
+import { NodeType, UiFlowRecordingSchema, UiReplayEvidenceSchema, type UiFlowRecording } from '@neat.is/types'
 import { makeGraph, type NeatGraph } from '../src/graph.js'
 import { draftUiFlows, selectedUiFlowNames, uiSelectionFlows } from '../src/sandbox/ui-flows.js'
-import { runUiReplay, UI_FLOWS_DIR } from '../src/sandbox/ui-replay-run.js'
+import { runUiReplay, uiReplayEvidence, UI_FLOWS_DIR } from '../src/sandbox/ui-replay-run.js'
 import type { UiDriver } from '../src/sandbox/ui-run.js'
 
 // ADR-323, recon-ui-flows.md §4b: blast radius picks recorded UI flows through selectFlows, and a
@@ -119,5 +119,88 @@ describe('runUiReplay with a selection and drafts (recon-ui-flows.md §4b)', () 
     const v = await runUiReplay(ctx, fakes())
     expect(v).toMatchObject({ status: 'pass' })
     expect(v!.detail).toMatch(/1 new route with no recorded flow: GET \/settings \(web\)/)
+  })
+})
+
+// What ui-replay keeps per flow for a reader and the console (sandbox-qa.md section 6, neat-infra#701).
+describe('the ui-replay evidence record', () => {
+  const failingHead = (): UiDriver => {
+    let side = 0
+    return {
+      visit: async () => ({ detail: 'unused' }),
+      compare: async () => null,
+      // head is replayed first: its add-todo fails anchor present[0]; base passes everything.
+      replay: async (_app, plan) => {
+        const head = side++ === 0
+        return plan.flows.map((f) => ({
+          name: f.name,
+          result: head && f.name === 'add-todo' ? { status: 'anchor-failed' as const, anchors: [{ index: 0, kind: 'present' as const }] } : { status: 'passed' as const },
+        }))
+      },
+    }
+  }
+
+  it('keeps each judged flow with its routes, why it ran, each side and each anchor, regressed first', async () => {
+    const recs = [recording({ reach: [{ method: 'POST', path: '/api/todos' }] }), recording({ name: 'settings', anchors: { present: [], absent: [{ role: 'alert', label: 'Error' }] } })]
+    const ctx = { baseDir: await side('base', recs), headDir: await side('head', recs) }
+    const v = await runUiReplay(ctx, { boot: fakes().boot, driver: failingHead(), selected: new Set(['add-todo', 'settings']) })
+    expect(v).toMatchObject({ status: 'fail' })
+    const ev = UiReplayEvidenceSchema.parse(v!.evidence)
+    expect(ev.flows.map((f) => [f.name, f.outcome])).toEqual([['add-todo', 'regressed'], ['settings', 'passed']])
+    expect(ev.flows[0]).toEqual({
+      name: 'add-todo',
+      platform: 'web',
+      steps: 1,
+      start: '/',
+      reach: ['POST /api/todos'],
+      picked: 'selected',
+      outcome: 'regressed',
+      base: { status: 'passed' },
+      head: { status: 'anchor-failed' },
+      anchors: [{ index: 0, kind: 'present', role: 'link', label: 'Active', base: 'held', head: 'failed' }],
+    })
+    expect(ev.flows[1]!.anchors).toEqual([{ index: 0, kind: 'absent', role: 'alert', label: 'Error', base: 'held', head: 'held' }])
+    expect(ev).toMatchObject({ skipped: [], skippedLeftOut: 0, drafts: [], draftsLeftOut: 0, flowsLeftOut: 0 })
+  })
+
+  it('names the skipped flows and the drafts, and says a full run picked every flow', async () => {
+    const base = makeGraph()
+    const head = makeGraph()
+    route(head, 'web', 'GET', '/settings')
+    const recs = [recording(), recording({ name: 'settings' })]
+    const ctx = { baseDir: await side('base', recs), headDir: await side('head', recs), baseGraph: base, headGraph: head }
+    const picked = UiReplayEvidenceSchema.parse((await runUiReplay(ctx, { ...fakes(), selected: new Set(['add-todo']) }))!.evidence)
+    expect(picked.skipped).toEqual(['settings'])
+    expect(picked.drafts).toEqual([{ method: 'GET', path: '/settings', service: 'web' }])
+    expect(picked.flows.map((f) => f.picked)).toEqual(['selected'])
+    const full = UiReplayEvidenceSchema.parse((await runUiReplay(ctx, fakes()))!.evidence)
+    expect(full.flows.map((f) => f.picked)).toEqual(['all', 'all'])
+  })
+
+  it('keeps a changed expectation as unknown with its reason and no side results, whatever the selection', async () => {
+    const changed = recording({ anchors: { present: [{ role: 'link', label: 'Something else' }], absent: [] } })
+    const ctx = { baseDir: await side('base', [recording()]), headDir: await side('head', [changed]) }
+    const ev = UiReplayEvidenceSchema.parse((await runUiReplay(ctx, { ...fakes(), selected: new Set() }))!.evidence)
+    expect(ev.flows).toEqual([
+      { name: 'add-todo', platform: 'web', steps: 1, start: '/', reach: [], picked: 'expectation-changed', outcome: 'unknown', reason: 'expectation-changed', anchors: [{ index: 0, kind: 'present', role: 'link', label: 'Something else' }] },
+    ])
+  })
+
+  it('keeps an empty record, never none, when no flow was in the change radius', async () => {
+    const ctx = { baseDir: await side('base', [recording()]), headDir: await side('head', [recording()]) }
+    const ev = UiReplayEvidenceSchema.parse((await runUiReplay(ctx, { ...fakes(), selected: new Set() }))!.evidence)
+    expect(ev).toEqual({ flows: [], flowsLeftOut: 0, skipped: ['add-todo'], skippedLeftOut: 0, drafts: [], draftsLeftOut: 0 })
+  })
+
+  it('lists at most 100 flows and counts the rest', () => {
+    const plan = (n: number) => {
+      const r = recording({ name: `f${String(n).padStart(3, '0')}` })
+      return { plan: { name: r.name, base: r, head: r, expectationChanged: false }, base: { status: 'passed' as const }, head: { status: 'passed' as const } }
+    }
+    const ev = uiReplayEvidence(Array.from({ length: 130 }, (_, i) => plan(i)), () => 'all', Array.from({ length: 105 }, (_, i) => `s${i}`), [])
+    expect(ev.flows).toHaveLength(100)
+    expect(ev.flowsLeftOut).toBe(30)
+    expect(ev.skipped).toHaveLength(100)
+    expect(ev.skippedLeftOut).toBe(5)
   })
 })

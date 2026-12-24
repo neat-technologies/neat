@@ -363,3 +363,53 @@ describe('gateFromCheckouts with providers', () => {
     }
   })
 })
+
+// The tests check's closed fields reach the verdict, not only the provider's result (neat#2441):
+// the real tests provider, with Docker faked, through the gate's provider loop and verdict.
+describe("the tests check's testRunner and testNeeds on the verdict", () => {
+  const ok = (over: Record<string, unknown> = {}) => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1000, ...over })
+  let dir: string
+  beforeAll(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-tests-fields-'))
+  })
+  afterAll(async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  const verdictOf = async (exec: (cmd: string, args: string[]) => Promise<ReturnType<typeof ok>>) => {
+    const { sandboxTestsProvider } = await import('../src/sandbox/tests-provider.js')
+    const { evaluated } = await evaluateGateProviders([sandboxTestsProvider({ exec: exec as never })], { ...ctx(), baseDir: dir, headDir: dir })
+    return buildGateVerdict(greenInput(evaluated)).conditions.find((c) => c.name === 'tests')!
+  }
+
+  it('carries testRunner beside no-tests-ran', async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+    await fs.mkdir(path.join(dir, 'tests'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'requirements.txt'), 'pytest\n')
+    const tests = await verdictOf(async (_c, args) => (args[0] === 'run' ? ok({ code: 5 }) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok()))
+    expect(tests).toMatchObject({ status: 'unknown', reason: 'no-tests-ran', testRunner: 'pytest' })
+  })
+
+  it('carries testNeeds beside base-unrun', async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }))
+    let builds = 0
+    let runs = 0
+    const tests = await verdictOf(async (_c, args) => {
+      if (args[0] === 'build') return ok({ code: ++builds === 2 ? 1 : 0 })
+      if (args[0] === 'run') return ++runs === 1 ? ok({ code: 1, stderr: 'Error: connect ECONNREFUSED 10.0.0.2:5432' }) : ok()
+      if (args[0] === 'inspect') return ok({ stdout: 'false\n' })
+      return ok()
+    })
+    expect(tests).toMatchObject({ status: 'unknown', reason: 'base-unrun', testNeeds: 'database' })
+    expect(tests).not.toHaveProperty('testRunner')
+  })
+
+  it('drops either field beside a reason that does not allow it', async () => {
+    const [r] = await runGateProviders(
+      [provider('tests', true, () => ({ name: 'tests', status: 'unknown', detail: 'x', reason: 'build-failed', testRunner: 'pytest', testNeeds: 'database' }) as GateCondition)],
+      ctx(),
+    )
+    expect(r!.condition).toEqual({ name: 'tests', status: 'unknown', detail: 'x', reason: 'build-failed' })
+  })
+})

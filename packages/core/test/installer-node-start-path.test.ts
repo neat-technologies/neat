@@ -21,6 +21,9 @@ import { spawnSync } from 'node:child_process'
 //   nest-starter             nestjs/typescript-starter @ 3096ee7
 //   nx-realworld             gothinkster/node-express-realworld-example-app @ 30b68e1
 //   esm-node-api             FaztWeb/company-products-api @ 53d521d
+//   express-typescript       edwinhern/express-typescript @ 983fa04 (start:dev and start:prod, no start)
+//   nestjs-realworld         lujakob/nestjs-realworld-example-app @ c1c2cc4 (start, start:watch, start:prod)
+//   koa-rest                 javieraviles/node-typescript-koa-rest @ 3233861 (start runs serve)
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'node-start-path')
 const REQ = '--require @neat.is/otel-node/register'
@@ -140,9 +143,13 @@ describe('Node start path: package.json scripts', () => {
     ])
   })
 
-  it('lists a chained start as unplaced and keeps NODE_OPTIONS in .env.neat', async () => {
+  it('lists a chained start as unplaced and keeps NODE_OPTIONS in .env.neat when otel-node is declared', async () => {
     const dir = await service({
-      'package.json': JSON.stringify({ name: 'api', scripts: { start: 'npm run build && node dist/index.js' } }, null, 2),
+      'package.json': JSON.stringify(
+        { name: 'api', scripts: { start: 'npm run build && node dist/index.js' }, dependencies: { '@neat.is/otel-node': '^0.13.0' } },
+        null,
+        2,
+      ),
       'src/index.js': "require('http').createServer().listen(3000)\n",
     })
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
@@ -171,7 +178,7 @@ describe('Node start path: package.json scripts', () => {
     expect(classifyCommand('node server.js 2>&1', {}).kind).toBe('launcher')
   })
 
-  it('lists a backgrounded start as unplaced and keeps NODE_OPTIONS', async () => {
+  it('lists a backgrounded start as unplaced and, with otel-node undeclared, adds no dependency and no .env.neat (#2373)', async () => {
     const dir = await service({
       'package.json': JSON.stringify({ name: 'api', scripts: { start: 'node api.js & node worker.js' } }, null, 2),
       'api.js': "require('http').createServer().listen(3000)\n",
@@ -179,7 +186,9 @@ describe('Node start path: package.json scripts', () => {
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect(plan.startPath?.edits).toEqual([])
     expect(plan.startPath?.unplaced[0]?.where).toBe('scripts.start')
-    expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
+    expect(plan.dependencyEdits).toEqual([])
+    expect(plan.generatedFiles).toEqual([])
+    expect(plan.startUnplaced).toEqual({ packages: ['@neat.is/otel-node'] })
   })
 
   it('lists framework-owned server starts as unplaced, with the reason', () => {
@@ -209,7 +218,152 @@ describe('Node start path: nest start', () => {
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect(edits(plan)).toEqual([
       { file: 'package.json', where: 'scripts.start', before: 'nest start', after: `nest start --exec "node ${IMP}"` },
+      { file: 'package.json', where: 'scripts.start:prod', before: 'node dist/main', after: `node ${IMP} dist/main` },
+      {
+        file: 'package.json',
+        where: 'scripts.start:dev',
+        before: 'nest start --watch',
+        after: `nest start --exec "node ${IMP}" --watch`,
+      },
     ])
+    // start:debug runs an inspector, and is never read as a start.
+    expect(plan.startPath?.unplaced).toEqual([])
+    expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
+  })
+})
+
+describe('Node start path: named start scripts (#2412)', () => {
+  it('places start:prod and start:dev in a package with no start, and the Dockerfile CMD beside them', async () => {
+    const dir = await copyFixture('express-typescript')
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.start:prod', before: 'node dist/index.js', after: `node ${REQ} dist/index.js` },
+      {
+        file: 'package.json',
+        where: 'scripts.start:dev',
+        before: 'node --import=tsx --watch src/index.ts',
+        after: `node ${REQ} --import=tsx --watch src/index.ts`,
+      },
+      {
+        file: 'Dockerfile',
+        where: 'CMD (line 35)',
+        before: 'CMD ["node", "dist/index.js"]',
+        after: `ENV OTEL_SERVICE_NAME="express-typescript-boilerplate"\nCMD ["node", "${'--require'}", "@neat.is/otel-node/register", "dist/index.js"]`,
+      },
+    ])
+    expect(plan.startPath?.unplaced).toEqual([])
+    // Every start carries the preload, so .env.neat drops NODE_OPTIONS, and the
+    // package gets the dependency and its services.json entry.
+    expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
+    expect(plan.dependencyEdits.map((d) => d.name)).toContain('@neat.is/otel-node')
+    expect(mapEdits(plan)).toEqual([
+      { file: '.neat/services.json', where: '.', before: '(unset)', after: { name: 'express-typescript-boilerplate' } },
+    ])
+    await javascriptInstaller.apply(plan)
+    const pkg = JSON.parse(await read(dir, 'package.json')) as { scripts: Record<string, string> }
+    expect(pkg.scripts['start:prod']).toBe(`node ${REQ} dist/index.js`)
+    expect(pkg.scripts['start:dev']).toBe(`node ${REQ} --import=tsx --watch src/index.ts`)
+    // Scripts that build, test or lint are never touched.
+    expect(pkg.scripts.build).toBe('tsc && tsup')
+    expect(pkg.scripts.test).toBe('vitest run')
+    const again = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(again)).toEqual([])
+  })
+
+  it('places each start that qualifies and lists the one that does not, keeping NODE_OPTIONS for it', async () => {
+    const dir = await copyFixture('nestjs-realworld')
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.start', before: 'node index.js', after: `node ${REQ} index.js` },
+      { file: 'package.json', where: 'scripts.start:prod', before: 'node dist/main.js', after: `node ${REQ} dist/main.js` },
+    ])
+    // nodemon.json sets its own exec, so start:watch is unplaced, with the reason.
+    expect(plan.startPath?.unplaced).toEqual([
+      {
+        file: path.join(dir, 'package.json'),
+        where: 'scripts.start:watch',
+        command: 'nodemon',
+        reason: 'nodemon runs its own `exec` command, which may not be node',
+      },
+    ])
+    expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
+    // prestart:prod runs tsc; it is never a start.
+    expect(edits(plan).some((e) => e.where === 'scripts.prestart:prod')).toBe(false)
+  })
+
+  it('takes a start that runs serve once, and carries the Dockerfile CMD through it', async () => {
+    const dir = await copyFixture('koa-rest')
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.serve', before: 'node dist/server.js', after: `node ${REQ} dist/server.js` },
+      {
+        file: 'Dockerfile',
+        where: 'CMD (line 19)',
+        before: 'CMD [ "npm", "run", "start" ]',
+        after: 'ENV OTEL_SERVICE_NAME="node-typescript-koa-rest"\nCMD [ "npm", "run", "start" ]',
+      },
+    ])
+    expect(plan.startPath?.unplaced).toEqual([])
+    expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
+  })
+
+  it('follows a Dockerfile CMD that runs npm run start:prod into that script edit', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({ name: 'api', scripts: { build: 'tsc', 'start:prod': 'node dist/main.js' } }),
+      Dockerfile: 'FROM node:22\nWORKDIR /app\nCOPY . .\nCMD ["npm", "run", "start:prod"]\n',
+      'src/main.ts': "require('http').createServer().listen(3000)\n",
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.start:prod', before: 'node dist/main.js', after: `node ${REQ} dist/main.js` },
+      {
+        file: 'Dockerfile',
+        where: 'CMD (line 4)',
+        before: 'CMD ["npm", "run", "start:prod"]',
+        after: 'ENV OTEL_SERVICE_NAME="api"\nCMD ["npm", "run", "start:prod"]',
+      },
+    ])
+    expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
+  })
+
+  it('never reads start:debug, start:test or a tooling start:db on its own', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({
+        name: 'api',
+        scripts: {
+          'start:debug': 'nest start --debug --watch',
+          'start:test': 'cross-env NODE_ENV=test nest start',
+          'start:db': 'npm run migrate:up && npm run seed',
+          build: 'nest build',
+        },
+      }),
+      'src/main.ts': 'export {}\n',
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(plan.startPath?.edits).toEqual([])
+    expect(plan.startPath?.unplaced).toEqual([expect.objectContaining({ where: 'scripts', reason: expect.stringMatching(/^package.json has no start script/) })])
+    // #2373: nothing carries the preload, so no dependency and no .env.neat.
+    expect(plan.dependencyEdits).toEqual([])
+    expect(envNeat(plan)).toBe('')
+  })
+
+  it('attaches a package by its one placed named start, and lists an unplaced serve beside it', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({
+        name: 'api',
+        scripts: { 'start:prod': 'pm2 start ecosystem.config.js', serve: 'node dist/server.js' },
+      }),
+      'src/server.js': "require('http').createServer().listen(3000)\n",
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.serve', before: 'node dist/server.js', after: `node ${REQ} dist/server.js` },
+    ])
+    expect(plan.startPath?.unplaced).toEqual([
+      expect.objectContaining({ where: 'scripts.start:prod', reason: expect.stringMatching(/pm2/) }),
+    ])
+    expect(plan.dependencyEdits.map((d) => d.name)).toContain('@neat.is/otel-node')
+    expect(envNeat(plan)).toMatch(/^NODE_OPTIONS=/m)
   })
 })
 
@@ -728,5 +882,204 @@ describe('Node start path: a service qualified by its directory', () => {
     expect(envNeat(plan)).toMatch(/^OTEL_SERVICE_NAME=web@web$/m)
     expect(edits(plan).find((e) => e.file === 'Dockerfile')?.after).toContain('ENV OTEL_SERVICE_NAME="web@web"')
     expect(mapEdits(plan)[0]?.after).toEqual({ name: 'web@web' })
+  })
+})
+
+describe('Node start path: the Dockerfile preload resolves from the working directory (#2369)', () => {
+  // A per-service Dockerfile built from the workspace root, as a pnpm or npm
+  // workspace image usually is: the command runs from WORKDIR /app.
+  const ROOT_IMAGE = [
+    'FROM node:22-slim',
+    'WORKDIR /app',
+    'COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./',
+    'COPY packages packages',
+    'COPY apps/api apps/api',
+    'RUN corepack enable && pnpm install --frozen-lockfile --prod --filter "api..."',
+    'CMD ["node", "apps/api/main.mjs"]',
+    '',
+  ].join('\n')
+  const api = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ name: 'api', type: 'module', scripts: { start: 'node main.mjs' }, ...extra }, null, 2)
+
+  async function monorepo(files: Record<string, string>): Promise<{ root: string; svc: string }> {
+    const root = await service(files)
+    return { root, svc: path.join(root, 'apps', 'api') }
+  }
+  async function dockerAfter(svc: string): Promise<string | undefined> {
+    const plan = await javascriptInstaller.plan(svc, { project: 'shop', serviceName: 'api' })
+    return (plan.startPath?.edits ?? []).find((e) => e.file === path.join(svc, 'Dockerfile'))?.after
+  }
+  async function dockerUnplaced(svc: string): Promise<string | undefined> {
+    const plan = await javascriptInstaller.plan(svc, { project: 'shop', serviceName: 'api' })
+    return plan.startPath?.unplaced.find((u) => u.file === path.join(svc, 'Dockerfile'))?.reason
+  }
+
+  it('names the file under the service in a pnpm workspace with the default isolated layout', async () => {
+    const { svc } = await monorepo({
+      'package.json': JSON.stringify({ name: 'mono', private: true, packageManager: 'pnpm@10.28.0' }),
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': ROOT_IMAGE,
+    })
+    expect(await dockerAfter(svc)).toBe(
+      'ENV OTEL_SERVICE_NAME="api"\nCMD ["node", "--import", "./apps/api/node_modules/@neat.is/otel-node/register.mjs", "apps/api/main.mjs"]',
+    )
+  })
+
+  it('names register.cjs for a --require preload', async () => {
+    const { svc } = await monorepo({
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+      'apps/api/package.json': JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }),
+      'apps/api/server.js': 'console.log(1)\n',
+      'apps/api/Dockerfile': 'FROM node:22-slim\nWORKDIR /srv\nCOPY . .\nRUN pnpm install --frozen-lockfile\nCMD node apps/api/server.js\n',
+    })
+    expect(await dockerAfter(svc)).toContain('CMD node --require ./apps/api/node_modules/@neat.is/otel-node/register.cjs apps/api/server.js')
+  })
+
+  it('keeps the bare specifier where pnpm hoists (node-linker=hoisted, in .npmrc or pnpm-workspace.yaml)', async () => {
+    for (const files of [{ '.npmrc': 'node-linker=hoisted\n' }, { 'pnpm-workspace.yaml': 'nodeLinker: hoisted\npackages:\n  - apps/*\n' }]) {
+      const { svc } = await monorepo({
+        'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+        'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+        ...files,
+        'apps/api/package.json': api(),
+        'apps/api/main.mjs': 'console.log(1)\n',
+        'apps/api/Dockerfile': ROOT_IMAGE,
+      })
+      expect(await dockerAfter(svc)).toContain(`"--import", "@neat.is/otel-node/register", "apps/api/main.mjs"`)
+    }
+  })
+
+  it('keeps the bare specifier in an npm workspace, which hoists to the root', async () => {
+    const { svc } = await monorepo({
+      'package.json': JSON.stringify({ name: 'mono', private: true, workspaces: ['apps/*'] }),
+      'package-lock.json': '{"lockfileVersion":3}\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci --omit=dev\nCMD ["node", "apps/api/main.mjs"]\n',
+    })
+    expect(await dockerAfter(svc)).toContain(`"--import", "@neat.is/otel-node/register", "apps/api/main.mjs"`)
+  })
+
+  it('keeps the bare specifier when the image runs from inside the service directory', async () => {
+    const { svc } = await monorepo({
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile':
+        'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN pnpm install --frozen-lockfile\nWORKDIR apps/api\nCMD ["node", "main.mjs"]\n',
+    })
+    expect(await dockerAfter(svc)).toContain(`"--import", "@neat.is/otel-node/register", "main.mjs"`)
+  })
+
+  it('rewrites a bare preload an earlier plan wrote, where it does not resolve', async () => {
+    const { svc } = await monorepo({
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': ROOT_IMAGE.replace(
+        'CMD ["node", "apps/api/main.mjs"]',
+        'ENV OTEL_SERVICE_NAME="api"\nCMD ["node", "--import", "@neat.is/otel-node/register", "apps/api/main.mjs"]',
+      ),
+    })
+    expect(await dockerAfter(svc)).toBe('CMD ["node", "--import", "./apps/api/node_modules/@neat.is/otel-node/register.mjs", "apps/api/main.mjs"]')
+    // Once rewritten, the start is carried and a second plan changes nothing.
+    const fixed = (await read(svc, 'Dockerfile')).replace(
+      '"--import", "@neat.is/otel-node/register"',
+      '"--import", "./apps/api/node_modules/@neat.is/otel-node/register.mjs"',
+    )
+    await fs.writeFile(path.join(svc, 'Dockerfile'), fixed)
+    expect(await dockerAfter(svc)).toBeUndefined()
+  })
+
+  it("leaves a Yarn Plug'n'Play image unplaced, and hoists for Yarn classic", async () => {
+    const { svc } = await monorepo({
+      'yarn.lock': '__metadata:\n  version: 8\n',
+      '.yarnrc.yml': 'enableTelemetry: false\n',
+      'package.json': JSON.stringify({ name: 'mono', private: true, packageManager: 'yarn@4.5.0', workspaces: ['apps/*'] }),
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN yarn install --immutable\nCMD ["node", "apps/api/main.mjs"]\n',
+    })
+    expect(await dockerUnplaced(svc)).toMatch(/Plug'n'Play/)
+    const classic = await monorepo({
+      'yarn.lock': '# yarn lockfile v1\n',
+      'package.json': JSON.stringify({ name: 'mono', private: true, workspaces: ['apps/*'] }),
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN yarn install --frozen-lockfile\nCMD ["node", "apps/api/main.mjs"]\n',
+    })
+    expect(await dockerAfter(classic.svc)).toContain(`"--import", "@neat.is/otel-node/register", "apps/api/main.mjs"`)
+  })
+
+  it('leaves an image with no WORKDIR on a base other than node unplaced, and runs a node base from /', async () => {
+    const unknown = await service({
+      'package.json': JSON.stringify({ name: 'api', main: 'server.js' }),
+      'server.js': 'console.log(1)\n',
+      Dockerfile: 'FROM registry.example.com/base/node-runtime:22\nCOPY . .\nRUN npm ci\nCMD ["node", "server.js"]\n',
+    })
+    const plan = await javascriptInstaller.plan(unknown, { project: 'shop', serviceName: 'api' })
+    expect(plan.startPath?.unplaced.find((u) => u.file === path.join(unknown, 'Dockerfile'))?.reason).toMatch(/sets no WORKDIR/)
+    const official = await service({
+      'package.json': JSON.stringify({ name: 'api', main: 'server.js' }),
+      'server.js': 'console.log(1)\n',
+      Dockerfile: 'FROM node:22\nCOPY . .\nRUN npm ci\nCMD ["node", "server.js"]\n',
+    })
+    const plan2 = await javascriptInstaller.plan(official, { project: 'shop', serviceName: 'api' })
+    expect(edits(plan2).find((e) => e.file === 'Dockerfile')?.after).toContain(`"node", "--require", "@neat.is/otel-node/register", "server.js"`)
+  })
+
+  it("skips node options' values when finding the script (--env-file .env, --loader x, -C x)", async () => {
+    for (const opts of [['--env-file', '.env'], ['--loader', 'tsx'], ['-C', 'production'], ['--title', 'api']]) {
+      const { svc } = await monorepo({
+        'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+        'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+        'apps/api/package.json': api(),
+        'apps/api/main.mjs': 'console.log(1)\n',
+        'apps/api/Dockerfile': ROOT_IMAGE.replace('CMD ["node", "apps/api/main.mjs"]', `CMD ["node", ${opts.map((o) => JSON.stringify(o)).join(', ')}, "apps/api/main.mjs"]`),
+      })
+      expect(await dockerAfter(svc)).toContain('"./apps/api/node_modules/@neat.is/otel-node/register.mjs"')
+    }
+  })
+
+  it('leaves a node command whose script it cannot tell unplaced', async () => {
+    for (const cmd of ['CMD ["node", "-e", "require(\'./apps/api/main.mjs\')"]', 'CMD ["node", "--some-new-flag", "value", "apps/api/main.mjs"]']) {
+      const { svc } = await monorepo({
+        'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+        'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+        'apps/api/package.json': api(),
+        'apps/api/main.mjs': 'console.log(1)\n',
+        'apps/api/Dockerfile': ROOT_IMAGE.replace('CMD ["node", "apps/api/main.mjs"]', cmd),
+      })
+      expect(await dockerUnplaced(svc)).toMatch(/cannot tell which argument/)
+    }
+  })
+
+  it('keeps the bare specifier where pnpm dedupes a direct dependency the root also declares', async () => {
+    const { svc } = await monorepo({
+      'package.json': JSON.stringify({ name: 'mono', private: true, dependencies: { '@neat.is/otel-node': '^0.13.9' } }),
+      '.npmrc': 'dedupe-direct-deps=true\n',
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': ROOT_IMAGE,
+    })
+    expect(await dockerAfter(svc)).toContain(`"--import", "@neat.is/otel-node/register", "apps/api/main.mjs"`)
+  })
+
+  it('leaves a WORKDIR built from a variable unplaced', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({ name: 'api', main: 'server.js' }),
+      'server.js': 'console.log(1)\n',
+      Dockerfile: 'FROM node:22\nARG APP=/app\nWORKDIR $APP\nCOPY . .\nRUN npm ci\nCMD ["node", "server.js"]\n',
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop', serviceName: 'api' })
+    expect(plan.startPath?.unplaced.find((u) => u.file === path.join(dir, 'Dockerfile'))?.reason).toMatch(/WORKDIR from a variable/)
   })
 })

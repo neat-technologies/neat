@@ -173,32 +173,28 @@ function describe(r: UiFlowSideResult): string {
   return 'passed'
 }
 
+/**
+ * One flow's verdict (recon-ui-flows.md §4): regressed when base passed and head didn't; unknown,
+ * with its reason and why, when it can't be judged; passed otherwise.
+ */
+export function flowVerdict(o: UiReplayOutcome): { outcome: 'passed' } | { outcome: 'regressed'; why: string } | { outcome: 'unknown'; reason: GateUnknownReason; why: string } {
+  if (o.plan.expectationChanged) return { outcome: 'unknown', reason: 'expectation-changed', why: 'head changed its anchors; a person decides' }
+  const notRun = o.base.status === 'not-run' ? o.base : o.head.status === 'not-run' ? o.head : undefined
+  if (notRun) return { outcome: 'unknown', reason: notRunReason(notRun.reason), why: `not run (${notRun.reason})` }
+  if (o.base.status === 'passed' && o.head.status !== 'passed') return { outcome: 'regressed', why: `passed on base, ${describe(o.head)} on head` }
+  if (o.base.status === 'step-missing' && o.head.status !== 'passed') return { outcome: 'unknown', reason: 'recording-stale', why: `${describe(o.base)} on base` }
+  if (o.base.status === 'anchor-failed' && o.head.status !== 'passed') return { outcome: 'unknown', reason: 'failing-on-base', why: `${describe(o.base)} on base` }
+  return { outcome: 'passed' }
+}
+
 /** `ui-replay`'s verdict over base and head (recon-ui-flows.md §4). */
 export function uiReplayVerdict(outcomes: readonly UiReplayOutcome[]): GateProviderResult {
   const regressed: string[] = []
   const unknowns: { name: string; reason: GateUnknownReason; why: string }[] = []
   for (const o of outcomes) {
-    const name = o.plan.name
-    if (o.plan.expectationChanged) {
-      unknowns.push({ name, reason: 'expectation-changed', why: 'head changed its anchors; a person decides' })
-      continue
-    }
-    const notRun = o.base.status === 'not-run' ? o.base : o.head.status === 'not-run' ? o.head : undefined
-    if (notRun) {
-      unknowns.push({ name, reason: notRunReason(notRun.reason), why: `not run (${notRun.reason})` })
-      continue
-    }
-    if (o.base.status === 'passed' && o.head.status !== 'passed') {
-      regressed.push(`${name}: passed on base, ${describe(o.head)} on head`)
-      continue
-    }
-    if (o.base.status === 'step-missing' && o.head.status !== 'passed') {
-      unknowns.push({ name, reason: 'recording-stale', why: `${describe(o.base)} on base` })
-      continue
-    }
-    if (o.base.status === 'anchor-failed' && o.head.status !== 'passed') {
-      unknowns.push({ name, reason: 'failing-on-base', why: `${describe(o.base)} on base` })
-    }
+    const v = flowVerdict(o)
+    if (v.outcome === 'regressed') regressed.push(`${o.plan.name}: ${v.why}`)
+    else if (v.outcome === 'unknown') unknowns.push({ name: o.plan.name, reason: v.reason, why: v.why })
   }
   if (regressed.length > 0) {
     return { name: 'ui-replay', status: 'fail', detail: `${regressed.length} of ${outcomes.length} flows regressed: ${regressed.slice(0, 5).join('; ')}` }

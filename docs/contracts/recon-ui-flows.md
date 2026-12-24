@@ -126,6 +126,7 @@ The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) f
 
 - Flow names, step numbers, anchor indexes, roles, labels and reason codes.
 - Never an input's value, a screenshot, a page's text beyond the labels a recording names, or a concrete URL.
+- What a run keeps per flow for a reader and the console, `UiReplayEvidence`, is in [`sandbox-qa.md`](./sandbox-qa.md) section 6 (neat-infra#701). It holds only the above, plus each flow's route templates and why it ran.
 
 ## 6. Not built, and not decided here
 

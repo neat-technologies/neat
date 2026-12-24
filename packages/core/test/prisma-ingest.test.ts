@@ -267,6 +267,7 @@ describe('@prisma/instrumentation matches the client (#2271)', () => {
           name: 'realworld',
           version: '1.0.0',
           main: 'index.js',
+          scripts: { start: 'node index.js' },
           dependencies: { '@prisma/client': '^4.16.1', '@prisma/instrumentation': '^5.0.0', express: '^4.19.0' },
         }),
       )

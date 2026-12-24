@@ -19,12 +19,18 @@ import {
   GateRunRecordSchema,
   N8nWorkflowsEvidenceSchema,
   ReconWorkerDispatchSchema as ReconDispatchSchema,
+  UiReplayEvidenceSchema,
+  type UiReplayEvidence,
   type CasesEvidence,
   type GateRunRecord,
   type N8nWorkflowsEvidence,
   type ReconSubject,
   type ReconWorkerDispatch as ReconDispatch,
   type GateUnknownReason,
+  type GateTestRunner,
+  type GateTestNeeds,
+  gateTestFields,
+  GateConditionNameSchema,
 } from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
@@ -49,6 +55,11 @@ export interface WorkerCondition {
   coverage?: WorkerCoverage
   /** On an unknown condition only: why, from the closed list (no-regression-gate.md section 5, neat#2238). */
   reason?: GateUnknownReason
+  /** The tests check's, beside the reasons that allow them (neat#2441). */
+  testRunner?: GateTestRunner
+  testNeeds?: GateTestNeeds
+  /** A built-in condition the gate listed in `advisory` (ADR-325): shown, never failing the run. */
+  advisory?: true
 }
 
 /** A case as the control plane takes it: its `detail` line is prose the control plane drops, so it isn't sent. */
@@ -63,6 +74,8 @@ export interface TerminalCallback {
   workflows?: N8nWorkflowsEvidence
   /** The `cases` check's evidence, without each case's prose. */
   cases?: Omit<CasesEvidence, 'cases'> & { cases: WorkerCase[] }
+  /** The `ui-replay` check's per-flow evidence (recon-worker.md rule 7, neat-infra#701). */
+  uiFlows?: UiReplayEvidence
 }
 
 /** Time kept back from the deadline for the terminal callback after the gate is stopped. */
@@ -121,6 +134,8 @@ export const CONDITIONS_DROPPED = 'worker:conditions-dropped'
  * `unknown` oracle condition takes the last place, so the run can't derive `passed` from the
  * conditions that remained (recon-worker.md rule 6).
  */
+const BUILTIN_NAMES: ReadonlySet<string> = new Set(GateConditionNameSchema.options)
+
 export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const advisory = new Set(record.advisory ?? [])
   const all = record.verdict.conditions
@@ -128,12 +143,18 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const mapped = sendable.map((c): WorkerCondition => {
     const coverage = coverageOf(c.coverage)
     // The reason, never the detail: the control plane stores no free text (neat-infra recon-runs rule 10).
+    // A built-in in `advisory` (an advisory blast radius, ADR-325) stays `oracle`, and says so when it
+    // failed: a pass counts either way, so it carries nothing a control plane might not take. A
+    // non-required provider's condition is `agent`, as before (recon-worker.md rule 6).
+    const builtin = BUILTIN_NAMES.has(c.name)
     return {
       name: c.name,
       status: c.status,
-      source: advisory.has(c.name) ? 'agent' : 'oracle',
+      source: advisory.has(c.name) && !builtin ? 'agent' : 'oracle',
+      ...(advisory.has(c.name) && builtin && c.status === 'fail' ? { advisory: true as const } : {}),
       ...(coverage ? { coverage } : {}),
       ...(c.status === 'unknown' && c.reason ? { reason: c.reason } : {}),
+      ...(c.status === 'unknown' ? gateTestFields(c) : {}),
     }
   })
   if (mapped.length === all.length && mapped.length <= MAX_CONDITIONS) return mapped
@@ -211,6 +232,27 @@ export function workflowsOf(record: GateRunRecord): { workflows?: N8nWorkflowsEv
       workflowsLeftOut: ev.workflowsLeftOut,
     },
   }
+}
+
+/**
+ * The `ui-replay` check's evidence for the terminal callback (recon-worker.md rule 7, neat-infra#701): the gate run's
+ * own, as the control plane takes it. Left off whole, with `why`, when any name or count is past what it takes.
+ */
+export function uiFlowsOf(record: GateRunRecord): { uiFlows?: UiReplayEvidence; why?: string } {
+  const raw = record.sandbox?.['ui-replay']
+  if (raw === undefined) return {}
+  const parsed = UiReplayEvidenceSchema.safeParse(raw)
+  if (!parsed.success) return { why: 'the ui-replay evidence did not parse' }
+  const ev = parsed.data
+  const names = [
+    ...ev.flows.flatMap((f) => [f.name, f.start, ...f.reach, ...f.anchors.flatMap((a) => [a.role, a.label])]),
+    ...ev.skipped,
+    ...ev.drafts.flatMap((d) => [d.method, d.path, d.service]),
+  ]
+  if (!names.every((n) => line(n))) return { why: 'the ui-replay evidence has a name the control plane would refuse' }
+  const counts = [ev.flowsLeftOut, ev.skippedLeftOut, ev.draftsLeftOut, ...ev.flows.map((f) => f.steps)]
+  if (counts.some((n) => n > MAX_COUNT)) return { why: "the ui-replay evidence has a count past the control plane's cap" }
+  return { uiFlows: ev }
 }
 
 /** The `cases` check's evidence for the terminal callback, without each case's prose. As `workflowsOf`. */
@@ -357,7 +399,14 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
   const phase = (p: WorkerPhase) => callback({ phase: p })
   const finish = async (t: TerminalCallback): Promise<number> => {
     if (await callback(t as unknown as Record<string, unknown>)) return 0
-    // Case faults are the newest thing the evidence carries: a control plane that doesn't take them yet keeps the rest.
+    // ui-replay's per-flow evidence is the newest thing a callback carries: a control plane that doesn't take it yet
+    // keeps the rest (neat-infra#701).
+    if (lastStatus === 400 && t.uiFlows !== undefined) {
+      const { uiFlows: _uiFlows, ...rest } = t
+      if (await callback(rest)) return 0
+      t = rest
+    }
+    // Case faults are the newest thing the evidence carries before that: a control plane that doesn't take them yet keeps the rest.
     if (lastStatus === 400 && t.cases?.cases.some((c) => c.faults)) {
       const cases = { ...t.cases, cases: t.cases.cases.map(({ faults: _faults, ...c }) => c) }
       if (await callback({ ...t, cases })) return 0
@@ -367,14 +416,18 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const extras =
       t.workflows !== undefined ||
       t.cases !== undefined ||
-      (t.conditions ?? []).some((c) => c.coverage !== undefined || c.reason !== undefined)
+      t.uiFlows !== undefined ||
+      (t.conditions ?? []).some((c) => c.coverage !== undefined || c.reason !== undefined || c.testRunner !== undefined || c.testNeeds !== undefined || c.advisory !== undefined)
     if (lastStatus !== 400 || !extras) return 1
     err('neat recon worker: the control plane refused the evidence, so the conditions are sent without it\n')
     const plain = {
       completed: true as const,
       ...(t.reason ? { reason: t.reason } : {}),
       // A control plane that doesn't take a condition's reason yet still gets the verdict (neat#2238).
-      ...(t.conditions ? { conditions: t.conditions.map(({ coverage: _coverage, reason: _reason, ...c }) => c) } : {}),
+      // One that doesn't take `advisory` yet already never fails a run on an `agent` condition (ADR-325).
+      ...(t.conditions
+        ? { conditions: t.conditions.map(({ coverage: _coverage, reason: _reason, testRunner: _runner, testNeeds: _needs, advisory, ...c }) => (advisory ? { ...c, source: 'agent' as const } : c)) }
+        : {}),
       ...(t.directives ? { directives: t.directives } : {}),
     }
     return (await callback(plain)) ? 0 : 1
@@ -453,7 +506,12 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       NEAT_GATE_SCOPE: dispatch.scope === 'full' ? 'full' : 'blast-radius',
     }
     const watch = progressWatch({ now, send: (p) => callback({ phase: 'exercise', progress: p }) })
-    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, '--json'], {
+    // The project's own ceilings, only those it set: an unset one is measured at its default and warns (ADR-325).
+    const ceilings = [
+      ...(dispatch.blastRadius?.maxFiles !== undefined ? ['--max-files', String(dispatch.blastRadius.maxFiles)] : []),
+      ...(dispatch.blastRadius?.maxServices !== undefined ? ['--max-services', String(dispatch.blastRadius.maxServices)] : []),
+    ]
+    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, ...ceilings, '--json'], {
       cwd: repo,
       timeoutMs: budget,
       env,
@@ -489,13 +547,15 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     // the control plane couldn't take it, so the conditions and the verdict still land.
     const workflows = workflowsOf(parsed)
     const cases = casesOf(parsed)
-    for (const why of [workflows.why, cases.why]) if (why) err(`neat recon worker: ${why}, so it was not sent\n`)
+    const uiFlows = uiFlowsOf(parsed)
+    for (const why of [workflows.why, cases.why, uiFlows.why]) if (why) err(`neat recon worker: ${why}, so it was not sent\n`)
     return finish({
       completed: true,
       conditions: conditionsOf(parsed),
       ...(directives.length ? { directives } : {}),
       ...(workflows.workflows ? { workflows: workflows.workflows } : {}),
       ...(cases.cases ? { cases: cases.cases } : {}),
+      ...(uiFlows.uiFlows ? { uiFlows: uiFlows.uiFlows } : {}),
     })
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)

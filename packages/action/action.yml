@@ -54,13 +54,13 @@ inputs:
     required: false
     default: ''
   gate-max-files:
-    description: 'Blast-radius ceiling for the no-regression gate: the most changed files a passing PR may touch. Default 50.'
+    description: 'Blast-radius limit for the no-regression gate: the most files (changed files plus the files that import or call them) a passing PR may reach. Unset (the default), a PR over 50 is reported but does not fail the gate; set it to make going over block.'
     required: false
-    default: '50'
+    default: ''
   gate-max-services:
-    description: 'Blast-radius ceiling for the no-regression gate: the most services a passing PR may touch. Default 10.'
+    description: 'Blast-radius limit for the no-regression gate: the most services a passing PR may touch. Unset (the default), a PR over 10 is reported but does not fail the gate; set it to make going over block.'
     required: false
-    default: '10'
+    default: ''
   merge-on-pass:
     description: 'Merge on pass for the no-regression gate. "off" (default) never merges. "auto" merges a pull request whose gate verdict passed: it turns on GitHub auto-merge (squash), and when GitHub refuses that because the PR can already be merged, it merges directly, pinned to the head commit the gate checked. Any other verdict turns auto-merge off and never merges. Needs a token with pull-requests: write and contents: write, and the repository to allow auto-merge for the first route.'
     required: false

@@ -118,6 +118,14 @@ describe('writing a verdict file', () => {
     expect(v.conditions).toEqual([{ name: 'tests', status: 'unknown', reason: 'sandbox-unavailable', required: true }])
   })
 
+  it('keeps a blast radius over the default limit as not required, and the file still counts (ADR-325)', async () => {
+    const warned: NoRegressionGateVerdict = { ...verdict(), advisory: ['blast-radius'] }
+    warned.conditions.push({ name: 'blast-radius', status: 'fail', detail: '61 files' })
+    expect((await gate([], { gate: async () => warned })).code).toBe(0)
+    expect((await readFile()).conditions).toContainEqual({ name: 'blast-radius', status: 'fail', required: false })
+    expect(await check()).toMatchObject({ code: 0, result: { ok: true } })
+  })
+
   it('writes nothing, and exits 1, when a file moved during the run', async () => {
     const r = await gate([], {
       gate: async () => {
