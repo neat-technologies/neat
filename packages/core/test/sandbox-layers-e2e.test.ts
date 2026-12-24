@@ -330,6 +330,8 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
           last = n
           await new Promise((resolve) => setTimeout(resolve, 1000))
         }
+        // A sink that never settles can't pass on its last reading.
+        if (same < 2) throw new Error(`server-span count never settled at the sink (last read ${last})`)
         return last
       }
       const before = await settled()
