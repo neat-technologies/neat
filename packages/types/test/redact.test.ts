@@ -3,11 +3,10 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import path from 'node:path'
 import {
   DB_ERROR_REDACTED,
-  DB_STATEMENT_REDACTED,
   DbErrorMessages,
   grpcStatusLine,
   isDbErrorType,
-  maskStatement,
+  maskStatementAttributes,
   redactDbErrorText,
   redactGrpcErrorText,
   redactStackText,
@@ -309,11 +308,27 @@ describe('stack redaction keeps every frame and drops every message line', () =>
   })
 })
 
-describe('maskStatement (stub until #2386)', () => {
-  it('fails closed', () => {
-    expect(maskStatement(`SELECT * FROM users WHERE email = '${CANARY}'`, 'mysql')).toBe(DB_STATEMENT_REDACTED)
-    expect(maskStatement('')).toBe('')
-    expect(maskStatement(DB_STATEMENT_REDACTED)).toBe(DB_STATEMENT_REDACTED)
+describe('maskStatementAttributes, the one statement masker', () => {
+  it('masks literals and keeps tables, by db.system', () => {
+    const attrs: Record<string, unknown> = { 'db.system': 'mysql', 'db.statement': `SELECT id FROM users WHERE email = '${CANARY}'` }
+    expect(maskStatementAttributes(attrs)).toBe(true)
+    expect(attrs['db.statement']).toBe('SELECT id FROM users WHERE email = ?')
+  })
+  it('reads a Prisma span by its scope, and any other span with no system conservatively', () => {
+    const prisma: Record<string, unknown> = { 'db.statement': `SELECT "id" FROM "users" WHERE "email" = 'x@y.z'` }
+    maskStatementAttributes(prisma, 'prisma')
+    expect(prisma['db.statement']).toBe('SELECT "id" FROM "users" WHERE "email" = ?')
+    const none: Record<string, unknown> = { 'db.statement': `SELECT id FROM users WHERE email = "${CANARY}"` }
+    maskStatementAttributes(none)
+    expect(JSON.stringify(none)).not.toContain(CANARY)
+  })
+  it('honours a caller marker that extends the base one', () => {
+    const span = exceptionSpan({ type: '22P02', message: PG_MSG })
+    redactDbErrorText(span, [], { marker: `${DB_ERROR_REDACTED} (switch)` })
+    expect(span.events![0]!.attributes!['exception.message']).toBe(`${DB_ERROR_REDACTED} (switch)`)
+    const other = exceptionSpan({ type: '22P02', message: PG_MSG })
+    redactDbErrorText(other, [], { marker: 'not a marker' })
+    expect(other.events![0]!.attributes!['exception.message']).toBe(DB_ERROR_REDACTED)
   })
 })
 
@@ -330,8 +345,9 @@ describe('the subpath imports nothing at runtime', () => {
     }
   })
   it('dist: no import or require in either format', () => {
+    // turbo builds before test (turbo.json), so dist is there to read.
     const dist = path.join(__dirname, '..', 'dist', 'redact')
-    if (!existsSync(dist)) return
+    expect(existsSync(dist)).toBe(true)
     for (const f of ['index.js', 'index.cjs']) {
       const out = readFileSync(path.join(dist, f), 'utf8')
       expect(out, f).not.toMatch(/\brequire\(/)

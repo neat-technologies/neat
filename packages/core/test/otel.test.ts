@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
-import { DB_ERROR_REDACTED, DB_STATEMENT_REDACTED } from '@neat.is/types/redact'
+import { DB_ERROR_REDACTED } from '@neat.is/types/redact'
 import {
   buildOtelReceiver,
   parseOtlpRequest,
@@ -339,7 +339,8 @@ describe('parseOtlpRequest', () => {
 
   it('masks the statement at ingest, after reading its table and columns (#2384)', () => {
     const spans = parseOtlpRequest(SAMPLE_BODY)
-    expect(spans[1].attributes['db.statement']).toBe(DB_STATEMENT_REDACTED)
+    // No literal in it, so the mask leaves it as written.
+    expect(spans[1].attributes['db.statement']).toBe('SELECT now()')
     expect(spans[1].dbColumns).toEqual([])
     expect(spans[1].dbStatementKey).toBe(parseOtlpRequest(SAMPLE_BODY, { redact: false })[1].dbStatementKey)
   })

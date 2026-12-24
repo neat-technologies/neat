@@ -102,3 +102,35 @@ describe('failed gRPC calls at ingest (#2383 rule)', () => {
     expect(s!.attributes['rpc.grpc.status_message']).toBe('13 INTERNAL')
   })
 })
+
+describe('statement literals at ingest, through the preload\'s masker (#2384, #2400)', () => {
+  const dbSpan = (statement: string, attrs: Array<{ key: string; value: { stringValue: string } }>, scope?: string) =>
+    ({
+      resourceSpans: [
+        {
+          resource: { attributes: [{ key: 'service.name', value: str('svc') }] },
+          scopeSpans: [
+            {
+              ...(scope ? { scope: { name: scope } } : {}),
+              spans: [span('t7', 'd1', { kind: 3, attributes: [...attrs, { key: 'db.statement', value: str(statement) }] })],
+            },
+          ],
+        },
+      ],
+    }) as OtlpTracesRequest
+  it.each([
+    ['sqlite, double quotes read as a string (Python sqlite3 shape)', `SELECT id FROM users WHERE email = "${CANARY}"`, [{ key: 'db.system', value: str('sqlite') }], 'opentelemetry.instrumentation.sqlite3'],
+    ['no db.system at all, read conservatively', `SELECT id FROM users WHERE email = "${CANARY}" OR note = 'it\\'s ${CANARY}'`, [], undefined],
+    ['bigquery-style double quotes', `SELECT id FROM \`shop.users\` WHERE email = "${CANARY}"`, [{ key: 'db.system', value: str('bigquery') }], undefined],
+    ['mysql2-style inlined values', `SELECT id FROM users WHERE email = '${CANARY}' AND age = 42`, [{ key: 'db.system', value: str('mysql') }], undefined],
+  ])('%s: the canary goes and the table stays', (_label, statement, attrs, scope) => {
+    const [s] = parseOtlpRequest(dbSpan(statement, attrs, scope), { memory: new DbErrorMessages() })
+    expect(text(s)).not.toContain(CANARY)
+    expect(s!.dbTable).toBe(parseOtlpRequest(dbSpan(statement, attrs, scope), { redact: false })[0]!.dbTable)
+  })
+  it('reads a Prisma span with no db.system by its scope, as the preload does', () => {
+    const statement = 'SELECT "public"."users"."id" FROM "public"."users" WHERE "public"."users"."email" = $1'
+    const [s] = parseOtlpRequest(dbSpan(statement, [], 'prisma'), { memory: new DbErrorMessages() })
+    expect(s!.attributes['db.statement']).toBe(statement)
+  })
+})

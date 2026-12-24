@@ -166,21 +166,22 @@ describe('a database span nested in one for the same statement', () => {
   })
 
   it('counts a parent and child with different statements twice with ingest redaction on (#2384)', async () => {
-    // Redaction masks both statements to the same text; the pairing must still
-    // read them as different queries, from the key parse took before masking.
+    // Two queries that differ only in a literal mask to the same text; the
+    // pairing must still read them as different queries, from the key parse
+    // took before masking.
     const body = JSON.parse(readFileSync(path.join(FIXTURE, 'knex-pg.otlp.json'), 'utf8')) as OtlpTracesRequest
     const wire = body.resourceSpans!.flatMap((rs) => rs.scopeSpans!.flatMap((ss) => ss.spans!))
-    const statementOfWire = (s: (typeof wire)[number]) =>
-      s.attributes?.find((a) => a.key === 'db.statement' || a.key === 'db.query.text')?.value?.stringValue
-    const knexWire = wire.find((s) => statementOfWire(s) === KNEX_SELECT)!
-    const versionWire = wire.find((s) => statementOfWire(s) === 'select version();')!
+    const statementAttr = (s: (typeof wire)[number]) => s.attributes!.find((a) => a.key === 'db.statement' || a.key === 'db.query.text')!
+    const knexWire = wire.find((s) => statementAttr(s)?.value?.stringValue === KNEX_SELECT)!
+    const versionWire = wire.find((s) => s.attributes?.some((a) => (a.key === 'db.statement' || a.key === 'db.query.text') && a.value?.stringValue === 'select version();'))!
     versionWire.parentSpanId = knexWire.spanId
+    statementAttr(knexWire).value = { stringValue: 'select "id" from "users" where "id" = 1' }
+    statementAttr(versionWire).value = { stringValue: 'select "id" from "users" where "id" = 2' }
     const parsed = parseOtlpRequest(body, { redact: true })
     const pick = (id: string | undefined) => parsed.find((s) => s.spanId === id)!
     const [version, knexSelect] = [pick(versionWire.spanId), pick(knexWire.spanId)]
-    expect(version.attributes['db.statement'] ?? version.attributes['db.query.text']).toBe(
-      knexSelect.attributes['db.statement'] ?? knexSelect.attributes['db.query.text'],
-    )
+    const masked = (s: ParsedSpan) => s.attributes['db.statement'] ?? s.attributes['db.query.text']
+    expect(masked(version)).toBe(masked(knexSelect))
     await ingest([version, knexSelect])
     expect(observedCalls(DB)).toBe(2)
   })

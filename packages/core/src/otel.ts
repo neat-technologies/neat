@@ -605,7 +605,7 @@ export function parseOtlpRequest(body: OtlpTracesRequest, opts: ParseOtlpOptions
         const dbTableFromSql = dbSqlText ? (tableFromSqlStatement(dbSqlText) ?? undefined) : undefined
         const dbColumnsFromSql = dbSqlText ? columnsFromSqlStatement(dbSqlText) : undefined
         const dbStatementKey = dbSqlText !== undefined ? statementPairKey(dbSqlText) : undefined
-        if (redact) maskStatementAttributes(attrs, dbSystemName)
+        if (redact) maskStatementAttributes(attrs, ss.scope?.name)
         // The ORM's own resolved table, emitted directly as `db.sql.table` (old
         // semconv) or, for a relational system, `db.collection.name` (new semconv).
         // Ground truth — no SELECT*/join/CTE parse degradation. mongodb keeps

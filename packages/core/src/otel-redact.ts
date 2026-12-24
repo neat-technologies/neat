@@ -1,4 +1,4 @@
-import { DbErrorMessages, maskStatement, redactDbErrorText, redactGrpcErrorText, type DbErrorSpan } from '@neat.is/types/redact'
+import { DbErrorMessages, maskStatementAttributes as maskShared, redactDbErrorText, redactGrpcErrorText, type DbErrorSpan } from '@neat.is/types/redact'
 import type { OtlpKeyValue, OtlpSpan, OtlpTracesRequest } from './otlp-wire.js'
 
 // Ingest-side database redaction (otel-ingest.md, §Ingest redacts database
@@ -27,7 +27,6 @@ const daemonMemory = new DbErrorMessages()
 const ERROR_TEXT_KEYS = ['exception.message', 'exception.stacktrace'] as const
 // Span attributes the rules rewrite: a failed gRPC call's copy of its error text.
 const SPAN_TEXT_KEYS = ['grpc.error_message', 'rpc.grpc.status_message'] as const
-export const STATEMENT_KEYS = ['db.statement', 'db.query.text'] as const
 
 function stringOf(kv: OtlpKeyValue | undefined): string | undefined {
   return typeof kv?.value?.stringValue === 'string' ? kv.value.stringValue : undefined
@@ -145,14 +144,13 @@ export function redactDbErrorsInRequest(
 }
 
 /**
- * Mask the literals in a span's flattened statement attributes. The caller has
+ * Mask the literals in a span's flattened statement attributes with the
+ * preload's own masker, given the span's instrumentation scope so a Prisma
+ * query span with no db.system reads the same on both sides. The caller has
  * already read the table and columns from the unmasked text.
  */
-export function maskStatementAttributes(attrs: Record<string, unknown>, system: string | undefined): void {
-  for (const key of STATEMENT_KEYS) {
-    const v = attrs[key]
-    if (typeof v === 'string') attrs[key] = maskStatement(v, system)
-  }
+export function maskStatementAttributes(attrs: Record<string, unknown>, scope: string | undefined): void {
+  maskShared(attrs, scope)
 }
 
 // The nested-span pairing (ingest/db-span-pair.ts) compares statements. It

@@ -23,6 +23,20 @@ import grpcStatusCodes from './grpc-status-codes.json' with { type: 'json' }
 
 export const DB_ERROR_REDACTED = 'database error text redacted'
 
+/**
+ * The marker a caller writes in place of the text. It must start with
+ * DB_ERROR_REDACTED, so every side recognises text the other already redacted;
+ * the preload adds its switch (`NEAT_OTEL_STRIP_DB_ERRORS=0 keeps it`).
+ */
+export interface RedactOptions {
+  marker?: string
+}
+
+function markerOf(opts: RedactOptions | undefined): string {
+  const m = opts?.marker
+  return m && m.startsWith(DB_ERROR_REDACTED) ? m : DB_ERROR_REDACTED
+}
+
 const STATUS_ERROR = 2
 
 export interface DbErrorEvent {
@@ -86,11 +100,11 @@ function rpcStatusCode(attrs: Record<string, unknown> | undefined): string | und
 
 // `<code> <NAME>` for a known gRPC status, by number or by name; else the
 // redaction line. Fail closed: only a known code keeps anything.
-function grpcLineFor(code: string): string {
+function grpcLineFor(code: string, marker: string): string {
   const name = GRPC_STATUS_NAMES[code]
   if (name) return `${code} ${name}`
   const num = GRPC_STATUS_CODES[code]
-  return num ? `${num} ${code}` : DB_ERROR_REDACTED
+  return num ? `${num} ${code}` : marker
 }
 
 // Span attributes that copy a failed gRPC call's error text.
@@ -114,10 +128,10 @@ export function isDbClientSpan(span: DbErrorSpan): boolean {
  * process that never saw the database span. What stays is `<code> <NAME>`
  * (`2 UNKNOWN`), from the status code table. Undefined for any other span.
  */
-export function grpcStatusLine(type: unknown, attrs: Record<string, unknown> | undefined): string | undefined {
+export function grpcStatusLine(type: unknown, attrs: Record<string, unknown> | undefined, opts?: RedactOptions): string | undefined {
   if (typeof type !== 'string') return undefined
   const code = rpcStatusCode(attrs)
-  return code !== undefined && code === type ? grpcLineFor(code) : undefined
+  return code !== undefined && code === type ? grpcLineFor(code, markerOf(opts)) : undefined
 }
 
 /**
@@ -157,7 +171,9 @@ const PY_SEPARATOR =
 const GO_GOROUTINE = /^goroutine \d+ \[[^\]]*\]:\s*$/
 const GO_FILE = /^\t\S+\.\w+:\d+(?: \+0x[0-9a-f]+)?\s*$/
 const LEADING_NAME = /^(Caused by: )?([A-Za-z_$*][\w$.*]*)(?::|$)/
-const ERROR_NAME = /(?:Error|Exception|Warning|Fault)$/
+// A name that ends like an error class, or pg's DatabaseError, whose name is
+// the bare word `error` (its stack starts `error: <message>`).
+const ERROR_NAME = /(?:Error|Exception|Warning|Fault)$|^error$/
 
 function indentOf(line: string): number {
   return /^\s*/.exec(line)?.[0].length ?? 0
@@ -248,9 +264,9 @@ export function redactStackText(stack: string, type: unknown, replacement: strin
 
 // ── Spans ──────────────────────────────────────────────────────────────────
 
-function redactEvent(a: Record<string, unknown>, replacement: string = DB_ERROR_REDACTED): void {
+function redactEvent(a: Record<string, unknown>, replacement: string): void {
   const message = a['exception.message']
-  if (typeof message === 'string' && message !== replacement && !(replacement === DB_ERROR_REDACTED && isRedactedText(message))) {
+  if (typeof message === 'string' && message !== replacement && !(replacement.startsWith(DB_ERROR_REDACTED) && isRedactedText(message))) {
     a['exception.message'] = replacement
   }
   const stack = a['exception.stacktrace']
@@ -296,7 +312,8 @@ function relatedTo(status: string, messages: Iterable<string>): boolean {
  *     same value without equalling it. Otherwise a status message that equals,
  *     contains or is contained in a known or just-redacted message goes.
  */
-export function redactDbErrorText(span: DbErrorSpan, known: Iterable<string> = []): string[] {
+export function redactDbErrorText(span: DbErrorSpan, known: Iterable<string> = [], opts?: RedactOptions): string[] {
+  const marker = markerOf(opts)
   const dbClient = isDbClientSpan(span)
   const knownList = [...known]
   let kept: string | undefined
@@ -313,7 +330,7 @@ export function redactDbErrorText(span: DbErrorSpan, known: Iterable<string> = [
       if (typeof message === 'string') kept = message
       continue
     }
-    const grpcLine = grpcStatusLine(type, span.attributes)
+    const grpcLine = grpcStatusLine(type, span.attributes, opts)
     if (grpcLine !== undefined) {
       redactEvent(a, grpcLine)
       grpcStatus = grpcLine
@@ -329,7 +346,7 @@ export function redactDbErrorText(span: DbErrorSpan, known: Iterable<string> = [
           (typeof stack === 'string' && containsAny(stackMessageText(stack), knownList))))
     if (!matched) continue
     if (typeof message === 'string' && message.length > 0 && !isRedactedText(message)) redacted.add(message)
-    redactEvent(a)
+    redactEvent(a, marker)
     anyRedacted = true
   }
   const status = span.status
@@ -341,7 +358,7 @@ export function redactDbErrorText(span: DbErrorSpan, known: Iterable<string> = [
     else redact = relatedTo(msg, redacted) || relatedTo(msg, knownList)
     if (redact) {
       redacted.add(msg)
-      status.message = DB_ERROR_REDACTED
+      status.message = marker
     } else if (grpcStatus !== undefined) {
       // The gRPC status message carries the same details as the exception.
       status.message = grpcStatus
@@ -362,11 +379,11 @@ export function redactDbErrorText(span: DbErrorSpan, known: Iterable<string> = [
  * fail closed. An exception the database rule already redacted is left as it
  * is. Returns whether anything changed.
  */
-export function redactGrpcErrorText(span: DbErrorSpan): boolean {
+export function redactGrpcErrorText(span: DbErrorSpan, opts?: RedactOptions): boolean {
   const a = span.attributes
   const code = rpcStatusCode(a)
   if (!a || code === undefined || code === '0' || code === 'OK') return false
-  const line = grpcLineFor(code)
+  const line = grpcLineFor(code, markerOf(opts))
   let changed = false
   for (const key of GRPC_TEXT_ATTRIBUTES) {
     if (typeof a[key] === 'string' && a[key] !== line) {
