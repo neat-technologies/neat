@@ -44,6 +44,8 @@ export interface StubLogRow {
   status: number | null
   fault?: StubFaultServed
   ms: number
+  /** The address the request came from on the run's internal network. In memory only, like the path. */
+  from?: string
   effects?: StubEffectMatch[]
 }
 
@@ -95,6 +97,9 @@ function pathOf(req: IncomingMessage): string {
   const cut = raw.search(/[?#]/)
   return cut === -1 ? raw : raw.slice(0, cut)
 }
+
+// The caller's address, an IPv4 one without the IPv6 mapping a dual-stack listener reports it under.
+const fromOf = (req: IncomingMessage): string | undefined => req.socket.remoteAddress?.replace(/^::ffff:/, '')
 
 function matchesRequest(
   rule: { host: string; method?: string; path?: string },
@@ -191,6 +196,7 @@ export function createStub(opts: StubOptions): Stub {
     const host = hostOf(req)
     const method = (req.method ?? 'GET').toUpperCase()
     const path = pathOf(req)
+    const from = fromOf(req)
     // The case this request belongs to, fixed now, so a request still reading its body when
     // the next case starts can't log into it.
     const theCase = active
@@ -218,6 +224,7 @@ export function createStub(opts: StubOptions): Stub {
       status,
       ...(served ? { fault: served } : {}),
       ms: now() - started,
+      ...(from ? { from } : {}),
       ...(effectMatches.length > 0 ? { effects: effectMatches } : {}),
     })
     const log = (r: StubLogRow): void => {

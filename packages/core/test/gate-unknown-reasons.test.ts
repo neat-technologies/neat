@@ -16,7 +16,7 @@ import { bootFailureReason, type BootFailure } from '../src/sandbox/app.js'
 
 // The standing rule (neat#2238): an unknown condition always carries a reason, and so a side.
 // These drive the checks the first prod Recon runs came back unknown on (tests, routes and the
-// three recon oracles) through the ways they end unknown on a real repo, with Docker scripted,
+// four recon oracles) through the ways they end unknown on a real repo, with Docker scripted,
 // and fail if any unknown comes back without a reason from the closed list.
 
 const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 5, ...over })
@@ -91,6 +91,7 @@ describe('every unknown carries a reason and a side (neat#2238)', () => {
       ['recon-errors', 'no-runtime-plan'],
       ['recon-divergences', 'no-runtime-plan'],
       ['recon-observed-breaks', 'no-runtime-plan'],
+      ['recon-connectors', 'no-runtime-plan'],
     ])
     expectEveryUnknownHasAReason(unknowns)
   })

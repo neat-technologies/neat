@@ -2,10 +2,9 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { NodeType, type CaseTarget, type CasesEvidence, type GateUnknownReason, type QaCase } from '@neat.is/types'
+import { type CaseTarget, type CasesEvidence, type GateUnknownReason, type QaCase } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
-import type { NeatGraph } from '../graph.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
 import { bootCompose, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
@@ -13,10 +12,10 @@ import { driverSend } from './compose-run.js'
 import { caseFlow } from './case-flow.js'
 import { faultsServed, gradeCase, type CaseResult } from './cases-grade.js'
 import { rowsSnapshot, rowsWritten, type CaseDatabase, type RowCount } from './case-rows.js'
-import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { readQaConfig } from './qa-config.js'
-import { overlappingFaults, planStub } from './stub-plan.js'
-import { startStub, stubControlArgs, trustLayerDockerfile } from './stub-container.js'
+import { overlappingFaults, planStub, serviceIds } from './stub-plan.js'
+import { buildTrustLayer, readStubLog, startStub, stubControlArgs } from './stub-container.js'
 import type { StubLogRow } from './stub-server.js'
 import { readStubFixtures } from './stubs.js'
 import { toRequest } from './steps-provider.js'
@@ -71,15 +70,7 @@ export async function readCases(baseDir: string, headDir: string): Promise<{ ok:
   return { ok: true, cases: out }
 }
 
-function serviceIds(graph: NeatGraph): string[] {
-  const ids: string[] = []
-  graph.forEachNode((id, a) => {
-    if ((a as { type?: string }).type === NodeType.ServiceNode) ids.push(id)
-  })
-  return ids.sort()
-}
-
-async function ctl<T>(exec: Exec, stub: string, action: 'case' | 'log' | 'hash', payload?: unknown): Promise<T | null> {
+async function ctl<T>(exec: Exec, stub: string, action: 'case' | 'hash', payload?: unknown): Promise<T | null> {
   // `hash` carries recipient values, so its payload goes on stdin, never argv.
   const r = await exec('docker', stubControlArgs(stub, action, action === 'hash' ? undefined : payload), {
     timeoutMs: 30_000,
@@ -176,7 +167,7 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
   else if (workflow) judgeRun = await workflow()
   let truncated = false
   const readLog = async () => {
-    const got = await ctl<{ rows: StubLogRow[]; truncated?: boolean }>(exec, stub, 'log')
+    const got = await readStubLog(exec, stub)
     if (got?.truncated) truncated = true
     return got?.rows ?? null
   }
@@ -465,13 +456,8 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
             return null
           }
           stubName = stub.name
-          const layer = path.join(appScratch, 'trust')
-          await fs.mkdir(layer, { recursive: true })
-          await fs.copyFile(stub.caPath, path.join(layer, 'ca.pem'))
-          await fs.writeFile(path.join(layer, 'Dockerfile'), trustLayerDockerfile(image))
           const tag = `${image}-trust`
-          const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id: appId, timeoutMs: 600_000 })
-          if (built.code !== 0) {
+          if (!(await buildTrustLayer(x, { image, caPath: stub.caPath, dir: path.join(appScratch, 'trust'), tag, id: appId }))) {
             await dropDatabase()
             return null
           }

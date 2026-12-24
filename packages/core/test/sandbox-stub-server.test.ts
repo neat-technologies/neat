@@ -64,7 +64,9 @@ describe('answers', () => {
     expect(await call('api.pay.test', 'GET', '/v1/items/special?x=1')).toMatchObject({ status: 404 })
     expect(await call('API.pay.test', 'get', '/v1/items/7')).toMatchObject({ status: 200, body: '{"kind":"any"}' })
     expect(await call('api.mail.test', 'POST', '/v1/send', { to: 'a@x.test' })).toMatchObject({ status: 200, body: '{}' })
-    expect(stub.log().map(({ ms: _ms, ...r }) => r)).toEqual([
+    // Each row says who called, for recon-connectors: the address, with no IPv6 mapping.
+    expect(new Set(stub.log().map((r) => r.from))).toEqual(new Set(['127.0.0.1']))
+    expect(stub.log().map(({ ms: _ms, from: _from, ...r }) => r)).toEqual([
       { host: 'api.pay.test', method: 'GET', path: '/v1/items/special', template: '/v1/items/special', status: 404 },
       { host: 'api.pay.test', method: 'GET', path: '/v1/items/7', template: '/v1/items/{id}', status: 200 },
       { host: 'api.mail.test', method: 'POST', path: '/v1/send', status: 200 },
