@@ -158,6 +158,16 @@ describe('attaching a planned Node image', () => {
       expect(await ownPreloadOf(dir, { env: { NODE_OPTIONS: '--import @neat.is/otel-node/register' } })).toEqual({ carries: true, scripts: [] })
       await pkg({ start: 'node --require ./node_modules/@neat.is/otel-node/register.cjs dist/main.js' })
       expect(await startCarriesPreload(dir)).toBe(true)
+      // A workspace root whose start runs a member's, with the preload in the member (where init puts it).
+      await fs.mkdir(path.join(dir, 'apps', 'api'), { recursive: true })
+      await fs.writeFile(path.join(dir, 'apps', 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node --import @neat.is/otel-node/register dist/main.js' } }))
+      await fs.writeFile(path.join(dir, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n')
+      for (const rootStart of ['pnpm --filter api start', 'npm run start -w api', 'turbo run start']) {
+        await pkg({ start: rootStart })
+        expect(await ownPreloadOf(dir), rootStart).toEqual({ carries: true, scripts: ['apps/api:start'] })
+      }
+      await fs.rm(path.join(dir, 'pnpm-workspace.yaml'))
+      await fs.rm(path.join(dir, 'apps'), { recursive: true })
       // No preload anywhere: the sandbox adds its own.
       await pkg({ start: 'node server.js', build: 'tsc' })
       expect(await ownPreloadOf(dir)).toEqual({ carries: false, scripts: [] })

@@ -1,3 +1,5 @@
+import { expandWorkspaceGlobs } from '../extract/services.js'
+import { monorepoGlobs } from './test-scope.js'
 import { neatFetchFlags } from './runtime.js'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -87,11 +89,21 @@ const OWN_PRELOAD = /@neat\.is\/otel-node\/register|otel-node\/register\.(?:c|m)
  * has no spans and is unknown, with `scripts` naming why; it is never a crash, and never a pass.
  */
 export async function ownPreloadOf(dir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> } = {}): Promise<{ carries: boolean; scripts: string[] }> {
-  const pkg = await fs.readFile(path.join(dir, 'package.json'), 'utf8').then((t) => JSON.parse(t) as { scripts?: Record<string, unknown> }).catch(() => null)
-  const scripts = Object.entries(pkg?.scripts ?? {})
-    .filter(([, v]) => typeof v === 'string' && OWN_PRELOAD.test(v))
-    .map(([k]) => k)
-    .sort()
+  const named = async (pkgDir: string, prefix: string): Promise<string[]> => {
+    const pkg = await fs.readFile(path.join(pkgDir, 'package.json'), 'utf8').then((t) => JSON.parse(t) as { scripts?: Record<string, unknown> }).catch(() => null)
+    return Object.entries(pkg?.scripts ?? {})
+      .filter(([, v]) => typeof v === 'string' && OWN_PRELOAD.test(v))
+      .map(([k]) => `${prefix}${k}`)
+  }
+  // A workspace root's start runs a member's (`pnpm --filter api start`, `npm run start -w api`,
+  // `turbo run start`), and `neat init` writes the preload into the member's scripts, so every member
+  // counts too, named `<dir>:<script>`.
+  const globs = await monorepoGlobs(dir)
+  const members = globs ? await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!'))) : []
+  const scripts = [
+    ...(await named(dir, '')),
+    ...(await Promise.all(members.map((m) => named(m, `${path.relative(dir, m).split(path.sep).join('/')}:`)))).flat(),
+  ].sort()
   const inStart = OWN_PRELOAD.test(start.env?.['NODE_OPTIONS'] ?? '') || OWN_PRELOAD.test((start.command ?? []).join(' '))
   return { carries: inStart || scripts.length > 0, scripts: inStart ? [] : scripts }
 }

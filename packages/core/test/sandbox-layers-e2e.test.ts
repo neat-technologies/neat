@@ -205,23 +205,44 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     expect(routes).toContain('/orders/:id')
   }, 900_000)
 
-  // What `neat init --apply` writes into an ES-module app's scripts (captured from a real run of the
-  // planner at #2426's head, f820d53d), and the start a sandbox runs for it. Each must boot with no
-  // second preload and send spans; the same app with the sandbox's preload added must not boot.
-  const INIT_CASES: Array<{ name: string; scripts: Record<string, string>; command: string; explicit: boolean }> = [
-    { name: 'an explicit npm run start:prod', scripts: { build: 'echo built', 'start:prod': 'node --import @neat.is/otel-node/register dist/index.js' }, command: 'npm run start:prod', explicit: true },
-    { name: 'a start that chains a build and npm run start:prod', scripts: { build: 'echo built', 'start:prod': 'node --import @neat.is/otel-node/register dist/index.js', start: 'npm run build && npm run start:prod' }, command: 'npm start', explicit: false },
-    { name: 'a start that sets NODE_ENV and runs start:prod', scripts: { 'start:prod': 'node --import @neat.is/otel-node/register dist/index.js', start: 'NODE_ENV=production npm run start:prod' }, command: 'npm start', explicit: false },
-    { name: 'an explicit npm start over a start that carries it', scripts: { start: 'node --import @neat.is/otel-node/register dist/index.js' }, command: 'npm start', explicit: true },
+  // Four starts the 0.13.12 release check found crashing (#2429): each an ES-module app's scripts
+  // BEFORE NEAT set it up, which this tree's own `neat init --apply` then rewrites, and the start a
+  // sandbox runs for it. Each must boot with no second preload and send spans; the same app with the
+  // sandbox's preload added must not boot.
+  const INIT_CASES: Array<{ name: string; scripts: Record<string, string>; command: string; explicit: boolean; placed: string }> = [
+    { name: 'an explicit npm run start:prod', scripts: { build: 'echo built', 'start:prod': 'node dist/index.js' }, command: 'npm run start:prod', explicit: true, placed: 'start:prod' },
+    { name: 'a start that chains a build and npm run start:prod', scripts: { build: 'echo built', 'start:prod': 'node dist/index.js', start: 'npm run build && npm run start:prod' }, command: 'npm start', explicit: false, placed: 'start:prod' },
+    { name: 'a start that sets NODE_ENV and runs start:prod', scripts: { 'start:prod': 'node dist/index.js', start: 'NODE_ENV=production npm run start:prod' }, command: 'npm start', explicit: false, placed: 'start:prod' },
+    { name: 'an explicit npm start over a start that carries it', scripts: { start: 'node dist/index.js' }, command: 'npm start', explicit: true, placed: 'start' },
   ]
+  const CLI = path.resolve(__dirname, '..', 'dist', 'cli.cjs')
 
   for (const c of INIT_CASES) {
     it(`boots an app NEAT set up, started by ${c.name}, with no second preload, and sees its routes (#2419)`, async () => {
       const root = await scratch()
       const repo = path.join(root, 'app')
       await fs.mkdir(path.join(repo, 'dist'), { recursive: true })
-      await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'shop', private: true, type: 'module', scripts: c.scripts, dependencies: { '@neat.is/otel-node': '^0.13.10', express: '4.21.2' } }))
-      await fs.writeFile(path.join(repo, 'dist', 'index.js'), "import express from 'express'\nconst app = express()\napp.get('/orders/:id', (req, res) => res.json({ id: req.params.id }))\napp.listen(Number(process.env.PORT))\n")
+      await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'shop', private: true, type: 'module', scripts: c.scripts, dependencies: { express: '4.21.2' } }))
+      const server = "import express from 'express'\nconst app = express()\napp.get('/orders/:id', (req, res) => res.json({ id: req.params.id }))\napp.listen(Number(process.env.PORT))\n"
+      await fs.writeFile(path.join(repo, 'dist', 'index.js'), server)
+      await fs.mkdir(path.join(repo, 'src'))
+      await fs.writeFile(path.join(repo, 'src', 'index.js'), server)
+      expect(spawnSync('git', ['init', '-q'], { cwd: repo }).status).toBe(0)
+      // This tree's own `neat init --apply` sets the app up, as a user would.
+      // The index check is off: the tree's own otel-node version may not be published yet.
+      const init = spawnSync(process.execPath, [CLI, 'init', '.', '--apply'], { cwd: repo, stdio: 'pipe', env: { ...process.env, NEAT_HOME: path.join(root, 'home'), NEAT_INDEX_CHECK: 'off' }, timeout: 120_000 })
+      expect(init.status, String(init.stdout) + String(init.stderr)).toBe(0)
+      const scripts = (JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts
+      expect(scripts[c.placed]).toMatch(/@neat\.is\/otel-node\/register/)
+      // The app installs this tree's own otel-node, packed, in place of the range init wrote, which may
+      // name a version not yet on npm.
+      const pack = spawnSync('npm', ['pack', '--silent', '--pack-destination', repo], { cwd: path.resolve(__dirname, '..', '..', 'otel-node'), stdio: 'pipe' })
+      expect(pack.status, String(pack.stderr)).toBe(0)
+      const tgz = String(pack.stdout).trim().split('\n').pop()!
+      const manifest = JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8')) as { dependencies: Record<string, string> }
+      expect(manifest.dependencies['@neat.is/otel-node']).toBeDefined()
+      manifest.dependencies['@neat.is/otel-node'] = `file:./${tgz}`
+      await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify(manifest))
       expect(spawnSync('npm', ['install', '--package-lock-only', '--no-audit', '--no-fund'], { cwd: repo, stdio: 'pipe' }).status).toBe(0)
 
       const own = await ownPreloadOf(repo, c.explicit ? { command: [c.command] } : {})
