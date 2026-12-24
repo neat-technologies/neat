@@ -453,7 +453,9 @@ async function main() {
   pass(`fixture committed and pushed to the bare origin (${ORIGIN.replace(T, '$T')})`)
 
   section("instrument with NEAT's installer (`neat init --apply`)")
-  const init = neat(['init', SHOP, '--apply'], { check: false, timeout: 300_000 })
+  // The images install this checkout's packed otel-node in place of the version
+  // NEAT writes, so that version needn't be on npm yet (#2420).
+  const init = neat(['init', SHOP, '--apply'], { check: false, timeout: 300_000, env: { ...baseEnv, NEAT_INDEX_CHECK: 'off' } })
   show('neat init --apply (last lines)', init.stdout.trim().split('\n').slice(-12).join('\n'), 14)
   check(init.status === 0, '`neat init --apply` exits 0', init.stderr.slice(-800))
   for (const svc of ['service-a', 'service-b']) {
