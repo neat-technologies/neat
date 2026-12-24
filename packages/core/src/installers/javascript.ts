@@ -25,6 +25,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import semver from 'semver'
+import { withIndexCheck } from './index-check.js'
 import { readPackageVersion } from '../package-version.js'
 import { prismaTracingWarning } from './prisma-tracing.js'
 import { installedPrismaClientVersion } from '../extract/databases/prisma-schema.js'
@@ -2284,12 +2285,13 @@ export function injectInstrumentationHook(raw: string): string | null {
   return null
 }
 
-export const javascriptInstaller: Installer = {
+// #2420: the plan checks that npm serves the @neat.is/otel-node it writes.
+export const javascriptInstaller: Installer = withIndexCheck({
   name: 'javascript',
   detect,
   plan,
   apply,
-}
+})
 
 // Re-exports used by the contract test surface.
 export { NEXT_INSTRUMENTATION_HEADER, OTEL_INIT_HEADER }

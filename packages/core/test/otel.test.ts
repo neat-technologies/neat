@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
+import { DB_ERROR_REDACTED } from '@neat.is/types/redact'
 import {
   buildOtelReceiver,
   parseOtlpRequest,
@@ -366,10 +367,18 @@ describe('parseOtlpRequest', () => {
   })
 
   it('preserves the full attribute bag', () => {
-    const spans = parseOtlpRequest(SAMPLE_BODY)
+    const spans = parseOtlpRequest(SAMPLE_BODY, { redact: false })
     expect(spans[0].attributes['http.method']).toBe('GET')
     expect(spans[0].attributes['http.status_code']).toBe(500)
     expect(spans[1].attributes['db.statement']).toBe('SELECT now()')
+  })
+
+  it('masks the statement at ingest, after reading its table and columns (#2384)', () => {
+    const spans = parseOtlpRequest(SAMPLE_BODY)
+    // No literal in it, so the mask leaves it as written.
+    expect(spans[1].attributes['db.statement']).toBe('SELECT now()')
+    expect(spans[1].dbColumns).toEqual([])
+    expect(spans[1].dbStatementKey).toBe(parseOtlpRequest(SAMPLE_BODY, { redact: false })[1].dbStatementKey)
   })
 
   it('parses dbTable + dbColumns off a SQL db.statement (ADR-152 / ADR-157)', () => {
@@ -456,7 +465,10 @@ describe('parseOtlpRequest', () => {
     const spans = parseOtlpRequest(SAMPLE_BODY)
     expect(spans[0].statusCode).toBe(0)
     expect(spans[1].statusCode).toBe(2)
-    expect(spans[1].errorMessage).toMatch(/SCRAM/)
+    // A database client span's status is database error text: redacted at
+    // ingest unless NEAT_INGEST_REDACT_DB is off (#2384).
+    expect(spans[1].errorMessage).toBe(DB_ERROR_REDACTED)
+    expect(parseOtlpRequest(SAMPLE_BODY, { redact: false })[1].errorMessage).toMatch(/SCRAM/)
   })
 
   it('computes durationNanos as endTime - startTime', () => {

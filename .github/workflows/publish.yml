@@ -35,6 +35,9 @@ jobs:
       # that order.
       contents: read
       id-token: write
+      # The release check reads the last publish-python run for the neat-otel
+      # tag the installer requires (#2421).
+      actions: read
     env:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
     steps:
@@ -70,9 +73,13 @@ jobs:
             exit 1
           fi
 
-      # Exact pins inside the lockstep set, and otel-node versioned by what users'
-      # apps receive through the caret the installer writes (publish-system.md, #2406).
+      # Exact pins inside the lockstep set, otel-node versioned by what users'
+      # apps receive through the caret the installer writes (publish-system.md,
+      # #2406), and the neat-otel version the Python installer writes on PyPI,
+      # published by a green publish-python run (#2421).
       - name: Check release pins
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/check-release-pins.mjs
 
       - name: Publish in dependency order

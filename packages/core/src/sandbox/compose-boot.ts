@@ -49,7 +49,15 @@ export interface ComposeBootOptions {
    * image and the whole command it would run, entrypoint included (`planAttach`). Every other
    * service runs unattached.
    */
-  attach?: (service: { serviceName: string; runtime: SandboxRuntime; image: string; command: readonly string[] }) => Attach
+  attach?: (service: {
+    serviceName: string
+    runtime: SandboxRuntime
+    image: string
+    command: readonly string[]
+    /** The service's build context, and the start compose itself gives it. */
+    contextDir: string
+    start: { command?: readonly string[]; env: Readonly<Record<string, string>> }
+  }) => Attach | Promise<Attach>
   readyTimeoutMs?: number
   buildTimeoutMs?: number
   /** Seconds a portless service must run without exiting. Section 7 says 5. */
@@ -237,11 +245,23 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
         }
       }
     }
-    // The attach layer, FROM the planned image (the build is the only phase with network).
+    // The attach layer, FROM the planned image (the build is the only phase with network). None for a
+    // service whose own start already loads otel-node.
     const planned = plannedFor.get(s.name)
-    const attach = image && o.attach && planned ? o.attach({ serviceName: s.name, runtime: planned.runtime, image, command: [...(s.entrypoint ?? []), ...startCommand(s, planned.startCommand)] }) : null
+    const attach =
+      image && o.attach && planned && copied && 'build' in s.source
+        ? await o.attach({
+            serviceName: s.name,
+            runtime: planned.runtime,
+            image,
+            command: [...(s.entrypoint ?? []), ...startCommand(s, planned.startCommand)],
+            contextDir: path.resolve(copied, s.source.build.context),
+            start: { ...(s.entrypoint || s.command ? { command: [...(s.entrypoint ?? []), ...(s.command ?? [])] } : {}), env: s.env },
+          })
+        : null
     if (o.attach && !attach?.ok) unattached.set(s.name, attach ? attach.reason : NOT_PLANNED)
-    if (attach?.ok) {
+    if (attach?.ok && attach.dockerfile === null) attached.set(s.name, attach)
+    else if (attach?.ok && attach.dockerfile !== null) {
       const layerDir = path.join(scratch, `attach-${slug(s)}`)
       await fs.mkdir(layerDir, { recursive: true })
       await fs.writeFile(path.join(layerDir, 'Dockerfile'), attach.dockerfile)

@@ -1,4 +1,4 @@
-import type { GateUnknownReason } from '@neat.is/types'
+import type { GateTestRunner, GateUnknownReason } from '@neat.is/types'
 import { holdResources } from './cleanup.js'
 import { BuildContextError, copyBuildContext } from './context.js'
 import { randomBytes } from 'node:crypto'
@@ -47,6 +47,8 @@ export type SandboxTestsOutcome =
   | 'failing-on-base'
   // Head's tests failed and base's couldn't be run to a result to compare.
   | 'base-unrun'
+  // Head's tests failed only for want of a database the sandbox doesn't provide, and base's passed.
+  | 'needs-database'
   // The browsers the tests drive could not be installed with the repo's own Playwright: NEAT's
   // image, so NEAT's side (sandbox-qa.md section 3).
   | 'browser-unavailable'
@@ -55,6 +57,11 @@ export type SandboxTestsOutcome =
 // verdict is posted on public pull requests, and output can quote source or a secret.
 export interface SandboxTestsEvidence {
   outcome: SandboxTestsOutcome
+  // What the run's own output showed the tests couldn't reach: read inside the run, never kept.
+  needs?: 'database'
+  // With `needs`: whether every failure the output lists is the database's ('only'), some aren't
+  // ('mixed'), or the output lists none NEAT could read ('unclear').
+  failures?: 'only' | 'mixed' | 'unclear'
   runtime: SandboxRuntime | null
   exitCode: number | null
   buildMs: number | null
@@ -81,7 +88,7 @@ export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnkno
   'no-docker': 'sandbox-unavailable',
   'no-plan': 'no-runtime-plan',
   'no-test-command': 'no-test-command',
-  'no-tests-ran': 'no-test-command',
+  'no-tests-ran': 'no-tests-ran',
   'build-failed': 'build-failed',
   // Only NEAT's own git listing of its checkout throws here (context.ts): NEAT's side (neat-c7's review).
   'context-failed': 'sandbox-unavailable',
@@ -89,10 +96,76 @@ export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnkno
   'timed-out': 'repo-timeout',
   'out-of-memory': 'capacity',
   'failing-on-base': 'failing-on-base',
+  'needs-database': 'tests-need-database',
   'browser-unavailable': 'sandbox-unavailable',
 }
 
 const seconds = (ms: number): string => `${Math.max(1, Math.round(ms / 1000))}s`
+
+// A database driver's own words for "couldn't connect" (sandbox-qa.md section 3, the tests row). Read
+// from the run's output inside the run: the output itself is never kept or sent.
+const DATABASE_UNREACHABLE = [
+  /\bpsycopg2?\.OperationalError\b/,
+  /\bsqlalchemy\.exc\.OperationalError\b/,
+  /\bdjango\.db\.utils\.OperationalError\b/,
+  /\b(pymysql\.err|MySQLdb|mysql\.connector\.errors)\.(OperationalError|InterfaceError|DatabaseError)\b/,
+  /\basyncpg\.exceptions\.\w*(Connection|CannotConnectNow)\w*/,
+  /\bcould not connect to server\b/,
+  /\bconnection to server at "?[^"\s]+"? \([^)]*\), port \d+ failed\b/,
+  /\bECONNREFUSED\s+\S+:(5432|3306|27017|6379)\b/,
+  /\bSequelizeConnection(Refused)?Error\b/,
+  /\bPrismaClientInitializationError\b/,
+  /\bMongo(Server)?SelectionError\b/,
+]
+export function databaseUnreachable(output: string): boolean {
+  return DATABASE_UNREACHABLE.some((re) => re.test(output))
+}
+
+// pytest's short summary (on by default, `-rfE`): one line per failed or errored test, ending in
+// ` - <exception>: <message>`. Every such line counts. One is the database's only when ` - ` is followed
+// directly by a driver's connect exception type: a nodeid may hold spaces, and a message may merely
+// mention a driver's exception (`DID NOT RAISE <class 'psycopg2.OperationalError'>`). The Python image
+// sets COLUMNS wide so pytest doesn't cut the message off (neat-c7's review of #2437).
+const PYTEST_SUMMARY_LINE = /^(?:FAILED|ERROR) .*$/gm
+const DATABASE_SUMMARY = / - (?:psycopg2?|sqlalchemy\.exc|django\.db\.utils|pymysql\.err|MySQLdb|mysql\.connector\.errors)\.(?:OperationalError|InterfaceError)(?::|$)| - asyncpg\.exceptions\.(?:ConnectionDoesNotExistError|ConnectionFailureError|CannotConnectNowError|InvalidAuthorizationSpecificationError)(?::|$)/
+
+const PYTEST_SUMMARY_HEADER = /^=+ short test summary info =+$/m
+// pytest's closing line, always last: "20 failed, 600 errors, 3 passed in 3.21s".
+const PYTEST_TOTALS = /^=*\s*((?:\d+ \w+(?: \w+)?, )*\d+ \w+(?: \w+)?) in [\d.]+s\b.*$/gm
+const CUT_MARKER = '\n[... output cut ...]\n'
+
+/**
+ * Whether a failed run's listed failures are all the database's, partly, or can't be told. It is
+ * 'only' just when the whole summary is there: its header, no cut inside it, and as many FAILED and
+ * ERROR lines as pytest's closing line counts (neat-c7's review of #2437: a cut can drop the app's
+ * failures and keep the database's).
+ */
+export function databaseFailures(output: string): 'only' | 'mixed' | 'unclear' {
+  const lines = output.match(PYTEST_SUMMARY_LINE) ?? []
+  if (lines.length === 0) return 'unclear'
+  if (lines.some((line) => !DATABASE_SUMMARY.test(line))) return 'mixed'
+  const header = PYTEST_SUMMARY_HEADER.exec(output)
+  if (!header) return 'unclear'
+  const cut = output.lastIndexOf(CUT_MARKER)
+  if (cut > header.index) return 'unclear'
+  const totals = [...output.matchAll(PYTEST_TOTALS)].pop()?.[1]
+  if (!totals) return 'unclear'
+  const count = (word: RegExp): number => Number(totals.match(word)?.[1] ?? 0)
+  const expected = count(/(\d+) failed\b/) + count(/(\d+) errors?\b/)
+  return lines.length === expected ? 'only' : 'unclear'
+}
+
+// The words a host shows for a test runner (neat-infra#736 renders the same).
+const RUNNER_COMMAND: Record<GateTestRunner, string> = {
+  'npm-test': 'npm test',
+  'pnpm-test': 'pnpm test',
+  'yarn-test': 'yarn test',
+  pytest: 'python -m pytest',
+  unittest: 'python -m unittest',
+}
+const NEEDS_DATABASE = "the tests need a database, and the sandbox's test run doesn't provide one"
+// Base's own reasons that are the repo's: head's fail with one of these on base reads base-unrun.
+const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran', 'no-test-command', 'no-runtime-plan', 'build-failed', 'repo-timeout', 'capacity'])
 
 export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
@@ -214,8 +287,11 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             const over = set.skipped.length - SKIPPED_KEPT
             scoped = { kind: 'workspaces', workspaces: set.test, of: set.total, skipped: set.skipped.slice(0, SKIPPED_KEPT), ...(over > 0 ? { skippedLeftOut: over } : {}) }
           }
-          const run = await runInSandbox(exec, { image: tag, name: tag, command, limits })
-          const ran = { ...built, exitCode: run.code, runMs: run.durationMs }
+          // The tail too: the runner's closing summary is what says which failures are the database's.
+          const run = await runInSandbox(exec, { image: tag, name: tag, command, limits, keepTail: true })
+          const output = `${run.stdout}\n${run.stderr}`
+          const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
+          const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs }
           if (run.timedOut) {
             return result('unknown', `the tests did not finish within ${seconds(limits.runTimeoutMs)}`, {
               ...ran,
@@ -240,7 +316,10 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             return result('unknown', 'the test run did not report an exit code', { ...ran, outcome: 'timed-out' })
           }
           if (plan.runtime === 'python' && run.code === PYTHON_NO_TESTS_EXIT) {
-            return result('unknown', 'the test runner found no tests to run', { ...ran, outcome: 'no-tests-ran' })
+            const ranWhat = plan.testRunner ? ` (${RUNNER_COMMAND[plan.testRunner]})` : ''
+            const why = ran.needs ? `; ${NEEDS_DATABASE}` : ''
+            const r = result('unknown', `the test command ran${ranWhat}, but it collected no tests${why}`, { ...ran, outcome: 'no-tests-ran' })
+            return { ...r, ...(plan.testRunner ? { testRunner: plan.testRunner } : {}), ...(ran.needs ? { testNeeds: ran.needs } : {}) }
           }
           return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})`, {
             ...(scoped ? { scope: scoped } : {}),
@@ -308,24 +387,51 @@ export async function compareWithBase(head: GateProviderResult, runBase: () => P
   const base = await runBase()
   const b = base.evidence as SandboxTestsEvidence | undefined
   const evidence: SandboxTestsEvidence = { ...h, base: { outcome: b?.outcome ?? 'no-plan', exitCode: b?.exitCode ?? null } }
-  if (base.status === 'pass') return { ...head, detail: `${head.detail}; they pass on base`, evidence }
+  if (base.status === 'pass') {
+    // Head's failures are the sandbox's missing database, not the change (ruled by the orchestrator,
+    // 2026-12-24): unknown on NEAT's side, never a fail and never a pass. Failures that aren't the
+    // database's, next to it, stay a fail.
+    if (h.needs === 'database' && h.failures !== 'mixed') {
+      return {
+        name: head.name,
+        status: 'unknown',
+        reason: 'tests-need-database',
+        detail: `NEAT can't check these tests yet: this change's tests couldn't reach a database (exit ${h.exitCode ?? '?'}), and the sandbox's test run doesn't provide one; they pass on base${h.failures === 'unclear' ? '. Other failures may be present' : ''}`,
+        evidence: { ...evidence, outcome: 'needs-database' },
+        testNeeds: 'database',
+        ...(head.coverage ? { coverage: head.coverage } : {}),
+      }
+    }
+    return { ...head, detail: `${head.detail}; they pass on base`, evidence }
+  }
   if (base.status === 'fail') {
+    // Both sides couldn't reach a database: the run says so rather than "already failing" alone.
+    const db = h.needs === 'database' && b?.needs === 'database'
     return {
       name: head.name,
       status: 'unknown',
       reason: 'failing-on-base',
-      detail: `tests fail on base too (exit ${b?.exitCode ?? '?'} on base, ${h.exitCode ?? '?'} on head), so the run can't tell whether this change broke any`,
+      detail: db
+        ? `tests fail on head and on base (exit ${h.exitCode ?? '?'} and ${b?.exitCode ?? '?'}), and on both ${NEEDS_DATABASE}`
+        : `tests fail on base too (exit ${b?.exitCode ?? '?'} on base, ${h.exitCode ?? '?'} on head), so the run can't tell whether this change broke any`,
       evidence: { ...evidence, outcome: 'failing-on-base' },
+      ...(db ? { testNeeds: 'database' as const } : {}),
       ...(head.coverage ? { coverage: head.coverage } : {}),
     }
   }
-  // Base's own reason: a NEAT-side cause there (no Docker) reads as NEAT's, a repo-side one as the repo's.
+  // Base couldn't be run to a result. Head did fail, so the reason is about the comparison when
+  // base's cause is the repo's (base-unrun), never base's bare reason, which would read as if head
+  // had no tests. A NEAT-side cause on base (no Docker) stays NEAT's.
+  const repoSide = base.status === 'unknown' && base.reason !== undefined && REPO_BASE_REASONS.has(base.reason)
+  const reason = repoSide ? ('base-unrun' as const) : base.status === 'unknown' ? base.reason : undefined
+  const db = h.needs === 'database' && (reason === 'base-unrun')
   return {
     name: head.name,
     status: 'unknown',
-    ...(base.status === 'unknown' && base.reason ? { reason: base.reason } : {}),
-    detail: `tests failed on head (exit ${h.exitCode ?? '?'}), and base's could not be run to compare: ${base.detail}`,
+    ...(reason ? { reason } : {}),
+    detail: `this change's tests fail (exit ${h.exitCode ?? '?'}), and the base branch's tests couldn't be run to compare: ${base.detail}${db ? `; on head ${NEEDS_DATABASE}` : ''}`,
     evidence: { ...evidence, outcome: 'base-unrun' },
+    ...(db ? { testNeeds: 'database' as const } : {}),
     ...(head.coverage ? { coverage: head.coverage } : {}),
   }
 }

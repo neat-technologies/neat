@@ -1,5 +1,5 @@
 {
-  "$comment": "gRPC status code names, 0 to 16, from the canonical table. A native gRPC failure on an RPC span exports only '<code> <NAME>' (otel-ingest.md, NEAT's Node preload redacts database error text before export): grpc-js sends a server handler's error message to the caller as the status details, so the details can carry a database error's text.",
+  "$comment": "gRPC status code names, 0 to 16, from the canonical table. A failed gRPC call keeps only '<code> <NAME>' (otel-ingest.md): grpc-js sends a server handler's error message to the caller as the status details, so the details can carry a database error's text. Ported from #2383 at 2b8dd53e.",
   "source": "https://github.com/grpc/grpc/blob/master/doc/statuscodes.md",
   "names": {
     "0": "OK",

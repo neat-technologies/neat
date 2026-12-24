@@ -2,12 +2,12 @@ import { existsSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import type { UiFlowRecording, UiFlowSideResult } from '@neat.is/types'
+import { UI_REPLAY_EVIDENCE_LIMIT, type UiAnchorResult, type UiFlowRecording, type UiFlowSideResult, type UiReplayEvidence, type UiReplayFlowEvidence, type UiReplaySideEvidence } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { bootFailureReason, withSandboxedApp } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { buildUiDriverImage, dockerUiDriver, enginesFor, type UiDriver, type UiReplayDriverPlan } from './ui-run.js'
-import { draftUiFlows, parseUiFlowRecording, planUiReplays, uiReplayVerdict, UI_REPLAY_BUILT_PLATFORMS, type UiReplayOutcome, type UiReplayPlan } from './ui-flows.js'
+import { draftUiFlows, flowVerdict, notRunReason, parseUiFlowRecording, planUiReplays, uiReplayVerdict, UI_REPLAY_BUILT_PLATFORMS, type UiReplayOutcome, type UiReplayPlan } from './ui-flows.js'
 
 // Running `ui-replay` (ADR-320, recon-ui-flows.md §3 and §4): read each side's recordings,
 // boot each side once, replay its flows in the UI driver with no model, and judge base
@@ -107,6 +107,72 @@ async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'he
   return out
 }
 
+// What `ui-replay` keeps for a reader and the console (sandbox-qa.md section 6, neat-infra#701):
+// names, counts, route templates, anchors' roles and labels, and reason codes; never prose.
+type Picked = UiReplayFlowEvidence['picked']
+
+function sideEvidence(r: UiFlowSideResult): UiReplaySideEvidence {
+  if (r.status === 'step-missing') return { status: 'step-missing', step: r.step }
+  if (r.status === 'not-run') return { status: 'not-run', reason: notRunReason(r.reason) }
+  return { status: r.status }
+}
+
+function anchorResult(r: UiFlowSideResult, kind: 'present' | 'absent', index: number): UiAnchorResult {
+  if (r.status === 'not-run') return 'not-run'
+  if (r.status === 'step-missing') return 'not-reached'
+  if (r.status === 'anchor-failed') return r.anchors.some((a) => a.kind === kind && a.index === index) ? 'failed' : 'held'
+  return 'held'
+}
+
+function flowEvidence(o: UiReplayOutcome, picked: Picked, ran: boolean): UiReplayFlowEvidence {
+  const rec = o.plan.head
+  const v = flowVerdict(o)
+  const anchors = (['present', 'absent'] as const).flatMap((kind) =>
+    rec.anchors[kind].map((a, index) => ({
+      index,
+      kind,
+      role: a.role,
+      label: a.label,
+      ...(ran ? { base: anchorResult(o.base, kind, index), head: anchorResult(o.head, kind, index) } : {}),
+    })),
+  )
+  return {
+    name: o.plan.name,
+    platform: rec.platform,
+    steps: rec.steps.length,
+    start: rec.start,
+    reach: rec.reach.map((r) => `${r.method} ${r.path}`).slice(0, 40),
+    picked,
+    outcome: v.outcome,
+    ...(v.outcome === 'unknown' ? { reason: v.reason } : {}),
+    ...(ran ? { base: sideEvidence(o.base), head: sideEvidence(o.head) } : {}),
+    anchors,
+  }
+}
+
+/** The run's per-flow evidence: regressed flows first, then unknown, then passed; bounded, the rest counted. */
+export function uiReplayEvidence(
+  outcomes: readonly UiReplayOutcome[],
+  pickedOf: (p: UiReplayPlan) => Picked,
+  skipped: readonly string[],
+  drafts: ReadonlyArray<{ method: string; path: string; service: string }>,
+): UiReplayEvidence {
+  const order = { regressed: 0, unknown: 1, passed: 2 } as const
+  // A flow judged without a replay (a changed expectation, an unbuilt platform) keeps no side results.
+  const flows = outcomes
+    .map((o) => flowEvidence(o, pickedOf(o.plan), !o.plan.expectationChanged))
+    .sort((a, b) => order[a.outcome] - order[b.outcome] || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  const cap = UI_REPLAY_EVIDENCE_LIMIT
+  return {
+    flows: flows.slice(0, cap),
+    flowsLeftOut: Math.max(0, flows.length - cap),
+    skipped: skipped.slice(0, cap),
+    skippedLeftOut: Math.max(0, skipped.length - cap),
+    drafts: drafts.slice(0, cap).map((d) => ({ method: d.method, path: d.path, service: d.service })),
+    draftsLeftOut: Math.max(0, drafts.length - cap),
+  }
+}
+
 /** `ui-replay` over base and head (recon-ui-flows.md §4), or null when neither side holds a recording. */
 export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'> & Partial<Pick<GateContext, 'baseGraph' | 'headGraph'>>, options: UiReplayOptions = {}): Promise<GateProviderResult | null> {
   const [base, head] = await Promise.all([readUiFlowRecordings(ctx.baseDir), readUiFlowRecordings(ctx.headDir)])
@@ -129,7 +195,9 @@ export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'> 
     ...(drafts.length > 0 ? [`${drafts.length} new route${drafts.length === 1 ? '' : 's'} with no recorded flow: ${drafts.slice(0, 5).map((d) => `${d.method} ${d.path} (${d.service})`).join(', ')}${drafts.length > 5 ? ', ...' : ''}`] : []),
   ]
   const withNotes = (r: GateProviderResult): GateProviderResult => (notes.length > 0 ? { ...r, detail: `${r.detail}; ${notes.join('; ')}` } : r)
-  if (plans.length === 0) return withNotes({ name: 'ui-replay', status: 'pass', detail: 'no recorded flow is in the change radius' })
+  const pickedOf = (p: UiReplayPlan): Picked => (p.expectationChanged ? 'expectation-changed' : selected ? 'selected' : 'all')
+  const withEvidence = (r: GateProviderResult, judged: readonly UiReplayOutcome[]): GateProviderResult => ({ ...r, evidence: uiReplayEvidence(judged, pickedOf, skipped, drafts) })
+  if (plans.length === 0) return withEvidence(withNotes({ name: 'ui-replay', status: 'pass', detail: 'no recorded flow is in the change radius' }), [])
 
   // A platform with no runner yet is NEAT's gap, never booted and never a pass (ADR-320 decision 6).
   const built = (p: UiReplayPlan) => UI_REPLAY_BUILT_PLATFORMS.has(p.base.platform) && UI_REPLAY_BUILT_PLATFORMS.has(p.head.platform)
@@ -146,7 +214,10 @@ export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'> 
       if (!driver) {
         buildDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-replay-build-'))
         const tag = await buildUiDriverImage(exec, randomBytes(6).toString('hex'), buildDir)
-        if (!tag) return { name: 'ui-replay', status: 'unknown', reason: 'sandbox-unavailable', detail: "the UI driver image didn't build" }
+        if (!tag) {
+          const unrun = [...outcomes, ...runnable.map((p) => ({ plan: p, base: notRun('sandbox-unavailable'), head: notRun('sandbox-unavailable') }))]
+          return withEvidence({ name: 'ui-replay', status: 'unknown', reason: 'sandbox-unavailable', detail: "the UI driver image didn't build" }, unrun)
+        }
         driver = dockerUiDriver(exec, options.limits ?? DEFAULT_LIMITS, tag)
       }
       const headResults = await replaySide(ctx.headDir, runnable, 'head', driver, options)
@@ -158,7 +229,7 @@ export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'> 
       if (buildDir) await fs.rm(buildDir, { recursive: true, force: true })
     }
   }
-  return withNotes(uiReplayVerdict(outcomes))
+  return withEvidence(withNotes(uiReplayVerdict(outcomes)), outcomes)
 }
 
 /** The `ui-replay` provider: required unless the suite says warn, in the run only when a side holds a recording. */
@@ -166,6 +237,8 @@ export function sandboxUiReplayProvider(options: UiReplayOptions & { checks: Rec
   return {
     name: 'ui-replay',
     required: options.checks['ui-replay'] !== 'warn',
+    // Its per-flow evidence lands in the stored run's sandbox section (sandbox-qa.md section 6).
+    section: 'sandbox',
     applies: (ctx: GateContext) => hasUiFlows(ctx.baseDir) || hasUiFlows(ctx.headDir),
     run: async (ctx: GateContext) => (await runUiReplay(ctx, options)) ?? { name: 'ui-replay', status: 'unknown', reason: 'nothing-judged', detail: 'no recording parsed on either side' },
   }

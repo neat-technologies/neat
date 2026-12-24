@@ -103,6 +103,18 @@ export interface GeneratedFile {
   skipIfExists?: boolean
 }
 
+// #2420: one of NEAT's own packages the plan would have written, which its
+// index answered it doesn't serve in the range. The plan then changes nothing.
+export type PackageIndex = 'PyPI' | 'npm'
+export interface UnservedPackage {
+  file: string
+  name: string
+  range: string
+  index: PackageIndex
+  // Every version the index does serve.
+  served: string[]
+}
+
 export interface InstallPlan {
   // Free-form language tag matching the service node's language: `'javascript'`,
   // `'python'`, …
@@ -162,6 +174,9 @@ export interface InstallPlan {
   // what the NODE_OPTIONS fallback would need declared first. Apply counts the
   // package as `start-unplaced` and writes nothing.
   startUnplaced?: { packages: string[] }
+  // #2420: NEAT packages the index doesn't serve in the planned range. Set only
+  // on a plan that changes nothing; its apply is `failed`.
+  unserved?: UnservedPackage[]
   // ADR-073 §1 — Next.js' `next.config.{js,ts,mjs}` may need the
   // `experimental.instrumentationHook: true` flag set when the major
   // version is < 15. The apply phase mutates the file in place when this
@@ -347,6 +362,7 @@ export function isEmptyPlan(plan: InstallPlan): boolean {
     plan.serviceNameEntry === undefined &&
     plan.lockCommand === undefined &&
     plan.startUnplaced === undefined &&
+    (plan.unserved?.length ?? 0) === 0 &&
     (plan.startPath?.edits.length ?? 0) === 0 &&
     plan.nextConfigEdit === undefined
   )

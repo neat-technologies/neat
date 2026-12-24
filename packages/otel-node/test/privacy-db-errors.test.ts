@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest'
 import { tracing } from '@opentelemetry/sdk-node'
 import { SpanStatusCode } from '@opentelemetry/api'
 import { DB_ERROR_REDACTED, isDbErrorType, NeatQueryStripSpanProcessor, redactDbErrorText, stripDbErrorsEnabled } from '../src/privacy.js'
-import { addSpanProcessor, addSpanProcessorFirst } from '../src/wire.js'
 
 // otel-ingest.md, NEAT's Node preload redacts database error text before export (#2370).
 
@@ -101,7 +100,7 @@ describe('a database error recorded on another span', () => {
     expect(span.events[0]!.attributes['exception.stacktrace']).toBe([`PostgresError: ${DB_ERROR_REDACTED}`, ...FRAMES].join('\n'))
   })
 
-  // The exception.type values captured from real driver errors (db-error-types.json).
+  // The exception.type values captured from real driver errors (@neat.is/types/redact, db-error-types.json).
   it.each(['22P02', '23505', '42601', '42P01', 'P2010', 'P2002', 'PrismaClientValidationError', '11000', '121', 'ER_DUP_ENTRY', 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', 'ER_PARSE_ERROR'])(
     'treats %s as a database error type',
     (t) => expect(isDbErrorType(t)).toBe(true),
@@ -133,7 +132,7 @@ describe('a database error recorded on another span', () => {
 // The exception and status are set after the span starts. A Simple processor
 // exports inside its own onEnd, the batch processor's worst case.
 describe('ordering ahead of the exporter', () => {
-  async function exportFailedQuery(add: typeof addSpanProcessorFirst, opts = {}) {
+  async function exportFailedQuery(first: boolean, opts = {}) {
     const exporter = new tracing.InMemorySpanExporter()
     const seen: string[] = []
     const copying = {
@@ -146,8 +145,10 @@ describe('ordering ahead of the exporter', () => {
       },
       shutdown: async () => {},
     }
-    const provider = new tracing.BasicTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(copying as never)] } as never)
-    add(new NeatQueryStripSpanProcessor(opts), { getTracerProvider: () => provider })
+    // The strip ahead of the exporter, as the preload builds the list, or after it.
+    const strip = new NeatQueryStripSpanProcessor(opts) as never
+    const exporting = new tracing.SimpleSpanProcessor(copying as never)
+    const provider = new tracing.BasicTracerProvider({ spanProcessors: first ? [strip, exporting] : [exporting, strip] } as never)
     const span = provider.getTracer('t').startSpan('select', { kind: 2, attributes: { 'db.system': 'postgresql' } })
     const err = Object.assign(new Error(MESSAGE), { code: '22P02', name: 'PostgresError' })
     span.recordException(err)
@@ -158,18 +159,18 @@ describe('ordering ahead of the exporter', () => {
   }
 
   it('redacts what the exporter serialises when placed first', async () => {
-    const out = await exportFailedQuery(addSpanProcessorFirst)
+    const out = await exportFailedQuery(true)
     expect(out).not.toContain(VALUE)
     expect(out).toContain('22P02')
     expect(out).toContain(DB_ERROR_REDACTED)
   })
 
   it('is too late when appended after the exporter (why the order matters)', async () => {
-    expect(await exportFailedQuery(addSpanProcessor)).toContain(VALUE)
+    expect(await exportFailedQuery(false)).toContain(VALUE)
   })
 
   it('keeps the text when switched off', async () => {
-    expect(await exportFailedQuery(addSpanProcessorFirst, { dbErrors: false })).toContain(VALUE)
+    expect(await exportFailedQuery(true, { dbErrors: false })).toContain(VALUE)
   })
 })
 

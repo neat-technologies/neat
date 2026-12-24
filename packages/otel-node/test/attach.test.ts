@@ -3,6 +3,7 @@ import { spawnSync, execSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 import { wire } from '../src/index.js'
 
 const PKG_ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -110,25 +111,17 @@ describe('@neat.is/otel-node attachment', () => {
 
   it('registers exactly once even if wire() is called twice (single-registration guard)', () => {
     let sdkStarts = 0
-    const makeDeps = () => {
-      const procs: unknown[] = []
-      return {
-        NodeSDK: class {
-          start() {
-            sdkStarts++
-          }
-        },
-        getNodeAutoInstrumentations: () => [],
-        trace: {
-          getTracerProvider: () => ({
-            getDelegate: () => ({
-              addSpanProcessor: (p: unknown) => procs.push(p),
-              _registeredSpanProcessors: procs,
-            }),
-          }),
-        },
-      }
-    }
+    const makeDeps = () => ({
+      NodeSDK: class {
+        start() {
+          sdkStarts++
+        }
+      },
+      getNodeAutoInstrumentations: () => [],
+      // A sampled-out probe: proves nothing either way, so wiring goes on.
+      trace: { getTracer: () => ({ startSpan: () => ({ isRecording: () => false }) }) },
+      require: createRequire(import.meta.url),
+    })
     wire(makeDeps())
     wire(makeDeps())
     expect(sdkStarts).toBe(1)

@@ -22,6 +22,7 @@
  * the front-door run can never reach.
  */
 
+import { printPythonEndpointNotes } from './installers/python-otel-note.js'
 import { formatGraphSize, graphSize } from './graph-size.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError } from './project-identity.js'
 import { assertLocalBinding, HostedBindingError } from './project-resolve.js'
@@ -114,6 +115,8 @@ export interface OrchestratorResult {
       // ADR-322: per Node service, the start-path edits, the starts already
       // carrying the preload, and the starts left unplaced.
       startPaths?: ServiceStartPath[]
+      // #2420: services whose apply failed; the run exits 1 when non-zero.
+      failed?: number
     }
     daemon: 'spawned' | 'already-running' | 'timed-out' | 'skipped'
     // ADR-273 — the project's identity: the id in .neat/project.json, and whether
@@ -237,6 +240,9 @@ export interface ApplyInstallersTally {
   // ADR-322: per Node service, what the start path placed, found already
   // carried, and left unplaced. Empty when no plan carried a start path.
   startPaths: ServiceStartPath[]
+  // #2420: services whose apply failed (a refused lock, a NEAT package its
+  // index doesn't serve, a write error). The bare run exits 1 when non-zero.
+  failed: number
 }
 
 // Knobs the test surface uses to swap the real spawn for a no-op. Default
@@ -271,6 +277,7 @@ export async function applyInstallersOver(
   let electron = 0
   let goAttach = 0
   let startUnplaced = 0
+  let failed = 0
   const goAttachPrinted = new Set<string>()
   // Distinct install commands keyed by `<pm>:<cwd>` so a monorepo with
   // multiple instrumented sub-packages still runs install exactly once at
@@ -281,6 +288,8 @@ export async function applyInstallersOver(
   // service dir so a re-detected service doesn't print twice.
   const dependencyInstructions = new Map<string, string>()
   const startPaths: ServiceStartPath[] = []
+  // Python services instrumented through neat-otel, for the endpoint note (sdk-install.md, "neat-otel's version").
+  const pythonAttached: Array<{ dir: string; name: string }> = []
   const serviceNames = Object.fromEntries(services.map((s) => [s.dir, runtimeServiceName(s)]))
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
@@ -304,9 +313,13 @@ export async function applyInstallersOver(
     }
     if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {
       already++
+      if (plan.language === 'python' && !options.sourceEdit) pythonAttached.push({ dir: svc.dir, name: runtimeServiceName(svc) })
       continue
     }
     const outcome = await installer.apply(plan)
+    if (plan.language === 'python' && !options.sourceEdit && (outcome.outcome === 'instrumented' || outcome.outcome === 'already-instrumented')) {
+      pythonAttached.push({ dir: svc.dir, name: plan.serviceNameEntry?.name ?? runtimeServiceName(svc) })
+    }
     // ADR-322: each start-path edit, and each start left alone with why.
     for (const line of startPathReport(plan)) console.log(line)
     for (const line of applyReport(outcome)) console.log(line)
@@ -314,7 +327,10 @@ export async function applyInstallersOver(
     if (plan.language === 'go') {
       for (const line of goStartPathReport(plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
     }
-    if (outcome.outcome === 'failed') console.error(`neat: ${svc.dir}: ${outcome.reason ?? 'apply failed'}`)
+    if (outcome.outcome === 'failed') {
+      failed++
+      console.error(`neat: ${svc.dir}: ${outcome.reason ?? 'apply failed'}`)
+    }
     if (outcome.outcome === 'instrumented') {
       instrumented++
       for (const e of plan.startPath?.edits ?? []) console.log(startPathEditLine(e))
@@ -489,6 +505,9 @@ export async function applyInstallersOver(
     )
   }
 
+  const daemon = options.repoRoot ? await readDaemonRecord(options.repoRoot) : null
+  await printPythonEndpointNotes(pythonAttached, { project, ...(daemon ? { otlpPort: daemon.ports.otlp } : {}) })
+
   return {
     instrumented,
     alreadyInstrumented: already,
@@ -504,6 +523,7 @@ export async function applyInstallersOver(
     packageManagerInstalls,
     dependencyInstructions: [...dependencyInstructions].map(([dir, command]) => ({ dir, command })),
     startPaths,
+    failed,
   }
 }
 
@@ -1335,10 +1355,12 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     }
     console.log(
       `instrumented ${tally.instrumented}, already ${tally.alreadyInstrumented}, lib-only ${tally.libOnly}` +
-        (tally.startUnplaced > 0 ? `, start-unplaced ${tally.startUnplaced}` : ''),
+        (tally.startUnplaced > 0 ? `, start-unplaced ${tally.startUnplaced}` : '') +
+        (tally.failed > 0 ? `, failed ${tally.failed}` : ''),
     )
     const failedInstalls = tally.packageManagerInstalls.filter((i) => i.exitCode !== 0)
-    if (failedInstalls.length > 0) {
+    // #2420: a failed apply exits 1 too; the daemon still starts on the graph.
+    if (failedInstalls.length > 0 || tally.failed > 0) {
       result.exitCode = 1
     }
   }

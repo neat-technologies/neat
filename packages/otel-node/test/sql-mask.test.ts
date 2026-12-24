@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { MAX_STATEMENT_CHARS, maskJsonStatement, maskSqlStatement } from '../src/sql-mask.js'
+import { MAX_STATEMENT_CHARS, maskJsonStatement, maskSqlStatement } from '@neat.is/types/redact'
 import { maskStatementAttributes, NeatQueryStripSpanProcessor, stripStatementsEnabled } from '../src/privacy.js'
 
 // #2386: literals in database statements read `?` before export. Values here

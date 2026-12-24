@@ -5,6 +5,7 @@
 
 import type { Installer, InstallPlan } from './shared.js'
 import { startUnplacedLines } from './shared.js'
+import { unservedReason } from './index-check.js'
 import { javascriptInstaller } from './javascript.js'
 import { pythonInstaller } from './python.js'
 import { goInstaller } from './go.js'
@@ -30,7 +31,11 @@ export type {
   StartPathRef,
   UnplacedStart,
   PlanUnplaced,
+  PackageIndex,
+  UnservedPackage,
 } from './shared.js'
+export { checkNeatPackages, checkServed, fetchIndexListing, setIndexLookup, unservedReason } from './index-check.js'
+export type { IndexAnswer, IndexListing, IndexLookup } from './index-check.js'
 
 // Lockfile basenames installers must never write to (ADR-047 — "lockfiles
 // never touched"). Used by the patch renderer's safety check below.
@@ -204,6 +209,16 @@ export function renderPatch(sections: PatchSection[]): string {
       lines.push('### service name')
       lines.push(`--- ${plan.serviceNameEntry.file}`)
       lines.push(`+ ${JSON.stringify(plan.serviceNameEntry.key)}: ${JSON.stringify(plan.serviceNameEntry.name)}`)
+      lines.push('')
+    }
+    // #2420: a NEAT package its index doesn't serve; nothing else is planned.
+    if (plan.unserved && plan.unserved.length > 0) {
+      lines.push('### unplaced: NEAT package not served by its index')
+      for (const u of plan.unserved) {
+        lines.push(`--- ${u.file}`)
+        lines.push(`  ${u.index === 'npm' ? `${u.name}@${u.range}` : `${u.name}${u.range}`}`)
+        lines.push(`  reason: ${unservedReason(u)}`)
+      }
       lines.push('')
     }
     if (plan.unplaced && plan.unplaced.length > 0) {

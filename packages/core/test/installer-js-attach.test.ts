@@ -87,7 +87,7 @@ describe('JS installer — attachment by default (ADR-232)', () => {
       { 'index.js': 'module.exports = {}\n' },
     )
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
-    expect(plan.startPath?.unplaced).toEqual([expect.objectContaining({ reason: 'package.json has no start or dev script' })])
+    expect(plan.startPath?.unplaced).toEqual([expect.objectContaining({ reason: expect.stringMatching(/^package.json has no start script/) })])
     expect(plan.dependencyEdits).toEqual([])
     expect(plan.generatedFiles).toEqual([])
     expect(plan.startUnplaced?.packages).toEqual(['@neat.is/otel-node', '@prisma/instrumentation'])

@@ -5,7 +5,7 @@ import { NodeType, Provenance, serviceId, type GraphEdge, type GraphNode, type Q
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { isRuntimeEdgeIn } from '../runtime-env.js'
-import { NOT_INSTALLED, NOT_PLANNED, planAttach } from './attach.js'
+import { attachService, NOT_INSTALLED, NOT_PLANNED, ownPreloadOf, planAttach } from './attach.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type BeforeStart } from './app.js'
 import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
@@ -213,7 +213,7 @@ async function runComposeSide(
       stub = await startStub(exec, network, stubPlan, id, scratch, options.stubBase)
       if (!stub) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's stub could not be started` } }
     }
-    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, ...(stub ? { caPath: stub.caPath } : {}), attach: planAttach })
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, ...(stub ? { caPath: stub.caPath } : {}), attach: attachService })
     const root = composeRootService(plan.services)
     const target = boot.services.find((s) => s.name === root.name)
     if (!target || target.state !== 'ready' || target.port === undefined) {
@@ -251,7 +251,11 @@ async function runComposeSide(
       errorsPath: path.join(work, `${which}-errors.ndjson`),
     })
     const attachment = boot.services.map((s) => ({ name: s.name, ...(s.attached ? {} : { unattached: s.unattached ?? NOT_PLANNED }) }))
-    return { ok: true, side, attachment, stub: calls }
+    // The root service's own preload, when it came from a script alone, for a side with no spans.
+    const rootOwn = 'build' in root.source
+      ? await ownPreloadOf(path.resolve(dir, root.source.build.context), { ...(root.entrypoint || root.command ? { command: [...(root.entrypoint ?? []), ...(root.command ?? [])] } : {}), env: root.env })
+      : { carries: false, scripts: [] }
+    return { ok: true, side: rootOwn.scripts.length > 0 ? { ...side, preloadScripts: rootOwn.scripts } : side, attachment, stub: calls }
   } finally {
     await boot?.teardown()
     if (sinkName) await removeContainer(exec, sinkName)
@@ -272,6 +276,9 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   let sinkName: string | null = null
   let stubName: string | null = null
   let unattached: string | null = NOT_PLANNED
+  const qaApp = await readQaConfig(dir).catch(() => null)
+  const appConfig = qaApp && qaApp.ok ? (qaApp.config.app ?? {}) : {}
+  const own = await ownPreloadOf(dir, { ...(appConfig.start ? { command: [appConfig.start] } : {}), ...(appConfig.env ? { env: appConfig.env } : {}) })
   const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, command, hold }) => {
     sinkName = await startSink(x, network, id)
     if (!sinkName) return null
@@ -293,10 +300,13 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       caPath = stub.caPath
     }
     let run = image
-    const attach = planned ? planAttach({ runtime: planned, image, serviceName: service, command: command ?? [] }) : null
+    const attach = planned ? planAttach({ runtime: planned, image, serviceName: service, command: command ?? [], ownPreload: own.carries }) : null
     let attached: typeof attach = null
     if (attach && !attach.ok) unattached = attach.reason
-    if (attach?.ok) {
+    if (attach?.ok && attach.dockerfile === null) {
+      attached = attach
+      unattached = null
+    } else if (attach?.ok && attach.dockerfile !== null) {
       const layer = path.join(scratch, 'attach')
       await fs.mkdir(layer, { recursive: true })
       await fs.writeFile(path.join(layer, 'Dockerfile'), attach.dockerfile)
@@ -348,7 +358,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     scanPath: dir,
     errorsPath: path.join(work, `${which}-errors.ndjson`),
   })
-  return { ok: true, side, attachment: [{ name: service ?? 'the app', ...(unattached ? { unattached } : {}) }], stub }
+  return { ok: true, side: own.scripts.length > 0 ? { ...side, preloadScripts: own.scripts } : side, attachment: [{ name: service ?? 'the app', ...(unattached ? { unattached } : {}) }], stub }
 }
 
 type OracleName = (typeof RECON_ORACLES)[number]

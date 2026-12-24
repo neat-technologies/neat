@@ -109,3 +109,69 @@ export const CasesEvidenceSchema = z
   })
   .strict()
 export type CasesEvidence = z.infer<typeof CasesEvidenceSchema>
+
+// What `ui-replay` keeps in a stored gate run's `sandbox` section (sandbox-qa.md section 6,
+// neat-infra#701): per recorded flow, what ran and how each side replayed, only what
+// recon-ui-flows.md section 5 lets a verdict carry. Never an input value, a screenshot, other page
+// text, or a concrete URL.
+
+/** At most this many flows, skipped names and drafts are listed; the rest are counted. */
+export const UI_REPLAY_EVIDENCE_LIMIT = 100
+
+/** One side's replay of a flow, without prose. */
+export const UiReplaySideEvidenceSchema = z
+  .object({
+    status: z.enum(['passed', 'step-missing', 'anchor-failed', 'not-run']),
+    step: z.number().int().positive().optional(),
+    reason: GateUnknownReasonSchema.optional(),
+  })
+  .strict()
+export type UiReplaySideEvidence = z.infer<typeof UiReplaySideEvidenceSchema>
+
+/** How one anchor fared on one side. */
+export const UiAnchorResultSchema = z.enum(['held', 'failed', 'not-reached', 'not-run'])
+export type UiAnchorResult = z.infer<typeof UiAnchorResultSchema>
+
+export const UiReplayAnchorEvidenceSchema = z
+  .object({
+    index: z.number().int().nonnegative(),
+    kind: z.enum(['present', 'absent']),
+    role: z.string(),
+    label: z.string(),
+    base: UiAnchorResultSchema.optional(),
+    head: UiAnchorResultSchema.optional(),
+  })
+  .strict()
+export type UiReplayAnchorEvidence = z.infer<typeof UiReplayAnchorEvidenceSchema>
+
+export const UiReplayFlowEvidenceSchema = z
+  .object({
+    name: z.string(),
+    platform: z.enum(['web', 'mobile-web', 'electron', 'android', 'ios']),
+    steps: z.number().int().nonnegative(),
+    /** The route template the flow opens, or `app`. */
+    start: z.string(),
+    /** The `METHOD /template` routes the recording names (recon-ui-flows.md section 4b). */
+    reach: z.array(z.string()).max(40),
+    /** Why it ran: the change's selection picked it, head changed its expectation, or the run had no selection. */
+    picked: z.enum(['selected', 'expectation-changed', 'all']),
+    outcome: z.enum(['passed', 'regressed', 'unknown']),
+    reason: GateUnknownReasonSchema.optional(),
+    base: UiReplaySideEvidenceSchema.optional(),
+    head: UiReplaySideEvidenceSchema.optional(),
+    anchors: z.array(UiReplayAnchorEvidenceSchema).max(20),
+  })
+  .strict()
+export type UiReplayFlowEvidence = z.infer<typeof UiReplayFlowEvidenceSchema>
+
+export const UiReplayEvidenceSchema = z
+  .object({
+    flows: z.array(UiReplayFlowEvidenceSchema).max(UI_REPLAY_EVIDENCE_LIMIT),
+    flowsLeftOut: z.number().int().nonnegative(),
+    skipped: z.array(z.string()).max(UI_REPLAY_EVIDENCE_LIMIT),
+    skippedLeftOut: z.number().int().nonnegative(),
+    drafts: z.array(z.object({ method: z.string(), path: z.string(), service: z.string() }).strict()).max(UI_REPLAY_EVIDENCE_LIMIT),
+    draftsLeftOut: z.number().int().nonnegative(),
+  })
+  .strict()
+export type UiReplayEvidence = z.infer<typeof UiReplayEvidenceSchema>

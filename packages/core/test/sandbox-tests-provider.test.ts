@@ -6,7 +6,7 @@ import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { runArgs, DEFAULT_LIMITS, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { planTests } from '../src/sandbox/runtime.js'
-import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
+import { databaseFailures, sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
 
 // The sandboxed tests condition (#1777). Docker is stood in for by a scripted `Exec`, so
 // these check the decisions (what counts as pass, fail and unknown, and that the container
@@ -107,10 +107,151 @@ describe('the sandboxed tests provider', () => {
     const exec: Exec = async (cmd, args, o) => (args[0] === 'build' && ++builds === 2 ? ok({ code: 1 }) : docker.exec(cmd, args, o))
     const r = await sandboxTestsProvider({ exec }).run(ctx())
     expect(r.status).toBe('unknown')
-    expect(r.detail).toMatch(/base's could not be run to compare: the sandbox image did not build/)
-    // Base's own reason: a build that failed is the repo's side.
-    expect(r.reason).toBe('build-failed')
+    expect(r.detail).toMatch(/^this change's tests fail \(exit 1\), and the base branch's tests couldn't be run to compare: the sandbox image did not build/)
+    // Head did fail, so the reason is about the comparison, never base's bare one (a build that failed
+    // is the repo's side).
+    expect(r.reason).toBe('base-unrun')
     expect((r.evidence as SandboxTestsEvidence).outcome).toBe('base-unrun')
+    expect((r.evidence as SandboxTestsEvidence).base).toEqual({ outcome: 'build-failed', exitCode: null })
+  })
+
+  it("keeps base's own reason when base couldn't run for NEAT's reason", async () => {
+    await nodeApp()
+    let versions = 0
+    const docker = runsInTurn([1], {})
+    const exec: Exec = async (cmd, args, o) => (args[0] === 'version' && ++versions === 2 ? ok({ code: 1 }) : docker.exec(cmd, args, o))
+    const r = await sandboxTestsProvider({ exec }).run(ctx())
+    expect(r.reason).toBe('sandbox-unavailable')
+    expect(r.testNeeds).toBeUndefined()
+  })
+
+  it("says head's tests couldn't reach a database when base couldn't run", async () => {
+    await nodeApp()
+    let builds = 0
+    let runs = 0
+    const exec: Exec = async (_cmd, args) => {
+      if (args[0] === 'build') return ok({ code: ++builds === 2 ? 1 : 0 })
+      if (args[0] === 'run') return ++runs === 1 ? ok({ code: 1, stderr: 'E   psycopg.OperationalError: connection to server at "db" (10.0.0.2), port 5432 failed' }) : ok()
+      if (args[0] === 'inspect') return ok({ stdout: 'false\n' })
+      return ok()
+    }
+    const r = await sandboxTestsProvider({ exec }).run(ctx())
+    expect(r).toMatchObject({ status: 'unknown', reason: 'base-unrun', testNeeds: 'database' })
+    expect(r.detail).toMatch(/; on head the tests need a database, and the sandbox's test run doesn't provide one$/)
+    // The output itself is never kept.
+    expect(JSON.stringify(r)).not.toMatch(/psycopg|5432/)
+  })
+
+  it('says both sides failed only for want of a database when both outputs show it', async () => {
+    await nodeApp()
+    const out = { code: 1, stdout: "sqlalchemy.exc.OperationalError: (psycopg2.OperationalError) could not connect to server" }
+    const exec: Exec = async (_cmd, args) => (args[0] === 'run' ? ok(out) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
+    const r = await sandboxTestsProvider({ exec }).run(ctx())
+    expect(r).toMatchObject({ status: 'unknown', reason: 'failing-on-base', testNeeds: 'database' })
+    expect(r.detail).toMatch(/on both the tests need a database, and the sandbox's test run doesn't provide one$/)
+  })
+
+  // Head fails, base passes: the output decides whether the failure is the change's (fail) or the
+  // sandbox's missing database (unknown, NEAT's side).
+  const headThenBase = (head: Partial<ExecResult>): Exec => {
+    let runs = 0
+    return async (_cmd, args) => (args[0] === 'run' ? (++runs === 1 ? ok({ code: 1, ...head }) : ok()) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
+  }
+  const DB_ERROR = 'ERROR tests/test_orders.py::test_orders - psycopg.OperationalError: [Errno -2] Name or service not known'
+  // pytest's summary as it prints it: the header, the lines, and the closing totals.
+  const summary = (lines: string[], totals: string): string => `${'='.repeat(30)} short test summary info ${'='.repeat(30)}\n${lines.join('\n')}\n${totals}\n`
+
+  it("is unknown on NEAT's side, never a fail, when head's only failures are a database it can't reach", async () => {
+    await nodeApp()
+    const r = await sandboxTestsProvider({ exec: headThenBase({ stdout: `E   psycopg.OperationalError: connection to server at "db" (10.0.0.2), port 5432 failed\n${summary([DB_ERROR], '1 error in 0.08s')}` }) }).run(ctx())
+    expect(r).toMatchObject({ status: 'unknown', reason: 'tests-need-database', testNeeds: 'database' })
+    expect(r.detail).toBe("NEAT can't check these tests yet: this change's tests couldn't reach a database (exit 1), and the sandbox's test run doesn't provide one; they pass on base")
+    expect(r.detail).not.toMatch(/re-?run/i)
+    expect((r.evidence as SandboxTestsEvidence).outcome).toBe('needs-database')
+  })
+
+  it('stays a fail when other failures sit next to the database ones', async () => {
+    await nodeApp()
+    const r = await sandboxTestsProvider({ exec: headThenBase({ stdout: `${DB_ERROR}\nFAILED tests/test_math.py::test_add - assert 3 == 2\n1 failed, 1 error` }) }).run(ctx())
+    expect(r.status).toBe('fail')
+    expect(r.testNeeds).toBeUndefined()
+  })
+
+  it('stays a fail for a plain assertion failure in a repo that also uses a database', async () => {
+    await nodeApp()
+    const r = await sandboxTestsProvider({ exec: headThenBase({ stdout: 'import psycopg\nFAILED tests/test_math.py::test_add - assert 3 == 2\n1 failed' }) }).run(ctx())
+    expect(r.status).toBe('fail')
+  })
+
+  it("says other failures may be present when it can't list them", async () => {
+    await nodeApp()
+    const r = await sandboxTestsProvider({ exec: headThenBase({ stderr: 'Error: connect ECONNREFUSED 127.0.0.1:5432' }) }).run(ctx())
+    expect(r).toMatchObject({ status: 'unknown', reason: 'tests-need-database' })
+    expect(r.detail).toMatch(/\. Other failures may be present$/)
+  })
+
+  it('passes a run that prints a connection error but exits 0', async () => {
+    await nodeApp()
+    const exec: Exec = async (_cmd, args) => (args[0] === 'run' ? ok({ stdout: 'psycopg.OperationalError: could not connect to server (retried)\n1 passed' }) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
+    const r = await sandboxTestsProvider({ exec }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect((r.evidence as SandboxTestsEvidence).needs).toBeUndefined()
+  })
+
+  // Real pytest 8.3.4 -q summary lines (COLUMNS=10000), captured in Docker for neat-c7's review.
+  const DB_LINE = 'ERROR tests/test_db.py::test_orders - psycopg.OperationalError: [Errno -2] Name or service not known'
+  const DB_LONG_ID = 'ERROR tests/test_db.py::test_a_very_long_test_name_that_pushes_the_summary_line_well_past_eighty_columns_for_sure[a b] - psycopg.OperationalError: [Errno -2] Name or service not known'
+  const SPACE_ID_BUG = "FAILED tests/test_app.py::test_x[a b] - AssertionError: assert 'a b' == 'c'"
+  const DID_NOT_RAISE = "FAILED tests/test_app.py::test_raises - Failed: DID NOT RAISE <class 'psycopg2.OperationalError'>"
+  const CUT_OFF = 'ERROR tests/test_db.py::test_a_very_long_test_name_that_pushes_the_summary_line_well_past_eighty_columns_for_sure[a b]'
+
+  it('reads real pytest summaries: database-only, a spaced nodeid bug, a DID NOT RAISE, and a cut-off line', () => {
+    expect(databaseFailures(summary([DB_LINE, DB_LONG_ID], '2 errors in 0.08s'))).toBe('only')
+    expect(databaseFailures(summary([DB_LINE, DB_LONG_ID], '3 warnings, 2 errors in 0.08s'))).toBe('only')
+    // Without the header, or the totals, or with fewer lines than the totals count: never 'only'.
+    expect(databaseFailures(`${DB_LINE}\n${DB_LONG_ID}\n2 errors in 0.08s`)).toBe('unclear')
+    expect(databaseFailures(summary([DB_LINE, DB_LONG_ID], ''))).toBe('unclear')
+    expect(databaseFailures(summary([DB_LINE, DB_LONG_ID], '20 failed, 2 errors in 1.1s'))).toBe('unclear')
+    // A cut inside the summary: unclear even when the counts happen to agree.
+    expect(databaseFailures(`${'='.repeat(10)} short test summary info ${'='.repeat(10)}\n${DB_LINE}\n[... output cut ...]\n${DB_LONG_ID}\n2 errors in 1s\n`)).toBe('unclear')
+    expect(databaseFailures(`${DB_LINE}\n${SPACE_ID_BUG}`)).toBe('mixed')
+    expect(databaseFailures(`${DB_LINE}\n${DID_NOT_RAISE}`)).toBe('mixed')
+    expect(databaseFailures(DID_NOT_RAISE)).toBe('mixed')
+    // A line cut off before its exception can't be read as the database's.
+    expect(databaseFailures(`${DB_LINE}\n${CUT_OFF}`)).toBe('mixed')
+    expect(databaseFailures('Error: connect ECONNREFUSED 127.0.0.1:5432')).toBe('unclear')
+  })
+
+  it("never reads 'only' when a chatty run's cut drops the app's failures (20 app bugs, 600 database errors, a real child)", async () => {
+    const { spawnExec } = await import('../src/sandbox/docker.js')
+    // pytest's -rfE order: FAILED lines first, then ERROR lines, then the totals, at COLUMNS=10000.
+    const script = `
+      const sep = (t) => '='.repeat(4990) + ' ' + t + ' ' + '='.repeat(4990)
+      let out = ''
+      for (let i = 0; i < 620; i++) out += '_'.repeat(9990) + ' test_' + i + ' ' + '_'.repeat(9990) + '\\nE   boom\\n'
+      out += sep('short test summary info') + '\\n'
+      for (let i = 0; i < 20; i++) out += 'FAILED tests/test_app.py::test_bug_' + i + ' - AssertionError: assert 1 == 2\\n'
+      for (let i = 0; i < 600; i++) out += 'ERROR tests/integration/test_orders_repository.py::test_order_repository_round_trips_every_field_' + i + ' - psycopg.OperationalError: [Errno -2] Name or service not known\\n'
+      out += '20 failed, 600 errors in 9.10s\\n'
+      process.stdout.write(out)`
+    const r = await spawnExec(process.execPath, ['-e', script], { timeoutMs: 30_000, keepTail: true })
+    expect(r.stdout).toContain('[... output cut ...]')
+    expect(r.stdout).not.toContain('test_bug_0 ')
+    expect(databaseFailures(r.stdout)).toBe('unclear')
+  })
+
+  it('keeps the Python image wide, so pytest never cuts the summary', async () => {
+    await write('requirements.txt', 'pytest\n')
+    const { planImage } = await import('../src/sandbox/runtime.js')
+    const p = await planImage(dir)
+    expect(p.ok && p.plan.dockerfile).toMatch(/^ENV .*\bCOLUMNS=10000\b/m)
+  })
+
+  it('names no database when only an ordinary failure fails both sides', async () => {
+    await nodeApp()
+    const r = await sandboxTestsProvider({ exec: runsInTurn([1, 1]).exec }).run(ctx())
+    expect(r.reason).toBe('failing-on-base')
+    expect(r.testNeeds).toBeUndefined()
   })
 
   it('never runs base when head passes', async () => {
@@ -173,6 +314,9 @@ describe('the sandboxed tests provider', () => {
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
     expect(r.status).toBe('unknown')
     expect((r.evidence as SandboxTestsEvidence).outcome).toBe('no-tests-ran')
+    // Its own reason, naming the runner: never "no test command".
+    expect(r).toMatchObject({ reason: 'no-tests-ran', testRunner: 'pytest' })
+    expect(r.detail).toBe('the test command ran (python -m pytest), but it collected no tests')
   })
 
   it('always removes the container and the image, and writes nothing to the checkout', async () => {
@@ -262,13 +406,14 @@ describe('the reason on each unknown (neat#2214)', () => {
       'no-docker': 'sandbox-unavailable',
       'no-plan': 'no-runtime-plan',
       'no-test-command': 'no-test-command',
-      'no-tests-ran': 'no-test-command',
+      'no-tests-ran': 'no-tests-ran',
       'build-failed': 'build-failed',
       'context-failed': 'sandbox-unavailable',
       'build-timed-out': 'repo-timeout',
       'timed-out': 'repo-timeout',
       'out-of-memory': 'capacity',
       'failing-on-base': 'failing-on-base',
+      'needs-database': 'tests-need-database',
       'browser-unavailable': 'sandbox-unavailable',
     })
   })

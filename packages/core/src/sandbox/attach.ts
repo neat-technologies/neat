@@ -1,8 +1,12 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { expandWorkspaceGlobs } from '../extract/services.js'
 import { INSTRUMENTATION_RELEASE } from '../installers/python-instrumentations.js'
 import { placeWrapper, shellTokens, WRAPPER } from '../installers/python-start-path.js'
 import { RECON_ENV } from '../recon-coverage.js'
 import { neatFetchFlags, type SandboxRuntime } from './runtime.js'
 import { SINK_ALIAS, SINK_PORT } from './sink.js'
+import { monorepoGlobs } from './test-scope.js'
 
 // How a service whose image NEAT planned runs with NEAT's instrumentation (recon-oracles.md
 // section 2): a layer built FROM its image, the build being the only phase with network, the
@@ -12,12 +16,12 @@ import { SINK_ALIAS, SINK_PORT } from './sink.js'
 // command that plan can't place leaves the service unattached, never guessed at.
 
 /** The @neat.is/otel-node release a planned Node image installs. */
-export const OTEL_NODE_VERSION = '0.12.6'
+export const OTEL_NODE_VERSION = '0.14.0'
 /** The neat-otel release a planned Python image installs, from PyPI. */
 export const NEAT_OTEL_PY_VERSION = '0.1.0'
 
 /** The OTLP variables every attached service gets, whatever its runtime. */
-function otlpEnv(serviceName: string | null): Record<string, string> {
+function exportEnv(serviceName: string | null): Record<string, string> {
   return {
     OTEL_EXPORTER_OTLP_ENDPOINT: `http://${SINK_ALIAS}:${SINK_PORT}`,
     OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
@@ -25,6 +29,57 @@ function otlpEnv(serviceName: string | null): Record<string, string> {
     OTEL_RESOURCE_ATTRIBUTES: `deployment.environment.name=${RECON_ENV}`,
     OTEL_BSP_SCHEDULE_DELAY: '200',
   }
+}
+
+/**
+ * The variables a planned, attached Node service gets (recon-oracles.md section 2). With
+ * `ownPreload`, the app's own start already loads otel-node, so the sandbox adds no preload of its
+ * own: a second copy of the ESM loader hook stops the app at boot.
+ */
+export function otlpEnv(serviceName: string | null, opts: { ownPreload?: boolean } = {}): Record<string, string> {
+  return {
+    // --import, not --require: it installs the ESM loader hook, so an ES-module app's own imports are
+    // traced too; a CommonJS app gets the same spans either way (recon-oracles.md, neat#2397).
+    ...(opts.ownPreload ? {} : { NODE_OPTIONS: `--import ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.mjs` }),
+    ...exportEnv(serviceName),
+  }
+}
+
+// NEAT's preload, however it was written: `neat init` writes `--require` or `--import` of
+// `@neat.is/otel-node/register`, by name or by a path to register.cjs or register.mjs.
+const OWN_PRELOAD = /@neat\.is\/otel-node\/register|otel-node\/register\.(?:c|m)?js/
+
+/**
+ * Whether the sandbox must add no preload of its own (recon-oracles.md, "An app that carries its own
+ * preload"): the command the app runs or its NODE_OPTIONS names NEAT's register module, or ANY script in
+ * its package.json does. Following one script into another misses real starts (`npm start`, a chained
+ * `npm run build && npm run start:prod`, `NODE_ENV=... npm run ...`), and a second loader hook stops an
+ * ES-module app at boot. So any script counts. If the start that runs doesn't use that script, the side
+ * has no spans and is unknown, with `scripts` naming why; it is never a crash, and never a pass.
+ */
+export async function ownPreloadOf(dir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> } = {}): Promise<{ carries: boolean; scripts: string[] }> {
+  const named = async (pkgDir: string, prefix: string): Promise<string[]> => {
+    const pkg = await fs.readFile(path.join(pkgDir, 'package.json'), 'utf8').then((t) => JSON.parse(t) as { scripts?: Record<string, unknown> }).catch(() => null)
+    return Object.entries(pkg?.scripts ?? {})
+      .filter(([, v]) => typeof v === 'string' && OWN_PRELOAD.test(v))
+      .map(([k]) => `${prefix}${k}`)
+  }
+  // A workspace root's start runs a member's (`pnpm --filter api start`, `npm run start -w api`,
+  // `turbo run start`), and `neat init` writes the preload into the member's scripts, so every member
+  // counts too, named `<dir>:<script>`.
+  const globs = await monorepoGlobs(dir)
+  const members = globs ? await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!'))) : []
+  const scripts = [
+    ...(await named(dir, '')),
+    ...(await Promise.all(members.map((m) => named(m, `${path.relative(dir, m).split(path.sep).join('/')}:`)))).flat(),
+  ].sort()
+  const inStart = OWN_PRELOAD.test(start.env?.['NODE_OPTIONS'] ?? '') || OWN_PRELOAD.test((start.command ?? []).join(' '))
+  return { carries: inStart || scripts.length > 0, scripts: inStart ? [] : scripts }
+}
+
+/** Whether the sandbox adds no preload of its own to this start (ownPreloadOf, as a yes or no). */
+export async function startCarriesPreload(dir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> } = {}): Promise<boolean> {
+  return (await ownPreloadOf(dir, start)).carries
 }
 
 /**
@@ -103,8 +158,8 @@ export function wrapPythonCommand(command: readonly string[]): string[] | null {
 export type Attach =
   | {
       ok: true
-      /** The layer's Dockerfile, FROM the service's built image. */
-      dockerfile: string
+      /** The layer's Dockerfile, FROM the service's built image. Null when the app's own start already loads NEAT's tracing. */
+      dockerfile: string | null
       env: Record<string, string>
       /** The whole command to run instead, entrypoint included. Absent when it's unchanged. */
       command?: string[]
@@ -118,9 +173,10 @@ export const NOT_PLANNED = 'NEAT did not plan its image'
 export const NOT_PLACED = "its start command is not one NEAT can attach to"
 export const NOT_INSTALLED = 'neat-otel did not install beside its dependencies'
 
-export function planAttach(o: { runtime: SandboxRuntime; image: string; serviceName: string | null; command: readonly string[] }): Attach {
+/** `ownPreload`: the app's own start already loads otel-node (`startCarriesPreload`), so nothing is added but where to send the spans. */
+export function planAttach(o: { runtime: SandboxRuntime; image: string; serviceName: string | null; command: readonly string[]; ownPreload?: boolean }): Attach {
   if (o.runtime === 'node') {
-    return { ok: true, dockerfile: nodeAttachDockerfile(o.image), env: { NODE_OPTIONS: `--require ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.cjs`, ...otlpEnv(o.serviceName) }, optional: false }
+    return { ok: true, dockerfile: o.ownPreload ? null : nodeAttachDockerfile(o.image), env: otlpEnv(o.serviceName, { ownPreload: o.ownPreload }), optional: false }
   }
   const command = wrapPythonCommand(o.command)
   if (!command) return { ok: false, reason: NOT_PLACED }
@@ -129,8 +185,20 @@ export function planAttach(o: { runtime: SandboxRuntime; image: string; serviceN
     dockerfile: pythonAttachDockerfile(o.image),
     // The SDK has no exporter behind `http/json`, so the JSON one is named. Traces only: the sink
     // takes nothing else, and the distro turns logs and metrics on by default.
-    env: { ...otlpEnv(o.serviceName), OTEL_TRACES_EXPORTER: 'otlp_json_http', OTEL_METRICS_EXPORTER: 'none', OTEL_LOGS_EXPORTER: 'none' },
+    env: { ...exportEnv(o.serviceName), OTEL_TRACES_EXPORTER: 'otlp_json_http', OTEL_METRICS_EXPORTER: 'none', OTEL_LOGS_EXPORTER: 'none' },
     command,
     optional: true,
   }
+}
+
+/** `planAttach` for a compose service, whose own start may already load otel-node (`startCarriesPreload`). */
+export async function attachService(s: {
+  serviceName: string
+  runtime: SandboxRuntime
+  image: string
+  command: readonly string[]
+  contextDir: string
+  start: { command?: readonly string[]; env: Readonly<Record<string, string>> }
+}): Promise<Attach> {
+  return planAttach({ ...s, ownPreload: s.runtime === 'node' && (await startCarriesPreload(s.contextDir, s.start)) })
 }
