@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { buildImage, createInternalNetwork, removeBuild, removeContainer, removeNetwork, spawnExec } from '../src/sandbox/docker.js'
-import { attachDockerfile, otlpEnv } from '../src/sandbox/recon-oracle-run.js'
+import { attachDockerfile, otlpEnv, ownPreloadOf } from '../src/sandbox/recon-oracle-run.js'
 import { browserDockerfile, planImage, withBuildStep } from '../src/sandbox/runtime.js'
 import { POSTGRES_IMAGE } from '../src/sandbox/seeded-postgres.js'
 import { readSink, startSink } from '../src/sandbox/sink.js'
@@ -133,4 +133,156 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     expect([...scopes].some((s) => s.includes('instrumentation-http'))).toBe(true)
     expect([...scopes].some((s) => s.includes('instrumentation-pg'))).toBe(true)
   }, 900_000)
+
+  it("traces an ES-module app's own imports through the attach layer: its queries and its routes (neat#2397)", async () => {
+    const root = await scratch()
+    const repo = path.join(root, 'esm')
+    await fs.mkdir(repo)
+    await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'esm-shop', private: true, type: 'module', scripts: { start: 'node server.js' }, dependencies: { express: '4.21.2', pg: '8.13.1' } }))
+    await fs.writeFile(path.join(repo, 'server.js'), [
+      "import express from 'express'",
+      "import pg from 'pg'",
+      'const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })',
+      'const app = express()',
+      "app.get('/orders/:id', async (req, res) => {",
+      '  try { const r = await pool.query("select $1::int as n", [req.params.id]); res.json(r.rows[0]) }',
+      '  catch (e) { res.status(500).end() }',
+      '})',
+      'app.listen(Number(process.env.PORT))',
+      '',
+    ].join('\n'))
+    const lock = spawnSync('npm', ['install', '--package-lock-only', '--no-audit', '--no-fund'], { cwd: repo, stdio: 'pipe' })
+    expect(lock.status, String(lock.stderr)).toBe(0)
+    const planned = await planImage(repo)
+    if (!planned.ok) throw new Error(planned.reason)
+    const appImage = `neat-e2e-${id}-esm`
+    const a = await build(planned.plan.dockerfile, repo, appImage)
+    expect(a.code, a.stderr).toBe(0)
+    const layer = path.join(root, 'attach')
+    await fs.mkdir(layer)
+    const attached = `${appImage}-otel`
+    const o = await build(attachDockerfile(appImage), layer, attached)
+    expect(o.code, o.stderr).toBe(0)
+
+    const network = `neat-e2e-esmnet-${id}`
+    expect(await createInternalNetwork(exec, network)).toBe(true)
+    networks.push(network)
+    const sink = await startSink(exec, network, `${id}e`)
+    expect(sink).not.toBeNull()
+    containers.push(sink!)
+    const db = `neat-e2e-esmdb-${id}`
+    containers.push(db)
+    expect((await docker(['run', '--detach', '--name', db, '--network', network, '--network-alias', 'db', '-e', 'POSTGRES_PASSWORD=neat', POSTGRES_IMAGE], 300_000)).code).toBe(0)
+    const appName = `neat-e2e-esmapp-${id}`
+    containers.push(appName)
+    const env = { ...otlpEnv('esm-shop'), PORT: '3000', DATABASE_URL: 'postgres://postgres:neat@db:5432/postgres' }
+    const started = await docker(['run', '--detach', '--name', appName, '--network', network, '--network-alias', 'app', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), attached, 'node', 'server.js'])
+    expect(started.code, started.stderr).toBe(0)
+    let answer = ''
+    for (let i = 0; i < 60 && !answer.includes('"n":1'); i++) {
+      const r = await docker(['run', '--rm', '--network', network, 'node:22-slim', 'node', '-e', "fetch('http://app:3000/orders/1').then((r) => r.text()).then((t) => console.log(t)).catch((e) => console.log('ERR', e.message))"])
+      answer = r.stdout
+      if (!answer.includes('"n":1')) await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+    expect(answer).toContain('"n":1')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    const read = await readSink(exec, sink!, root)
+    expect(read).not.toBeNull()
+    const names: string[] = []
+    const routes: string[] = []
+    for (const line of read!.text.split('\n').filter(Boolean)) {
+      for (const rs of JSON.parse(line).resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const sp of ss.spans ?? []) {
+            names.push(String(sp.name))
+            for (const at of sp.attributes ?? []) if (at.key === 'http.route') routes.push(String(at.value?.stringValue))
+          }
+        }
+      }
+    }
+    // Under --require alone, an ES-module app shows neither: no query span and no route.
+    expect(names.some((n) => n.startsWith('pg.query'))).toBe(true)
+    expect(routes).toContain('/orders/:id')
+  }, 900_000)
+
+  // Four starts the 0.13.12 release check found crashing (#2429): each an ES-module app's scripts
+  // BEFORE NEAT set it up, which this tree's own `neat init --apply` then rewrites, and the start a
+  // sandbox runs for it. Each must boot with no second preload and send spans; the same app with the
+  // sandbox's preload added must not boot.
+  const INIT_CASES: Array<{ name: string; scripts: Record<string, string>; command: string; explicit: boolean; placed: string }> = [
+    { name: 'an explicit npm run start:prod', scripts: { build: 'echo built', 'start:prod': 'node dist/index.js' }, command: 'npm run start:prod', explicit: true, placed: 'start:prod' },
+    { name: 'a start that chains a build and npm run start:prod', scripts: { build: 'echo built', 'start:prod': 'node dist/index.js', start: 'npm run build && npm run start:prod' }, command: 'npm start', explicit: false, placed: 'start:prod' },
+    { name: 'a start that sets NODE_ENV and runs start:prod', scripts: { 'start:prod': 'node dist/index.js', start: 'NODE_ENV=production npm run start:prod' }, command: 'npm start', explicit: false, placed: 'start:prod' },
+    { name: 'an explicit npm start over a start that carries it', scripts: { start: 'node dist/index.js' }, command: 'npm start', explicit: true, placed: 'start' },
+  ]
+  const CLI = path.resolve(__dirname, '..', 'dist', 'cli.cjs')
+
+  for (const c of INIT_CASES) {
+    it(`boots an app NEAT set up, started by ${c.name}, with no second preload, and sees its routes (#2419)`, async () => {
+      const root = await scratch()
+      const repo = path.join(root, 'app')
+      await fs.mkdir(path.join(repo, 'dist'), { recursive: true })
+      await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'shop', private: true, type: 'module', scripts: c.scripts, dependencies: { express: '4.21.2' } }))
+      const server = "import express from 'express'\nconst app = express()\napp.get('/orders/:id', (req, res) => res.json({ id: req.params.id }))\napp.listen(Number(process.env.PORT))\n"
+      await fs.writeFile(path.join(repo, 'dist', 'index.js'), server)
+      await fs.mkdir(path.join(repo, 'src'))
+      await fs.writeFile(path.join(repo, 'src', 'index.js'), server)
+      expect(spawnSync('git', ['init', '-q'], { cwd: repo }).status).toBe(0)
+      // This tree's own `neat init --apply` sets the app up, as a user would.
+      // The index check is off: the tree's own otel-node version may not be published yet.
+      const init = spawnSync(process.execPath, [CLI, 'init', '.', '--apply'], { cwd: repo, stdio: 'pipe', env: { ...process.env, NEAT_HOME: path.join(root, 'home'), NEAT_INDEX_CHECK: 'off' }, timeout: 120_000 })
+      expect(init.status, String(init.stdout) + String(init.stderr)).toBe(0)
+      const scripts = (JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts
+      expect(scripts[c.placed]).toMatch(/@neat\.is\/otel-node\/register/)
+      // The app installs this tree's own otel-node, packed, in place of the range init wrote, which may
+      // name a version not yet on npm.
+      const pack = spawnSync('npm', ['pack', '--silent', '--pack-destination', repo], { cwd: path.resolve(__dirname, '..', '..', 'otel-node'), stdio: 'pipe' })
+      expect(pack.status, String(pack.stderr)).toBe(0)
+      const tgz = String(pack.stdout).trim().split('\n').pop()!
+      const manifest = JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8')) as { dependencies: Record<string, string> }
+      expect(manifest.dependencies['@neat.is/otel-node']).toBeDefined()
+      manifest.dependencies['@neat.is/otel-node'] = `file:./${tgz}`
+      await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify(manifest))
+      expect(spawnSync('npm', ['install', '--package-lock-only', '--no-audit', '--no-fund'], { cwd: repo, stdio: 'pipe' }).status).toBe(0)
+
+      const own = await ownPreloadOf(repo, c.explicit ? { command: [c.command] } : {})
+      expect(own.carries).toBe(true)
+      const planned = await planImage(repo)
+      if (!planned.ok) throw new Error(planned.reason)
+      const image = `neat-e2e-${id}-init-${INIT_CASES.indexOf(c)}`
+      expect((await build(planned.plan.dockerfile, repo, image)).code).toBe(0)
+
+      const network = `neat-e2e-initnet-${id}-${INIT_CASES.indexOf(c)}`
+      expect(await createInternalNetwork(exec, network)).toBe(true)
+      networks.push(network)
+      const sink = await startSink(exec, network, `${id}i${INIT_CASES.indexOf(c)}`)
+      containers.push(sink!)
+      const appName = `neat-e2e-initapp-${id}-${INIT_CASES.indexOf(c)}`
+      containers.push(appName)
+      const env = { ...otlpEnv('shop', { ownPreload: true }), PORT: '3000' }
+      const started = await docker(['run', '--detach', '--name', appName, '--network', network, '--network-alias', 'app', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), image, 'sh', '-c', c.command])
+      expect(started.code, started.stderr).toBe(0)
+      let answer = ''
+      for (let i = 0; i < 40 && !answer.includes('"id":"7"'); i++) {
+        answer = (await docker(['run', '--rm', '--network', network, 'node:22-slim', 'node', '-e', "fetch('http://app:3000/orders/7').then((r) => r.text()).then((t) => console.log(t)).catch((e) => console.log('ERR', e.message))"])).stdout
+        if (!answer.includes('"id":"7"')) await new Promise((resolve) => setTimeout(resolve, 1500))
+      }
+      expect(answer, (await docker(['logs', appName])).stderr).toContain('"id":"7"')
+      await new Promise((resolve) => setTimeout(resolve, 3000))
+      const read = await readSink(exec, sink!, root)
+      const routes: string[] = []
+      for (const line of (read?.text ?? '').split('\n').filter(Boolean)) {
+        for (const rs of JSON.parse(line).resourceSpans ?? []) for (const ss of rs.scopeSpans ?? []) for (const sp of ss.spans ?? []) for (const at of sp.attributes ?? []) if (at.key === 'http.route') routes.push(String(at.value?.stringValue))
+      }
+      expect(routes).toContain('/orders/:id')
+
+      // The control: the same app with the sandbox's own preload added on top stops at boot.
+      const layerDir = path.join(root, 'attach')
+      await fs.mkdir(layerDir)
+      const doubled = `${image}-otel`
+      expect((await build(attachDockerfile(image), layerDir, doubled)).code).toBe(0)
+      const crashed = await docker(['run', '--rm', '--network', network, ...Object.entries({ ...otlpEnv('shop'), PORT: '3001' }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), doubled, 'sh', '-c', `timeout 20 ${c.command}`], 60_000)
+      expect(crashed.code).not.toBe(0)
+    }, 900_000)
+  }
 })
