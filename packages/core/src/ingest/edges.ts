@@ -188,6 +188,9 @@ export interface ObservedEdgeOptions {
   // Which plane is observing (#1979): `otel` for span ingest, the default so the
   // OTel callers pass nothing, or `connector:<provider>` from a connector poll.
   via?: ObservedVia
+  // This observation is a cross-service call counted under the one-count-per-pair rule
+  // (otel-ingest.md, neat#2408): the edge records when its counts started following it.
+  pairCounted?: boolean
 }
 
 // Incident mitigation (ADR-317, otel-ingest.md): when the edge last failed, on the
@@ -231,6 +234,14 @@ export function addErrorToObservedEdge(
   graph.replaceEdgeAttributes(id, { ...existing, signal, confidence: confidenceForObservedSignal(signal) })
 }
 
+// When an edge's counts started following the one-count-per-pair rule: kept once set, set on
+// the first pair-counted observation (the earlier span time wins if a held child lands late).
+function pairSince(prev: string | undefined, pairCounted: boolean, ts: string): { pairCountedSince?: string } {
+  if (!pairCounted) return prev ? { pairCountedSince: prev } : {}
+  if (!prev || Date.parse(ts) < Date.parse(prev)) return { pairCountedSince: ts }
+  return { pairCountedSince: prev }
+}
+
 export function upsertObservedEdge(
   graph: NeatGraph,
   type: EdgeTypeValue,
@@ -238,7 +249,7 @@ export function upsertObservedEdge(
   target: string,
   ts: string,
   isError = false,
-  { evidence, durationMs, errorDetail, env, via = 'otel' }: ObservedEdgeOptions = {},
+  { evidence, durationMs, errorDetail, env, via = 'otel', pairCounted = false }: ObservedEdgeOptions = {},
 ): UpsertResult | null {
   if (!graph.hasNode(source) || !graph.hasNode(target)) return null
 
@@ -285,6 +296,7 @@ export function upsertObservedEdge(
         : {}),
       ...(lastError ? { lastError } : {}),
       ...recovery,
+      ...pairSince(existing.signal?.pairCountedSince, pairCounted, ts),
     }
     // ADR-066 §2 — confidence grades from the signal block. PROV_RANK stays;
     // the grade reflects volume + recency + error ratio within the OBSERVED
@@ -314,6 +326,7 @@ export function upsertObservedEdge(
     ...(latencyMs ? { latencyMs } : {}),
     ...(lastError ? { lastError } : {}),
     ...recoveryAfter(undefined, ts, isError),
+    ...pairSince(undefined, pairCounted, ts),
   }
   const edge: GraphEdge = {
     id,

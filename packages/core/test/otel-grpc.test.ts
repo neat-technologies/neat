@@ -130,7 +130,8 @@ describe('startOtelGrpcReceiver', () => {
     expect(collected[1].dbSystem).toBe('postgresql')
     expect(collected[1].dbName).toBe('neatdemo')
     expect(collected[1].statusCode).toBe(2)
-    expect(collected[1].errorMessage).toMatch(/SCRAM/)
+    // A database client span's status is redacted at ingest (#2384).
+    expect(collected[1].errorMessage).toBe('database error text redacted')
     // bytes → hex round-trip preserves trace/span identity.
     expect(collected[0].traceId).toBe('aabbccddeeff00112233445566778899')
     expect(collected[0].spanId).toBe('1111111111111111')
