@@ -11,3 +11,5 @@ NODE_DIRS="$HOME/node-v20.0.0-darwin-arm64/bin $HOME/node-v22.12.0-darwin-arm64/
 Each `NODE_DIRS` entry is a Node `bin` directory (its own `node` and `npm`), from a nodejs.org tarball, nvm, or Homebrew. A version fails on a non-zero install, any `EBADENGINE`, or any failing phase0 case. The exit code is the number of failing versions; logs stay in the printed directory.
 
 Run it before tagging a release: it covers what `publish.yml`'s post-publish umbrella smoke can only find after the versions are already on npm.
+
+Then [`e2e/start-path-images`](../start-path-images/run.sh): it runs `neat init --apply` on a pnpm workspace (pnpm's default isolated layout), an npm workspace and a single package, each with a per-service Dockerfile. It builds each image with this build's `@neat.is/otel-node`, installed by the fixture's own package manager with a frozen install, and passes when the container keeps running and an OTLP sink receives the service's spans. It needs Docker. Nightly runs it after this one. Run it before tagging too: a start path that only fails inside an image is invisible to every other check.

@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import { tracing } from '@opentelemetry/sdk-node'
+import { ProxyTracerProvider } from '@opentelemetry/api'
 import { NeatQueryStripSpanProcessor } from '../src/privacy.js'
 import { NeatExportGate, exporterProcessorsFromEnv, otlpProtocol, traceExporterNames } from '../src/exporter.js'
 import { addSpanProcessor, addSpanProcessorFirst, buildSpanProcessors, wire } from '../src/wire.js'
@@ -37,17 +38,19 @@ afterEach(() => {
 describe('the preload processor list (sdk-install.md, Preload span processors)', () => {
   it('puts the privacy strip first and the exporter gate last', () => {
     const { processors, gate } = buildSpanProcessors(req)
-    expect(processors[0]).toBeInstanceOf(NeatQueryStripSpanProcessor)
+    expect(gate.requiredNames).toEqual(['the privacy strip'])
     expect(processors[processors.length - 1]).toBe(gate)
-    expect(processors[processors.length - 2]).toBe(gate.admit)
+    // The first entry is the strip, wrapped so the gate can see it finish.
+    const span = { kind: 1, attributes: { 'url.path': '/p?token=synthetic' }, spanContext: () => ({ traceId: 't', spanId: 's' }) }
+    processors[0]!.onStart(span, undefined)
+    expect(span.attributes['url.path']).toBe('/p')
   })
 
   it('strips an attribute set after start before the exporter serialises the span', async () => {
     const seen: Array<Record<string, unknown>> = []
     const gate = new NeatExportGate([simple(seen)])
-    const provider = new tracing.BasicTracerProvider({
-      spanProcessors: [new NeatQueryStripSpanProcessor() as never, gate.admit as never, gate as never],
-    } as never)
+    const strip = gate.require('the privacy strip', new NeatQueryStripSpanProcessor() as never)
+    const provider = new tracing.BasicTracerProvider({ spanProcessors: [strip as never, gate as never] } as never)
     const span = provider.getTracer('t').startSpan('GET', { kind: 1 })
     span.setAttribute('url.path', '/p?email=user@example.com')
     span.setAttribute('client.address', '203.0.113.7')
@@ -56,11 +59,12 @@ describe('the preload processor list (sdk-install.md, Preload span processors)',
     expect(seen).toEqual([{ 'url.path': '/p' }])
   })
 
-  it('exports nothing that did not pass through NEAT processors first', async () => {
+  it('exports nothing that did not pass through the strip', async () => {
     const seen: Array<Record<string, unknown>> = []
     const gate = new NeatExportGate([simple(seen)])
-    // The gate without its admit step: what a provider that skipped NEAT's
-    // processors would hand the exporter.
+    // The strip is required but never lands in the provider's list: what a
+    // pipeline that skipped it would hand the exporter.
+    gate.require('the privacy strip', new NeatQueryStripSpanProcessor() as never)
     const provider = new tracing.BasicTracerProvider({ spanProcessors: [gate as never] } as never)
     const span = provider.getTracer('t').startSpan('GET', { kind: 1, attributes: { 'url.full': 'http://h/p?token=synthetic' } })
     span.end()
@@ -68,26 +72,46 @@ describe('the preload processor list (sdk-install.md, Preload span processors)',
     expect(seen).toEqual([])
   })
 
-  it('tells whether a started provider routes spans through the processors', () => {
-    const gate = new NeatExportGate([])
-    const routed = new tracing.BasicTracerProvider({ spanProcessors: [gate.admit as never, gate as never] } as never)
-    expect(gate.routesThrough(routed.getTracer('t'))).toBe(true)
+  it('exports nothing when the strip sits after the exporter', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const gate = new NeatExportGate([simple(seen)])
+    const strip = gate.require('the privacy strip', new NeatQueryStripSpanProcessor() as never)
+    const provider = new tracing.BasicTracerProvider({ spanProcessors: [gate as never, strip as never] } as never)
+    provider.getTracer('t').startSpan('GET', { kind: 1, attributes: { 'url.full': 'http://h/p?token=synthetic' } }).end()
+    await provider.forceFlush()
+    expect(seen).toEqual([])
+  })
+
+  it('checks at startup whether the strip runs ahead of the exporter', () => {
+    const routed = new NeatExportGate([])
+    const strip = routed.require('the privacy strip', new NeatQueryStripSpanProcessor() as never)
+    const ok = new tracing.BasicTracerProvider({ spanProcessors: [strip as never, routed as never] } as never)
+    expect(routed.check(ok.getTracer('t'))).toBeUndefined()
+
+    const skipped = new NeatExportGate([])
+    skipped.require('the privacy strip', new NeatQueryStripSpanProcessor() as never)
     const rival = new tracing.BasicTracerProvider({ spanProcessors: [] } as never)
-    expect(gate.routesThrough(rival.getTracer('t'))).toBe(false)
+    expect(skipped.check(rival.getTracer('t'))).toBe('the privacy strip did not attach to the started TracerProvider')
+
+    const late = new NeatExportGate([])
+    const lateStrip = late.require('the privacy strip', new NeatQueryStripSpanProcessor() as never)
+    const after = new tracing.BasicTracerProvider({ spanProcessors: [late as never, lateStrip as never] } as never)
+    // The strip's onEnd runs after the gate's, so it can't count for that span.
+    expect(late.check(after.getTracer('t'))).toBe('the privacy strip could not be placed ahead of the exporter')
+
     // A sampled-out probe proves nothing, and exports nothing either.
     const off = new tracing.BasicTracerProvider({ sampler: new tracing.AlwaysOffSampler(), spanProcessors: [] } as never)
-    expect(gate.routesThrough(off.getTracer('t'))).toBe(true)
+    expect(new NeatExportGate([]).check(off.getTracer('t'))).toBeUndefined()
   })
 })
 
 describe('wire() fails closed', () => {
   it('shuts the SDK down and exports nothing when it does not route spans through NEAT', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     let shutdowns = 0
     const seen: Array<Record<string, unknown>> = []
     // An SDK that ignores the processors it is handed and exports on its own.
     const rival = new tracing.BasicTracerProvider({ spanProcessors: [simple(seen)] } as never)
-    wire({
+    const deps = {
       NodeSDK: class {
         start() {}
         async shutdown() {
@@ -95,11 +119,11 @@ describe('wire() fails closed', () => {
         }
       },
       getNodeAutoInstrumentations: () => [],
-      trace: { getTracer: (n: string) => rival.getTracer(n) },
+      trace: { getTracer: (n: string) => rival.getTracer(n), getTracerProvider: () => new ProxyTracerProvider() },
       require: req,
-    })
+    }
+    expect(() => wire(deps)).toThrow('the privacy strip did not attach to the started TracerProvider, so tracing is off and nothing is exported')
     expect(shutdowns).toBe(1)
-    expect(warn.mock.calls.map((c) => String(c[0])).join('\n')).toContain('nothing is exported')
     expect(addSpanProcessor({})).toBe(false)
     // The probe was never ended, so even the rival exported nothing.
     await rival.forceFlush()
@@ -107,22 +131,22 @@ describe('wire() fails closed', () => {
   })
 
   it('does not start the SDK when the processors cannot be built', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     let starts = 0
-    wire({
-      NodeSDK: class {
-        start() {
-          starts++
-        }
-      },
-      getNodeAutoInstrumentations: () => [],
-      trace: { getTracer: () => ({ startSpan: () => ({ isRecording: () => false }) }) },
-      require: () => {
-        throw new Error('no sdk-trace')
-      },
-    })
+    expect(() =>
+      wire({
+        NodeSDK: class {
+          start() {
+            starts++
+          }
+        },
+        getNodeAutoInstrumentations: () => [],
+        trace: { getTracer: () => ({ startSpan: () => ({ isRecording: () => false }) }), getTracerProvider: () => new ProxyTracerProvider() },
+        require: () => {
+          throw new Error('no sdk-trace')
+        },
+      }),
+    ).toThrow('no sdk-trace')
     expect(starts).toBe(0)
-    expect(warn.mock.calls.map((c) => String(c[0])).join('\n')).toContain('nothing is exported')
   })
 })
 
@@ -143,7 +167,7 @@ describe('addSpanProcessor / addSpanProcessorFirst', () => {
         start() {}
       },
       getNodeAutoInstrumentations: () => [],
-      trace: { getTracer: (n: string) => provider!.getTracer(n) },
+      trace: { getTracer: (n: string) => provider!.getTracer(n), getTracerProvider: () => new ProxyTracerProvider() },
       require: req,
     })
     return provider!

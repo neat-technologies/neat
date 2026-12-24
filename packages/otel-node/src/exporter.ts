@@ -100,35 +100,61 @@ export function exporterProcessorsFromEnv(req: OtelRequire, env: Env = process.e
   return out
 }
 
-// Sits at the end of the processor list and hands a span to the exporters only
-// if NEAT's processors saw it start (`admit`, placed just before it). A span
-// that skipped them, or whose processing threw part-way, is never exported.
+// The fail-closed gate (sdk-install.md, Preload span processors). NEAT's
+// required processors (the privacy strip, and the app's NEAT_OTEL_REDACT_MODULE
+// when set) are each wrapped with `require`, which records, per span, that the
+// processor's onStart and onEnd ran to completion. The gate sits last and hands
+// a span to the exporters only when every required processor finished its
+// onEnd for it, so a span that skipped the strip, or reached the end of the
+// list before the strip's onEnd ran, or whose stripping threw, is never
+// exported. The same records answer the startup check (`check`).
 export class NeatExportGate implements SpanProcessorLike {
-  private readonly admitted = new WeakSet<object>()
-  private probing = false
-  private probeSeen = false
+  private readonly required: string[] = []
+  private readonly started = new WeakMap<object, Set<string>>()
+  private readonly ended = new WeakMap<object, Set<string>>()
   private probe: object | undefined
+  // What the gate's own onEnd found missing for the probe, or undefined when
+  // the probe never reached the gate.
+  private probeEndMissing: string[] | undefined
   constructor(private readonly exporters: SpanProcessorLike[]) {}
 
-  // Placed after NEAT's processors: a span reaches it only once they all ran.
-  readonly admit: SpanProcessorLike = {
-    onStart: (span) => {
-      if (span && typeof span === 'object') {
-        if (this.probing) this.probeSeen = true
-        this.admitted.add(span)
-      }
-    },
-    onEnd: () => {},
-    forceFlush: () => Promise.resolve(),
-    shutdown: () => Promise.resolve(),
+  require(name: string, processor: SpanProcessorLike): SpanProcessorLike {
+    this.required.push(name)
+    const mark = (map: WeakMap<object, Set<string>>, span: unknown) => {
+      if (!span || typeof span !== 'object') return
+      let set = map.get(span)
+      if (!set) map.set(span, (set = new Set()))
+      set.add(name)
+    }
+    return {
+      onStart: (span, ctx) => {
+        processor.onStart(span, ctx)
+        mark(this.started, span)
+      },
+      onEnd: (span) => {
+        processor.onEnd(span)
+        mark(this.ended, span)
+      },
+      forceFlush: () => processor.forceFlush(),
+      shutdown: () => processor.shutdown(),
+    }
+  }
+
+  private missing(map: WeakMap<object, Set<string>>, span: unknown): string[] {
+    const seen = span && typeof span === 'object' ? map.get(span) : undefined
+    return this.required.filter((n) => !seen || !seen.has(n))
   }
 
   onStart(span: unknown, parentContext: unknown): void {
-    if (!span || typeof span !== 'object' || !this.admitted.has(span)) return
+    if (span === this.probe || this.missing(this.started, span).length > 0) return
     for (const p of this.exporters) p.onStart(span, parentContext)
   }
   onEnd(span: unknown): void {
-    if (!span || typeof span !== 'object' || !this.admitted.has(span) || span === this.probe) return
+    if (span === this.probe) {
+      this.probeEndMissing = this.missing(this.ended, span)
+      return
+    }
+    if (this.missing(this.ended, span).length > 0) return
     for (const p of this.exporters) p.onEnd(span)
   }
   async forceFlush(): Promise<void> {
@@ -138,21 +164,31 @@ export class NeatExportGate implements SpanProcessorLike {
     await Promise.all(this.exporters.map((p) => p.shutdown()))
   }
 
-  // Whether the started SDK routes spans through NEAT's processors. Starts a
-  // span on the global tracer and checks that `admit` saw it. A span the
-  // sampler dropped proves nothing either way (and exports nothing), so it
-  // counts as routed. The probe is never ended, so it is never exported.
-  routesThrough(tracer: { startSpan: (name: string) => unknown }): boolean {
-    this.probeSeen = false
-    this.probing = true
-    let span: (SpanLike & object) | undefined
-    try {
-      span = tracer.startSpan('neat.wiring-probe') as SpanLike & object
-    } finally {
-      this.probing = false
-    }
+  // The startup check: whether spans from the started SDK's global tracer pass
+  // every required processor, start and end, before reaching this gate.
+  // Returns undefined when they do, or the reason they don't. A probe the
+  // sampler drops proves nothing either way and exports nothing, so it passes.
+  // The probe is never exported: the gate holds it back, and a probe that
+  // skipped the required processors at start is not ended at all.
+  check(tracer: { startSpan: (name: string) => unknown }): string | undefined {
+    const span = tracer.startSpan('neat.wiring-probe') as (SpanLike & { end?: () => void }) | undefined
+    if (!span || typeof span !== 'object') return undefined
     this.probe = span
-    const recording = typeof span?.isRecording === 'function' ? span.isRecording() : false
-    return !recording || this.probeSeen
+    const recording = typeof span.isRecording === 'function' ? span.isRecording() : false
+    if (!recording) return undefined
+    const notStarted = this.missing(this.started, span)
+    if (notStarted.length > 0) return `${notStarted.join(' and ')} did not attach to the started TracerProvider`
+    this.probeEndMissing = undefined
+    if (typeof span.end === 'function') span.end()
+    // Read at the gate's own onEnd: a required processor whose onEnd ran only
+    // after the gate's is not ahead of the exporter.
+    const notEnded = this.probeEndMissing ?? this.required
+    if (notEnded.length > 0) return `${notEnded.join(' and ')} could not be placed ahead of the exporter`
+    return undefined
+  }
+
+  // Readable for tests: how many required processors the gate waits on.
+  get requiredNames(): readonly string[] {
+    return this.required
   }
 }
