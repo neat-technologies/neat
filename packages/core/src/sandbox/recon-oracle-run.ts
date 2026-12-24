@@ -5,9 +5,9 @@ import { NodeType, Provenance, serviceId, type GraphEdge, type GraphNode, type Q
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { isRuntimeEdgeIn } from '../runtime-env.js'
-import { attachService, NOT_INSTALLED, NOT_PLANNED, ownPreloadOf, planAttach } from './attach.js'
+import { NOT_INSTALLED, NOT_PLANNED, planAttach } from './attach.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type BeforeStart } from './app.js'
-import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { buildImageRetryingFetch, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import { resolveServiceId } from '../ingest/service.js'
 import { bootCompose, type BootedService, type ServiceState } from './compose-boot.js'
@@ -64,6 +64,74 @@ export function rootServiceName(graph: NeatGraph): string | null {
   return pick ? (pick as { name: string }).name : null
 }
 
+// NEAT's preload, however it was written: `neat init` writes `--require` or `--import` of
+// `@neat.is/otel-node/register`, by name or by a path to register.cjs or register.mjs.
+const OWN_PRELOAD = /@neat\.is\/otel-node\/register|otel-node\/register\.(?:c|m)?js/
+const OTEL_NODE_NAME = '@neat.is/otel-node'
+// The walk's bounds: directories visited, package.json files read, and one file's size. Hitting any
+// counts as declared, so a checkout too big to read is guarded rather than trusted.
+const DECLARES_MAX_DIRS = 5000
+const DECLARES_MAX_MANIFESTS = 500
+const DECLARES_MAX_BYTES = 1024 * 1024
+const DECLARES_SKIP = new Set(['node_modules', '.git'])
+
+/** One package.json names otel-node: a dependency by name or by an `npm:` alias, or a script that loads it. */
+function manifestDeclares(pkg: Record<string, unknown>): boolean {
+  for (const k of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+    const deps = pkg[k]
+    if (typeof deps !== 'object' || deps === null) continue
+    for (const [name, value] of Object.entries(deps)) {
+      if (name === OTEL_NODE_NAME || (typeof value === 'string' && value.startsWith(`npm:${OTEL_NODE_NAME}@`))) return true
+    }
+  }
+  const scripts = pkg['scripts']
+  return typeof scripts === 'object' && scripts !== null && Object.values(scripts).some((v) => typeof v === 'string' && OWN_PRELOAD.test(v))
+}
+
+/**
+ * Whether the app may load its own otel-node beside the sandbox's (recon-oracles.md, "An app that loads
+ * its own otel-node", neat#2448): any package.json in the checkout outside node_modules (the root,
+ * members, nested apps, compose build contexts) declares it, by name or by an `npm:` alias, or a script
+ * loads it; or the start that runs, or its NODE_OPTIONS, does (`starts`, a vendored copy). Symlinks are
+ * never followed. A walk past its bounds counts as declared. Only for the oracles' guard against a run
+ * whose requests can't be told apart.
+ */
+export async function declaresOtelNode(dir: string, starts: readonly string[] = []): Promise<boolean> {
+  if (starts.some((s) => OWN_PRELOAD.test(s))) return true
+  const queue = [dir]
+  let dirs = 0
+  let manifests = 0
+  while (queue.length > 0) {
+    const d = queue.shift()!
+    if (++dirs > DECLARES_MAX_DIRS) return true
+    const entries = await fs.readdir(d, { withFileTypes: true }).catch(() => [])
+    for (const e of entries) {
+      if (e.isSymbolicLink()) continue
+      if (e.isDirectory()) {
+        if (!DECLARES_SKIP.has(e.name)) queue.push(path.join(d, e.name))
+        continue
+      }
+      if (e.name !== 'package.json' || !e.isFile()) continue
+      if (++manifests > DECLARES_MAX_MANIFESTS) return true
+      const file = path.join(d, e.name)
+      const st = await fs.lstat(file).catch(() => null)
+      if (!st || !st.isFile()) continue
+      if (st.size > DECLARES_MAX_BYTES) return true
+      const pkg = await fs.readFile(file, 'utf8').then((t) => JSON.parse(t) as unknown).catch(() => null)
+      if (typeof pkg === 'object' && pkg !== null && manifestDeclares(pkg as Record<string, unknown>)) return true
+    }
+  }
+  return false
+}
+
+// The two parts the sandbox starts beside every Node app, each with its own words when it fails (neat#2448):
+// one shared sentence hid which one it was. Both are NEAT's side.
+export const RECEIVER_FAILED = 'the trace receiver could not be started'
+export const LAYER_FAILED = 'the tracing layer could not be built'
+// The stub's two parts, beside them when the run has outbound hosts.
+const STUB_FAILED = 'the stub for outbound hosts could not be started'
+const TRUST_FAILED = "the layer that trusts the stub's certificate could not be built"
+
 /** One request of the run's traffic, with the compose service a QA step names (sandbox-qa.md section 5). */
 export type TrafficRequest = AppRequest & { service?: string }
 
@@ -97,8 +165,9 @@ type SideRun =
   | { ok: true; side: ScratchSide; attachment: Attachment[]; stub: ConnectorSide }
   | { ok: false; result: Omit<GateProviderResult, 'name'> }
 
-const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'repo-timeout' | 'service-exited'> = {
+const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'sandbox-unavailable' | 'repo-timeout' | 'service-exited'> = {
   'build-failed': 'build-failed',
+  'layer-failed': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
 }
@@ -205,7 +274,7 @@ async function runComposeSide(
   let boot: Awaited<ReturnType<typeof bootCompose>> | null = null
   try {
     sinkName = await startSink(exec, network, id)
-    if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be started` } }
+    if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's ${RECEIVER_FAILED.replace(/^the /, '')}` } }
     if (withStub) {
       // Before any service, so a call one makes while booting reaches it.
       const scratch = path.join(work, `stub-${which}`)
@@ -213,14 +282,16 @@ async function runComposeSide(
       stub = await startStub(exec, network, stubPlan, id, scratch, options.stubBase)
       if (!stub) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's stub could not be started` } }
     }
-    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, ...(stub ? { caPath: stub.caPath } : {}), attach: attachService })
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, ...(stub ? { caPath: stub.caPath } : {}), attach: planAttach })
     const root = composeRootService(plan.services)
     const target = boot.services.find((s) => s.name === root.name)
     if (!target || target.state !== 'ready' || target.port === undefined) {
       const state = target && target.state !== 'ready' ? target.state : undefined
       // A state says whose; with none, a root the boot never started is NEAT's, and one with no port to reach is the repo's.
       const reason = state ? STATE_REASON[state] : !target ? 'sandbox-unavailable' : 'no-runtime-plan'
-      return { ok: false, result: { status: 'unknown', reason, detail: `the ${which} root service ${root.name} is not ready` } }
+      // NEAT's own layer for it didn't build: said in the single app's words (neat#2448).
+      const detail = state === 'layer-failed' ? `the ${which} root service ${root.name} is not ready: ${LAYER_FAILED}` : `the ${which} root service ${root.name} is not ready`
+      return { ok: false, result: { status: 'unknown', reason, detail } }
     }
     // Each request to the service its step names, else the root, as the steps check sends it.
     // A target that isn't in the topology or isn't ready gets nothing: the oracles judge spans.
@@ -251,11 +322,9 @@ async function runComposeSide(
       errorsPath: path.join(work, `${which}-errors.ndjson`),
     })
     const attachment = boot.services.map((s) => ({ name: s.name, ...(s.attached ? {} : { unattached: s.unattached ?? NOT_PLANNED }) }))
-    // The root service's own preload, when it came from a script alone, for a side with no spans.
-    const rootOwn = 'build' in root.source
-      ? await ownPreloadOf(path.resolve(dir, root.source.build.context), { ...(root.entrypoint || root.command ? { command: [...(root.entrypoint ?? []), ...(root.command ?? [])] } : {}), env: root.env })
-      : { carries: false, scripts: [] }
-    return { ok: true, side: rootOwn.scripts.length > 0 ? { ...side, preloadScripts: rootOwn.scripts } : side, attachment, stub: calls }
+    // Every planned service's start and NODE_OPTIONS, as compose runs them, besides the checkout's manifests.
+    const starts = plan.services.flatMap((s) => [[...(s.entrypoint ?? []), ...(s.command ?? [])].join(' '), s.env['NODE_OPTIONS'] ?? ''])
+    return { ok: true, side: { ...side, ownOtelNode: await declaresOtelNode(dir, starts) }, attachment, stub: calls }
   } finally {
     await boot?.teardown()
     if (sinkName) await removeContainer(exec, sinkName)
@@ -278,10 +347,9 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   let unattached: string | null = NOT_PLANNED
   const qaApp = await readQaConfig(dir).catch(() => null)
   const appConfig = qaApp && qaApp.ok ? (qaApp.config.app ?? {}) : {}
-  const own = await ownPreloadOf(dir, { ...(appConfig.start ? { command: [appConfig.start] } : {}), ...(appConfig.env ? { env: appConfig.env } : {}) })
   const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, command, hold }) => {
     sinkName = await startSink(x, network, id)
-    if (!sinkName) return null
+    if (!sinkName) return { failed: RECEIVER_FAILED }
     // Everything started or built here, the last first. A boot that stops part way drops it all.
     const undo: Array<() => Promise<void>> = [async () => removeContainer(x, sinkName!)]
     const teardown = async () => {
@@ -294,26 +362,23 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       const stub = await startStub(x, network, stubPlan, id, scratch, options.stubBase)
       if (!stub) {
         await teardown()
-        return null
+        return { failed: STUB_FAILED }
       }
       stubName = stub.name
       caPath = stub.caPath
     }
     let run = image
-    const attach = planned ? planAttach({ runtime: planned, image, serviceName: service, command: command ?? [], ownPreload: own.carries }) : null
+    const attach = planned ? planAttach({ runtime: planned, image, serviceName: service, command: command ?? [] }) : null
     let attached: typeof attach = null
     if (attach && !attach.ok) unattached = attach.reason
-    if (attach?.ok && attach.dockerfile === null) {
-      attached = attach
-      unattached = null
-    } else if (attach?.ok && attach.dockerfile !== null) {
+    if (attach?.ok) {
       const layer = path.join(scratch, 'attach')
       await fs.mkdir(layer, { recursive: true })
       await fs.writeFile(path.join(layer, 'Dockerfile'), attach.dockerfile)
       const tag = `${image}-otel`
       hold(tag)
       undo.push(async () => removeBuild(x, tag, id))
-      const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
+      const built = await buildImageRetryingFetch(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
       if (built.code === 0) {
         run = tag
         attached = attach
@@ -321,7 +386,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       } else if (attach.optional) unattached = NOT_INSTALLED
       else {
         await teardown()
-        return null
+        return { failed: LAYER_FAILED }
       }
     }
     if (caPath) {
@@ -330,7 +395,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       undo.push(async () => removeBuild(x, tag, id))
       if (!(await buildTrustLayer(x, { image: run, caPath, dir: path.join(scratch, 'trust'), tag, id }))) {
         await teardown()
-        return null
+        return { failed: TRUST_FAILED }
       }
       run = tag
     }
@@ -358,7 +423,8 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     scanPath: dir,
     errorsPath: path.join(work, `${which}-errors.ndjson`),
   })
-  return { ok: true, side: own.scripts.length > 0 ? { ...side, preloadScripts: own.scripts } : side, attachment: [{ name: service ?? 'the app', ...(unattached ? { unattached } : {}) }], stub }
+  const starts = [appConfig.start ?? '', appConfig.env?.['NODE_OPTIONS'] ?? '']
+  return { ok: true, side: { ...side, ownOtelNode: await declaresOtelNode(dir, starts) }, attachment: [{ name: service ?? 'the app', ...(unattached ? { unattached } : {}) }], stub }
 }
 
 type OracleName = (typeof RECON_ORACLES)[number]

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { makeGraph } from '../src/graph.js'
 import type { Exec } from '../src/sandbox/docker.js'
 import { readSink, sinkRunArgs, SINK_ALIAS, SINK_SCRIPT } from '../src/sandbox/sink.js'
-import { OTEL_NODE_VERSION, otlpEnv, ownPreloadOf, planAttach, startCarriesPreload } from '../src/sandbox/attach.js'
+import { OTEL_NODE_VERSION, otlpEnv, planAttach } from '../src/sandbox/attach.js'
 import { oracleTraffic, rootServiceName } from '../src/sandbox/recon-oracle-run.js'
 import { readSinkBodies } from '../src/sandbox/recon-scratch.js'
 
@@ -140,43 +140,47 @@ describe('attaching a planned Node image', () => {
     expect(attach.dockerfile).toContain(`@neat.is/otel-node@${OTEL_NODE_VERSION}`)
   })
 
-  it("adds no preload of its own when the start or ANY package script names NEAT's, so real starts never get two (neat#2397)", async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-own-preload-'))
+  it('always preloads, also for an app whose own start loads otel-node (neat#2448)', () => {
+    expect(otlpEnv('svc').NODE_OPTIONS).toBe('--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs')
+  })
+
+  it('knows when a checkout may load its own otel-node: any package.json, an npm alias, or a preload by path (neat#2448)', async () => {
+    const { declaresOtelNode } = await import('../src/sandbox/recon-oracle-run.js')
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-declares-'))
     try {
-      const pkg = (scripts: Record<string, string>) => fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts }))
-      const prod = { 'start:prod': 'node --require @neat.is/otel-node/register dist/index.js' }
-      // The four starts the release check found crashing (#2429): each a real `neat init --apply` shape.
-      await pkg({ ...prod, build: 'tsc' })
-      expect(await startCarriesPreload(dir, { command: ['npm run start:prod'] })).toBe(true)
-      await pkg({ ...prod, build: 'tsc', start: 'npm run build && npm run start:prod' })
-      expect(await startCarriesPreload(dir)).toBe(true)
-      await pkg({ ...prod, start: 'NODE_ENV=production npm run start:prod' })
-      expect(await startCarriesPreload(dir)).toBe(true)
-      await pkg({ start: 'node --require @neat.is/otel-node/register server.js' })
-      expect(await startCarriesPreload(dir, { command: ['npm start'] })).toBe(true)
-      // Named in a script: the scripts are kept, for a side that then has no spans.
-      await pkg({ ...prod, start: 'node server.js' })
-      expect(await ownPreloadOf(dir)).toEqual({ carries: true, scripts: ['start:prod'] })
-      // Named by the start itself: nothing to explain.
-      expect(await ownPreloadOf(dir, { env: { NODE_OPTIONS: '--import @neat.is/otel-node/register' } })).toEqual({ carries: true, scripts: [] })
-      await pkg({ start: 'node --require ./node_modules/@neat.is/otel-node/register.cjs dist/main.js' })
-      expect(await startCarriesPreload(dir)).toBe(true)
-      // A workspace root whose start runs a member's, with the preload in the member (where init puts it).
-      await fs.mkdir(path.join(dir, 'apps', 'api'), { recursive: true })
-      await fs.writeFile(path.join(dir, 'apps', 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node --import @neat.is/otel-node/register dist/main.js' } }))
-      await fs.writeFile(path.join(dir, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n')
-      for (const rootStart of ['pnpm --filter api start', 'npm run start -w api', 'turbo run start']) {
-        await pkg({ start: rootStart })
-        expect(await ownPreloadOf(dir), rootStart).toEqual({ carries: true, scripts: ['apps/api:start'] })
+      const write = async (rel: string, pkg: unknown) => {
+        await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true })
+        await fs.writeFile(path.join(dir, rel), typeof pkg === 'string' ? pkg : JSON.stringify(pkg))
       }
-      await fs.rm(path.join(dir, 'pnpm-workspace.yaml'))
-      await fs.rm(path.join(dir, 'apps'), { recursive: true })
-      // No preload anywhere: the sandbox adds its own.
-      await pkg({ start: 'node server.js', build: 'tsc' })
-      expect(await ownPreloadOf(dir)).toEqual({ carries: false, scripts: [] })
-      expect(planAttach({ runtime: 'node', image: 'img', serviceName: 'svc', command: ['npm', 'start'], ownPreload: true })).toMatchObject({ ok: true, dockerfile: null })
-      expect(otlpEnv('svc', { ownPreload: true })).not.toHaveProperty('NODE_OPTIONS')
-      expect(otlpEnv('svc', { ownPreload: true }).OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://neat-sink:4318')
+      await write('package.json', { name: 'shop', scripts: { start: 'node server.js' }, dependencies: { express: '4' } })
+      expect(await declaresOtelNode(dir)).toBe(false)
+      // A nested app or compose context, at any depth outside node_modules.
+      await write('services/api/package.json', { name: 'api', dependencies: { '@neat.is/otel-node': '^0.13.10' } })
+      expect(await declaresOtelNode(dir)).toBe(true)
+      await fs.rm(path.join(dir, 'services'), { recursive: true })
+      // node_modules never counts: every app that installed it would.
+      await write('node_modules/x/package.json', { name: 'x', dependencies: { '@neat.is/otel-node': '1' } })
+      expect(await declaresOtelNode(dir)).toBe(false)
+      // An npm alias, under any name.
+      await write('package.json', { name: 'shop', devDependencies: { tracing: 'npm:@neat.is/otel-node@0.13.10' } })
+      expect(await declaresOtelNode(dir)).toBe(true)
+      // A script that loads a vendored copy by path.
+      await write('package.json', { name: 'shop', scripts: { start: 'node --import ./vendor/otel-node/register.mjs server.js' } })
+      expect(await declaresOtelNode(dir)).toBe(true)
+      // The start that runs, or its NODE_OPTIONS.
+      await write('package.json', { name: 'shop' })
+      expect(await declaresOtelNode(dir, ['node --require @neat.is/otel-node/register app.js'])).toBe(true)
+      expect(await declaresOtelNode(dir, ['', '--import /opt/otel-node/register.mjs'])).toBe(true)
+      expect(await declaresOtelNode(dir, ['node app.js', ''])).toBe(false)
+      // A symlink is never followed, out of the checkout or anywhere.
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-declares-out-'))
+      await fs.writeFile(path.join(outside, 'package.json'), JSON.stringify({ dependencies: { '@neat.is/otel-node': '1' } }))
+      await fs.symlink(outside, path.join(dir, 'linked'))
+      expect(await declaresOtelNode(dir)).toBe(false)
+      await fs.rm(outside, { recursive: true, force: true })
+      // A manifest too big to read counts as declared.
+      await write('big/package.json', 'x'.repeat(1024 * 1024 + 1))
+      expect(await declaresOtelNode(dir)).toBe(true)
     } finally {
       await fs.rm(dir, { recursive: true, force: true })
     }

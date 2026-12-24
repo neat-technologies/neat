@@ -48,6 +48,7 @@ export function caseTarget(c: QaCase): CaseTarget {
 
 const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUnknownReason> = {
   'build-failed': 'build-failed',
+  'layer-failed': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
 }

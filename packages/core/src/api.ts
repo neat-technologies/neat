@@ -1971,7 +1971,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       const request = parsePrVerdictRequest(req.body)
       const epath = errorsPathFor(proj)
       const incidents = epath ? await readErrorEvents(epath) : []
-      const verdict = await ctx.prVerdict(request, { liveGraph: proj.graph, incidents, productionEnv: await readProductionEnv(proj.scanPath) })
+      // The project's own blast-radius ceilings, when the control plane sends them (ADR-325).
+      const gate = request.gate ? { blastRadius: request.gate.blastRadius } : undefined
+      const verdict = await ctx.prVerdict(request, { liveGraph: proj.graph, incidents, productionEnv: await readProductionEnv(proj.scanPath), ...(gate ? { gate } : {}) })
       return { project: proj.name, ...verdict }
     } catch (err) {
       if (!(err instanceof PrVerdictError)) throw err

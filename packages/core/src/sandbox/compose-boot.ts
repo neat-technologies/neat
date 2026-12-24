@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DRIVER_IMAGE } from './app.js'
 import { copyBuildContext } from './context.js'
-import { buildImage, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
+import { buildImage, buildImageRetryingFetch, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import { NOT_INSTALLED, NOT_PLANNED, type Attach } from './attach.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, buildTrustLayer } from './stub-container.js'
@@ -19,7 +19,9 @@ import { planImage, withBuildStep, type SandboxRuntime } from './runtime.js'
 // connection from a driver container to the service's port; with no port, five seconds without
 // exiting.
 
-export type ServiceState = 'ready' | 'build-failed' | 'repo-timeout' | 'service-exited'
+// `layer-failed`: NEAT's attach layer for a planned Node service didn't build, so the service never started.
+// NEAT's side, never the repo's build (neat#2448).
+export type ServiceState = 'ready' | 'build-failed' | 'layer-failed' | 'repo-timeout' | 'service-exited'
 
 export interface BootedService {
   name: string
@@ -49,15 +51,7 @@ export interface ComposeBootOptions {
    * image and the whole command it would run, entrypoint included (`planAttach`). Every other
    * service runs unattached.
    */
-  attach?: (service: {
-    serviceName: string
-    runtime: SandboxRuntime
-    image: string
-    command: readonly string[]
-    /** The service's build context, and the start compose itself gives it. */
-    contextDir: string
-    start: { command?: readonly string[]; env: Readonly<Record<string, string>> }
-  }) => Attach | Promise<Attach>
+  attach?: (service: { serviceName: string; runtime: SandboxRuntime; image: string; command: readonly string[] }) => Attach
   readyTimeoutMs?: number
   buildTimeoutMs?: number
   /** Seconds a portless service must run without exiting. Section 7 says 5. */
@@ -195,6 +189,8 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   // Services that run with the attach layer, so they get its variables and its command.
   const attached = new Map<string, Extract<Attach, { ok: true }>>()
   const unattached = new Map<string, string>()
+  // Services whose attach layer didn't build and can't run without it: NEAT's failure, not the repo's.
+  const layerFailed = new Set<string>()
   let copied: string | null = null
   for (const s of o.services) {
     let image: string | null = null
@@ -245,34 +241,26 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
         }
       }
     }
-    // The attach layer, FROM the planned image (the build is the only phase with network). None for a
-    // service whose own start already loads otel-node.
+    // The attach layer, FROM the planned image (the build is the only phase with network). Every planned
+    // Node service gets it, also one whose own start loads otel-node (recon-oracles.md, neat#2448).
     const planned = plannedFor.get(s.name)
-    const attach =
-      image && o.attach && planned && copied && 'build' in s.source
-        ? await o.attach({
-            serviceName: s.name,
-            runtime: planned.runtime,
-            image,
-            command: [...(s.entrypoint ?? []), ...startCommand(s, planned.startCommand)],
-            contextDir: path.resolve(copied, s.source.build.context),
-            start: { ...(s.entrypoint || s.command ? { command: [...(s.entrypoint ?? []), ...(s.command ?? [])] } : {}), env: s.env },
-          })
-        : null
+    const attach = image && o.attach && planned ? o.attach({ serviceName: s.name, runtime: planned.runtime, image, command: [...(s.entrypoint ?? []), ...startCommand(s, planned.startCommand)] }) : null
     if (o.attach && !attach?.ok) unattached.set(s.name, attach ? attach.reason : NOT_PLANNED)
-    if (attach?.ok && attach.dockerfile === null) attached.set(s.name, attach)
-    else if (attach?.ok && attach.dockerfile !== null) {
+    if (attach?.ok) {
       const layerDir = path.join(scratch, `attach-${slug(s)}`)
       await fs.mkdir(layerDir, { recursive: true })
       await fs.writeFile(path.join(layerDir, 'Dockerfile'), attach.dockerfile)
       const tag = `neat-compose-${id}-${slug(s)}-otel`
       images.push(tag)
-      const r = await buildImage(exec, { contextDir: layerDir, dockerfile: path.join(layerDir, 'Dockerfile'), tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
+      const r = await buildImageRetryingFetch(exec, { contextDir: layerDir, dockerfile: path.join(layerDir, 'Dockerfile'), tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
       if (r.code === 0) {
         attached.set(s.name, attach)
         image = tag
       } else if (attach.optional) unattached.set(s.name, NOT_INSTALLED)
-      else image = null
+      else {
+        layerFailed.add(s.name)
+        image = null
+      }
     }
     if (image && o.caPath) {
       const tag = `neat-compose-${id}-${slug(s)}-trust`
@@ -296,8 +284,9 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       continue
     }
     if (!image) {
-      states.set(s.name, 'build-failed')
-      out.push({ name: s.name, container: '', state: 'build-failed' })
+      const state = layerFailed.has(s.name) ? 'layer-failed' : 'build-failed'
+      states.set(s.name, state)
+      out.push({ name: s.name, container: '', state })
       continue
     }
     // A planned image has no command of its own: compose's, else the plan's start command, on

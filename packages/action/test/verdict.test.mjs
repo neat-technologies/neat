@@ -4,7 +4,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
-import { loadGraph, diffGraphs, renderComment, renderVerdict, MARKER } from '../src/graph.mjs'
+import { loadGraph, diffGraphs, renderComment, renderVerdict, formatDivergences, MARKER } from '../src/graph.mjs'
 
 const dir = path.dirname(fileURLToPath(import.meta.url))
 const emptyDelta = { routesAdded: [], routesRemoved: [], tablesAdded: [], tablesRemoved: [] }
@@ -24,7 +24,7 @@ test('GREEN: a clean diff checked against production traffic renders all-clear +
   const { body, tier } = renderVerdict({ ...cleanDiff, evidence: line(1204) })
   assert.equal(tier, 'green')
   assert.ok(body.startsWith(MARKER), 'carries the sticky marker for update-in-place')
-  assert.ok(body.includes('## ✅ NEAT — all clear'))
+  assert.ok(body.includes('## ✅ NEAT: all clear'))
   assert.ok(body.includes("Checked against 1,204 observed edges in this PR's scope in production."))
   assert.ok(body.includes('<sub>'), 'fusion/freshness note present')
   // No fabricated recency/volume.
@@ -37,7 +37,7 @@ test('STATIC-ONLY: no production traffic in scope is never all clear', () => {
     const { body, tier } = renderVerdict({ ...cleanDiff, tone, evidence: line(0) })
     assert.equal(tier, 'static-only')
     assert.ok(body.startsWith(MARKER))
-    assert.ok(body.includes('## ⚪ NEAT — static-only check'))
+    assert.ok(body.includes('## ⚪ NEAT: static-only check'))
     assert.ok(body.includes('**Static-only check.** No production traffic reaches what this PR touches,'))
     assert.doesNotMatch(body, /all clear|✅/i)
     assert.doesNotMatch(body, /Observed-break checks ran live/, 'no fused-view claim on a static-only check')
@@ -54,7 +54,7 @@ test('STATIC-ONLY: the Action says no production traffic is connected for the pr
 test('UNVERIFIED: no evidence line is not read as static-only, and is never all clear', () => {
   const none = renderVerdict(cleanDiff)
   assert.equal(none.tier, 'unverified')
-  assert.ok(none.body.includes('## ⚪ NEAT — production evidence unknown'))
+  assert.ok(none.body.includes('## ⚪ NEAT: production evidence unknown'))
   assert.ok(none.body.includes('the connected NEAT host did not report an evidence line'))
   assert.doesNotMatch(none.body, /all clear|✅|Static-only check\./i)
 
@@ -80,7 +80,7 @@ test('evidence counted outside the production environment is static-only, never 
   for (const scope of ['pr', 'project']) {
     const staging = renderVerdict({ ...cleanDiff, evidence: line(9, 'staging'), evidenceScope: scope })
     assert.equal(staging.tier, 'static-only')
-    assert.ok(staging.body.includes('## ⚪ NEAT — static-only check'))
+    assert.ok(staging.body.includes('## ⚪ NEAT: static-only check'))
     assert.ok(staging.body.includes('in the `staging` environment, shown for information only: it is not production evidence'))
     assert.ok(staging.body.includes('NEAT counted 9 observed edges'))
     assert.doesNotMatch(staging.body, /all clear|✅/i)
@@ -140,14 +140,14 @@ test('YELLOW: a divergence with no observed break lists under "Read them"', () =
   const { body, tier } = renderVerdict({
     graph: emptyGraph,
     delta: emptyDelta,
-    divergences: ['missing-observed: `GET /customers` — declared, never observed in prod'],
+    divergences: ['missing-observed: `GET /customers`: declared, never observed in prod'],
     observedBreaks: [],
   })
   assert.equal(tier, 'yellow')
-  assert.ok(body.includes('## ⚠️ NEAT — a few minor problems'))
-  assert.ok(body.includes('1 minor problem — read it below.'))
+  assert.ok(body.includes('## ⚠️ NEAT: a few minor problems'))
+  assert.ok(body.includes('1 minor problem; read it below.'))
   assert.ok(body.includes('<details><summary>Read them →</summary>'))
-  assert.ok(body.includes('**🟠 Divergence** — missing-observed: `GET /customers`'))
+  assert.ok(body.includes('**🟠 Divergence**: missing-observed: `GET /customers`'))
 })
 
 test('YELLOW: a removed route with no observed traffic is a static concern', () => {
@@ -158,7 +158,7 @@ test('YELLOW: a removed route with no observed traffic is a static concern', () 
     observedBreaks: [],
   })
   assert.equal(tier, 'yellow')
-  assert.ok(body.includes('**🟠 Removed route** — `GET /legacy`'))
+  assert.ok(body.includes('**🟠 Removed route**: `GET /legacy`'))
 })
 
 // ── RED ───────────────────────────────────────────────────────────────────
@@ -166,7 +166,7 @@ function redInputs(extra = {}) {
   return {
     graph: emptyGraph,
     delta: { ...emptyDelta, routesRemoved: ['GET /orders/:id'] },
-    divergences: ['missing-observed: `GET /customers` — declared, never observed in prod'],
+    divergences: ['missing-observed: `GET /customers`: declared, never observed in prod'],
     observedBreaks: [
       {
         id: 'route:shop-api:GET /orders/:id',
@@ -184,14 +184,14 @@ function redInputs(extra = {}) {
 test('RED: observed break ranks first, divergence second, honest counts (no fabricated volume)', () => {
   const { body, tier } = renderVerdict(redInputs())
   assert.equal(tier, 'red')
-  assert.ok(body.includes('## 🛑 NEAT — FUCK NO. Here are the problems:'))
+  assert.ok(body.includes('## 🛑 NEAT: FUCK NO. Here are the problems:'))
   // Ranked, observed break first.
   assert.ok(
-    body.includes('1. **🔴 Production will break** — this PR deletes `GET /orders/:id`'),
+    body.includes('1. **🔴 Production will break**: this PR deletes `GET /orders/:id`'),
     'break is finding #1',
   )
   assert.ok(body.includes('3 observed dependents (OBSERVED). Live callers 404.'))
-  assert.ok(body.includes('2. **🟠 Divergence** —'), 'divergence ranks after the break')
+  assert.ok(body.includes('2. **🟠 Divergence**:'), 'divergence ranks after the break')
   assert.ok(body.includes('<details><summary>Full detail →</summary>'))
   // The removed route is a 🔴 break, so it must NOT be double-counted as a 🟠 static concern.
   assert.doesNotMatch(body, /Removed route.*GET \/orders\/:id/)
@@ -216,7 +216,7 @@ test('RED: graph-diff-url renders a link only when set', () => {
 test('tone: professional swaps to SFW copy, same severity + structure', () => {
   const { body, tier } = renderVerdict(redInputs({ tone: 'professional' }))
   assert.equal(tier, 'red')
-  assert.ok(body.includes('## 🛑 NEAT — Critical: production will break'))
+  assert.ok(body.includes('## 🛑 NEAT: Critical, production will break'))
   assert.doesNotMatch(body, /FUCK NO/)
   // Same structure: still a ranked break first.
   assert.ok(body.includes('1. **🔴 Production will break**'))
@@ -403,4 +403,31 @@ test('fetchEvidence reads the host evidence line, and anything else is unknown',
     delete process.env.INPUT_NEAT_API_URL
     server.close()
   }
+})
+
+// Customers read this comment on every pull request; it carries no em-dash (neat#2443).
+test('no tier, tone or fallback writes an em-dash into the comment', () => {
+  const base = loadGraph(path.join(dir, 'fixtures/base.graph.json'))
+  const head = loadGraph(path.join(dir, 'fixtures/head.graph.json'))
+  const delta = diffGraphs(base, head)
+  const removed = { ...emptyDelta, routesRemoved: ['GET /legacy'], tablesRemoved: ['orders'] }
+  const bodies = []
+  for (const tone of ['loud', 'professional']) {
+    bodies.push(
+      renderVerdict({ ...cleanDiff, tone, evidence: line(12) }),
+      renderVerdict({ ...cleanDiff, tone, evidence: line(0) }),
+      renderVerdict({ ...cleanDiff, tone }),
+      renderVerdict({ graph: emptyGraph, delta: removed, divergences: ['missing-observed: `GET /customers`'], observedBreaks: [], tone, evidence: line(4) }),
+      renderVerdict({ graph: emptyGraph, delta: removed, divergences: [], observedBreaks: [], tone, evidence: line(0, 'staging') }),
+      renderVerdict(redInputs({ tone, evidence: line(1) })),
+      renderVerdict(redInputs({ tone, observedBreaks: [{ id: 'infra:pg:orders', type: 'InfraNode', label: 'orders', change: 'removed', dependentCount: 0, callCount: 7 }] })),
+    )
+  }
+  bodies.push(
+    renderComment({ graph: head, delta, changedFiles: [], connected: false }),
+    renderComment({ graph: head, delta, changedFiles: [], connected: true, divergences: ['missing-observed: `GET /customers`'] }),
+  )
+  for (const { body } of bodies) assert.doesNotMatch(body, /\u2014/)
+  const [d] = formatDivergences([{ kind: 'missing-observed', source: 'route:a:GET /x', reason: 'declared, never observed' }], ['route:a:GET /x'])
+  assert.equal(d, 'missing-observed: `GET /x`: declared, never observed')
 })
