@@ -12,8 +12,14 @@
 //     is reported for the person cutting the release to judge (warns), and
 //     the release notes must mention otel-node (fails when they don't).
 //
-//   node scripts/check-release-pins.mjs            # both checks, against the previous release tag
-//   node scripts/check-release-pins.mjs --pins     # check 1 only (no git history needed)
+//  3. Every NEAT package version the installers write from another index is
+//     served there (#2421): neat-otel, at the floor of NEAT_OTEL_PACKAGE in the
+//     Python installer, must be on PyPI, and the last publish-python run for
+//     its tag must have succeeded. Read from the installer source, never a copy.
+//
+//   node scripts/check-release-pins.mjs            # all checks, against the previous release tag
+//   node scripts/check-release-pins.mjs --pins     # check 1 only (no git history or network needed)
+//   node scripts/check-release-pins.mjs --index    # check 3 only (needs PyPI and the GitHub API via gh)
 //
 // Exit 1 on a failure. Warnings print as GitHub annotations when run in Actions.
 
@@ -36,8 +42,10 @@ const pkgs = LOCKSTEP_DIRS.map((dir) => ({ dir, json: read(dir) }))
 const names = new Set(pkgs.map((p) => p.json.name))
 const version = pkgs.find((p) => p.dir === 'core').json.version
 
+const only = process.argv.includes('--index') ? 'index' : process.argv.includes('--pins') ? 'pins' : null
+
 // 1. Exact pins inside the set.
-for (const { dir, json } of pkgs) {
+for (const { dir, json } of only === 'index' ? [] : pkgs) {
   for (const field of DEP_FIELDS) {
     for (const [name, spec] of Object.entries(json[field] ?? {})) {
       if (!names.has(name)) continue
@@ -49,7 +57,7 @@ for (const { dir, json } of pkgs) {
 }
 
 // 2. otel-node against the previous release tag.
-if (!process.argv.includes('--pins')) {
+if (only === null) {
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
   const parse = (v) => v.replace(/^v/, '').split('-')[0].split('.').map(Number)
   const [maj, min, pat] = parse(version)
@@ -105,6 +113,65 @@ if (!process.argv.includes('--pins')) {
       }
       warn(`${OTEL_NODE} load path changed since ${prev.t} in a patch release (${version}). Redaction and fail-closed fixes ship as patches; a change to the SDK's wiring or start-up behaviour ships as a minor:\n${commits}`)
     }
+  }
+}
+
+// 3. What the installer requires from PyPI is served there, and was published green.
+if (only !== 'pins') {
+  const PY_INSTALLER = 'packages/core/src/installers/python.ts'
+  const src = readFileSync(PY_INSTALLER, 'utf8')
+  const m = /const NEAT_OTEL_PACKAGE = \{ name: '([^']+)', version: '([^']+)' \}/.exec(src)
+  const floor = m && /^(?:>=|==|~=)\s*(\d+(?:\.\d+)*)/.exec(m[2])
+  if (!m) {
+    fail(`${PY_INSTALLER}: NEAT_OTEL_PACKAGE not found; the release check reads the neat-otel range the installer writes from it`)
+  } else if (!floor) {
+    fail(`${PY_INSTALLER}: NEAT_OTEL_PACKAGE's range "${m[2]}" names no version (>=, == or ~=) for the release check to verify`)
+  } else {
+    const [, name, range] = m
+    const want = floor[1]
+    const tag = `${name}-v${want}`
+    // PyPI: the exact version, with files that are not all yanked.
+    let served
+    try {
+      const res = await fetch(`https://pypi.org/pypi/${name}/json`, { signal: AbortSignal.timeout(15_000) })
+      if (res.status === 404) served = []
+      else if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      else {
+        const releases = (await res.json()).releases ?? {}
+        served = Object.entries(releases)
+          .filter(([, files]) => Array.isArray(files) && files.some((f) => !f.yanked))
+          .map(([v]) => v)
+      }
+    } catch (e) {
+      fail(`could not ask PyPI whether it serves ${name} ${want} (${e.message}); the installer writes ${name}${range}, so the release waits until that is verified`)
+    }
+    if (served && !served.includes(want)) {
+      fail(`${name} ${want} is not on PyPI (it serves ${served.join(', ') || 'nothing'}), but ${PY_INSTALLER} writes ${name}${range} into users' projects; publish ${tag} first (publish-python), or lower NEAT_OTEL_PACKAGE to a served version`)
+    }
+    // The last publish-python run for the tag.
+    const repo = process.env.GITHUB_REPOSITORY ?? 'NEAT-Technologies/neat'
+    let run
+    try {
+      const out = execFileSync(
+        'gh',
+        ['api', `repos/${repo}/actions/workflows/publish-python.yml/runs?branch=${tag}&per_page=1`, '--jq', '.workflow_runs[0] // empty | [.status, (.conclusion // ""), .html_url] | @tsv'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      ).trim()
+      run = out ? out.split('\t') : null
+    } catch (e) {
+      fail(`could not read the publish-python runs for ${tag} from the GitHub API (${(e.stderr || e.message).toString().trim()}); set GH_TOKEN with actions: read`)
+      run = undefined
+    }
+    if (run === null) {
+      if (served?.includes(want)) warn(`no publish-python run for ${tag}; PyPI serves ${name} ${want}, so it was published another way`)
+      else fail(`no publish-python run for ${tag}: push the tag to publish ${name} ${want}`)
+    } else if (run) {
+      const [status, conclusion, url] = run
+      if (status !== 'completed' || conclusion !== 'success') {
+        fail(`the last publish-python run for ${tag} is ${status === 'completed' ? conclusion : status}, not success (${url}); ${PY_INSTALLER} writes ${name}${range}, so ${name} ${want} must publish green before this npm release`)
+      }
+    }
+    if (errors.length === 0) console.log(`${name}: ${PY_INSTALLER} writes ${name}${range}; PyPI serves ${want}${run ? ', and its publish-python run succeeded' : ''}`)
   }
 }
 
