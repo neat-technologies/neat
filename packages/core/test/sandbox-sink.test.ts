@@ -136,6 +136,33 @@ describe('attaching a planned Node image', () => {
     expect(attachDockerfile('img')).toContain(`@neat.is/otel-node@${OTEL_NODE_VERSION}`)
   })
 
+  it("recognises a start that already loads otel-node: its script, one npm run into another, its NODE_OPTIONS, an explicit command (neat#2397)", async () => {
+    const { startCarriesPreload } = await import('../src/sandbox/recon-oracle-run.js')
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-own-preload-'))
+    try {
+      const pkg = (scripts: Record<string, string>) => fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts }))
+      await pkg({ start: 'node --import @neat.is/otel-node/register server.js' })
+      expect(await startCarriesPreload(dir)).toBe(true)
+      await pkg({ start: 'node --require ./node_modules/@neat.is/otel-node/register.cjs dist/main.js' })
+      expect(await startCarriesPreload(dir)).toBe(true)
+      await pkg({ start: 'npm run start:prod', 'start:prod': 'node --require @neat.is/otel-node/register dist/main.js' })
+      expect(await startCarriesPreload(dir)).toBe(true)
+      await pkg({ dev: 'node --import @neat.is/otel-node/register src/index.js' })
+      expect(await startCarriesPreload(dir)).toBe(true)
+      await pkg({ start: 'node server.js' })
+      expect(await startCarriesPreload(dir)).toBe(false)
+      expect(await startCarriesPreload(dir, { env: { NODE_OPTIONS: '--import @neat.is/otel-node/register' } })).toBe(true)
+      // An explicit command is what runs, whatever the scripts say.
+      expect(await startCarriesPreload(dir, { command: ['node', 'server.js'] })).toBe(false)
+      await pkg({ start: 'node --import @neat.is/otel-node/register server.js' })
+      expect(await startCarriesPreload(dir, { command: ['node', 'other.js'] })).toBe(false)
+      expect(otlpEnv('svc', { ownPreload: true })).not.toHaveProperty('NODE_OPTIONS')
+      expect(otlpEnv('svc', { ownPreload: true }).OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://neat-sink:4318')
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('names the root service, else the only one', () => {
     const g = makeGraph()
     g.addNode('service:a', { id: 'service:a', type: 'ServiceNode', name: 'a', repoPath: 'svc/a' } as never)
