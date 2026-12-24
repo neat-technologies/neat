@@ -241,6 +241,8 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     { name: 'an explicit npm start over a start that carries it', scripts: { start: 'node dist/index.js' }, command: 'npm start', explicit: true, placed: 'start' },
   ]
   const CLI = path.resolve(__dirname, '..', 'dist', 'cli.cjs')
+  // The last published otel-node before the one-copy guard (#2433): what apps NEAT set up earlier carry.
+  const UNGUARDED_OTEL_NODE = '0.13.10'
 
   for (const c of INIT_CASES) {
     it(`boots an app NEAT set up, started by ${c.name}, with no second preload, and sees its routes (#2419)`, async () => {
@@ -301,13 +303,34 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
       }
       expect(routes).toContain('/orders/:id')
 
-      // The control: the same app with the sandbox's own preload added on top stops at boot.
-      const layerDir = path.join(root, 'attach')
-      await fs.mkdir(layerDir)
-      const doubled = `${image}-otel`
-      expect((await build(attachDockerfile(image), layerDir, doubled)).code).toBe(0)
-      const crashed = await docker(['run', '--rm', '--network', network, ...Object.entries({ ...otlpEnv('shop'), PORT: '3001' }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), doubled, 'sh', '-c', `timeout 20 ${c.command}`], 60_000)
-      expect(crashed.code).not.toBe(0)
+      // The controls: the same start with the sandbox's own preload added on top. `timeout 20` exits 124
+      // when the app is still running, so 124 means it booted, never that it crashed.
+      const doubledRun = async (base: string, tag: string): Promise<{ code: number; out: string }> => {
+        const layerDir = path.join(root, `attach-${tag}`)
+        await fs.mkdir(layerDir)
+        const doubled = `${base}-otel`
+        expect((await build(attachDockerfile(base), layerDir, doubled)).code).toBe(0)
+        const r = await docker(['run', '--rm', '--network', network, ...Object.entries({ ...otlpEnv('shop'), PORT: '3001' }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), doubled, 'sh', '-c', `timeout 20 ${c.command}`], 60_000)
+        return { code: r.code, out: r.stdout + r.stderr }
+      }
+      // An app whose own copy is an otel-node from before the one-copy guard (#2433), as apps NEAT set up
+      // on 0.13.12 or earlier still have: the second loader hook stops it at boot. This is what #2419's
+      // own-preload detection keeps the sandbox from doing.
+      const oldManifest = JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8')) as { dependencies: Record<string, string> }
+      oldManifest.dependencies['@neat.is/otel-node'] = UNGUARDED_OTEL_NODE
+      await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify(oldManifest))
+      expect(spawnSync('npm', ['install', '--package-lock-only', '--no-audit', '--no-fund'], { cwd: repo, stdio: 'pipe' }).status).toBe(0)
+      const oldImage = `${image}-unguarded`
+      const oldPlanned = await planImage(repo)
+      if (!oldPlanned.ok) throw new Error(oldPlanned.reason)
+      expect((await build(oldPlanned.plan.dockerfile, repo, oldImage)).code).toBe(0)
+      const crashed = await doubledRun(oldImage, 'unguarded')
+      expect(crashed.code, crashed.out).not.toBe(0)
+      expect(crashed.code, `booted instead of crashing:\n${crashed.out}`).not.toBe(124)
+      expect(crashed.out).toContain('ERR_INVALID_RETURN_PROPERTY_VALUE')
+      // This tree's own copy carries the guard, so the same doubling boots.
+      const guarded = await doubledRun(image, 'guarded')
+      expect(guarded.code, guarded.out).toBe(124)
     }, 900_000)
   }
 })
