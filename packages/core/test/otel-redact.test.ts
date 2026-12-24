@@ -69,3 +69,21 @@ describe('ingest redaction adapter', () => {
     for (const off of ['0', 'false', 'OFF', ' no ']) expect(ingestRedactionEnabled({ NEAT_INGEST_REDACT_DB: off })).toBe(false)
   })
 })
+
+describe('failed gRPC calls at ingest (#2383 rule)', () => {
+  it('keeps only the status code and name, in the status and grpc.error_message', () => {
+    const grpcClient = span('t5', 'g1', {
+      kind: 3,
+      attributes: [
+        { key: 'rpc.system', value: str('grpc') },
+        { key: 'rpc.grpc.status_code', value: { intValue: '2' } },
+        { key: 'grpc.error_message', value: str(PG_MSG) },
+      ],
+      status: { code: 2, message: PG_MSG },
+    })
+    const [s] = parseOtlpRequest(body(grpcClient), { memory: new DbErrorMessages() })
+    expect(text(s)).not.toContain(CANARY)
+    expect(s!.attributes['grpc.error_message']).toBe('2 UNKNOWN')
+    expect(s!.errorMessage).toBe('2 UNKNOWN')
+  })
+})

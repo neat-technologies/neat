@@ -1,5 +1,5 @@
 {
-  "$comment": "exception.type values that mark a database error, on any span (otel-ingest.md, #2370, #2384, #2393). Grouped by the language whose SDK records them, and matched together: ingest can't always tell a span's language. OpenTelemetry's Node recordException sets exception.type to the error's code when it has one, else to its class name; Python's records the module-qualified class name; Go's the error's type name. Every entry lists the real driver errors it was captured from, recorded by the SDK against a real server, never guessed. A code pattern is matched against the whole value; a module prefix against the start of it. keepOnGrpcStatus: not applied on a span with rpc.system set whose rpc.grpc.status_code equals the type, so a native gRPC failure keeps its text.",
+  "$comment": "exception.type values that mark a database error, on any span (otel-ingest.md, #2370, #2384, #2393). Grouped by the language whose SDK records them, and matched together: ingest can't always tell a span's language. OpenTelemetry's Node recordException sets exception.type to the error's code when it has one, else to its class name; Python's records the module-qualified class name; Go's the error's type name. Every entry lists the real driver errors it was captured from, recorded by the SDK against a real server, never guessed. A code pattern is matched against the whole value; a module prefix against the start of it. An RPC span whose own gRPC status code is the exception's type is a native gRPC failure, handled by the gRPC rule (grpc-status-codes.json) before these are read.",
   "node": {
     "codes": [
       {
@@ -23,7 +23,6 @@
       {
         "what": "MongoDB server error code",
         "pattern": "^[0-9]+$",
-        "keepOnGrpcStatus": true,
         "seen": [
           "mongodb 6.22.0 MongoServerError 11000 (duplicate key), 121 (document validation) (#2383)"
         ]

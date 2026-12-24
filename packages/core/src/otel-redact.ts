@@ -1,4 +1,4 @@
-import { DbErrorMessages, maskStatement, redactDbErrorText, type DbErrorSpan } from '@neat.is/types/redact'
+import { DbErrorMessages, maskStatement, redactDbErrorText, redactGrpcErrorText, type DbErrorSpan } from '@neat.is/types/redact'
 import type { OtlpKeyValue, OtlpSpan, OtlpTracesRequest } from './otlp-wire.js'
 
 // Ingest-side database redaction (otel-ingest.md, §Ingest redacts database
@@ -25,6 +25,8 @@ export function ingestRedactionEnabled(env: NodeJS.ProcessEnv = process.env): bo
 const daemonMemory = new DbErrorMessages()
 
 const ERROR_TEXT_KEYS = ['exception.message', 'exception.stacktrace'] as const
+// Span attributes the rules rewrite: a failed gRPC call's copy of its error text.
+const SPAN_TEXT_KEYS = ['grpc.error_message'] as const
 export const STATEMENT_KEYS = ['db.statement', 'db.query.text'] as const
 
 function stringOf(kv: OtlpKeyValue | undefined): string | undefined {
@@ -47,11 +49,13 @@ interface SpanRef {
   view: DbErrorSpan
 }
 
-// Only a span with a status message or an exception event can carry error text.
+// Only a span with a status message, an exception event or a gRPC error
+// message can carry error text.
 function viewOf(span: OtlpSpan): DbErrorSpan | undefined {
   const hasStatusText = typeof span.status?.message === 'string' && span.status.message.length > 0
   const exceptions = (span.events ?? []).filter((e) => e.name === 'exception')
-  if (!hasStatusText && exceptions.length === 0) return undefined
+  const hasSpanText = (span.attributes ?? []).some((kv) => (SPAN_TEXT_KEYS as readonly string[]).includes(kv.key))
+  if (!hasStatusText && exceptions.length === 0 && !hasSpanText) return undefined
   return {
     client: span.kind === WIRE_SPAN_KIND_CLIENT,
     attributes: recordOf(span.attributes),
@@ -69,6 +73,14 @@ function redactedCopy(ref: SpanRef): OtlpSpan | undefined {
     wire.status && view.status && view.status.message !== wire.status.message
       ? ((changed = true), { ...wire.status, message: view.status.message })
       : wire.status
+  let attrsChanged = false
+  const attributes = (wire.attributes ?? []).map((kv) => {
+    if (!(SPAN_TEXT_KEYS as readonly string[]).includes(kv.key)) return kv
+    const next = view.attributes?.[kv.key]
+    if (typeof next !== 'string' || stringOf(kv) === next) return kv
+    attrsChanged = changed = true
+    return { key: kv.key, value: { stringValue: next } }
+  })
   let i = 0
   const events = (wire.events ?? []).map((ev) => {
     if (ev.name !== 'exception') return ev
@@ -86,7 +98,9 @@ function redactedCopy(ref: SpanRef): OtlpSpan | undefined {
     changed = true
     return { ...ev, attributes }
   })
-  return changed ? { ...wire, ...(status ? { status } : {}), ...(wire.events ? { events } : {}) } : undefined
+  return changed
+    ? { ...wire, ...(attrsChanged ? { attributes } : {}), ...(status ? { status } : {}), ...(wire.events ? { events } : {}) }
+    : undefined
 }
 
 /**
@@ -111,7 +125,10 @@ export function redactDbErrorsInRequest(
     }
   }
   if (refs.length === 0) return replaced
-  for (const ref of refs) memory.remember(ref.trace || undefined, redactDbErrorText(ref.view, memory.known(ref.trace || undefined)))
+  for (const ref of refs) {
+    memory.remember(ref.trace || undefined, redactDbErrorText(ref.view, memory.known(ref.trace || undefined)))
+    redactGrpcErrorText(ref.view)
+  }
   for (const ref of refs) {
     const known = [...memory.known(ref.trace || undefined)]
     if (known.length > 0) redactDbErrorText(ref.view, known)

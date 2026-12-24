@@ -5,14 +5,17 @@ import {
   DB_ERROR_REDACTED,
   DB_STATEMENT_REDACTED,
   DbErrorMessages,
+  grpcStatusLine,
   isDbErrorType,
   maskStatement,
   redactDbErrorText,
+  redactGrpcErrorText,
   redactStackText,
   stackMessageText,
   type DbErrorSpan,
 } from '../src/redact/index.js'
 import data from '../src/redact/db-error-types.json' with { type: 'json' }
+import grpcCodes from '../src/redact/grpc-status-codes.json' with { type: 'json' }
 
 const CANARY = 'canary-7f3a@example.com'
 const PG_MSG = `invalid input syntax for type integer: "${CANARY}"`
@@ -32,6 +35,9 @@ function exceptionSpan(over: Partial<DbErrorSpan> & { type?: string; message?: s
 
 describe('the class list is data, each entry captured', () => {
   const langs = Object.entries(data as Record<string, unknown>).filter(([k]) => !k.startsWith('$'))
+  it('the gRPC status table is 0 to 16', () => {
+    expect(Object.keys((grpcCodes as { names: Record<string, string> }).names)).toEqual(Array.from({ length: 17 }, (_, i) => String(i)))
+  })
   it('groups entries by language', () => {
     expect(langs.map(([k]) => k).sort()).toEqual(['go', 'node', 'python'])
   })
@@ -63,11 +69,35 @@ describe('the class list is data, each entry captured', () => {
       expect(isDbErrorType(t), String(t)).toBe(false)
     }
   })
-  it('keeps a native gRPC status code that equals the type, and only that', () => {
-    expect(isDbErrorType('14', { 'rpc.system': 'grpc', 'rpc.grpc.status_code': 14 })).toBe(false)
-    expect(isDbErrorType('14', { 'rpc.system': 'grpc', 'rpc.grpc.status_code': '14' })).toBe(false)
-    expect(isDbErrorType('11000', { 'rpc.system': 'grpc', 'rpc.grpc.status_code': 14 })).toBe(true)
-    expect(isDbErrorType('14', { 'http.request.method': 'GET' })).toBe(true)
+})
+
+describe('failed gRPC calls (#2383 at 2b8dd53e)', () => {
+  const rpc = (code: number | string) => ({ 'rpc.system': 'grpc', 'rpc.grpc.status_code': code })
+  it('names a native gRPC failure by its code and name only', () => {
+    expect(grpcStatusLine('14', rpc(14))).toBe('14 UNAVAILABLE')
+    expect(grpcStatusLine('14', rpc('14'))).toBe('14 UNAVAILABLE')
+    expect(grpcStatusLine('99', rpc(99))).toBe(DB_ERROR_REDACTED)
+    expect(grpcStatusLine('11000', rpc(14))).toBeUndefined()
+    expect(grpcStatusLine('14', { 'http.request.method': 'GET' })).toBeUndefined()
+  })
+  it('an exception whose type is the span\'s own status code keeps only that line, status too', () => {
+    const span = exceptionSpan({ attributes: rpc(2), type: '2', message: `2 UNKNOWN: ${PG_MSG}`, status: { code: 2, message: `2 UNKNOWN: ${PG_MSG}` } })
+    redactDbErrorText(span)
+    expect(JSON.stringify(span)).not.toContain(CANARY)
+    expect(span.events![0]!.attributes!['exception.message']).toBe('2 UNKNOWN')
+    expect(span.status!.message).toBe('2 UNKNOWN')
+  })
+  it('a failed RPC span loses grpc.error_message and its status details, a database code to the marker', () => {
+    const client: DbErrorSpan = { client: true, attributes: { ...rpc(2), 'grpc.error_message': PG_MSG }, status: { code: 2, message: PG_MSG } }
+    expect(redactGrpcErrorText(client)).toBe(true)
+    expect(client.attributes!['grpc.error_message']).toBe('2 UNKNOWN')
+    expect(client.status!.message).toBe('2 UNKNOWN')
+    const server: DbErrorSpan = { client: false, attributes: { ...rpc('22P02'), 'grpc.error_message': PG_MSG }, status: { code: 2, message: PG_MSG } }
+    redactGrpcErrorText(server)
+    expect(JSON.stringify(server)).not.toContain(CANARY)
+    expect(server.status!.message).toBe(DB_ERROR_REDACTED)
+    const ok: DbErrorSpan = { client: true, attributes: { ...rpc(0) }, status: { code: 0 } }
+    expect(redactGrpcErrorText(ok)).toBe(false)
   })
 })
 
@@ -120,6 +150,19 @@ describe('redactDbErrorText', () => {
     redactDbErrorText(client)
     expect(client.events![0]!.attributes!['exception.message']).toBe(msg)
     expect(client.status!.message).toBe(msg)
+  })
+
+  it('redacts a driver server error that borrows the network shape (tedious EREQUEST)', () => {
+    const msg = `Conversion failed when converting the nvarchar value '${CANARY}' to data type int.`
+    const client = exceptionSpan({ client: true, attributes: { 'db.system': 'mssql' }, type: 'EREQUEST', message: msg })
+    redactDbErrorText(client)
+    expect(JSON.stringify(client)).not.toContain(CANARY)
+  })
+
+  it('on the memory path, a truncated status copy goes too', () => {
+    const span = exceptionSpan({ type: 'TypeError', message: 'unrelated', status: { code: 1, message: PG_MSG.slice(0, 30) } })
+    redactDbErrorText(span, [PG_MSG])
+    expect(span.status!.message).toBe(DB_ERROR_REDACTED)
   })
 
   it('catches a wrapped message through the per-trace memory', () => {
