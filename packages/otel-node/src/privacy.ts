@@ -32,9 +32,18 @@ interface MutableSpan {
   events?: Array<{ name?: string; attributes?: Attrs }>
 }
 
-// Attributes that carry a whole URL or a path-plus-query. `url.query` is the
-// query alone, so it is dropped rather than trimmed.
-const URL_KEYS = ['url.full', 'http.url', 'http.target'] as const
+// Attributes that carry a whole URL or a path-plus-query, named by the semconv
+// versions the bundled instrumentations emit. Not every instrumentation keeps
+// to its semconv: Fastify's own (@fastify/otel) sets `url.path` to the request
+// URL, query included. So any other key ending `.url`, `.uri`, `.target` or
+// `.path` is treated the same, whatever the instrumentation or span kind,
+// except the call-site keys NEAT sets itself (`code.*`, a file path).
+// `url.query` is the query alone, so it is dropped rather than trimmed.
+const URL_KEYS = new Set(['url.full', 'http.url', 'http.target', 'url.path'])
+const URL_LIKE_KEY = /\.(url|uri|target|path)$/i
+function isUrlKey(key: string): boolean {
+  return URL_KEYS.has(key) || (URL_LIKE_KEY.test(key) && !key.startsWith('code.'))
+}
 const QUERY_KEY = 'url.query'
 
 // Who sent an incoming request: the end user's address (forwarded or socket)
@@ -59,6 +68,7 @@ const CLIENT_KEYS = [
   'network.peer.port',
   'client.port',
 ] as const
+const SPAN_KIND_INTERNAL = 0
 const SPAN_KIND_SERVER = 1
 
 type Env = Record<string, string | undefined>
@@ -103,7 +113,8 @@ export function stripQuery(value: string): string {
 export function stripQueryAttributes(attrs: Attrs | undefined): boolean {
   if (!attrs || typeof attrs !== 'object') return false
   let changed = false
-  for (const key of URL_KEYS) {
+  for (const key of Object.keys(attrs)) {
+    if (!isUrlKey(key)) continue
     const v = attrs[key]
     if (typeof v !== 'string') continue
     const s = stripQuery(v)
@@ -354,7 +365,9 @@ export class NeatQueryStripSpanProcessor {
   private strip(span: MutableSpan): void {
     if (this.query) stripQueryAttributes(span.attributes)
     if (this.client && span.kind === SPAN_KIND_SERVER) stripClientAttributes(span.attributes)
-    if (this.path && span.kind === SPAN_KIND_SERVER) templateServerPath(span.attributes)
+    // The framework's own request span (INTERNAL under the http server span,
+    // as @fastify/otel's is) can carry the concrete path beside its route too.
+    if (this.path && (span.kind === SPAN_KIND_SERVER || span.kind === SPAN_KIND_INTERNAL)) templateServerPath(span.attributes)
     if (this.path && span.kind === SPAN_KIND_CLIENT) stripPushPath(span.attributes)
     if (this.redis) stripRedisArguments(span.attributes)
     if (this.statements) maskStatementAttributes(span.attributes, scopeNameOf(span))

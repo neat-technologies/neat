@@ -9,7 +9,6 @@ import { ExpressInstrumentation } from '@opentelemetry/instrumentation-express'
 import { tracing } from '@opentelemetry/sdk-node'
 import { honestServerRoute, isPlainTemplate, MountTemplates, templateDescribesPath } from '../src/route.js'
 import { NeatQueryStripSpanProcessor } from '../src/privacy.js'
-import { addSpanProcessorFirst } from '../src/wire.js'
 
 // #2271. The Express instrumentation's http.route, checked against the request
 // the span served. The replay below uses spans captured from a real express 4
@@ -56,8 +55,10 @@ async function replay(): Promise<Array<Record<string, unknown>>> {
     },
     shutdown: async () => {},
   }
-  const provider = new tracing.BasicTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter as never)] } as never)
-  expect(addSpanProcessorFirst(new NeatQueryStripSpanProcessor(), { getTracerProvider: () => provider })).toBe(true)
+  // The strip ahead of the exporter, as the preload builds the list.
+  const provider = new tracing.BasicTracerProvider({
+    spanProcessors: [new NeatQueryStripSpanProcessor() as never, new tracing.SimpleSpanProcessor(exporter as never)],
+  } as never)
   const tracer = provider.getTracer('replay')
   const traces = [...new Set(CAPTURED.map((s) => s.traceId))]
   for (const id of traces) {
@@ -205,8 +206,12 @@ describe('the real express instrumentation, with and without the check', () => {
       },
       shutdown: async () => {},
     }
-    const provider = new tracing.BasicTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter as never)] } as never)
-    if (withNeat) expect(addSpanProcessorFirst(new NeatQueryStripSpanProcessor({ path: false }), { getTracerProvider: () => provider })).toBe(true)
+    const provider = new tracing.BasicTracerProvider({
+      spanProcessors: [
+        ...(withNeat ? [new NeatQueryStripSpanProcessor({ path: false }) as never] : []),
+        new tracing.SimpleSpanProcessor(exporter as never),
+      ],
+    } as never)
     instrumentation.setTracerProvider(provider)
     const tracer = provider.getTracer('http-stand-in')
     const app = express()

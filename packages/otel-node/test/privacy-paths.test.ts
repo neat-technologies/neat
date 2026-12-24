@@ -14,7 +14,6 @@ import {
   templateServerPath,
 } from '../src/privacy.js'
 import { loadRedactor } from '../src/env.js'
-import { addSpanProcessorFirst } from '../src/wire.js'
 
 // #1978: what the query and client strips of #1966 left behind. Secrets in URL
 // paths, Redis command arguments, and a hook for an app's own rules.
@@ -164,8 +163,9 @@ describe('the switches', () => {
       },
       shutdown: async () => {},
     }
-    const provider = new tracing.BasicTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter as never)] } as never)
-    expect(addSpanProcessorFirst(new NeatQueryStripSpanProcessor(), { getTracerProvider: () => provider })).toBe(true)
+    const provider = new tracing.BasicTracerProvider({
+      spanProcessors: [new NeatQueryStripSpanProcessor() as never, new tracing.SimpleSpanProcessor(exporter as never)],
+    } as never)
     const span = provider.getTracer('t').startSpan('GET', { kind: 1, attributes: { 'http.target': '/v1/claims/secret-token' } })
     // The router sets the route when it matches, after the span has started.
     span.setAttribute('http.route', '/v1/claims/:token')
@@ -258,7 +258,8 @@ describe('the preload, on a real koa app with a token in its route', () => {
     const spans = await exportedSpans('path-app.cjs', {})
     const claim = servers(spans).find((s) => attr(s, 'http.route') === '/v1/claims/:token')
     expect(claim).toBeDefined()
-    expect(attr(claim!, 'http.target')).toBe('/v1/claims/:token')
+    // The stable semconv names the path url.path (http.target before instrumentation-http 0.2xx).
+    expect(attr(claim!, 'url.path')).toBe('/v1/claims/:token')
     expect(JSON.stringify(servers(spans))).not.toContain('secret-capability-token')
     // A path the router did not template is not NEAT's to guess: it is still there for the app's own rules.
     expect(JSON.stringify(servers(spans))).toContain('passport-jane.pdf')
