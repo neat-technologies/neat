@@ -70,17 +70,21 @@ function isMobileException(record: OtlpLogRecord, resource: OtlpKeyValue[] | und
 }
 
 // The ids come from a hash of the record, so a re-delivered batch is one incident
-// and two records written inside one span stay two.
+// and two records written inside one span stay two. The error goes on an `exception`
+// event, where a server's does, so a rule on exception events holds for it too
+// (redaction before anything is stored, neat#2384).
 function asErrorSpan(record: OtlpLogRecord, resource: OtlpKeyValue[] | undefined): OtlpSpan {
   const time = [record.timeUnixNano, record.observedTimeUnixNano].find((t) => t && t !== '0') ?? '0'
   const { observedTimeUnixNano: _seenAt, ...identity } = record
   const hash = createHash('sha256').update(JSON.stringify([resource ?? [], identity])).digest('hex')
-  const attributes = [...(record.attributes ?? [])]
+  const isException = (a: OtlpKeyValue): boolean => a.key.startsWith('exception.')
+  const attributes = (record.attributes ?? []).filter((a) => !isException(a))
+  const exception = (record.attributes ?? []).filter(isException)
   const name = record.eventName || stringAttr(record.attributes, 'event.name') || 'exception'
   // A record with no exception.message says what happened in its body, else only
   // in its event name.
-  if (stringAttr(attributes, 'exception.message') === undefined) {
-    attributes.push({ key: 'exception.message', value: { stringValue: record.body?.stringValue || name } })
+  if (stringAttr(exception, 'exception.message') === undefined) {
+    exception.push({ key: 'exception.message', value: { stringValue: record.body?.stringValue || name } })
   }
   return {
     traceId: record.traceId || hash.slice(0, 32),
@@ -91,6 +95,7 @@ function asErrorSpan(record: OtlpLogRecord, resource: OtlpKeyValue[] | undefined
     startTimeUnixNano: time,
     endTimeUnixNano: time,
     attributes,
+    events: [{ name: 'exception', timeUnixNano: time, attributes: exception }],
     status: { code: 2 },
   }
 }

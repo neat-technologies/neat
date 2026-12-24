@@ -15,6 +15,7 @@ import { buildOtelReceiver } from '../src/otel.js'
 import { handleSpan, makeErrorSpanWriter, readErrorEvents } from '../src/ingest.js'
 import { buildIncidentCard } from '../src/goodybag.js'
 import { getScreenBackendCalls, incidentMatchesNode } from '../src/traverse.js'
+import { mobileErrorsFromLogs } from '../src/otel-logs.js'
 
 // A mobile app's crashes and handled errors land on the screen they happened on
 // (otel-ingest.md §Mobile errors land on their screen, neat#2337). Every event goes
@@ -268,6 +269,14 @@ describe('mobile errors onto their screen', () => {
       expect(events).toHaveLength(1)
       expect(events[0]!.screen).toMatchObject({ status: 'placed', node: ORDER })
       expect(JSON.stringify(graph.export())).toBe(before)
+    })
+
+    it('carries the error on an exception event, never as span attributes, so a rule on those events covers it', () => {
+      const [span] = mobileErrorsFromLogs(body([record(js)])).traces.resourceSpans![0]!.scopeSpans![0]!.spans!
+      expect(span!.attributes!.filter((x) => x.key.startsWith('exception.'))).toEqual([])
+      expect(span!.events).toHaveLength(1)
+      expect(span!.events![0]!.name).toBe('exception')
+      expect(span!.events![0]!.attributes!.map((x) => x.key)).toEqual(['exception.type', 'exception.message', 'exception.stacktrace'])
     })
 
     it('keeps two errors logged inside one span apart', async () => {
