@@ -1,3 +1,4 @@
+import { neatFetchFlags } from './runtime.js'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -68,7 +69,7 @@ export function rootServiceName(graph: NeatGraph): string | null {
 /** The OTLP variables a planned, attached service gets (recon-oracles.md section 2). */
 export function otlpEnv(serviceName: string | null): Record<string, string> {
   return {
-    NODE_OPTIONS: '--require @neat.is/otel-node/register',
+    NODE_OPTIONS: `--require ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.cjs`,
     OTEL_EXPORTER_OTLP_ENDPOINT: `http://${SINK_ALIAS}:${SINK_PORT}`,
     OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
     ...(serviceName ? { OTEL_SERVICE_NAME: serviceName } : {}),
@@ -77,9 +78,25 @@ export function otlpEnv(serviceName: string | null): Record<string, string> {
   }
 }
 
-/** The attach layer FROM a planned Node image. */
+/**
+ * Where the attach layer installs otel-node: a directory of its own in the unprivileged user's
+ * home, outside the app's tree, that must not exist yet (a repo's install script could have made it).
+ */
+export const OTEL_PREFIX = '/home/node/.neat-otel'
+
+/**
+ * The attach layer FROM a planned Node image (recon-oracles.md). It runs as the image's
+ * unprivileged user, never root: the image already holds the repo's code, and no root step runs
+ * after that (sandbox-qa.md section 1). otel-node goes into a directory of its own, never the app's
+ * node_modules (npm in a pnpm or Yarn tree re-resolves and rebuilds the app's own dependencies,
+ * neat#2375), fetched with no user, project or global npm config, from the public registry.
+ */
 export function attachDockerfile(image: string): string {
-  return `FROM ${image}\nRUN npm install --no-save --no-audit --no-fund @neat.is/otel-node@${OTEL_NODE_VERSION}\n`
+  return [
+    `FROM ${image}`,
+    `RUN test ! -e ${OTEL_PREFIX} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && : > ${OTEL_PREFIX}/.npm-globalconfig && npm install ${neatFetchFlags(OTEL_PREFIX)} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
+    '',
+  ].join('\n')
 }
 
 /** One request of the run's traffic, with the compose service a QA step names (sandbox-qa.md section 5). */
@@ -284,7 +301,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   let sinkName: string | null = null
   let stubName: string | null = null
   let unattached: string | null = null
-  const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned }) => {
+  const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, hold }) => {
     sinkName = await startSink(x, network, id)
     if (!sinkName) return null
     // Everything started or built here, the last first. A boot that stops part way drops it all.
@@ -294,6 +311,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     }
     let caPath: string | null = null
     if (stubPlan.hosts.length > 0) {
+      hold(`neat-stub-${id}`)
       undo.push(async () => removeBuild(x, `neat-stub-${id}`, id))
       const stub = await startStub(x, network, stubPlan, id, scratch, options.stubBase)
       if (!stub) {
@@ -310,6 +328,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       await fs.mkdir(layer, { recursive: true })
       await fs.writeFile(path.join(layer, 'Dockerfile'), attachDockerfile(image))
       const tag = `${image}-otel`
+      hold(tag)
       undo.push(async () => removeBuild(x, tag, id))
       const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
       if (built.code !== 0) {
@@ -321,6 +340,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     } else unattached = service ?? which
     if (caPath) {
       const tag = `${image}-trust`
+      hold(tag)
       undo.push(async () => removeBuild(x, tag, id))
       if (!(await buildTrustLayer(x, { image: run, caPath, dir: path.join(scratch, 'trust'), tag, id }))) {
         await teardown()
