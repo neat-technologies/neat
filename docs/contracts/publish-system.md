@@ -49,7 +49,19 @@ A contract test parses each wrapper file, extracts the require target via regex,
 
 ## Version lockstep
 
-All six publishable packages carry the same `version` string (the five of the CLI train plus `@neat.is/otel-node`, the Node attachment package ADR-232 ships into the user's running app) in their `package.json` on `main`. Cross-package dep ranges in the packages that depend on others (`core` → `types`, `mcp` → `types`, `umbrella` → `core`/`mcp`/`claude-skill`) must match the same `X.Y.Z` exactly. `mcp` builds against `core` as a devDependency and bundles the few core helpers it uses into its `dist`, so installing it installs no engine (mcp-tools.md, #2110); that range is in lockstep too.
+All six publishable packages carry the same `version` string (the five of the CLI train plus `@neat.is/otel-node`, the Node attachment package ADR-232 ships into the user's running app) in their `package.json` on `main`. Cross-package dependencies in the packages that depend on others (`core` → `types`, `mcp` → `types`, `umbrella` → `core`/`mcp`/`claude-skill`) are **exact pins** to that same `X.Y.Z`: `"@neat.is/core": "0.13.10"`, never `^0.13.10` (#2406). `mcp` builds against `core` as a devDependency and bundles the few core helpers it uses into its `dist`, so installing it installs no engine (mcp-tools.md, #2110); that pin is exact too.
+
+- **Why exact.** On a 0.x version a caret allows every later patch of the same minor, so with ranges an older umbrella resolves the newest core, mcp and types in range: `npm i neat.is@0.13.8` after 0.13.9 was published ran core 0.13.9. With ranges, pinning an old version to reproduce a bug runs newer code, moving the `latest` dist-tag back is not a rollback, and `neat --version` (core's) can differ from the umbrella installed. Exact pins make an umbrella version name exactly the code it runs.
+- **What it costs.** A release of one lockstep package alone reaches nobody who installs the umbrella until the umbrella is released pointing at it. The lockstep release publishes all six together, so a hotfix is always a release of the set.
+- **Outside the pins.** `@neat.is/instrumentation-registry` keeps its caret range (`^1.0.0`), by its own contract (instrumentation-registry.md §5). `@neat.is/otel-node` has no `@neat.is` dependencies; the range the installer writes into a user's app is the next rule.
+
+## otel-node: what a version tells a user's app (#2406)
+
+The installer writes `"@neat.is/otel-node": "^<core version>"` into each instrumented package (`attachPackageRange`, sdk-install.md), so a user's next install without a lockfile, or a lockfile update, takes the newest otel-node patch in that minor without re-running NEAT. That is how privacy and crash fixes reach running apps, and it is why the range stays a caret. It also means every otel-node patch lands in users' apps unannounced, so a change of a different kind ships as a minor:
+- **A minor bump (0.x.0) is required** when any of otel-node's runtime dependencies moves to a new release line (its major, or its minor on 0.x: the range a caret allows), is added or removed, or when its `engines` change. Every runtime dependency reaches users' apps through the caret, not only `@opentelemetry/*`. The release check fails a patch release that does any of these, and reports a range moved within its line (a security floor).
+- **A change to what the preload does on load** (`register.cjs`, `register.mjs`, `src/wire.ts`) is reported by the release check with its commits, for the person cutting the release to judge: redaction and fail-closed fixes in those files ship as patches, and a change to the SDK's wiring or start-up behaviour ships as a minor. Either way the release notes (`docs/releases/v<version>.md`) must mention otel-node; the check fails when they don't.
+
+On main, the check is `scripts/check-release-pins.mjs`, run by `.github/workflows/publish.yml` before publishing and by the contract test.
 
 Half-bumped state on `main` is a contract violation. The CI workflow's "Verify versions are in lockstep" step blocks publish; a contract test on `main` blocks merge.
 

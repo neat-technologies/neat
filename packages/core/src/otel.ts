@@ -78,6 +78,8 @@ export interface ParsedSpan {
   // Convenience accessors for the attributes #8 cares about.
   dbSystem?: string
   dbName?: string
+  // `db.namespace` as sent (semconv 1.26+); ingest maps it to a database name.
+  dbNamespace?: string
   // The collection a `db.system: mongodb` span operated on (ADR-148). The
   // mongodb / mongoose instrumentation sets `db.collection.name` in the stable
   // convention, `db.mongodb.collection` in the older one — read the first, fall
@@ -648,6 +650,9 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
           attributes: attrs,
           dbSystem: dbSystemName,
           dbName: typeof attrs['db.name'] === 'string' ? (attrs['db.name'] as string) : undefined,
+          // The stable name current instrumentations emit; what it means per
+          // engine is ingest's call (databaseNameFromNamespace, #2379).
+          dbNamespace: typeof attrs['db.namespace'] === 'string' ? (attrs['db.namespace'] as string) : undefined,
           dbCollection:
             typeof attrs['db.collection.name'] === 'string'
               ? (attrs['db.collection.name'] as string)

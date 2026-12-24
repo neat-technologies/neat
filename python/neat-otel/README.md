@@ -58,6 +58,11 @@ neat_otel.register()
   honest; the outbound CLIENT/PRODUCER spans your code issues carry the call
   site.
 - Turn it off with `NEAT_CALLSITE_DISABLED=1`.
+- **Database error text is redacted.** A database error that quotes a bound
+  value (`invalid input syntax for type integer: "<value>"`) loses its message
+  in every exported span: the status message, the exception message and the
+  message lines of the stack. The exception type and every stack frame stay.
+  `NEAT_OTEL_STRIP_DB_ERRORS=0` keeps the text.
 
 ## Grain
 
