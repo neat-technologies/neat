@@ -33,7 +33,7 @@ const PROTO_ROOT = fileURLToPath(new URL('../proto/', import.meta.url))
 const TRACE_PROTO = 'opentelemetry/proto/collector/trace/v1/trace_service.proto'
 
 function bodies(): OtlpTracesRequest[] {
-  return ['node', 'python', 'go', 'python-grpc'].flatMap((l) =>
+  return ['node', 'python', 'go', 'python-grpc', 'python-mysql'].flatMap((l) =>
     readFileSync(path.join(FIXTURES, `${l}.otlp.ndjson`), 'utf8')
       .trim()
       .split('\n')
@@ -249,6 +249,8 @@ describe('the canary reaches no sink, through any door (#2384)', () => {
         'sqlalchemy.exc.DataError',
         'asyncpg.exceptions.DataError',
         '*pgconn.PgError',
+        'pymysql.err.DataError',
+        'MySQLdb.IntegrityError',
       ]) {
         expect(types.has(t), `${door}: kept exceptionType ${t}`).toBe(true)
       }

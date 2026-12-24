@@ -62,6 +62,7 @@ describe('the class list is data, each entry captured', () => {
       'asyncpg.exceptions.InvalidTextRepresentationError', 'asyncpg.exceptions.DataError',
       'sqlalchemy.exc.DataError', 'sqlalchemy.exc.IntegrityError',
       '*pgconn.PgError',
+      'pymysql.err.DataError', 'pymysql.err.IntegrityError', 'MySQLdb.OperationalError', 'MySQLdb.IntegrityError',
     ]) expect(isDbErrorType(t), t).toBe(true)
   })
   it('leaves Node system errors and generic classes alone', () => {
