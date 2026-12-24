@@ -54,6 +54,12 @@ const FRAMEWORK_REASONS: Record<string, string> = {
   vite: 'vite runs a dev server, not a Node app',
 }
 
+// Script names read as starts besides `start` (else `dev`), in plan order
+// (sdk-install.md, Start path, Node, "Named starts"; #2412). Each comes from a
+// survey of popular Node templates and apps; a name outside this list builds,
+// tests, debugs or runs a tool, and is never read on its own.
+export const NAMED_START_SCRIPTS = ['start:prod', 'start:production', 'start:dev', 'start:watch', 'start:server', 'serve'] as const
+
 export interface PackageShape {
   type?: string
   scripts?: Record<string, string>
@@ -810,9 +816,9 @@ async function planProcfile(
 /**
  * Plan the start-path edits for one Node service. `envCarries` on the result
  * says whether every start the service has carries the preload after these
- * edits: the package script start (`start`, else `dev`) is placed or carried,
- * and no Procfile or Dockerfile start is unplaced. Only then does `.env.neat`
- * drop NODE_OPTIONS.
+ * edits: at least one package script start (`start`, else `dev`, and the
+ * named starts) is placed or carried, and no start, script, Procfile or
+ * Dockerfile, is unplaced. Only then does `.env.neat` drop NODE_OPTIONS.
  */
 export async function planNodeStartPath(
   serviceDir: string,
@@ -839,7 +845,10 @@ export async function planNodeStartPath(
   }
 
   const scripts = pkg.scripts ?? {}
-  const startName = typeof scripts.start === 'string' ? 'start' : typeof scripts.dev === 'string' ? 'dev' : undefined
+  const startNames = [
+    typeof scripts.start === 'string' ? 'start' : typeof scripts.dev === 'string' ? 'dev' : undefined,
+    ...NAMED_START_SCRIPTS.filter((n) => typeof scripts[n] === 'string'),
+  ].filter((n): n is string => n !== undefined)
   let scriptCarries = false
   const nxProjects: NxProjectRef[] = []
   const take = (o: ScriptOutcome): void => {
@@ -850,14 +859,22 @@ export async function planNodeStartPath(
       if (!edits.some((e) => e.file === o.edit.file && e.where === o.edit.where)) edits.push(o.edit)
     } else if (o.status === 'carried') {
       if (!carried.some((c) => c.file === o.ref.file && c.where === o.ref.where)) carried.push(o.ref)
-    } else unplaced.push(o.unplaced)
+    } else if (!unplaced.some((u) => u.file === o.unplaced.file && u.where === o.unplaced.where)) unplaced.push(o.unplaced)
   }
-  if (startName !== undefined) {
-    const o = await planByName(startName)
+  // Each start script is planned on its own; one that `npm run`s another in
+  // the list is the same edit, taken once.
+  for (const name of startNames) {
+    const o = await planByName(name)
     take(o)
-    scriptCarries = o.status !== 'unplaced'
-  } else {
-    unplaced.push({ file: manifestPath, where: 'scripts', command: '', reason: 'package.json has no start or dev script' })
+    if (o.status !== 'unplaced') scriptCarries = true
+  }
+  if (startNames.length === 0) {
+    unplaced.push({
+      file: manifestPath,
+      where: 'scripts',
+      command: '',
+      reason: `package.json has no start script (start, dev, ${NAMED_START_SCRIPTS.join(', ')})`,
+    })
   }
 
   for (const o of await planProcfile(ctx, planByName)) take(o)
