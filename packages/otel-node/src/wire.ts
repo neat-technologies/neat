@@ -27,6 +27,9 @@ import { tracingDisabled } from './gate.js'
 
 // Shared with the processor's context wraps; keeps a double `--require` +
 // `--import` (or a leftover injected init) from registering twice in one process.
+// The register entries claim the same key first, with a record of the copy
+// (copies.cjs, sdk-install.md One copy per process); copies before that set
+// `true` here.
 const REGISTERED = Symbol.for('neat.otel.registered')
 
 export interface WireDeps {
@@ -48,6 +51,9 @@ export interface WireDeps {
   // ESM entry must pass these: its build has no `require`, and an ESM `import`
   // is visible only to import-in-the-middle.
   loaders?: ModuleLoaders
+  // The record this copy's register entry set under the one-copy key, when it
+  // claimed the SDK start. Any other value there means another copy did.
+  claimed?: unknown
 }
 
 // The processors an app adds through addSpanProcessor / addSpanProcessorFirst.
@@ -268,8 +274,8 @@ function registeredBefore(api: { getTracerProvider?: () => unknown }): unknown {
 
 export function wire(deps: WireDeps): void {
   const g = globalThis as unknown as Record<symbol, unknown>
-  if (g[REGISTERED]) return
-  g[REGISTERED] = true
+  if (g[REGISTERED] && (deps.claimed === undefined || g[REGISTERED] !== deps.claimed)) return
+  if (!g[REGISTERED]) g[REGISTERED] = true
 
   if (tracingDisabled()) {
     console.warn('[neat] tracing is switched off (NEAT_OTEL_DISABLED or OTEL_SDK_DISABLED); the app is running without OBSERVED tracing.')

@@ -41,6 +41,10 @@ NEAT_OTEL_FORCE=1   # start the SDK in a listed process anyway
 NEAT_OTEL_DEBUG=1   # print one line naming the entry that was skipped
 ```
 
+## Two copies in one process
+
+If a process loads `@neat.is/otel-node` twice from different install paths (your app's own copy on its start command, and another from `NODE_OPTIONS` or an attach layer), only one SDK starts and only one ESM loader hook is registered, so the app boots and each span is exported once. The first copy starts the SDK; the first `--import` copy registers the loader hook. Node loads every `--require` before any `--import`, and `NODE_OPTIONS` preloads before the command line's, so that decides which copy is first. With `NEAT_OTEL_DEBUG=1` the copy that stepped aside prints one line with the version and path of the copy that won. A copy without this check (0.13.12 and earlier) doesn't take part: loaded with `--import` after another copy, it still registers a second hook and an ESM app fails at boot, so upgrade it or load only one.
+
 ## Query strings are stripped by default
 
 The preload removes the query string (and any fragment) from `url.full`, `http.url` and `http.target`, and drops `url.query`, on every span before it is exported. That covers outbound `http`/`https`, `fetch` and undici calls, and inbound server spans. A PostgREST call such as Supabase's `GET /rest/v1/users?email=eq.someone@example.com` is exported as `/rest/v1/users`, so filter values, search terms and signed-URL tokens never leave the process.

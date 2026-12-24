@@ -18,12 +18,31 @@ function skipPreload() {
   }
 }
 
-if (!skipPreload()) {
+// One copy per process (copies.cjs): a copy loaded after another starts nothing.
+// Returns this copy's claim for wire(), or false when another copy claimed it.
+function claimCopy() {
+  try {
+    let version = 'unknown'
+    try {
+      version = require('./package.json').version
+    } catch (_e) {}
+    const plan = require('./copies.cjs').claim({ path: __filename, version, entry: 'register.cjs' })
+    return plan.sdk ? { claimed: plan.marker } : false
+  } catch (_e) {
+    // The check is best-effort: without it, the copy starts as before.
+    return {}
+  }
+}
+
+// The tooling and endpoint checks come first: a process that starts nothing
+// claims nothing, so the key always means a copy started.
+const claim = skipPreload() ? false : claimCopy()
+if (claim) {
   try {
     const { NodeSDK } = require('@opentelemetry/sdk-node')
     const { getNodeAutoInstrumentations } = require('@opentelemetry/auto-instrumentations-node')
     const { trace } = require('@opentelemetry/api')
-    require('./dist/index.cjs').wire({ NodeSDK, getNodeAutoInstrumentations, trace, require, loaders: { require } })
+    require('./dist/index.cjs').wire({ NodeSDK, getNodeAutoInstrumentations, trace, require, loaders: { require }, ...claim })
   } catch (err) {
     try {
       require('./dist/index.cjs').warnInactive(err)

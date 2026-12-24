@@ -8,7 +8,7 @@
 //  2. otel-node, which the installer writes into users' apps with a caret, is
 //     versioned by what those apps receive: a patch release may not move a
 //     runtime dependency to a new release line, add or remove one, or change
-//     its engines (fails); a change to its load path (register.*, src/wire.ts)
+//     its engines (fails); a change to its load path (register.*, copies.cjs, src/wire.ts)
 //     is reported for the person cutting the release to judge (warns), and
 //     the release notes must mention otel-node (fails when they don't).
 //
@@ -29,7 +29,7 @@ import { readFileSync } from 'node:fs'
 const LOCKSTEP_DIRS = ['types', 'core', 'mcp', 'claude-skill', 'neat.is', 'otel-node']
 const DEP_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
 const OTEL_NODE = 'packages/otel-node'
-const LOAD_PATH = [`${OTEL_NODE}/register.cjs`, `${OTEL_NODE}/register.mjs`, `${OTEL_NODE}/src/wire.ts`]
+const LOAD_PATH = [`${OTEL_NODE}/register.cjs`, `${OTEL_NODE}/register.mjs`, `${OTEL_NODE}/copies.cjs`, `${OTEL_NODE}/src/wire.ts`]
 
 const inActions = process.env.GITHUB_ACTIONS === 'true'
 const errors = []
