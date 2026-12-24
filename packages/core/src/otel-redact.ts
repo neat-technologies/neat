@@ -47,6 +47,8 @@ interface SpanRef {
   wire: OtlpSpan
   trace: string
   view: DbErrorSpan
+  // How many messages the trace's memory held when the first pass read it.
+  knownAtFirstPass: number
 }
 
 // Only a span with a status message, an exception event or a gRPC error
@@ -120,18 +122,22 @@ export function redactDbErrorsInRequest(
     for (const ss of rs.scopeSpans ?? []) {
       for (const wire of ss.spans ?? []) {
         const view = viewOf(wire)
-        if (view) refs.push({ wire, trace: wire.traceId ?? '', view })
+        if (view) refs.push({ wire, trace: wire.traceId ?? '', view, knownAtFirstPass: 0 })
       }
     }
   }
   if (refs.length === 0) return replaced
   for (const ref of refs) {
-    memory.remember(ref.trace || undefined, redactDbErrorText(ref.view, memory.known(ref.trace || undefined)))
+    const known = [...memory.known(ref.trace || undefined)]
+    ref.knownAtFirstPass = known.length
+    memory.remember(ref.trace || undefined, redactDbErrorText(ref.view, known))
     redactGrpcErrorText(ref.view)
   }
   for (const ref of refs) {
+    // Only a span whose trace learned a message after its first pass can
+    // match anything new.
     const known = [...memory.known(ref.trace || undefined)]
-    if (known.length > 0) redactDbErrorText(ref.view, known)
+    if (known.length > ref.knownAtFirstPass) redactDbErrorText(ref.view, known)
     const copy = redactedCopy(ref)
     if (copy) replaced.set(ref.wire, copy)
   }

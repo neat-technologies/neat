@@ -319,11 +319,15 @@ export function redactDbErrorText(span: DbErrorSpan, known: Iterable<string> = [
       grpcStatus = grpcLine
       continue
     }
-    const seen =
-      knownList.length > 0 &&
-      ((typeof message === 'string' && containsAny(message, knownList)) ||
-        (typeof stack === 'string' && containsAny(stackMessageText(stack), knownList)))
-    if (!dbClient && !isDbErrorType(type) && !seen) continue
+    // The memory match reads the whole stack, so it runs only when neither
+    // cheaper rule already applies.
+    const matched =
+      dbClient ||
+      isDbErrorType(type) ||
+      (knownList.length > 0 &&
+        ((typeof message === 'string' && containsAny(message, knownList)) ||
+          (typeof stack === 'string' && containsAny(stackMessageText(stack), knownList))))
+    if (!matched) continue
     if (typeof message === 'string' && message.length > 0 && !isRedactedText(message)) redacted.add(message)
     redactEvent(a)
     anyRedacted = true
