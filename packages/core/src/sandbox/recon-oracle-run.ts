@@ -80,13 +80,95 @@ export function otlpEnv(serviceName: string | null, opts: { ownPreload?: boolean
 // `@neat.is/otel-node/register`, by name or by a path to register.cjs or register.mjs.
 const OWN_PRELOAD = /@neat\.is\/otel-node\/register|otel-node\/register\.(?:c|m)?js/
 
+// The first otel-node whose register entries share one claim (sdk-install.md, One copy per process),
+// as far as the attach layer is concerned: the sandbox's own copy beside the app's runs, answers and keeps
+// its routes from this version on. Below it, an ES-module app's own `--import` registers a second loader
+// hook after the sandbox's, and its framework spans (the routes) are lost (neat#2448).
+export const SHARED_CLAIM_FROM = '0.13.12'
+
+const semverParts = (v: string): number[] | null => {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v)
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+}
+/** a < b for plain x.y.z versions; false when either doesn't parse. */
+export function versionBelow(a: string, b: string): boolean {
+  const x = semverParts(a)
+  const y = semverParts(b)
+  if (!x || !y) return false
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! < y[i]!
+  return false
+}
+
+const OTEL_NODE = '@neat.is/otel-node'
+
+/**
+ * The `@neat.is/otel-node` version the checkout's lockfile resolves for one package (`rel`, '' for the
+ * root, else a workspace member's directory), from npm's or pnpm's lockfile, or Yarn's when it resolves
+ * only one. Undefined when there is no lockfile, it can't be read or parsed, or it doesn't say for that
+ * package: the sandbox then attaches (neat#2448).
+ */
+export async function lockedOtelNodeVersion(dir: string, rel: string): Promise<string | undefined> {
+  const read = (f: string) => fs.readFile(path.join(dir, f), 'utf8').catch(() => null)
+  const npm = await read('package-lock.json')
+  if (npm !== null) {
+    try {
+      const pkgs = (JSON.parse(npm) as { packages?: Record<string, { version?: unknown; dependencies?: Record<string, unknown>; devDependencies?: Record<string, unknown> }> }).packages ?? {}
+      const own = pkgs[rel ? `${rel}/node_modules/${OTEL_NODE}` : `node_modules/${OTEL_NODE}`]
+      if (typeof own?.version === 'string') return own.version
+      // A member's dependency hoisted to the root's node_modules, when the member declares it.
+      const member = pkgs[rel]
+      const hoisted = pkgs[`node_modules/${OTEL_NODE}`]
+      if (rel && member && (member.dependencies?.[OTEL_NODE] !== undefined || member.devDependencies?.[OTEL_NODE] !== undefined) && typeof hoisted?.version === 'string') return hoisted.version
+      return undefined
+    } catch {
+      return undefined
+    }
+  }
+  const pnpm = await read('pnpm-lock.yaml')
+  if (pnpm !== null) return pnpmImporterVersion(pnpm, rel || '.')
+  const yarn = await read('yarn.lock')
+  if (yarn !== null) {
+    const versions = new Set([...yarn.matchAll(/^"?@neat\.is\/otel-node@[^\n]*:\n\s+version:? "?(\d+\.\d+\.\d+[^"\s]*)"?/gm)].map((m) => m[1]!))
+    return versions.size === 1 ? [...versions][0] : undefined
+  }
+  return undefined
+}
+
+// pnpm's lockfile, `importers.<rel>.(dev)dependencies['@neat.is/otel-node']`: `version: x.y.z` (v9) or
+// the value itself (v6), read by indentation without a YAML parser. A peer suffix `(…)` is dropped.
+function pnpmImporterVersion(text: string, rel: string): string | undefined {
+  const lines = text.split('\n')
+  const start = lines.findIndex((l) => /^importers:\s*$/.test(l))
+  if (start < 0) return undefined
+  const indent = (l: string) => l.length - l.trimStart().length
+  const key = (l: string) => l.trim().replace(/:\s*.*$/, '').replace(/^['"]|['"]$/g, '')
+  let i = start + 1
+  // The importer's own block.
+  for (; i < lines.length && (lines[i]!.trim() === '' || indent(lines[i]!) > 0); i++) if (indent(lines[i]!) === 2 && key(lines[i]!) === rel) break
+  if (i >= lines.length || indent(lines[i]!) === 0) return undefined
+  for (i++; i < lines.length && (lines[i]!.trim() === '' || indent(lines[i]!) > 2); i++) {
+    const l = lines[i]!
+    if (indent(l) !== 6 || key(l) !== OTEL_NODE) continue
+    const inline = /:\s*['"]?(\d+\.\d+\.\d+[^'"\s(]*)/.exec(l.trim().slice(l.trim().indexOf(':')))
+    if (inline) return inline[1]
+    for (let j = i + 1; j < lines.length && indent(lines[j]!) > 6; j++) {
+      const v = /^version:\s*['"]?(\d+\.\d+\.\d+[^'"\s(]*)/.exec(lines[j]!.trim())
+      if (v) return v[1]
+    }
+    return undefined
+  }
+  return undefined
+}
+
 /**
  * Whether the sandbox must add no preload of its own (recon-oracles.md, "An app that carries its own
- * preload"): the command the app runs or its NODE_OPTIONS names NEAT's register module, or ANY script in
- * its package.json does. Following one script into another misses real starts (`npm start`, a chained
- * `npm run build && npm run start:prod`, `NODE_ENV=... npm run ...`), and a second loader hook stops an
- * ES-module app at boot. So any script counts. If the start that runs doesn't use that script, the side
- * has no spans and is unknown, with `scripts` naming why; it is never a crash, and never a pass.
+ * preload"). The sandbox attaches by default, also to an app whose start loads its own copy: from
+ * SHARED_CLAIM_FROM on, the two copies share one claim, and the app boots, answers and exports each
+ * request once with its routes (neat#2448). It skips only where that isn't so: NEAT's register module is
+ * named (by the start command, its NODE_OPTIONS, or any script in the package.json or a workspace
+ * member's), AND the checkout's lockfile resolves an otel-node below SHARED_CLAIM_FROM. `scripts` names
+ * the scripts that carry it, for a side with no spans. A workspace whose members carry a current copy is
+ * attached to whichever member the start runs, so a member that isn't traced is still judged.
  */
 export async function ownPreloadOf(dir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> } = {}): Promise<{ carries: boolean; scripts: string[] }> {
   const named = async (pkgDir: string, prefix: string): Promise<string[]> => {
@@ -100,12 +182,25 @@ export async function ownPreloadOf(dir: string, start: { command?: readonly stri
   // counts too, named `<dir>:<script>`.
   const globs = await monorepoGlobs(dir)
   const members = globs ? await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!'))) : []
-  const scripts = [
-    ...(await named(dir, '')),
-    ...(await Promise.all(members.map((m) => named(m, `${path.relative(dir, m).split(path.sep).join('/')}:`)))).flat(),
-  ].sort()
+  const rels = members.map((m) => path.relative(dir, m).split(path.sep).join('/'))
+  const byPackage = [
+    { rel: '', scripts: await named(dir, '') },
+    ...(await Promise.all(members.map(async (m, i) => ({ rel: rels[i]!, scripts: await named(m, `${rels[i]}:`) })))),
+  ]
   const inStart = OWN_PRELOAD.test(start.env?.['NODE_OPTIONS'] ?? '') || OWN_PRELOAD.test((start.command ?? []).join(' '))
-  return { carries: inStart || scripts.length > 0, scripts: inStart ? [] : scripts }
+  // The packages that name the preload: the root when its start does, and each whose script does.
+  const matched = byPackage.filter((p) => p.scripts.length > 0 || (p.rel === '' && inStart))
+  if (matched.length === 0) return { carries: false, scripts: [] }
+  // Only a package's own copy, too old to share the claim, keeps the sandbox's off (neat#2448).
+  const tooOld = async (rel: string) => {
+    const v = await lockedOtelNodeVersion(dir, rel)
+    return v !== undefined && versionBelow(v, SHARED_CLAIM_FROM)
+  }
+  const old: typeof matched = []
+  for (const p of matched) if (await tooOld(p.rel)) old.push(p)
+  if (old.length === 0) return { carries: false, scripts: [] }
+  // The start that runs names it itself: no script to point at.
+  return { carries: true, scripts: inStart ? [] : old.flatMap((p) => p.scripts).sort() }
 }
 
 /** Whether the sandbox adds no preload of its own to this start (ownPreloadOf, as a yes or no). */

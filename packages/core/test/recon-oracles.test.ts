@@ -221,7 +221,7 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     const quiet = { ...base, spans: 0, preloadScripts: ['start:prod'] }
     const r = reconErrors(base, quiet)
     expect(r).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
-    expect(r.detail).toBe("no spans from the head run; the app's package.json names NEAT's preload in start:prod, so the sandbox added none of its own, and the start that ran may not use that script")
+    expect(r.detail).toBe("no spans from the head run; the app's package.json names NEAT's preload in start:prod with @neat.is/otel-node older than 0.13.12, so the sandbox added none of its own, and the start that ran may not use that script. Update @neat.is/otel-node to 0.14 or later and the sandbox traces the app itself")
   })
 
   it('with no production graph the break oracle passes with a coverage note', async () => {

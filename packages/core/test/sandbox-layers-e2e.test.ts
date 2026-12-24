@@ -295,8 +295,10 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
       await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify(manifest))
       expect(spawnSync('npm', ['install', '--package-lock-only', '--no-audit', '--no-fund'], { cwd: repo, stdio: 'pipe' }).status).toBe(0)
 
+      // This tree's own copy shares the claim, so the sandbox would attach on top of it (neat#2448);
+      // both runs below are checked: the app's own preload alone, then with the sandbox's added.
       const own = await ownPreloadOf(repo, c.explicit ? { command: [c.command] } : {})
-      expect(own.carries).toBe(true)
+      expect(own.carries).toBe(false)
       const planned = await planImage(repo)
       if (!planned.ok) throw new Error(planned.reason)
       const image = `neat-e2e-${id}-init-${INIT_CASES.indexOf(c)}`

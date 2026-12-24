@@ -202,11 +202,13 @@ describe('bootCompose with a fake exec', () => {
     await boot.teardown()
   })
 
-  it("adds no layer and no second preload to a planned service whose own start loads otel-node (neat#2397)", async () => {
+  it("adds no layer and no second preload to a planned service whose own start loads otel-node with a copy below 0.13.12 (neat#2397, neat#2448)", async () => {
     const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
     dirs.push(checkout)
     await fs.mkdir(path.join(checkout, 'api'))
     await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node --import @neat.is/otel-node/register server.js' } }))
+    // Its own copy is locked below 0.13.12, too old to share the claim (neat#2448).
+    await fs.writeFile(path.join(checkout, 'api', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/@neat.is/otel-node': { version: '0.13.10' } } }))
     const calls: string[][] = []
     const exec: Exec = async (_cmd, args) => {
       calls.push(args)
@@ -229,11 +231,13 @@ describe('bootCompose with a fake exec', () => {
     await boot.teardown()
   })
 
-  it("reads a preload the service's compose entrypoint carries, with its command after it (neat#2397)", async () => {
+  it("reads a preload the service's compose entrypoint carries, with its command after it with a copy below 0.13.12 (neat#2397, neat#2448)", async () => {
     const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
     dirs.push(checkout)
     await fs.mkdir(path.join(checkout, 'api'))
     await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }))
+    // Its own copy is locked below 0.13.12, too old to share the claim (neat#2448).
+    await fs.writeFile(path.join(checkout, 'api', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/@neat.is/otel-node': { version: '0.13.10' } } }))
     const calls: string[][] = []
     const exec: Exec = async (_cmd, args) => {
       calls.push(args)
@@ -250,6 +254,30 @@ describe('bootCompose with a fake exec', () => {
     const apiRun = calls.find((c) => c[0] === 'run' && c[1] === '--detach' && c.some((a) => a.endsWith('-api')))!
     expect(apiRun.some((a) => a.startsWith('NODE_OPTIONS='))).toBe(false)
     expect(apiRun).toEqual(expect.arrayContaining(['--env', 'OTEL_EXPORTER_OTLP_ENDPOINT=http://neat-sink:4318']))
+    await boot.teardown()
+  })
+
+  it('attaches to a planned service whose own start loads a current otel-node, as to any other (neat#2448)', async () => {
+    const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+    dirs.push(checkout)
+    await fs.mkdir(path.join(checkout, 'api'))
+    await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node --import @neat.is/otel-node/register server.js' } }))
+    await fs.writeFile(path.join(checkout, 'api', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/@neat.is/otel-node': { version: '0.14.1' } } }))
+    const calls: string[][] = []
+    const exec: Exec = async (_cmd, args) => {
+      calls.push(args)
+      if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
+      if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      return ok()
+    }
+    const plan = planComposeBoot({ services: svcs({ api: { build: './api' } }) })
+    if (!plan.ok) throw new Error('plan')
+    const { otlpEnv, startCarriesPreload } = await import('../src/sandbox/recon-oracle-run.js')
+    const boot = await bootCompose({ exec, checkout, services: plan.services, attach: { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv, ownPreload: startCarriesPreload }, sleep: async () => {} })
+    expect(calls.some((c) => c[0] === 'build' && c.some((a) => a.endsWith('-api-otel')))).toBe(true)
+    const apiRun = calls.find((c) => c[0] === 'run' && c[1] === '--detach' && c.some((a) => a.endsWith('-api')))!
+    expect(apiRun.some((a) => a.startsWith('NODE_OPTIONS=--import /home/node/.neat-otel/'))).toBe(true)
     await boot.teardown()
   })
 
