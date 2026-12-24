@@ -1,4 +1,5 @@
 import type { ParsedSpan } from '../otel.js'
+import { dbStatementKey, statementPairKey } from '../otel-redact.js'
 import { PARENT_SPAN_CACHE_SIZE, PARENT_SPAN_CACHE_TTL_MS, parentSpanKey } from './service.js'
 import { WIRE_SPAN_KIND_CLIENT } from './span.js'
 
@@ -57,9 +58,12 @@ function statementOf(span: ParsedSpan): string | undefined {
 
 // The one rewrite the captured pairs need: knex writes `?` where pg writes `$1`
 // for the same query. Everything else compares byte for byte, so two different
-// queries never read as one.
-export function dbStatementKey(statement: string): string {
-  return statement.replace(/\$\d+/g, '?')
+// queries never read as one. The key is hashed, and parseOtlpRequest takes it
+// from the statement before ingest masks its literals (otel-redact.ts, #2384).
+export { dbStatementKey }
+
+function pairKeyOf(span: ParsedSpan, statement: string): string {
+  return span.dbStatementKey ?? statementPairKey(statement)
 }
 
 function forget(key: string): void {
@@ -95,7 +99,7 @@ export function collapseNestedDbSpan(span: ParsedSpan, now: number): DbSpanPairi
   }
   const system = span.dbSystem
   const key = parentSpanKey(span.traceId, span.spanId)
-  const statementKey = dbStatementKey(statement)
+  const statementKey = pairKeyOf(span, statement)
   const matches = (e: DbSpanEntry | undefined): e is DbSpanEntry =>
     e !== undefined &&
     e.expiresAt > now &&
