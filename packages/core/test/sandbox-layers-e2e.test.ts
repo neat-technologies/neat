@@ -230,10 +230,35 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     expect(routes).toContain('/orders/:id')
   }, 900_000)
 
+  // The control that must fail: two copies WITHOUT the one-copy check (published 0.13.10, at two
+  // paths, both on the older loader-hook library) loaded by --import crash an ES-module app at boot.
+  // It proves this harness sees a crash as a crash: a run that only times out (124) does not count.
+  it('sees two unguarded otel-node copies crash an ES-module app at boot, and tells that apart from a timeout', async () => {
+    const root = await scratch()
+    const ctx = path.join(root, 'two-old')
+    await fs.mkdir(ctx)
+    await fs.writeFile(path.join(ctx, 'server.mjs'), "import http from 'node:http'\nhttp.createServer((q, r) => r.end('ok')).listen(3000, () => console.log('listening'))\n")
+    const image = `neat-e2e-${id}-two-old`
+    const dockerfile = [
+      'FROM node:22-slim',
+      'WORKDIR /app',
+      'COPY server.mjs /app/server.mjs',
+      'RUN mkdir -p /opt/a /opt/b && cd /opt/a && npm init -y >/dev/null && npm i --no-audit --no-fund @neat.is/otel-node@0.13.10 && cd /opt/b && npm init -y >/dev/null && npm i --no-audit --no-fund @neat.is/otel-node@0.13.10',
+    ].join('\n')
+    expect((await build(dockerfile, ctx, image)).code).toBe(0)
+    const twoOld = await docker(['run', '--rm', '-e', 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:1/v1/traces', image, 'sh', '-c',
+      'timeout 20 node --import /opt/a/node_modules/@neat.is/otel-node/register.mjs --import /opt/b/node_modules/@neat.is/otel-node/register.mjs server.mjs'], 120_000)
+    const output = String(twoOld.stdout) + String(twoOld.stderr)
+    expect(twoOld.code, output).not.toBe(0)
+    expect(twoOld.code, output).not.toBe(124)
+    expect(output).toContain('ERR_INVALID_RETURN_PROPERTY_VALUE')
+    expect(output).not.toContain('listening')
+  }, 900_000)
+
   // Four starts the 0.13.12 release check found crashing (#2429): each an ES-module app's scripts
   // BEFORE NEAT set it up, which this tree's own `neat init --apply` then rewrites, and the start a
-  // sandbox runs for it. Each must boot with no second preload and send spans; the same app with the
-  // sandbox's preload added must not boot.
+  // sandbox runs for it. Each must boot with no second preload and send spans; with the sandbox's
+  // preload added on top as well, it must still answer and export each request once.
   const INIT_CASES: Array<{ name: string; scripts: Record<string, string>; command: string; explicit: boolean; placed: string }> = [
     { name: 'an explicit npm run start:prod', scripts: { build: 'echo built', 'start:prod': 'node dist/index.js' }, command: 'npm run start:prod', explicit: true, placed: 'start:prod' },
     { name: 'a start that chains a build and npm run start:prod', scripts: { build: 'echo built', 'start:prod': 'node dist/index.js', start: 'npm run build && npm run start:prod' }, command: 'npm start', explicit: false, placed: 'start:prod' },
@@ -301,13 +326,34 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
       }
       expect(routes).toContain('/orders/:id')
 
-      // The control: the same app with the sandbox's own preload added on top stops at boot.
+      // With the sandbox's own preload added on top as well, the app still answers, and each request
+      // it serves is exported exactly once: the first copy to load runs, the other steps aside
+      // (sdk-install.md, One copy per process). A run that only times out is not a boot: the
+      // request below must be answered.
       const layerDir = path.join(root, 'attach')
       await fs.mkdir(layerDir)
       const doubled = `${image}-otel`
       expect((await build(attachDockerfile(image), layerDir, doubled)).code).toBe(0)
-      const crashed = await docker(['run', '--rm', '--network', network, ...Object.entries({ ...otlpEnv('shop'), PORT: '3001' }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), doubled, 'sh', '-c', `timeout 20 ${c.command}`], 60_000)
-      expect(crashed.code).not.toBe(0)
+      const doubledName = `${appName}-doubled`
+      containers.push(doubledName)
+      const doubledRun = await docker(['run', '--detach', '--name', doubledName, '--network', network, '--network-alias', 'app2', ...Object.entries({ ...otlpEnv('shop'), PORT: '3001' }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), doubled, 'sh', '-c', c.command])
+      expect(doubledRun.code, doubledRun.stderr).toBe(0)
+      let doubledAnswer = ''
+      for (let i = 0; i < 40 && !doubledAnswer.includes('"id":"9"'); i++) {
+        doubledAnswer = (await docker(['run', '--rm', '--network', network, 'node:22-slim', 'node', '-e', "fetch('http://app2:3001/orders/9').then((r) => r.text()).then((t) => console.log(t)).catch((e) => console.log('ERR', e.message))"])).stdout
+        if (!doubledAnswer.includes('"id":"9"')) await new Promise((resolve) => setTimeout(resolve, 1500))
+      }
+      expect(doubledAnswer, (await docker(['logs', doubledName])).stderr).toContain('"id":"9"')
+      await new Promise((resolve) => setTimeout(resolve, 3000))
+      const after = await readSink(exec, sink!, root)
+      let served = 0
+      for (const line of (after?.text ?? '').split('\n').filter(Boolean)) {
+        for (const rs of JSON.parse(line).resourceSpans ?? []) for (const ss of rs.scopeSpans ?? []) for (const sp of ss.spans ?? []) {
+          if (sp.kind === 2 && (sp.attributes ?? []).some((at: { value?: { stringValue?: string } }) => String(at.value?.stringValue ?? '').includes('/orders/9'))) served++
+        }
+      }
+      // One answered request, one server span: two copies would export it twice.
+      expect(served).toBe(1)
     }, 900_000)
   }
 })
