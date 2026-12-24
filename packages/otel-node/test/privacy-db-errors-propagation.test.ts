@@ -6,7 +6,6 @@ import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-ho
 import { ExpressInstrumentation } from '@opentelemetry/instrumentation-express'
 import { tracing } from '@opentelemetry/sdk-node'
 import { DB_ERROR_REDACTED, DbErrorMessages, NeatQueryStripSpanProcessor, redactDbErrorText, redactGrpcErrorText } from '../src/privacy.js'
-import { addSpanProcessorFirst } from '../src/wire.js'
 
 // otel-ingest.md, NEAT's Node preload redacts database error text before
 // export (#2370): a database error the app doesn't catch is recorded again on
@@ -29,8 +28,9 @@ function harness() {
     },
     shutdown: async () => {},
   }
-  const provider = new tracing.BasicTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter as never)] } as never)
-  expect(addSpanProcessorFirst(new NeatQueryStripSpanProcessor(), { getTracerProvider: () => provider })).toBe(true)
+  const provider = new tracing.BasicTracerProvider({
+    spanProcessors: [new NeatQueryStripSpanProcessor() as never, new tracing.SimpleSpanProcessor(exporter as never)],
+  } as never)
   return { provider, tracer: provider.getTracer('t'), seen }
 }
 
@@ -156,8 +156,9 @@ describe('a real express 4 middleware passing the error to next()', () => {
       },
       shutdown: async () => {},
     }
-    const provider = new tracing.BasicTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter as never)] } as never)
-    if (strip) expect(addSpanProcessorFirst(new NeatQueryStripSpanProcessor(), { getTracerProvider: () => provider })).toBe(true)
+    const provider = new tracing.BasicTracerProvider({
+      spanProcessors: [...(strip ? [new NeatQueryStripSpanProcessor() as never] : []), new tracing.SimpleSpanProcessor(exporter as never)],
+    } as never)
     instrumentation.setTracerProvider(provider)
     const tracer = provider.getTracer('http-stand-in')
     const app = express()

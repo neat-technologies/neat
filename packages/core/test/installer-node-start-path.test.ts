@@ -21,6 +21,9 @@ import { spawnSync } from 'node:child_process'
 //   nest-starter             nestjs/typescript-starter @ 3096ee7
 //   nx-realworld             gothinkster/node-express-realworld-example-app @ 30b68e1
 //   esm-node-api             FaztWeb/company-products-api @ 53d521d
+//   express-typescript       edwinhern/express-typescript @ 983fa04 (start:dev and start:prod, no start)
+//   nestjs-realworld         lujakob/nestjs-realworld-example-app @ c1c2cc4 (start, start:watch, start:prod)
+//   koa-rest                 javieraviles/node-typescript-koa-rest @ 3233861 (start runs serve)
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'node-start-path')
 const REQ = '--require @neat.is/otel-node/register'
@@ -215,7 +218,152 @@ describe('Node start path: nest start', () => {
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect(edits(plan)).toEqual([
       { file: 'package.json', where: 'scripts.start', before: 'nest start', after: `nest start --exec "node ${IMP}"` },
+      { file: 'package.json', where: 'scripts.start:prod', before: 'node dist/main', after: `node ${IMP} dist/main` },
+      {
+        file: 'package.json',
+        where: 'scripts.start:dev',
+        before: 'nest start --watch',
+        after: `nest start --exec "node ${IMP}" --watch`,
+      },
     ])
+    // start:debug runs an inspector, and is never read as a start.
+    expect(plan.startPath?.unplaced).toEqual([])
+    expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
+  })
+})
+
+describe('Node start path: named start scripts (#2412)', () => {
+  it('places start:prod and start:dev in a package with no start, and the Dockerfile CMD beside them', async () => {
+    const dir = await copyFixture('express-typescript')
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.start:prod', before: 'node dist/index.js', after: `node ${REQ} dist/index.js` },
+      {
+        file: 'package.json',
+        where: 'scripts.start:dev',
+        before: 'node --import=tsx --watch src/index.ts',
+        after: `node ${REQ} --import=tsx --watch src/index.ts`,
+      },
+      {
+        file: 'Dockerfile',
+        where: 'CMD (line 35)',
+        before: 'CMD ["node", "dist/index.js"]',
+        after: `ENV OTEL_SERVICE_NAME="express-typescript-boilerplate"\nCMD ["node", "${'--require'}", "@neat.is/otel-node/register", "dist/index.js"]`,
+      },
+    ])
+    expect(plan.startPath?.unplaced).toEqual([])
+    // Every start carries the preload, so .env.neat drops NODE_OPTIONS, and the
+    // package gets the dependency and its services.json entry.
+    expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
+    expect(plan.dependencyEdits.map((d) => d.name)).toContain('@neat.is/otel-node')
+    expect(mapEdits(plan)).toEqual([
+      { file: '.neat/services.json', where: '.', before: '(unset)', after: { name: 'express-typescript-boilerplate' } },
+    ])
+    await javascriptInstaller.apply(plan)
+    const pkg = JSON.parse(await read(dir, 'package.json')) as { scripts: Record<string, string> }
+    expect(pkg.scripts['start:prod']).toBe(`node ${REQ} dist/index.js`)
+    expect(pkg.scripts['start:dev']).toBe(`node ${REQ} --import=tsx --watch src/index.ts`)
+    // Scripts that build, test or lint are never touched.
+    expect(pkg.scripts.build).toBe('tsc && tsup')
+    expect(pkg.scripts.test).toBe('vitest run')
+    const again = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(again)).toEqual([])
+  })
+
+  it('places each start that qualifies and lists the one that does not, keeping NODE_OPTIONS for it', async () => {
+    const dir = await copyFixture('nestjs-realworld')
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.start', before: 'node index.js', after: `node ${REQ} index.js` },
+      { file: 'package.json', where: 'scripts.start:prod', before: 'node dist/main.js', after: `node ${REQ} dist/main.js` },
+    ])
+    // nodemon.json sets its own exec, so start:watch is unplaced, with the reason.
+    expect(plan.startPath?.unplaced).toEqual([
+      {
+        file: path.join(dir, 'package.json'),
+        where: 'scripts.start:watch',
+        command: 'nodemon',
+        reason: 'nodemon runs its own `exec` command, which may not be node',
+      },
+    ])
+    expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
+    // prestart:prod runs tsc; it is never a start.
+    expect(edits(plan).some((e) => e.where === 'scripts.prestart:prod')).toBe(false)
+  })
+
+  it('takes a start that runs serve once, and carries the Dockerfile CMD through it', async () => {
+    const dir = await copyFixture('koa-rest')
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.serve', before: 'node dist/server.js', after: `node ${REQ} dist/server.js` },
+      {
+        file: 'Dockerfile',
+        where: 'CMD (line 19)',
+        before: 'CMD [ "npm", "run", "start" ]',
+        after: 'ENV OTEL_SERVICE_NAME="node-typescript-koa-rest"\nCMD [ "npm", "run", "start" ]',
+      },
+    ])
+    expect(plan.startPath?.unplaced).toEqual([])
+    expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
+  })
+
+  it('follows a Dockerfile CMD that runs npm run start:prod into that script edit', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({ name: 'api', scripts: { build: 'tsc', 'start:prod': 'node dist/main.js' } }),
+      Dockerfile: 'FROM node:22\nWORKDIR /app\nCOPY . .\nCMD ["npm", "run", "start:prod"]\n',
+      'src/main.ts': "require('http').createServer().listen(3000)\n",
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.start:prod', before: 'node dist/main.js', after: `node ${REQ} dist/main.js` },
+      {
+        file: 'Dockerfile',
+        where: 'CMD (line 4)',
+        before: 'CMD ["npm", "run", "start:prod"]',
+        after: 'ENV OTEL_SERVICE_NAME="api"\nCMD ["npm", "run", "start:prod"]',
+      },
+    ])
+    expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
+  })
+
+  it('never reads start:debug, start:test or a tooling start:db on its own', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({
+        name: 'api',
+        scripts: {
+          'start:debug': 'nest start --debug --watch',
+          'start:test': 'cross-env NODE_ENV=test nest start',
+          'start:db': 'npm run migrate:up && npm run seed',
+          build: 'nest build',
+        },
+      }),
+      'src/main.ts': 'export {}\n',
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(plan.startPath?.edits).toEqual([])
+    expect(plan.startPath?.unplaced).toEqual([expect.objectContaining({ where: 'scripts', reason: expect.stringMatching(/^package.json has no start script/) })])
+    // #2373: nothing carries the preload, so no dependency and no .env.neat.
+    expect(plan.dependencyEdits).toEqual([])
+    expect(envNeat(plan)).toBe('')
+  })
+
+  it('attaches a package by its one placed named start, and lists an unplaced serve beside it', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({
+        name: 'api',
+        scripts: { 'start:prod': 'pm2 start ecosystem.config.js', serve: 'node dist/server.js' },
+      }),
+      'src/server.js': "require('http').createServer().listen(3000)\n",
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.serve', before: 'node dist/server.js', after: `node ${REQ} dist/server.js` },
+    ])
+    expect(plan.startPath?.unplaced).toEqual([
+      expect.objectContaining({ where: 'scripts.start:prod', reason: expect.stringMatching(/pm2/) }),
+    ])
+    expect(plan.dependencyEdits.map((d) => d.name)).toContain('@neat.is/otel-node')
+    expect(envNeat(plan)).toMatch(/^NODE_OPTIONS=/m)
   })
 })
 

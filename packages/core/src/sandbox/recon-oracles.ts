@@ -7,7 +7,7 @@ import { exercised } from '../recon-coverage.js'
 import { productionSet } from '../production-edges.js'
 import { environmentFor } from '../runtime-env.js'
 import { owningService } from '../traffic-source.js'
-import type { ScratchSide } from './recon-scratch.js'
+import type { ObservedKinds, ScratchSide } from './recon-scratch.js'
 import { externalHostOf } from './stub-plan.js'
 
 // Recon's graph oracles (recon-oracles.md section 3, neat#1982), pure over the two scratch
@@ -29,7 +29,29 @@ function noSpans(name: string, base: ScratchSide, head: ScratchSide): GateProvid
   }
   if (base.spans > 0 && head.spans > 0) return null
   const side = base.spans === 0 ? (head.spans === 0 ? 'base and head' : 'base') : 'head'
-  return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run` }
+  // The sandbox added no preload because a script names NEAT's: the start that ran may not use it.
+  const quiet = [base.spans === 0 ? base : null, head.spans === 0 ? head : null].find((x) => x?.preloadScripts?.length)
+  const why = quiet
+    ? `; the app's package.json names NEAT's preload in ${quiet.preloadScripts!.join(', ')}, so the sandbox added none of its own, and the start that ran may not use ${quiet.preloadScripts!.length === 1 ? 'that script' : 'those scripts'}`
+    : ''
+  return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run${why}` }
+}
+
+// What a side saw, for a pass's detail (section 3, "A pass says what the run saw"): counts by kind,
+// and a plain word when a side saw no database call or no routed server span.
+function sawLine(side: 'base' | 'head', o: ObservedKinds): string {
+  const parts = [
+    `${o.server} server span${o.server === 1 ? '' : 's'} (${o.routed} with a route)`,
+    `${o.outbound} outbound`,
+    `${o.database} database`,
+    `${o.messaging} messaging`,
+  ]
+  const blind = [...(o.database === 0 ? ['no database calls'] : []), ...(o.routed === 0 ? ['no routed server spans'] : [])]
+  return `${side} saw ${parts.join(', ')}${blind.length > 0 ? `; ${blind.join(' and ')} seen` : ''}`
+}
+
+function saw(base: ScratchSide, head: ScratchSide): { line: string; observed: { base: ObservedKinds; head: ObservedKinds } } {
+  return { line: `${sawLine('head', head.observed)}; ${sawLine('base', base.observed)}`, observed: { base: base.observed, head: head.observed } }
 }
 
 const errorKey = (e: ScratchSide['incidents'][number]): string =>
@@ -51,7 +73,10 @@ export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderR
     fresh.set(key, { affectedNode: e.affectedNode, kind: incidentKindOf(e), ...(e.dependencyNode ? { dependencyNode: e.dependencyNode } : {}) })
   }
   const newErrors = [...fresh.values()].sort((a, b) => errorKey(a as never).localeCompare(errorKey(b as never)))
-  if (newErrors.length === 0) return { name, status: 'pass', detail: 'no error the base run did not raise' }
+  if (newErrors.length === 0) {
+    const { line, observed } = saw(base, head)
+    return { name, status: 'pass', detail: `no error the base run did not raise (${line})`, evidence: { observed } }
+  }
   const nodes = [...new Set(newErrors.map((e) => e.affectedNode))]
   return {
     name,
@@ -74,7 +99,8 @@ export function reconDivergences(base: ScratchSide, head: ScratchSide): GateProv
   const shape = (d: (typeof introduced)[number]) => ({ type: d.type, source: d.source, target: d.target })
   const evidence = { counted: counted.map(shape), listed: introduced.filter((d) => !isCountedDivergence(d)).map(shape) }
   if (counted.length === 0) {
-    return { name, status: 'pass', detail: `no counted divergence introduced (${evidence.listed.length} listed)`, evidence }
+    const { line, observed } = saw(base, head)
+    return { name, status: 'pass', detail: `no counted divergence introduced (${evidence.listed.length} listed; ${line})`, evidence: { ...evidence, observed } }
   }
   return { name, status: 'fail', detail: `${counted.length} divergence${counted.length === 1 ? '' : 's'} introduced`, evidence }
 }

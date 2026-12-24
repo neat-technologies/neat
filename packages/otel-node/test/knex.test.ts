@@ -30,7 +30,8 @@ describe('knex facade', () => {
     const span = out.split(/\n\{\n/).find((b) => b.includes("name: 'select kuma.monitor'")) ?? ''
     expect(span).toMatch(/\n\s*kind: 2,/)
     expect(span).toContain("'db.system': 'postgresql'")
-    expect(span).toContain("'db.sql.table': 'monitor'")
+    // instrumentation-knex 0.7x names the table on the stable semconv key, which ingest reads as the table.
+    expect(span).toContain("'db.collection.name': 'monitor'")
     expect(span).toContain(`'code.file.path': '${path.join(FIXTURES, 'knex-dialect-class.cjs')}'`)
     expect(span).toContain("'code.function.name': 'loadMonitors'")
   })

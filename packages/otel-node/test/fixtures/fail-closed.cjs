@@ -1,51 +1,45 @@
-// #2376: wires the real NodeSDK with its real OTLP exporter, then makes and
-// ends spans the way an app would. FAIL_CLOSED picks how attaching fails:
-//   1      a trace API whose provider can't take a processor at all;
-//   strip  the real provider, except that the privacy strip never lands in its
-//          processor list (merge of #2378 and #2383: the strip is confirmed too);
-//   noreorder  the real provider with no processor list to reorder, so the
-//          strip can't go ahead of the exporter.
-// With NEAT's processors unattached, nothing may reach the exporter's endpoint.
+// #2376 on the SDK 2.x line: wires the real NodeSDK with its real OTLP
+// exporter, then makes and ends spans the way an app would. FAIL_CLOSED picks
+// how NEAT's processors fail to run ahead of the exporter:
+//   1          the SDK ignores the processors it is handed and builds its own
+//              exporter from the environment;
+//   strip      the privacy strip never lands in the SDK's processor list;
+//   noreorder  the strip lands after the exporter, so its onEnd work (database
+//              error text) would run after export.
+// With NEAT's processors not ahead of the exporter, nothing may reach the
+// exporter's endpoint.
 // FIRST_SPAN_DB_ERROR=1 makes the first span a database client span failing
 // with a pg-shaped 22P02 error that carries a canary, right after startup.
 const { NodeSDK } = require('@opentelemetry/sdk-node')
 const api = require('@opentelemetry/api')
 const { wire, warnInactive } = require('../../dist/index.cjs')
 
-// The real provider, but with no processor list NEAT can read or reorder, so
-// nothing can be placed ahead of the exporter. Before the SDK starts it reports
-// no provider, as the API does, so wire() sees the provider as its own.
-function noReorder() {
-  return {
-    getTracerProvider() {
-      const real = api.trace.getTracerProvider().getDelegate()
-      if (typeof real.addSpanProcessor !== 'function') return {}
-      return { addSpanProcessor: (p) => real.addSpanProcessor(p) }
-    },
-  }
-}
-
-function withoutStrip() {
-  return {
-    getTracerProvider() {
-      const real = api.trace.getTracerProvider().getDelegate()
-      if (typeof real.addSpanProcessor !== 'function') return {}
-      return {
-        addSpanProcessor(p) {
-          if (p && p.constructor && p.constructor.name === 'NeatQueryStripSpanProcessor') return
-          real.addSpanProcessor(p)
-        },
-        get _registeredSpanProcessors() {
-          return real._registeredSpanProcessors
-        },
-      }
-    },
-  }
-}
 const mode = process.env.FAIL_CLOSED
-const traceApi = mode === '1' ? { getTracerProvider: () => ({}) } : mode === 'strip' ? withoutStrip() : mode === 'noreorder' ? noReorder() : api.trace
+// throwing: the real wiring, with the strip's onEnd throwing for a span named
+// "boom" only, so the startup check passes and app spans flow.
+if (mode === 'throwing') {
+  const { NeatQueryStripSpanProcessor } = require('../../dist/index.cjs')
+  const onEnd = NeatQueryStripSpanProcessor.prototype.onEnd
+  NeatQueryStripSpanProcessor.prototype.onEnd = function (span) {
+    if (span && span.name === 'boom') throw new Error('strip failed for boom')
+    return onEnd.call(this, span)
+  }
+}
+function sdkFor(m) {
+  if (m === '1') return class extends NodeSDK { constructor(c) { super({ ...c, spanProcessors: undefined }) } }
+  if (m === 'strip') return class extends NodeSDK { constructor(c) { super({ ...c, spanProcessors: c.spanProcessors.slice(1) }) } }
+  if (m === 'noreorder') {
+    return class extends NodeSDK {
+      constructor(c) {
+        const [strip, ...rest] = c.spanProcessors
+        super({ ...c, spanProcessors: [...rest, strip] })
+      }
+    }
+  }
+  return NodeSDK
+}
 try {
-  wire({ NodeSDK, getNodeAutoInstrumentations: () => [], trace: traceApi })
+  wire({ NodeSDK: sdkFor(mode), getNodeAutoInstrumentations: () => [], trace: api.trace, require })
 } catch (err) {
   warnInactive(err)
 }
@@ -56,6 +50,14 @@ if (process.env.FIRST_SPAN_DB_ERROR === '1') {
   span.recordException(err)
   span.setStatus({ code: api.SpanStatusCode.ERROR, message: err.message })
   span.end()
+}
+if (mode === 'throwing') {
+  try {
+    tracer.startSpan('boom', { attributes: { 'url.full': 'http://h/p?token=CANARY-9913' } }).end()
+    console.log('boom ended without throwing')
+  } catch (e) {
+    console.error('APP SAW THROW ' + e.message)
+  }
 }
 for (let i = 0; i < 3; i++) tracer.startActiveSpan('work-' + i, (s) => s.end())
 // Past the batch delay, so an exporter still running would have sent.
