@@ -8,9 +8,12 @@
 // failure: two registrations of import-in-the-middle's loader hook stop an ESM
 // app at boot with ERR_INVALID_RETURN_PROPERTY_VALUE.
 //
-// The older copy is the register.cjs / register.mjs published in 0.13.10
-// (fixtures/legacy-0.13.10, the code unchanged; one em-dash in a comment is a
-// colon), beside this build's dist.
+// The older copy is this line's own register.cjs / register.mjs from before the
+// one-copy check (fixtures/legacy-unguarded; one em-dash in a comment is a
+// colon), beside this build's dist: it registers the loader hook without
+// asking and leaves `true` under the key when it starts, as every copy before
+// the check does. The entries published in 0.13.x call a 1.x wire() this
+// build's dist doesn't have, so they can't stand in for it here.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawn, execSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -33,7 +36,7 @@ function install(name: Copy, version: string, legacy = false): void {
   cpSync(path.join(PKG_ROOT, 'dist'), path.join(dir, 'dist'), { recursive: true })
   const pkg = JSON.parse(readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8'))
   writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ ...pkg, version }, null, 2))
-  const from = legacy ? path.join(FIXTURES, 'legacy-0.13.10') : PKG_ROOT
+  const from = legacy ? path.join(FIXTURES, 'legacy-unguarded') : PKG_ROOT
   for (const f of ['register.cjs', 'register.mjs']) cpSync(path.join(from, f), path.join(dir, f))
   if (!legacy) cpSync(path.join(PKG_ROOT, 'copies.cjs'), path.join(dir, 'copies.cjs'))
 }
@@ -48,7 +51,7 @@ beforeAll(() => {
   rmSync(COPIES, { recursive: true, force: true })
   install('a', '9.9.1-a')
   install('b', '9.9.2-b')
-  install('legacy', '0.13.10', true)
+  install('legacy', '0.13.12', true)
 }, 60000)
 
 afterAll(() => rmSync(COPIES, { recursive: true, force: true }))
@@ -144,7 +147,7 @@ async function run(app: string, cli: Preload[], opts: { nodeOptions?: Preload[];
   return { code: code === 'timeout' ? null : code, listened: port !== undefined, reached, stdout, stderr, spans, serverSpans }
 }
 
-const VERSION: Record<Copy, string> = { a: '9.9.1-a', b: '9.9.2-b', legacy: '0.13.10' }
+const VERSION: Record<Copy, string> = { a: '9.9.1-a', b: '9.9.2-b', legacy: '0.13.12' }
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const copyRe = (copy: Copy, flag: Flag) => `${esc(VERSION[copy])} at ${esc(entry(copy, flag))}`
 
@@ -244,12 +247,14 @@ describe('two copies of the preload in one process', () => {
     expect(debugLines(r)).toEqual([expect.stringMatching(skipped(c.other, c.sdk))])
   }, 30000)
 
-  // The case no new release can fix: an older copy checks nothing before it
-  // registers the hook (sdk-install.md, An older copy loaded second).
-  it('an older --import copy loaded after a current one still stacks a second hook', async () => {
+  // An older copy checks nothing before it registers the hook (sdk-install.md,
+  // An older copy loaded second). On this line both hooks are
+  // import-in-the-middle 3.x, which takes a second registration: the app boots,
+  // the current copy's SDK exports each span once, and the older copy's wire()
+  // sees the key and starts nothing.
+  it('an older --import copy loaded after a current one stacks a second hook the app survives', async () => {
     const r = await run('dup-server.mjs', [IA, ['--import', 'legacy']])
-    expect(r.stderr).toContain('ERR_INVALID_RETURN_PROPERTY_VALUE')
-    expect(r.listened).toBe(false)
+    expectTracedOnce(r, IA, IA)
   }, 30000)
 })
 
