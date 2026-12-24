@@ -27,6 +27,9 @@ import {
   type ReconSubject,
   type ReconWorkerDispatch as ReconDispatch,
   type GateUnknownReason,
+  type GateTestRunner,
+  type GateTestNeeds,
+  gateTestFields,
 } from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
@@ -51,6 +54,9 @@ export interface WorkerCondition {
   coverage?: WorkerCoverage
   /** On an unknown condition only: why, from the closed list (no-regression-gate.md section 5, neat#2238). */
   reason?: GateUnknownReason
+  /** The tests check's, beside the reasons that allow them (neat#2441). */
+  testRunner?: GateTestRunner
+  testNeeds?: GateTestNeeds
 }
 
 /** A case as the control plane takes it: its `detail` line is prose the control plane drops, so it isn't sent. */
@@ -138,6 +144,7 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
       source: advisory.has(c.name) ? 'agent' : 'oracle',
       ...(coverage ? { coverage } : {}),
       ...(c.status === 'unknown' && c.reason ? { reason: c.reason } : {}),
+      ...(c.status === 'unknown' ? gateTestFields(c) : {}),
     }
   })
   if (mapped.length === all.length && mapped.length <= MAX_CONDITIONS) return mapped
@@ -400,14 +407,14 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       t.workflows !== undefined ||
       t.cases !== undefined ||
       t.uiFlows !== undefined ||
-      (t.conditions ?? []).some((c) => c.coverage !== undefined || c.reason !== undefined)
+      (t.conditions ?? []).some((c) => c.coverage !== undefined || c.reason !== undefined || c.testRunner !== undefined || c.testNeeds !== undefined)
     if (lastStatus !== 400 || !extras) return 1
     err('neat recon worker: the control plane refused the evidence, so the conditions are sent without it\n')
     const plain = {
       completed: true as const,
       ...(t.reason ? { reason: t.reason } : {}),
       // A control plane that doesn't take a condition's reason yet still gets the verdict (neat#2238).
-      ...(t.conditions ? { conditions: t.conditions.map(({ coverage: _coverage, reason: _reason, ...c }) => c) } : {}),
+      ...(t.conditions ? { conditions: t.conditions.map(({ coverage: _coverage, reason: _reason, testRunner: _runner, testNeeds: _needs, ...c }) => c) } : {}),
       ...(t.directives ? { directives: t.directives } : {}),
     }
     return (await callback(plain)) ? 0 : 1
