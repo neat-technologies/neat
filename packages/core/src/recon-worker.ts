@@ -143,14 +143,15 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const mapped = sendable.map((c): WorkerCondition => {
     const coverage = coverageOf(c.coverage)
     // The reason, never the detail: the control plane stores no free text (neat-infra recon-runs rule 10).
-    // A built-in in `advisory` (an advisory blast radius, ADR-325) stays `oracle` and says so; a
+    // A built-in in `advisory` (an advisory blast radius, ADR-325) stays `oracle`, and says so when it
+    // failed: a pass counts either way, so it carries nothing a control plane might not take. A
     // non-required provider's condition is `agent`, as before (recon-worker.md rule 6).
     const builtin = BUILTIN_NAMES.has(c.name)
     return {
       name: c.name,
       status: c.status,
       source: advisory.has(c.name) && !builtin ? 'agent' : 'oracle',
-      ...(advisory.has(c.name) && builtin ? { advisory: true as const } : {}),
+      ...(advisory.has(c.name) && builtin && c.status === 'fail' ? { advisory: true as const } : {}),
       ...(coverage ? { coverage } : {}),
       ...(c.status === 'unknown' && c.reason ? { reason: c.reason } : {}),
       ...(c.status === 'unknown' ? gateTestFields(c) : {}),

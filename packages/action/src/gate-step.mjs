@@ -38,10 +38,24 @@ export function runGate(baseSha, { run = runEngineJson, git = sh } = {}) {
     git('git', ['worktree', 'add', '--detach', baseRoot, baseSha], { cwd: WORKSPACE })
     const baseDir = SCAN_SUBPATH ? path.join(baseRoot, SCAN_SUBPATH) : baseRoot
     if (!existsSync(baseDir)) return null
-    const args = ['gate', '--base', baseDir, '--head', headDir, ...ceilingArgs(GATE_MAX_FILES, GATE_MAX_SERVICES)]
+    const ceilings = ceilingArgs(GATE_MAX_FILES, GATE_MAX_SERVICES)
+    const args = ['gate', '--base', baseDir, '--head', headDir, ...ceilings]
     if (GATE_TESTS) args.push('--tests', GATE_TESTS)
     // Exit 1 carries a verdict that did not pass (no-regression-gate.md).
-    return run(args, headDir, { resultOnExit1: true })
+    let failure = null
+    const verdict = run(args, headDir, { resultOnExit1: true, onFail: (f) => void (failure = f) })
+    if (verdict !== null || ceilings.length > 0 || !isOldEngineCeilingRefusal(failure)) return verdict
+    // An engine older than 0.14.2 refuses the checkout form without both ceilings. Ask it once more
+    // with the defaults it always used, so it behaves as it did: over them blocks (ADR-325). Only the
+    // second run's verdict counts; if it fails too, that failure is the one reported.
+    console.log('no-regression gate: this engine needs both ceilings (older than 0.14.2); running it with its defaults, 50 files and 10 services')
+    let retryFailure = null
+    const retried = run([...args, '--max-files', String(OLD_ENGINE_DEFAULTS.maxFiles), '--max-services', String(OLD_ENGINE_DEFAULTS.maxServices)], headDir, {
+      resultOnExit1: true,
+      onFail: (f) => void (retryFailure = f),
+    })
+    if (retried === null && retryFailure) console.log(`no-regression gate: the engine failed (exit ${retryFailure.status ?? 'none'}): ${retryFailure.stderr.trim().slice(0, 500)}`)
+    return retried
   } catch (e) {
     console.log('no-regression gate skipped:', e.message)
     return null
@@ -57,6 +71,14 @@ export function runGate(baseSha, { run = runEngineJson, git = sh } = {}) {
       /* best-effort */
     }
   }
+}
+
+// What an engine older than 0.14.2 always used, and what it prints when the checkout form lacks a
+// ceiling: exit 2 with this usage line (gate-cli.ts before ADR-325). Nothing else is retried.
+const OLD_ENGINE_DEFAULTS = { maxFiles: 50, maxServices: 10 }
+const OLD_ENGINE_CEILING_USAGE = 'neat gate: with checkout directories, pass --base and --head as directories and both ceilings, without --json'
+export function isOldEngineCeilingRefusal(failure) {
+  return failure?.status === 2 && typeof failure.stderr === 'string' && failure.stderr.includes(OLD_ENGINE_CEILING_USAGE)
 }
 
 // Only the limits the repo set go to the engine: an unset one is measured at the gate's default and

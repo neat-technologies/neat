@@ -150,6 +150,12 @@ describe('recon worker (recon-worker.md)', () => {
     ])
   })
 
+  it('flags a passing advisory blast radius with nothing, so a control plane without the field takes it (rule 6)', () => {
+    const passing = advisoryBlast()
+    passing.verdict.conditions[0] = { name: 'blast-radius', status: 'pass', detail: '3 file(s), 1 service(s) (ceiling 50/10)' }
+    expect(conditionsOf(passing)[0]).toEqual({ name: 'blast-radius', status: 'pass', source: 'oracle' })
+  })
+
   it('sends advisory on the terminal callback, and resends it as agent when the control plane answers 400 (rule 7, ADR-325)', async () => {
     const cp = fakeCp((c) => {
       if (!c.url.endsWith('rcn_abc')) return { status: 200, body: {} }
