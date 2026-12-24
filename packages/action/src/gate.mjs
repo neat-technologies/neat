@@ -9,6 +9,13 @@
 
 export const GATE_MARKER = '<!-- neat-action:no-regression-gate -->'
 
+// A blast radius over the gate's default limit, which the verdict lists in `advisory`: shown, and
+// never blocking, because the repo set no limit for what it exceeds (ADR-325).
+const blastWarns = (verdict, c) =>
+  c.name === 'blast-radius' && c.status === 'fail' && Array.isArray(verdict.advisory) && verdict.advisory.includes(c.name)
+const BLAST_WARNS_TEXT =
+  "Over NEAT's default limit, which only warns. Set `gate-max-files` / `gate-max-services` to make it block."
+
 const STATUS_ICON = { pass: '✅', fail: '❌', unknown: '⚠️' }
 
 const CONDITION_LABEL = {
@@ -55,7 +62,8 @@ export function renderGate(verdict, mode) {
   L.push('|  | Condition | Result |')
   L.push('| --- | --- | --- |')
   for (const c of verdict.conditions) {
-    L.push(`| ${STATUS_ICON[c.status] ?? '•'} | ${CONDITION_LABEL[c.name] ?? c.name} | ${c.detail} |`)
+    const warns = blastWarns(verdict, c)
+    L.push(`| ${warns ? '⚠️' : (STATUS_ICON[c.status] ?? '•')} | ${CONDITION_LABEL[c.name] ?? c.name} | ${c.detail}${warns ? ` ${BLAST_WARNS_TEXT}` : ''} |`)
   }
 
   const findings = Array.isArray(verdict.findings) ? verdict.findings : []
@@ -87,6 +95,12 @@ export function renderGate(verdict, mode) {
  * - Merge on pass enables auto-merge only on a verdict that passed, and disables it otherwise, so a
  *   later commit that fails can't merge on an earlier enable. With merge-on-pass off it does nothing.
  */
+// The conditions that count toward `passed`: those the verdict doesn't list in `advisory`.
+const blocking = (verdict) => {
+  const advisory = new Set(Array.isArray(verdict.advisory) ? verdict.advisory : [])
+  return verdict.conditions.filter((c) => !advisory.has(c.name))
+}
+
 export function gateOutcome(verdict, mode, mergeOnPass) {
   const rendered = renderGate(verdict, mode)
   const passed = !rendered.blocks
@@ -94,8 +108,10 @@ export function gateOutcome(verdict, mode, mergeOnPass) {
   const title = !verdict || !Array.isArray(verdict.conditions)
     ? 'Could not evaluate'
     : passed
-      ? 'Passed'
-      : `Did not pass: ${verdict.conditions.filter((c) => c.status !== 'pass').length} condition(s) not passing`
+      ? verdict.conditions.some((c) => blastWarns(verdict, c))
+        ? 'Passed; blast radius over the default limit, which only warns'
+        : 'Passed'
+      : `Did not pass: ${blocking(verdict).filter((c) => c.status !== 'pass').length} condition(s) not passing`
   const summary = rendered.body.replace(GATE_MARKER, '').trim()
   const merge = mergeOnPass !== 'auto' ? 'none' : passed ? 'enable' : 'disable'
   return { rendered, conclusion, title, summary, merge }

@@ -242,20 +242,29 @@ export const NoRegressionGateVerdictSchema = z.object({
   evidence: EvidenceLineSchema.optional(),
   // Why `evidence` is absent. Absence is never read as static-only.
   evidenceAbsent: EvidenceAbsentSchema.optional(),
+  // The conditions in `conditions` that never count toward `passed` (no-regression-gate.md
+  // sections 3a and 5): non-required provider conditions, and blast-radius when it exceeds no
+  // ceiling the caller set (ADR-325). Absent when every condition counts.
+  advisory: z.array(z.string().min(1)).optional(),
 }).refine((v) => v.evidence === undefined || v.evidenceAbsent === undefined, {
   message: 'a verdict carries evidence or evidenceAbsent, never both',
   path: ['evidenceAbsent'],
 })
 export type NoRegressionGateVerdict = z.infer<typeof NoRegressionGateVerdictSchema>
 
+// The blast-radius ceilings a repo set (ADR-325). Each is set or not set on its own; one that
+// isn't set is measured at its default and, exceeded, warns instead of blocking. At least one.
+export const BlastRadiusCeilingSchema = z
+  .object({ maxFiles: z.number().int().positive().optional(), maxServices: z.number().int().positive().optional() })
+  .refine((c) => c.maxFiles !== undefined || c.maxServices !== undefined, { message: 'set maxFiles, maxServices or both' })
+export type BlastRadiusCeiling = z.infer<typeof BlastRadiusCeilingSchema>
+
 // Inputs the gate cannot compute from the two graphs: the repo's test outcome (absent makes
-// the tests condition `unknown`) and the blast-radius ceiling. Supplied by the caller (the
-// action's workflow job, a host's check run).
+// the tests condition `unknown`) and the blast-radius ceilings the repo set. Supplied by the
+// caller (the action's workflow job, a host's check run).
 export const GateInputSchema = z.object({
   tests: z.enum(['pass', 'fail']).optional(),
-  blastRadius: z
-    .object({ maxFiles: z.number().int().positive(), maxServices: z.number().int().positive() })
-    .optional(),
+  blastRadius: BlastRadiusCeilingSchema.optional(),
 })
 export type GateInput = z.infer<typeof GateInputSchema>
 
@@ -313,3 +322,18 @@ export const GateRunRecordSchema = z.object({
   advisory: z.array(z.string().min(1)).optional(),
 })
 export type GateRunRecord = z.infer<typeof GateRunRecordSchema>
+
+// The conditions that count toward `passed`: every one the verdict doesn't list in `advisory`
+// (no-regression-gate.md sections 3a and 5). What a reader counts as blocking.
+export function blockingConditions<C extends { name: string }>(verdict: { conditions: readonly C[]; advisory?: readonly string[] }): C[] {
+  const advisory = new Set(verdict.advisory ?? [])
+  return verdict.conditions.filter((c) => !advisory.has(c.name))
+}
+
+// A blast radius over a default limit, which warns and doesn't block (ADR-325).
+export function blastRadiusWarns(verdict: { advisory?: readonly string[] }, c: { name: string; status: string }): boolean {
+  return c.name === 'blast-radius' && c.status === 'fail' && (verdict.advisory ?? []).includes(c.name)
+}
+
+// What every surface says beside a blast radius that warns (ADR-325).
+export const BLAST_RADIUS_WARNS_TEXT = "Over NEAT's default limit, which only warns. Set your own limit to make it block."

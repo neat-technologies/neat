@@ -55,8 +55,8 @@ describe('neat gate is public', () => {
 })
 
 describe('runGateCommand usage', () => {
-  it('exits 2 on a missing required flag', async () => {
-    expect(await runGateCommand(['--base', '/tmp', '--head', '/tmp', '--max-files', '10'])).toBe(2)
+  it('exits 2 when only one side is a checkout directory', async () => {
+    expect(await runGateCommand(['--base', '/tmp', '--max-files', '10'], { out: () => undefined, err: () => undefined })).toBe(2)
   })
 
   it('exits 2 on a non-integer ceiling', async () => {

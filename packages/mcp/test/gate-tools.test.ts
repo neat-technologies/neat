@@ -69,6 +69,20 @@ describe('gate_verdict', () => {
     expect(text).not.toContain('"image"')
   })
 
+  // ADR-325: a blast radius over NEAT's default limit, with no limit set, warns and never blocks.
+  it('says an advisory blast radius only warns, and leaves it out of the not-passing count', async () => {
+    const blast = { name: 'blast-radius', status: 'fail' as const, detail: '63 file(s), 4 service(s) (ceiling 50/10)' }
+    const warned = run({ verdict: { conditions: [blast, { name: 'tests', status: 'pass', detail: 'ok' }], findings: [], passed: true, advisory: ['blast-radius'] } })
+    const passText = (await gateVerdict(clientFor({ '/gate/verdict': warned }).client, {})).content[0]!.text
+    expect(passText).toMatch(/last neat gate run passed/)
+    expect(passText).toContain("fail  blast-radius: 63 file(s), 4 service(s) (ceiling 50/10) Over NEAT's default limit, which only warns. Set your own limit to make it block.")
+    const alsoFailing = run({
+      verdict: { conditions: [blast, { name: 'tests', status: 'fail', detail: 'red' }], findings: [], passed: false, advisory: ['blast-radius'] },
+    })
+    const failText = (await gateVerdict(clientFor({ '/gate/verdict': alsoFailing }).client, {})).content[0]!.text
+    expect(failText).toMatch(/did not pass: 1 condition\(s\) not passing/)
+  })
+
   it('answers "no gate has run" on a 404 instead of an error', async () => {
     const { client } = clientFor({})
     const res = await gateVerdict(client, {})

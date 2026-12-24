@@ -58,6 +58,7 @@ import {
   type GateFinding,
   type GateFindingLocus,
   type GateInput,
+  type BlastRadiusCeiling,
   type NoRegressionGateVerdict,
 } from '@neat.is/types'
 import { defaultCloneCommit, scrubCloneToken, type CloneCommit } from './connectors/hosted-repos.js'
@@ -106,6 +107,8 @@ export interface PrVerdictRequest {
    */
   changedFiles?: string[]
   tone?: 'loud' | 'professional'
+  /** The project's own blast-radius ceilings, each present only when set (ADR-325). */
+  gate?: { blastRadius: BlastRadiusCeiling }
 }
 
 export interface PrVerdictResult {
@@ -499,8 +502,8 @@ export async function changedPathsBetween(baseDir: string, headDir: string): Pro
 
 // ── the no-regression gate verdict (ADR-277) ─────────────────────────────────
 
-// The blast-radius ceiling when the caller configures none. Proposed defaults; the caller
-// (the action's workflow, a host) overrides via GateInput.blastRadius.
+// The blast-radius ceiling for each limit the caller doesn't set. Exceeding one of these only
+// warns (ADR-325); a limit set through GateInput.blastRadius blocks.
 const DEFAULT_BLAST_RADIUS = { maxFiles: 50, maxServices: 10 }
 
 // What the security condition measures, said wherever it is shown (ADR-291 ruling 1).
@@ -752,7 +755,9 @@ export function advisoryConditionNames(evaluated: readonly EvaluatedCondition[])
 }
 
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
-  const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
+  // Each ceiling is set or not set on its own (ADR-325). An unset one is measured at its default.
+  const set = input.gate?.blastRadius
+  const ceiling = { maxFiles: set?.maxFiles ?? DEFAULT_BLAST_RADIUS.maxFiles, maxServices: set?.maxServices ?? DEFAULT_BLAST_RADIUS.maxServices }
   const counted = input.introducedDivergences.filter(isCountedDivergence)
   // A card whose every call site fails the fix's option precondition (security-card.md
   // §2d, ADR-292), or whose advisory is limited to an OS this service doesn't build for
@@ -766,7 +771,9 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   // evaluated: unknown, which fails closed (ADR-277), naming the files (#1855).
   const uncovered = input.uncoveredPaths ?? []
   const reachFiles = input.affectedFiles + (input.dependentFiles ?? 0)
-  const over = reachFiles > ceiling.maxFiles || input.affectedServices > ceiling.maxServices
+  const overFiles = reachFiles > ceiling.maxFiles
+  const overServices = input.affectedServices > ceiling.maxServices
+  const over = overFiles || overServices
   const fileCount =
     input.dependentFiles === undefined
       ? `${input.affectedFiles} file(s)`
@@ -819,6 +826,14 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
     }
   }
 
+  // Blast radius warns instead of blocking when it is not unknown and exceeds no ceiling the
+  // caller set (ADR-325). graph-uncovered stays blocking: that is missing coverage, not size.
+  const blastAdvisory =
+    !blastUnknown &&
+    !(set?.maxFiles !== undefined && set?.maxServices !== undefined) &&
+    !(overFiles && set?.maxFiles !== undefined) &&
+    !(overServices && set?.maxServices !== undefined)
+
   const builtins = [blastRadius, tests, noNewDivergence, security]
   const extra = input.extra ?? []
   // One name, one condition (no-regression-gate.md section 5), whichever entry point
@@ -835,14 +850,20 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const builtinNames = new Set(builtins.map((c) => c.name))
   const added = extra.filter((e) => !builtinNames.has(e.condition.name))
   conditions.push(...added.map((e) => e.condition))
-  const counting = [...conditions.slice(0, builtins.length), ...added.filter((e) => e.required).map((e) => e.condition)]
+  // A provider that replaced the built-in blast radius always counts (section 5).
+  const advisoryBlast = blastAdvisory && !byName.has(blastRadius.name)
+  const counting = [
+    ...conditions.slice(0, builtins.length).filter((c) => !(advisoryBlast && c.name === blastRadius.name)),
+    ...added.filter((e) => e.required).map((e) => e.condition),
+  ]
+  const advisory = [...(advisoryBlast ? [blastRadius.name] : []), ...advisoryConditionNames(extra)]
   const findings: GateFinding[] = [
     ...counted.map(divergenceFinding),
     ...introducedVulns.map(vulnerabilityFinding).filter((f): f is GateFinding => f !== null),
     ...input.observedBreaks.map((b) => observedBreakFinding(b)),
     ...(input.observedEdges ?? []).slice(0, MAX_OBSERVED_EDGE_FINDINGS).map(observedEdgeFinding),
   ]
-  return { conditions, findings, passed: counting.every((c) => c.status === 'pass') }
+  return { conditions, findings, passed: counting.every((c) => c.status === 'pass'), ...(advisory.length > 0 ? { advisory } : {}) }
 }
 
 // ── the no-regression gate over two checkouts, for the CI path (ADR-277) ──────
