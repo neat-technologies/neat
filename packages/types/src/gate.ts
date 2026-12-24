@@ -37,7 +37,9 @@ export type GateStatus = z.infer<typeof GateStatusSchema>
 // side effects, decided the same day; `visual-unproven` for Recon J4's UI drivers, decided the
 // same day; `prover-unavailable` for the hosted PR verdict's proofs, neat#2193, ruled by the
 // orchestrator on 2026-12-16; `spec-unreadable` for the sandbox `openapi` check, neat#2229, ruled by
-// the orchestrator on 2026-12-20). This is the one list: the
+// the orchestrator on 2026-12-20; `no-tests-ran` and `base-unrun` for the tests check, agreed with
+// neat-infra#736 on 2026-12-24; `tests-need-database` for the same check, ruled by the orchestrator
+// on 2026-12-24, neat#2436). This is the one list: the
 // control plane's run reasons are these strings. The side says whose cause it is, which
 // decides the check run's conclusion: `failure` for the repo's, `action_required` with a
 // re-run for NEAT's. Every reason still leaves the condition unknown, so it never passes.
@@ -55,6 +57,8 @@ export const GateUnknownReasonSchema = z.enum([
   'failing-on-base',
   'advisories-off',
   'spec-unreadable',
+  'no-tests-ran',
+  'base-unrun',
   // NEAT's side.
   'sandbox-unavailable',
   'budget',
@@ -73,6 +77,7 @@ export const GateUnknownReasonSchema = z.enum([
   'graph-uncovered',
   'advisories-unavailable',
   'tests-not-run',
+  'tests-need-database',
   // ui-replay's (ADR-320): two on the repo's side, one on NEAT's.
   'expectation-changed',
   'recording-stale',
@@ -93,6 +98,8 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'failing-on-base': 'repo',
   'advisories-off': 'repo',
   'spec-unreadable': 'repo',
+  'no-tests-ran': 'repo',
+  'base-unrun': 'repo',
   'sandbox-unavailable': 'neat',
   budget: 'neat',
   allowance: 'neat',
@@ -110,6 +117,7 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'graph-uncovered': 'neat',
   'advisories-unavailable': 'neat',
   'tests-not-run': 'neat',
+  'tests-need-database': 'neat',
   // ui-replay's (ADR-320, recon-ui-flows.md §4).
   'expectation-changed': 'repo',
   'recording-stale': 'repo',
@@ -130,6 +138,15 @@ export const GateCoverageNoteSchema = z
   })
 export type GateCoverageNote = z.infer<typeof GateCoverageNoteSchema>
 
+// The test command a tests condition ran, from NEAT's own plan and never from repo text, so a
+// host can say what ran without the command line (which may carry a repo's env values).
+export const GateTestRunnerSchema = z.enum(['npm-test', 'pnpm-test', 'yarn-test', 'pytest', 'unittest'])
+export type GateTestRunner = z.infer<typeof GateTestRunnerSchema>
+// What a tests run showed it needed and the sandbox didn't give it.
+export const GateTestNeedsSchema = z.enum(['database'])
+export type GateTestNeeds = z.infer<typeof GateTestNeedsSchema>
+const TEST_NEEDS_REASONS: ReadonlySet<string> = new Set(['no-tests-ran', 'failing-on-base', 'base-unrun', 'tests-need-database'])
+
 export const GateConditionSchema = z
   .object({
     name: z.string().min(1),
@@ -143,10 +160,23 @@ export const GateConditionSchema = z
     // { note: 'production edges exercised', covered: 37, total: 40 }). Shown beside the
     // status and never read by `passed` (no-regression-gate.md section 5).
     coverage: GateCoverageNoteSchema.optional(),
+    // Only beside `no-tests-ran`: the test command that ran and collected nothing.
+    testRunner: GateTestRunnerSchema.optional(),
+    // Only beside `no-tests-ran`, `failing-on-base`, `base-unrun` or `tests-need-database`: what the run showed the tests
+    // needed and didn't have.
+    testNeeds: GateTestNeedsSchema.optional(),
   })
   .refine((c) => c.reason === undefined || c.status === 'unknown', {
     message: 'reason is only set on an unknown condition',
     path: ['reason'],
+  })
+  .refine((c) => c.testRunner === undefined || c.reason === 'no-tests-ran', {
+    message: 'testRunner is only set beside no-tests-ran',
+    path: ['testRunner'],
+  })
+  .refine((c) => c.testNeeds === undefined || (c.reason !== undefined && TEST_NEEDS_REASONS.has(c.reason)), {
+    message: 'testNeeds is only set beside no-tests-ran, failing-on-base, base-unrun or tests-need-database',
+    path: ['testNeeds'],
   })
 export type GateCondition = z.infer<typeof GateConditionSchema>
 
