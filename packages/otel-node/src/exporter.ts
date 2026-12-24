@@ -107,7 +107,7 @@ export function exporterProcessorsFromEnv(req: OtelRequire, env: Env = process.e
 // a span to the exporters only when every required processor finished its
 // onEnd for it, so a span that skipped the strip, or reached the end of the
 // list before the strip's onEnd ran, or whose stripping threw, is never
-// exported. The same records answer the startup check (`check`).
+// exported. A throw is caught there and never reaches the app. The same records answer the startup check (`check`).
 export class NeatExportGate implements SpanProcessorLike {
   private readonly required: string[] = []
   private readonly started = new WeakMap<object, Set<string>>()
@@ -126,13 +126,24 @@ export class NeatExportGate implements SpanProcessorLike {
       if (!set) map.set(span, (set = new Set()))
       set.add(name)
     }
+    // A required processor that throws leaves the span unmarked, so the gate
+    // never sends it, and the error stays here: it must not reach the app
+    // through span.start() or span.end().
     return {
       onStart: (span, ctx) => {
-        processor.onStart(span, ctx)
+        try {
+          processor.onStart(span, ctx)
+        } catch {
+          return
+        }
         mark(this.started, span)
       },
       onEnd: (span) => {
-        processor.onEnd(span)
+        try {
+          processor.onEnd(span)
+        } catch {
+          return
+        }
         mark(this.ended, span)
       },
       forceFlush: () => processor.forceFlush(),

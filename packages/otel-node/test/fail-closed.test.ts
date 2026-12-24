@@ -22,7 +22,7 @@ afterEach(async () => {
 })
 
 async function run(
-  failClosed: boolean | 'strip' | 'noreorder',
+  failClosed: boolean | 'strip' | 'noreorder' | 'throwing',
   extra: Record<string, string> = {},
 ): Promise<{ hits: string[]; bodies: string[]; stderr: string }> {
   const hits: string[] = []
@@ -105,6 +105,18 @@ describe('fail closed when NEAT processors cannot attach', () => {
 
 // The app registered its own provider and exporter before the preload. NEAT
 // leaves it exporting exactly as it would without NEAT, and warns once.
+describe('a strip that throws on one span', () => {
+  it('drops that span, keeps the app running, and exports the rest', async () => {
+    const { hits, bodies, stderr } = await run('throwing')
+    expect(stderr).not.toContain('APP SAW THROW')
+    expect(hits).toContain('/v1/traces')
+    const all = bodies.join('\n')
+    expect(all).toContain('work-0')
+    expect(all).not.toContain('"boom"')
+    expect(all).not.toContain('CANARY-9913')
+  }, 20000)
+})
+
 describe("an app's own provider registered before the preload", () => {
   async function sink(): Promise<{ url: string; bodies: string[] }> {
     const bodies: string[] = []

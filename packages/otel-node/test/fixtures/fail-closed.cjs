@@ -15,6 +15,16 @@ const api = require('@opentelemetry/api')
 const { wire, warnInactive } = require('../../dist/index.cjs')
 
 const mode = process.env.FAIL_CLOSED
+// throwing: the real wiring, with the strip's onEnd throwing for a span named
+// "boom" only, so the startup check passes and app spans flow.
+if (mode === 'throwing') {
+  const { NeatQueryStripSpanProcessor } = require('../../dist/index.cjs')
+  const onEnd = NeatQueryStripSpanProcessor.prototype.onEnd
+  NeatQueryStripSpanProcessor.prototype.onEnd = function (span) {
+    if (span && span.name === 'boom') throw new Error('strip failed for boom')
+    return onEnd.call(this, span)
+  }
+}
 function sdkFor(m) {
   if (m === '1') return class extends NodeSDK { constructor(c) { super({ ...c, spanProcessors: undefined }) } }
   if (m === 'strip') return class extends NodeSDK { constructor(c) { super({ ...c, spanProcessors: c.spanProcessors.slice(1) }) } }
@@ -40,6 +50,14 @@ if (process.env.FIRST_SPAN_DB_ERROR === '1') {
   span.recordException(err)
   span.setStatus({ code: api.SpanStatusCode.ERROR, message: err.message })
   span.end()
+}
+if (mode === 'throwing') {
+  try {
+    tracer.startSpan('boom', { attributes: { 'url.full': 'http://h/p?token=CANARY-9913' } }).end()
+    console.log('boom ended without throwing')
+  } catch (e) {
+    console.error('APP SAW THROW ' + e.message)
+  }
 }
 for (let i = 0; i < 3; i++) tracer.startActiveSpan('work-' + i, (s) => s.end())
 // Past the batch delay, so an exporter still running would have sent.

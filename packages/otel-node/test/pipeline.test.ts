@@ -275,3 +275,26 @@ describe('the old second argument to addSpanProcessor / addSpanProcessorFirst', 
     expect(warnings).toHaveLength(1)
   })
 })
+
+describe('a required processor that throws', () => {
+  it('drops that span without throwing into the app, and exports the rest', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const gate = new NeatExportGate([simple(seen)])
+    const throwing = {
+      onStart: () => {},
+      onEnd: (span: { name?: string }) => {
+        if (span.name === 'boom') throw new Error('strip failed')
+      },
+      forceFlush: async () => {},
+      shutdown: async () => {},
+    }
+    const strip = gate.require('the privacy strip', throwing)
+    const provider = new tracing.BasicTracerProvider({ spanProcessors: [strip as never, gate as never] } as never)
+    const tracer = provider.getTracer('t')
+    expect(() => tracer.startSpan('boom', { attributes: { 'url.full': 'http://h/p?token=synthetic' } }).end()).not.toThrow()
+    tracer.startSpan('ok').end()
+    await provider.forceFlush()
+    expect(seen).toHaveLength(1)
+    expect(JSON.stringify(seen)).not.toContain('synthetic')
+  })
+})
