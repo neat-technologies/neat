@@ -9,6 +9,7 @@ import { Resource } from '@opentelemetry/resources'
 import { BasicTracerProvider, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
 import { fileId, routeId, symbolId, type ErrorEvent, type FileNode, type GraphEdge, type GraphNode } from '@neat.is/types'
+import { DB_ERROR_REDACTED } from '@neat.is/types/redact'
 import type { NeatGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract/index.js'
 import { buildOtelReceiver } from '../src/otel.js'
@@ -167,6 +168,24 @@ describe('mobile errors onto their screen', () => {
     })
   })
 
+  it("redacts a database error's text a mobile SDK put on the span itself (neat#2384)", async () => {
+    const secret = 'jane@example.com'
+    const [ev] = await send({
+      ...crash(),
+      'exception.type': '23505',
+      'exception.message': `duplicate key value: Key (email)=(${secret}) already exists.`,
+      'exception.stacktrace': `error: Key (email)=(${secret}) already exists.\n${at('b', 'app/orders/[id].tsx', 7)}`,
+    })
+    expect(ev!.errorMessage).toBe(DB_ERROR_REDACTED)
+    expect(ev!.screen).toMatchObject({ status: 'placed', node: ORDER })
+    expect(await fs.readFile(errorsPath(), 'utf8')).not.toContain(secret)
+  })
+
+  it("leaves a mobile error that isn't a database's as the app sent it", async () => {
+    const [ev] = await send(crash(at('b', 'app/orders/[id].tsx', 7)))
+    expect(ev!.errorMessage).not.toBe(DB_ERROR_REDACTED)
+  })
+
   describe('unknown, with a reason, and still an incident', () => {
     it.each<[string, Attrs, string]>([
       ['no screen and no stack', crash(), 'no-screen-reported'],
@@ -277,6 +296,14 @@ describe('mobile errors onto their screen', () => {
       expect(span!.events).toHaveLength(1)
       expect(span!.events![0]!.name).toBe('exception')
       expect(span!.events![0]!.attributes!.map((x) => x.key)).toEqual(['exception.type', 'exception.message', 'exception.stacktrace'])
+    })
+
+    it("redacts a database error's text before it is stored (neat#2384)", async () => {
+      const db = { ...js, 'exception.type': '23505', 'exception.message': 'Key (email)=(jane@example.com) already exists.', 'exception.stacktrace': 'error: Key (email)=(jane@example.com) already exists.' }
+      await app.inject({ method: 'POST', url: '/v1/logs', payload: body([record(db)]) })
+      const [ev] = await readErrorEvents(errorsPath())
+      expect(ev!.errorMessage).toBe(DB_ERROR_REDACTED)
+      expect(await fs.readFile(errorsPath(), 'utf8')).not.toContain('jane@example.com')
     })
 
     it('keeps two errors logged inside one span apart', async () => {

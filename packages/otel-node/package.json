@@ -1,6 +1,6 @@
 {
   "name": "@neat.is/otel-node",
-  "version": "0.13.10",
+  "version": "0.14.1",
   "description": "Attach NEAT's OpenTelemetry call-site instrumentation to a Node app with --require/--import, with no source edit",
   "license": "Apache-2.0",
   "homepage": "https://neat.is",
@@ -31,6 +31,7 @@
     }
   },
   "files": [
+    "copies.cjs",
     "dist",
     "register.cjs",
     "register.mjs"
@@ -44,24 +45,34 @@
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
-    "@opentelemetry/api": "^1.9.0",
-    "@opentelemetry/auto-instrumentations-node": "^0.55.0",
-    "@opentelemetry/instrumentation": "^0.57.0",
-    "@opentelemetry/sdk-node": "^0.57.0",
+    "@fastify/otel": "^0.21.4",
+    "@opentelemetry/api": "~1.9.0",
+    "@opentelemetry/auto-instrumentations-node": "^0.81.2",
+    "@opentelemetry/core": "^2.12.0",
+    "@opentelemetry/exporter-trace-otlp-grpc": "^0.223.3",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.223.3",
+    "@opentelemetry/exporter-trace-otlp-proto": "^0.223.3",
+    "@opentelemetry/exporter-zipkin": "^2.12.0",
+    "@opentelemetry/instrumentation": "^0.223.3",
+    "@opentelemetry/sdk-node": "^0.223.3",
+    "@opentelemetry/sdk-trace": "^2.12.0",
     "require-in-the-middle": "^7.4.0"
   },
   "devDependencies": {
+    "@neat.is/types": "0.14.1",
     "@grpc/grpc-js": "^1.14.3",
     "@koa/router": "^15.7.1",
     "@openfeature/server-sdk": "^1.23.0",
     "express": "^5.2.1",
     "express-4": "npm:express@^4.21.2",
     "fastify": "^5.8.5",
+    "ioredis": "^5.11.1",
     "knex": "^3.1.0",
     "koa": "^2.16.4",
     "koa-3": "npm:koa@^3.3.0",
     "mongodb": "^2.2.36",
     "mongodb-3": "npm:mongodb@3.1.13",
+    "pg": "^8.23.1",
     "postgres": "^3.4.9",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
