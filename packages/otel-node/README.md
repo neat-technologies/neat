@@ -64,7 +64,9 @@ To keep concrete paths, set `NEAT_OTEL_STRIP_PATH=0`.
 
 A server span whose router sets no `http.route` keeps its path: the preload can't template what the router didn't. Express 5 is in this group today, because the bundled Express instrumentation doesn't cover it. Paths on other client spans are kept too, such as a geocoding call with coordinates in the path. Use your own redaction (below) for both.
 
-On Redis spans (`db.system` or `db.system.name` is `redis`) the preload keeps the command name in `db.statement` and `db.query.text` and drops the arguments. The Redis instrumentations keep every argument of `EVAL`, `EVALSHA`, `GET`, `DEL` and others, so a queue job's payload would otherwise be exported whole. NEAT reads the database system and the peer from a Redis span, never the arguments. To keep them, set `NEAT_OTEL_STRIP_REDIS=0`. SQL statements are not touched: NEAT reads tables and columns from them.
+On Redis spans (`db.system` or `db.system.name` is `redis`) the preload keeps the command name in `db.statement` and `db.query.text` and drops the arguments. The Redis instrumentations keep every argument of `EVAL`, `EVALSHA`, `GET`, `DEL` and others, so a queue job's payload would otherwise be exported whole. NEAT reads the database system and the peer from a Redis span, never the arguments. To keep them, set `NEAT_OTEL_STRIP_REDIS=0`.
+
+Every other database statement (`db.statement`, `db.query.text`) has its literals masked: strings, numbers, hex and blob literals, and `IN (...)` / `VALUES (...)` lists of them read `?`, and comments are dropped. Table and column names, quoted identifiers and placeholders such as `$1` and `?` stay, so NEAT still reads the tables and columns. A statement that can't be read safely (an unterminated quote) is cut to its verb and tables. MongoDB command documents keep their keys and lose their values, and memcached spans keep their command but lose the cache key (`db.memcached.key`). To keep statements as the instrumentation wrote them, set `NEAT_OTEL_STRIP_STATEMENTS=0`.
 
 Exception messages recorded on a failed span are exported as they are, so don't put personal data in error messages.
 

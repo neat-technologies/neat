@@ -4,6 +4,7 @@
 // import` them (top-level await), without this file having to be built twice.
 import { trace } from '@opentelemetry/api'
 import { NeatCallSiteSpanProcessor } from './processor.js'
+import { stripStatementsEnabled } from './privacy.js'
 import { installFacades } from './facades/index.js'
 import type { ModuleLoaders } from './facades/kit.js'
 import { applyNeatEnv, loadExtraInstrumentations, loadRedactor } from './env.js'
@@ -149,6 +150,9 @@ export function wire(deps: WireDeps): void {
     console.warn('[neat] could not place NEAT_OTEL_REDACT_MODULE ahead of the exporter; it may miss attributes set after a span starts')
   }
   const query = stripQueryEnabled()
+  // Literals in database statements read `?` (NEAT_OTEL_STRIP_STATEMENTS=0
+  // keeps them, #2386).
+  const statements = stripStatementsEnabled()
   const client = stripClientEnabled()
   // Also on by default (#1978): the templated route in place of a server span's
   // concrete path, no path on calls to push services (NEAT_OTEL_STRIP_PATH=0),
@@ -157,7 +161,7 @@ export function wire(deps: WireDeps): void {
   const redis = stripRedisEnabled()
   // Placed even with every strip off: it also checks each server span's route
   // against the request it served (route.ts, #2271).
-  if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis }))) {
+  if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis, statements }))) {
     console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
   }
   const processor = new NeatCallSiteSpanProcessor()

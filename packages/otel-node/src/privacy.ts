@@ -11,6 +11,7 @@
 // inside its own onEnd, ahead of any processor added after it, so onEnd is a
 // backstop for a URL attribute set after start, not the main path.
 import type { Context } from '@opentelemetry/api'
+import { maskJsonStatement, maskSqlStatement } from './sql-mask.js'
 import { honestServerRoute, MountTemplates } from './route.js'
 
 type Attrs = Record<string, unknown>
@@ -231,6 +232,56 @@ export function stripRedisArguments(attrs: Attrs | undefined): boolean {
   return changed
 }
 
+// ── Statement literals (#2386) ─────────────────────────────────────────────
+// A statement can carry the values it ran with: mysql2's instrumentation
+// formats every query with its bound values, and raw SQL can have literals
+// written in. Every literal in `db.statement` / `db.query.text` becomes `?`
+// (sql-mask.ts); table and column names, quoted identifiers and placeholders
+// stay, so ingest reads the same tables and columns. A MongoDB-style JSON
+// command keeps its keys and loses its values. Redis has its own rule above.
+
+// Off only when explicitly switched off; unset means on.
+export function stripStatementsEnabled(env: Env = process.env): boolean {
+  return onUnlessOff(env.NEAT_OTEL_STRIP_STATEMENTS)
+}
+
+const STATEMENT_KEYS = ['db.statement', 'db.query.text'] as const
+// Systems whose statement is a JSON document rather than SQL.
+const JSON_STATEMENT_SYSTEMS = new Set(['mongodb', 'mongoose', 'elasticsearch', 'opensearch'])
+// Systems whose statement is a command line, not SQL. Redis keeps only its
+// command name (stripRedisArguments); a memcached statement is its command
+// and key, and keeps only the command.
+const COMMAND_STATEMENT_SYSTEMS = new Set(['redis', 'memcached'])
+// The memcached instrumentation puts the cache key in its own attribute, and a
+// key is often built from a user id or an email. Ingest never reads it.
+const MEMCACHED_KEY = 'db.memcached.key'
+
+// Mutates the attribute map in place. Returns whether anything changed.
+export function maskStatementAttributes(attrs: Attrs | undefined): boolean {
+  if (!attrs || typeof attrs !== 'object') return false
+  const sys = attrs['db.system'] ?? attrs['db.system.name']
+  const system = typeof sys === 'string' ? sys.toLowerCase() : ''
+  if (system === 'redis') return false
+  let changed = false
+  if (system === 'memcached' && MEMCACHED_KEY in attrs) {
+    delete attrs[MEMCACHED_KEY]
+    changed = true
+  }
+  for (const key of STATEMENT_KEYS) {
+    const v = attrs[key]
+    if (typeof v !== 'string') continue
+    let next: string | undefined
+    if (JSON_STATEMENT_SYSTEMS.has(system)) next = maskJsonStatement(v)
+    else if (COMMAND_STATEMENT_SYSTEMS.has(system)) next = /^\s*([A-Za-z][A-Za-z0-9_.-]*)/.exec(v)?.[1]
+    else next = maskSqlStatement(v, system)
+    if (next === v) continue
+    if (next) attrs[key] = next
+    else delete attrs[key]
+    changed = true
+  }
+  return changed
+}
+
 const SPAN_KIND_CLIENT = 2
 
 function traceIdOf(span: MutableSpan): string | undefined {
@@ -248,14 +299,17 @@ function traceIdOf(span: MutableSpan): string | undefined {
 // route is checked against its own path (route.ts, #2271); that check is not a
 // strip and always runs.
 export class NeatQueryStripSpanProcessor {
+  // Literals in database statements read `?` (#2386).
+  private readonly statements: boolean
   private readonly query: boolean
   private readonly client: boolean
   private readonly path: boolean
   private readonly redis: boolean
   private readonly mounts = new MountTemplates()
-  constructor(opts: { query?: boolean; client?: boolean; path?: boolean; redis?: boolean } = {}) {
+  constructor(opts: { query?: boolean; client?: boolean; path?: boolean; redis?: boolean; statements?: boolean } = {}) {
     this.query = opts.query ?? true
     this.client = opts.client ?? true
+    this.statements = opts.statements ?? true
     this.path = opts.path ?? true
     this.redis = opts.redis ?? true
   }
@@ -265,6 +319,7 @@ export class NeatQueryStripSpanProcessor {
     if (this.path && span.kind === SPAN_KIND_SERVER) templateServerPath(span.attributes)
     if (this.path && span.kind === SPAN_KIND_CLIENT) stripPushPath(span.attributes)
     if (this.redis) stripRedisArguments(span.attributes)
+    if (this.statements) maskStatementAttributes(span.attributes)
   }
   onStart(span: MutableSpan, _ctx?: Context): void {
     // An Express router span names its mount template in http.route when it
