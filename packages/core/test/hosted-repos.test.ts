@@ -10,6 +10,7 @@ import {
   repoSyncConfigured,
   type HostedRepoSyncDeps,
   type CloneRepo,
+  FIRST_LIST_RETRY_MS,
 } from '../src/connectors/hosted-repos.js'
 
 // A graph sentinel — every pass injects the extractor, so the real graph is never touched; identity is all
@@ -294,6 +295,79 @@ describe('startRepoSync / maybeStartRepoSync', () => {
     } finally {
       sync()
     }
+  })
+
+  // neat-infra#706: a daemon minutes old was refused by the control plane (401), skipped its boot pass, and
+  // would have waited five minutes for the timer.
+  describe('the first read of the bound-repo list', () => {
+    /** A control plane that refuses the list `refusals` times, then serves it. */
+    function refusing(refusals: number) {
+      let lists = 0
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if ((init?.method ?? 'GET').toUpperCase() === 'GET' && url.endsWith('/repos')) {
+          lists++
+          if (lists <= refusals) return new Response('unauthorized', { status: 401 })
+          return new Response(JSON.stringify([repo()]), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response('{}', { status: 200 })
+      }) as unknown as typeof fetch
+      return { fetchImpl, lists: () => lists }
+    }
+
+    it('is tried again soon after a refusal, and the repo is synced without waiting for the timer', async () => {
+      const { fetchImpl, lists } = refusing(2)
+      const cloneRepo = vi.fn<Parameters<CloneRepo>, ReturnType<CloneRepo>>(async () => {})
+      const skipped: string[] = []
+      const stop = await startRepoSync({
+        deps: deps(fetchImpl), graph, project: 'default', cloneRepo, extract: vi.fn(async () => ({}) as never),
+        intervalMs: 60_000, firstListRetryMs: [10, 10, 10, 10, 10],
+        onSkip: (_repo, reason) => skipped.push(reason),
+      })
+      try {
+        await vi.waitFor(() => expect(cloneRepo).toHaveBeenCalledOnce(), { timeout: 5_000 })
+        expect(lists()).toBe(3)
+        expect(skipped).toHaveLength(2)
+        // Once the list has been read, the early retries are over: only the timer and a trigger run a pass.
+        await new Promise((r) => setTimeout(r, 100))
+        await stop.settled()
+        expect(lists()).toBe(3)
+      } finally {
+        stop()
+      }
+    })
+
+    it('stops trying early after the last wait, and leaves the rest to the timer', async () => {
+      const { fetchImpl, lists } = refusing(Number.POSITIVE_INFINITY)
+      const stop = await startRepoSync({
+        deps: deps(fetchImpl), graph, project: 'default', cloneRepo: vi.fn(async () => {}), extract: vi.fn(async () => ({}) as never),
+        intervalMs: 60_000, firstListRetryMs: [5, 5, 5],
+      })
+      try {
+        await vi.waitFor(() => expect(lists()).toBe(4), { timeout: 5_000 })
+        await new Promise((r) => setTimeout(r, 100))
+        await stop.settled()
+        expect(lists()).toBe(4)
+      } finally {
+        stop()
+      }
+    })
+
+    it('is not tried again after the loop is stopped', async () => {
+      const { fetchImpl, lists } = refusing(Number.POSITIVE_INFINITY)
+      const stop = await startRepoSync({
+        deps: deps(fetchImpl), graph, project: 'default', cloneRepo: vi.fn(async () => {}), extract: vi.fn(async () => ({}) as never),
+        intervalMs: 60_000, firstListRetryMs: [30, 30],
+      })
+      await stop.settled()
+      stop()
+      await new Promise((r) => setTimeout(r, 120))
+      expect(lists()).toBe(1)
+    })
+
+    it('waits 5, 15, 30, 60 and 120 seconds by default', () => {
+      expect(FIRST_LIST_RETRY_MS).toEqual([5_000, 15_000, 30_000, 60_000, 120_000])
+    })
   })
 
   it('runs a boot pass and stops cleanly', async () => {

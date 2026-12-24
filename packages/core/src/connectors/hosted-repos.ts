@@ -54,6 +54,12 @@ export interface HostedRepoSyncDeps {
 const CP_REQUEST_TIMEOUT_MS = 10_000
 /** Re-pull the bound-repo list on this cadence; the CP's `syncStatus` gates which actually re-clone. */
 const DEFAULT_SYNC_INTERVAL_MS = 5 * 60_000
+/**
+ * How soon the loop tries again while it has never read the bound-repo list (neat-infra#706): after 5, 15,
+ * 30, 60 and 120 seconds, then on the 5-minute timer as before. A daemon minutes old can be refused by the
+ * control plane, and waiting for the timer left a new project with no graph for five minutes.
+ */
+export const FIRST_LIST_RETRY_MS: readonly number[] = [5_000, 15_000, 30_000, 60_000, 120_000]
 /** A single clone can't run forever — a wedged clone must not hold the pass open. */
 const CLONE_TIMEOUT_MS = 5 * 60_000
 // How long one run of passes may keep the CPU on a host that only gives it during requests.
@@ -215,6 +221,8 @@ export interface RepoSyncInput {
   extract?: typeof extractFromDirectory
   /** How often to re-pull the bound-repo list (default 5 min). */
   intervalMs?: number
+  /** Waits before each early retry while the list has never been read (default `FIRST_LIST_RETRY_MS`). */
+  firstListRetryMs?: readonly number[]
   /** Root under which each pass mkdtemp's a fresh clone dir (default os.tmpdir()). */
   tmpRoot?: string
   onSkip?: (repo: string, reason: string) => void
@@ -438,6 +446,19 @@ export async function startRepoSync(input: RepoSyncInput): Promise<RepoSyncHandl
   // is discharged once its clone has been extracted, so a failed clone retries that repo alone and a repo that
   // keeps failing, or a row this daemon doesn't recognise, never holds the others open.
   const bootExtracted = new Set<string>()
+  // Until one pass has read the bound-repo list, a failed read is tried again soon, not at the next tick.
+  const firstListRetryMs = input.firstListRetryMs ?? FIRST_LIST_RETRY_MS
+  let everListed = false
+  let listRetries = 0
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  const retryFirstList = (): void => {
+    if (everListed || stopped || retryTimer || listRetries >= firstListRetryMs.length) return
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      tick()
+    }, firstListRetryMs[listRetries++])
+    if (typeof retryTimer.unref === 'function') retryTimer.unref()
+  }
   const pass = async (): Promise<void> => {
     try {
       do {
@@ -452,9 +473,11 @@ export async function startRepoSync(input: RepoSyncInput): Promise<RepoSyncHandl
           },
         })
         lastPass = { ...counts, startedAt, finishedAt: new Date(now()).toISOString() }
+        if (counts.listed) everListed = true
       } while (again && !stopped)
     } finally {
       inFlight = null
+      retryFirstList()
     }
   }
   // The timer's tick: skipped while a pass runs, so passes never overlap or pile up.
@@ -471,6 +494,7 @@ export async function startRepoSync(input: RepoSyncInput): Promise<RepoSyncHandl
   const stop = (): void => {
     stopped = true
     clearInterval(timer)
+    if (retryTimer) clearTimeout(retryTimer)
   }
   return Object.assign(stop, {
     syncNow: (): RepoSyncRequestResult => {
