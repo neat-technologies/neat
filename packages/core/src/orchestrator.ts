@@ -22,6 +22,7 @@
  * the front-door run can never reach.
  */
 
+import { printPythonEndpointNotes } from './installers/python-otel-note.js'
 import { formatGraphSize, graphSize } from './graph-size.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError } from './project-identity.js'
 import { assertLocalBinding, HostedBindingError } from './project-resolve.js'
@@ -281,6 +282,8 @@ export async function applyInstallersOver(
   // service dir so a re-detected service doesn't print twice.
   const dependencyInstructions = new Map<string, string>()
   const startPaths: ServiceStartPath[] = []
+  // Python services instrumented through neat-otel, for the endpoint note (sdk-install.md, "neat-otel's version").
+  const pythonAttached: Array<{ dir: string; name: string }> = []
   const serviceNames = Object.fromEntries(services.map((s) => [s.dir, runtimeServiceName(s)]))
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
@@ -304,9 +307,13 @@ export async function applyInstallersOver(
     }
     if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {
       already++
+      if (plan.language === 'python' && !options.sourceEdit) pythonAttached.push({ dir: svc.dir, name: runtimeServiceName(svc) })
       continue
     }
     const outcome = await installer.apply(plan)
+    if (plan.language === 'python' && !options.sourceEdit && (outcome.outcome === 'instrumented' || outcome.outcome === 'already-instrumented')) {
+      pythonAttached.push({ dir: svc.dir, name: plan.serviceNameEntry?.name ?? runtimeServiceName(svc) })
+    }
     // ADR-322: each start-path edit, and each start left alone with why.
     for (const line of startPathReport(plan)) console.log(line)
     for (const line of applyReport(outcome)) console.log(line)
@@ -488,6 +495,9 @@ export async function applyInstallersOver(
       `neat: dependencies staged in ${dir}; run \`${command}\` to install them — NEAT does not run it for you.`,
     )
   }
+
+  const daemon = options.repoRoot ? await readDaemonRecord(options.repoRoot) : null
+  await printPythonEndpointNotes(pythonAttached, { project, ...(daemon ? { otlpPort: daemon.ports.otlp } : {}) })
 
   return {
     instrumented,

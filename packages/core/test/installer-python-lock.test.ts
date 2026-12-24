@@ -42,7 +42,7 @@ describe('a locked project', () => {
     const result = await pythonInstaller.apply(plan)
     expect(result.outcome).toBe('instrumented')
     expect(seen).toHaveLength(1)
-    expect(seen[0]!.pyproject).toContain('"neat-otel>=0.1.1"')
+    expect(seen[0]!.pyproject).toContain('"neat-otel>=0.1.0"')
     expect(seen[0]!.docker).not.toContain('opentelemetry-instrument')
     expect(await read(dir, 'Dockerfile')).toContain('CMD ["opentelemetry-instrument", "fastapi"')
     // Locked now: a second plan neither edits nor locks.
