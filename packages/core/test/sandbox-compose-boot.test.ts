@@ -226,6 +226,36 @@ describe('bootCompose with a fake exec', () => {
     await boot.teardown()
   })
 
+  it("calls a planned service whose attach layer didn't build layer-failed, NEAT's side, never the repo's build-failed (neat#2448)", async () => {
+    const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+    dirs.push(checkout)
+    await fs.mkdir(path.join(checkout, 'api'))
+    await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }))
+    const builds: string[][] = []
+    const exec: Exec = async (_cmd, args) => {
+      if (args[0] === 'build') {
+        builds.push(args)
+        // The repo's planned image builds; NEAT's attach layer on it doesn't, and not for a network reason.
+        if (args.some((a) => a.endsWith('-api-otel'))) return ok({ code: 1, stderr: 'npm error code E403' })
+        return ok()
+      }
+      if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
+      if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      return ok()
+    }
+    const plan = planComposeBoot({ services: svcs({ api: { build: './api' } }) })
+    if (!plan.ok) throw new Error('plan')
+    const { otlpEnv } = await import('../src/sandbox/recon-oracle-run.js')
+    const { SERVICE_STATE_REASON } = await import('../src/sandbox/compose-run.js')
+    const boot = await bootCompose({ exec, checkout, services: plan.services, attach: { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv }, sleep: async () => {} })
+    expect(boot.services.find((s) => s.name === 'api')).toMatchObject({ state: 'layer-failed' })
+    expect(SERVICE_STATE_REASON['layer-failed']).toBe('sandbox-unavailable')
+    // Not a network failure, so built once.
+    expect(builds.filter((b) => b.some((a) => a.endsWith('-api-otel')))).toHaveLength(1)
+    await boot.teardown()
+  })
+
   it('probes the port compose moved a planned service to with a literal PORT', async () => {
     const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
     dirs.push(checkout)

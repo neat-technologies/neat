@@ -18,7 +18,9 @@ import { planImage, withBuildStep } from './runtime.js'
 // connection from a driver container to the service's port; with no port, five seconds without
 // exiting.
 
-export type ServiceState = 'ready' | 'build-failed' | 'repo-timeout' | 'service-exited'
+// `layer-failed`: NEAT's attach layer for a planned Node service didn't build, so the service never started.
+// NEAT's side, never the repo's build (neat#2448).
+export type ServiceState = 'ready' | 'build-failed' | 'layer-failed' | 'repo-timeout' | 'service-exited'
 
 export interface BootedService {
   name: string
@@ -181,6 +183,8 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   const plannedFor = new Map<string, { runtime: 'node' | 'python'; startCommand: string[] | null }>()
   // Services that run with the attach layer, so they get its variables.
   const attached = new Set<string>()
+  // Planned Node services whose attach layer didn't build: NEAT's failure, not the repo's.
+  const layerFailed = new Set<string>()
   let copied: string | null = null
   for (const s of o.services) {
     let image: string | null = null
@@ -241,6 +245,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       images.push(tag)
       const r = await buildImageRetryingFetch(exec, { contextDir: layerDir, dockerfile: path.join(layerDir, 'Dockerfile'), tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
       if (r.code === 0) attached.add(s.name)
+      else layerFailed.add(s.name)
       image = r.code === 0 ? tag : null
     }
     if (image && o.caPath) {
@@ -269,8 +274,9 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       continue
     }
     if (!image) {
-      states.set(s.name, 'build-failed')
-      out.push({ name: s.name, container: '', state: 'build-failed' })
+      const state = layerFailed.has(s.name) ? 'layer-failed' : 'build-failed'
+      states.set(s.name, state)
+      out.push({ name: s.name, container: '', state })
       continue
     }
     // A planned image has no command of its own: compose's, else the plan's start command, on

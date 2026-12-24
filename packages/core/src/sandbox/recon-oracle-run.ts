@@ -186,8 +186,9 @@ type SideRun =
   | { ok: true; side: ScratchSide; unattached: string | null }
   | { ok: false; result: Omit<GateProviderResult, 'name'> }
 
-const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'repo-timeout' | 'service-exited'> = {
+const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'sandbox-unavailable' | 'repo-timeout' | 'service-exited'> = {
   'build-failed': 'build-failed',
+  'layer-failed': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
 }
@@ -231,7 +232,9 @@ async function runComposeSide(
       const state = target && target.state !== 'ready' ? target.state : undefined
       // A state says whose; with none, a root the boot never started is NEAT's, and one with no port to reach is the repo's.
       const reason = state ? STATE_REASON[state] : !target ? 'sandbox-unavailable' : 'no-runtime-plan'
-      return { ok: false, result: { status: 'unknown', reason, detail: `the ${which} root service ${root.name} is not ready` } }
+      // NEAT's own layer for it didn't build: said in the single app's words (neat#2448).
+      const detail = state === 'layer-failed' ? `the ${which} root service ${root.name} is not ready: ${LAYER_FAILED}` : `the ${which} root service ${root.name} is not ready`
+      return { ok: false, result: { status: 'unknown', reason, detail } }
     }
     // Each request to the service its step names, else the root, as the steps check sends it.
     // A target that isn't in the topology or isn't ready gets nothing: the oracles judge spans.
