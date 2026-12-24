@@ -136,95 +136,47 @@ describe('attaching a planned Node image', () => {
     expect(attachDockerfile('img')).toContain(`@neat.is/otel-node@${OTEL_NODE_VERSION}`)
   })
 
-  it("attaches to an app that loads its own otel-node, and skips only when that package's locked copy is below 0.13.12 (neat#2448)", async () => {
-    const { ownPreloadOf, startCarriesPreload } = await import('../src/sandbox/recon-oracle-run.js')
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-own-preload-'))
-    try {
-      const pkg = (scripts: Record<string, string>) => fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'shop', scripts, dependencies: { '@neat.is/otel-node': '*' } }))
-      const npmLock = (version: string) =>
-        fs.writeFile(path.join(dir, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'shop' }, 'node_modules/@neat.is/otel-node': { version } } }))
-      const prod = { 'start:prod': 'node --require @neat.is/otel-node/register dist/index.js' }
-      const starts: Array<[Record<string, string>, { command?: string[] }]> = [
-        // The four starts the release check found crashing (#2429): each a real `neat init --apply` shape.
-        [{ ...prod, build: 'tsc' }, { command: ['npm run start:prod'] }],
-        [{ ...prod, build: 'tsc', start: 'npm run build && npm run start:prod' }, {}],
-        [{ ...prod, start: 'NODE_ENV=production npm run start:prod' }, {}],
-        [{ start: 'node --require @neat.is/otel-node/register server.js' }, { command: ['npm start'] }],
-      ]
-      for (const [scripts, start] of starts) {
-        await pkg(scripts)
-        // No lockfile: the install resolves the highest version in range, which shares the claim.
-        await fs.rm(path.join(dir, 'package-lock.json'), { force: true })
-        expect(await startCarriesPreload(dir, start)).toBe(false)
-        await npmLock('0.14.1')
-        expect(await startCarriesPreload(dir, start)).toBe(false)
-        await npmLock('0.13.12')
-        expect(await startCarriesPreload(dir, start)).toBe(false)
-        // Too old to share the claim: an ES-module app would lose its routes, so the sandbox stays off.
-        await npmLock('0.13.10')
-        expect(await startCarriesPreload(dir, start)).toBe(true)
-      }
-      // Named in a script, with an old copy: the scripts are kept, for a side that then has no spans.
-      await pkg({ ...prod, start: 'node server.js' })
-      expect(await ownPreloadOf(dir)).toEqual({ carries: true, scripts: ['start:prod'] })
-      // Named by the start itself: nothing to explain.
-      expect(await ownPreloadOf(dir, { env: { NODE_OPTIONS: '--import @neat.is/otel-node/register' } })).toEqual({ carries: true, scripts: [] })
-      // A lockfile that can't be parsed says nothing, so the sandbox attaches.
-      await fs.writeFile(path.join(dir, 'package-lock.json'), '{ not json')
-      expect(await ownPreloadOf(dir)).toEqual({ carries: false, scripts: [] })
-      await fs.rm(path.join(dir, 'package-lock.json'))
-      // No preload anywhere: the sandbox adds its own.
-      await pkg({ start: 'node server.js', build: 'tsc' })
-      await npmLock('0.13.10')
-      expect(await ownPreloadOf(dir)).toEqual({ carries: false, scripts: [] })
-      await fs.rm(path.join(dir, 'package-lock.json'))
-      expect(otlpEnv('svc', { ownPreload: true })).not.toHaveProperty('NODE_OPTIONS')
-      expect(otlpEnv('svc', { ownPreload: true }).OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://neat-sink:4318')
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true })
-    }
+  it('always preloads, also for an app whose own start loads otel-node (neat#2448)', () => {
+    expect(otlpEnv('svc').NODE_OPTIONS).toBe('--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs')
   })
 
-  it('in a workspace, counts only the copy of the member whose script names the preload (neat#2448)', async () => {
-    const { ownPreloadOf } = await import('../src/sandbox/recon-oracle-run.js')
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-own-preload-ws-'))
+  it('knows when a checkout may load its own otel-node: any package.json, an npm alias, or a preload by path (neat#2448)', async () => {
+    const { declaresOtelNode } = await import('../src/sandbox/recon-oracle-run.js')
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-declares-'))
     try {
-      // The root start runs the web member, which carries no preload; the worker carries NEAT's.
-      await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'mono', private: true, scripts: { start: 'pnpm --filter web start' } }))
-      await fs.writeFile(path.join(dir, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n')
-      await fs.mkdir(path.join(dir, 'apps', 'web'), { recursive: true })
-      await fs.mkdir(path.join(dir, 'apps', 'worker'), { recursive: true })
-      await fs.writeFile(path.join(dir, 'apps', 'web', 'package.json'), JSON.stringify({ name: 'web', scripts: { start: 'node server.js' } }))
-      await fs.writeFile(path.join(dir, 'apps', 'worker', 'package.json'), JSON.stringify({ name: 'worker', scripts: { start: 'node --import @neat.is/otel-node/register worker.js' } }))
-      // pnpm v9: the importer's dependency carries `version:`; v6 gives the value itself.
-      const v9 = (worker: string, web?: string) =>
-        `lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  apps/web:\n${web ? `    dependencies:\n      '@neat.is/otel-node':\n        specifier: ${web}\n        version: ${web}\n` : ''}\n  apps/worker:\n    dependencies:\n      '@neat.is/otel-node':\n        specifier: ^${worker}\n        version: ${worker}\n\npackages:\n\n  '@neat.is/otel-node@${worker}':\n    resolution: {integrity: sha512-x}\n`
-      const lock = (text: string) => fs.writeFile(path.join(dir, 'pnpm-lock.yaml'), text)
-      await lock(v9('0.14.1'))
-      expect(await ownPreloadOf(dir)).toEqual({ carries: false, scripts: [] })
-      await lock(v9('0.13.10'))
-      expect(await ownPreloadOf(dir)).toEqual({ carries: true, scripts: ['apps/worker:start'] })
-      // An old copy in a member with no preload script doesn't count.
-      await lock(v9('0.14.1', '0.13.10'))
-      expect(await ownPreloadOf(dir)).toEqual({ carries: false, scripts: [] })
-      await lock("lockfileVersion: '6.0'\n\nimporters:\n\n  apps/worker:\n    dependencies:\n      '@neat.is/otel-node':\n        specifier: ^0.13.10\n        version: 0.13.10\n")
-      expect(await ownPreloadOf(dir)).toEqual({ carries: true, scripts: ['apps/worker:start'] })
-      await lock("lockfileVersion: '5.4'\n\nimporters:\n\n  apps/worker:\n    dependencies:\n      '@neat.is/otel-node': 0.13.10\n")
-      expect(await ownPreloadOf(dir)).toEqual({ carries: true, scripts: ['apps/worker:start'] })
-      await fs.rm(path.join(dir, 'pnpm-lock.yaml'))
-      // npm, with the worker's copy hoisted to the root's node_modules.
-      await fs.writeFile(
-        path.join(dir, 'package-lock.json'),
-        JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'mono' }, 'apps/worker': { name: 'worker', dependencies: { '@neat.is/otel-node': '^0.13.10' } }, 'apps/web': { name: 'web' }, 'node_modules/@neat.is/otel-node': { version: '0.13.10' } } }),
-      )
-      expect(await ownPreloadOf(dir)).toEqual({ carries: true, scripts: ['apps/worker:start'] })
-      await fs.rm(path.join(dir, 'package-lock.json'))
-      // Yarn: only a single resolved version is read; two say nothing, so the sandbox attaches.
-      const yarnEntry = (v: string) => `"@neat.is/otel-node@^${v}":\n  version "${v}"\n  resolved "x"\n\n`
-      await fs.writeFile(path.join(dir, 'yarn.lock'), yarnEntry('0.13.10'))
-      expect(await ownPreloadOf(dir)).toEqual({ carries: true, scripts: ['apps/worker:start'] })
-      await fs.writeFile(path.join(dir, 'yarn.lock'), yarnEntry('0.13.10') + yarnEntry('0.14.1'))
-      expect(await ownPreloadOf(dir)).toEqual({ carries: false, scripts: [] })
+      const write = async (rel: string, pkg: unknown) => {
+        await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true })
+        await fs.writeFile(path.join(dir, rel), typeof pkg === 'string' ? pkg : JSON.stringify(pkg))
+      }
+      await write('package.json', { name: 'shop', scripts: { start: 'node server.js' }, dependencies: { express: '4' } })
+      expect(await declaresOtelNode(dir)).toBe(false)
+      // A nested app or compose context, at any depth outside node_modules.
+      await write('services/api/package.json', { name: 'api', dependencies: { '@neat.is/otel-node': '^0.13.10' } })
+      expect(await declaresOtelNode(dir)).toBe(true)
+      await fs.rm(path.join(dir, 'services'), { recursive: true })
+      // node_modules never counts: every app that installed it would.
+      await write('node_modules/x/package.json', { name: 'x', dependencies: { '@neat.is/otel-node': '1' } })
+      expect(await declaresOtelNode(dir)).toBe(false)
+      // An npm alias, under any name.
+      await write('package.json', { name: 'shop', devDependencies: { tracing: 'npm:@neat.is/otel-node@0.13.10' } })
+      expect(await declaresOtelNode(dir)).toBe(true)
+      // A script that loads a vendored copy by path.
+      await write('package.json', { name: 'shop', scripts: { start: 'node --import ./vendor/otel-node/register.mjs server.js' } })
+      expect(await declaresOtelNode(dir)).toBe(true)
+      // The start that runs, or its NODE_OPTIONS.
+      await write('package.json', { name: 'shop' })
+      expect(await declaresOtelNode(dir, ['node --require @neat.is/otel-node/register app.js'])).toBe(true)
+      expect(await declaresOtelNode(dir, ['', '--import /opt/otel-node/register.mjs'])).toBe(true)
+      expect(await declaresOtelNode(dir, ['node app.js', ''])).toBe(false)
+      // A symlink is never followed, out of the checkout or anywhere.
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-declares-out-'))
+      await fs.writeFile(path.join(outside, 'package.json'), JSON.stringify({ dependencies: { '@neat.is/otel-node': '1' } }))
+      await fs.symlink(outside, path.join(dir, 'linked'))
+      expect(await declaresOtelNode(dir)).toBe(false)
+      await fs.rm(outside, { recursive: true, force: true })
+      // A manifest too big to read counts as declared.
+      await write('big/package.json', 'x'.repeat(1024 * 1024 + 1))
+      expect(await declaresOtelNode(dir)).toBe(true)
     } finally {
       await fs.rm(dir, { recursive: true, force: true })
     }

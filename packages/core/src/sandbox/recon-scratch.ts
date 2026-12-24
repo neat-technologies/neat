@@ -3,6 +3,7 @@ import type { NeatGraph } from '../graph.js'
 import { handleSpan, readErrorEvents, type IngestContext } from '../ingest.js'
 import { parseOtlpRequest, type OtlpTracesRequest, type ParsedSpan } from '../otel.js'
 import { RECON_ENV } from '../recon-coverage.js'
+import { CODE_FILEPATH_ATTR, CODE_FILE_PATH_ATTR } from '../otel-code-attrs.js'
 
 // A Recon run's scratch graph, one per side (recon-oracles.md section 1, neat#1982). A copy
 // of that side's extracted graph with the run's own spans ingested into it through the
@@ -23,12 +24,13 @@ export interface ScratchSide {
   truncated: boolean
   /** What the side's spans showed, by kind (recon-oracles.md section 3, "A pass says what the run saw"). */
   observed: ObservedKinds
+  /** Server spans that carry an `http.route` or a call site (`code.file.path`/`code.filepath`). */
+  locatedServer: number
   /**
-   * The package.json scripts that name NEAT's preload, when the sandbox added none for that reason alone
-   * (recon-oracles.md, "An app that carries its own preload"). A side with no spans then says the start
-   * that ran may not use them.
+   * A package.json in the checkout declares `@neat.is/otel-node`, so the app may load its own copy beside
+   * the sandbox's (recon-oracles.md, "An app that loads its own otel-node", neat#2448).
    */
-  preloadScripts?: string[]
+  ownOtelNode?: boolean
 }
 
 /** Counts of what a run's spans showed: an oracle's pass names them, so "nothing new" says how much it saw. */
@@ -51,6 +53,11 @@ function kindOf(span: ParsedSpan, observed: ObservedKinds): void {
     if (typeof span.attributes['http.route'] === 'string' && span.attributes['http.route'] !== '') observed.routed++
   } else if (span.kind === SPAN_KIND_CLIENT) observed.outbound++
 }
+
+const present = (v: unknown) => typeof v === 'string' && v !== ''
+// A server span the oracles can tell from another: it names its route or the code that served it.
+const isLocated = (span: ParsedSpan): boolean =>
+  present(span.attributes['http.route']) || present(span.attributes[CODE_FILE_PATH_ATTR]) || present(span.attributes[CODE_FILEPATH_ATTR])
 
 /**
  * The sink's span file: one OTLP/JSON export body per line (recon-oracles.md section 2). A line
@@ -88,13 +95,15 @@ export async function buildScratchGraph(input: {
   const graph = input.extracted.copy() as NeatGraph
   const ctx: IngestContext = { graph, errorsPath: input.errorsPath, scanPath: input.scanPath }
   let spans = 0
+  let locatedServer = 0
   const observed: ObservedKinds = { server: 0, routed: 0, outbound: 0, database: 0, messaging: 0 }
   for (const body of input.bodies) {
     for (const span of parseOtlpRequest(body)) {
       spans++
       kindOf(span, observed)
+      if (span.kind === SPAN_KIND_SERVER && !span.dbSystem && !span.messagingSystem && isLocated(span)) locatedServer++
       await handleSpan(ctx, { ...span, env: RECON_ENV })
     }
   }
-  return { graph, incidents: await readErrorEvents(input.errorsPath), spans, truncated: input.truncated ?? false, observed }
+  return { graph, incidents: await readErrorEvents(input.errorsPath), spans, truncated: input.truncated ?? false, observed, locatedServer }
 }

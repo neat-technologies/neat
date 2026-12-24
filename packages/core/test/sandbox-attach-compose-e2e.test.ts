@@ -7,9 +7,9 @@ import { extractFromDirectory } from '../src/extract.js'
 import { makeGraph } from '../src/graph.js'
 import { runReconOracles } from '../src/sandbox/recon-oracle-run.js'
 
-// A compose topology whose root service loads its own otel-node from its start (neat#2448). With a copy
-// from 0.13.12 on, the sandbox attaches its own as well; with an older one it leaves the app's alone. Both
-// must boot, be judged on real spans with their routes, and pass. Run through runReconOracles itself, so
+// A compose topology whose root service loads its own otel-node from its start (neat#2448). The sandbox
+// attaches its own beside it either way. With a current copy the run is judged on routed spans and passes;
+// with one older than 0.13.12 the requests can't be told apart, so the oracles are unknown, never a pass. Run through runReconOracles itself, so
 // the compose plan, the attach decision and the boot are the real ones. Opt in with NEAT_DOCKER_E2E=1.
 
 process.env.DOCKER_CONFIG ??= path.join(os.userInfo().homedir, '.docker')
@@ -34,23 +34,31 @@ async function app(root: string, side: string, ownVersion: string): Promise<stri
 }
 
 describe.skipIf(!run)('a compose root service that loads its own otel-node, in real Docker (neat#2448)', () => {
-  for (const ownVersion of ['0.14.1', '0.13.10']) {
-    it(`boots and judges the root service with its own copy at ${ownVersion}`, async () => {
-      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-attach-compose-'))
-      dirs.push(root)
-      const baseDir = await app(root, 'base', ownVersion)
-      const headDir = await app(root, 'head', ownVersion)
-      const baseGraph = makeGraph()
-      const headGraph = makeGraph()
-      await extractFromDirectory(baseGraph, baseDir, { source: 'e2e', announce: false })
-      await extractFromDirectory(headGraph, headDir, { source: 'e2e', announce: false })
-      const r = await runReconOracles({ baseDir, headDir, baseGraph, headGraph, changedPaths: [] } as never)
-      for (const name of ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const) {
-        expect(r[name], `${name}: ${JSON.stringify(r[name])}`).toMatchObject({ status: 'pass' })
-      }
-      // Judged on routed server spans, not on a bare count: the pass says what the run saw.
-      expect(JSON.stringify(r['recon-errors'])).not.toMatch(/no routed server spans/)
-      expect(JSON.stringify(r['recon-errors'])).toMatch(/head saw [1-9]\d* server spans? \([1-9]\d* with a route\)/)
-    }, 1_800_000)
+  const judge = async (ownVersion: string) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-attach-compose-'))
+    dirs.push(root)
+    const baseDir = await app(root, 'base', ownVersion)
+    const headDir = await app(root, 'head', ownVersion)
+    const baseGraph = makeGraph()
+    const headGraph = makeGraph()
+    await extractFromDirectory(baseGraph, baseDir, { source: 'e2e', announce: false })
+    await extractFromDirectory(headGraph, headDir, { source: 'e2e', announce: false })
+    return runReconOracles({ baseDir, headDir, baseGraph, headGraph, changedPaths: [] } as never)
   }
+
+  it('attaches beside its own 0.14.1 and judges it on routed spans: all three pass', async () => {
+    const r = await judge('0.14.1')
+    for (const name of ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const) {
+      expect(r[name], `${name}: ${JSON.stringify(r[name])}`).toMatchObject({ status: 'pass' })
+    }
+    expect(JSON.stringify(r['recon-errors'])).toMatch(/head saw [1-9]\d* server spans? \([1-9]\d* with a route\)/)
+  }, 1_800_000)
+
+  it('attaches beside its own 0.13.10, whose requests then carry no route or call site: unknown, never a pass', async () => {
+    const r = await judge('0.13.10')
+    for (const name of ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const) {
+      expect(r[name], `${name}: ${JSON.stringify(r[name])}`).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+      expect(r[name].detail).toContain('update it to 0.14 or later')
+    }
+  }, 1_800_000)
 })

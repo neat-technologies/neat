@@ -28,14 +28,25 @@ function noSpans(name: string, base: ScratchSide, head: ScratchSide): GateProvid
   }
   if (base.spans > 0 && head.spans > 0) return null
   const side = base.spans === 0 ? (head.spans === 0 ? 'base and head' : 'base') : 'head'
-  // The sandbox added no preload because a script names NEAT's and that package's own copy is too old
-  // to share it (neat#2448): the start that ran may not use that script. Updating the copy lets the
-  // sandbox attach.
-  const quiet = [base.spans === 0 ? base : null, head.spans === 0 ? head : null].find((x) => x?.preloadScripts?.length)
-  const why = quiet
-    ? `; the app's package.json names NEAT's preload in ${quiet.preloadScripts!.join(', ')} with @neat.is/otel-node older than 0.13.12, so the sandbox added none of its own, and the start that ran may not use ${quiet.preloadScripts!.length === 1 ? 'that script' : 'those scripts'}. Update @neat.is/otel-node to 0.14 or later and the sandbox traces the app itself`
-    : ''
-  return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run${why}` }
+  return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run` }
+}
+
+// A side whose requests can't be told apart (neat#2448): it has server spans, none of them names a route
+// or a call site, and the checkout declares its own @neat.is/otel-node. An app's own copy below 0.13.12,
+// loaded beside the sandbox's, loses both, so every request's error lands on the service and a new
+// error in one handler reads as an old one in another. Such a side can't pass an oracle; a failure it
+// does find still fails. A plain app that declares no otel-node and never had routes is judged as before.
+export const INDISTINCT_DETAIL = "this app's own @neat.is/otel-node is loaded beside Recon's and its requests can't be told apart; update it to 0.14 or later"
+function indistinct(base: ScratchSide, head: ScratchSide): string | null {
+  const blind = (s: ScratchSide) => s.ownOtelNode === true && s.observed.server > 0 && s.locatedServer === 0
+  const b = blind(base)
+  const h = blind(head)
+  return b || h ? (b && h ? 'base and head' : b ? 'base' : 'head') : null
+}
+function passOrIndistinct(result: GateProviderResult, base: ScratchSide, head: ScratchSide): GateProviderResult {
+  if (result.status !== 'pass') return result
+  const side = indistinct(base, head)
+  return side ? { name: result.name, status: 'unknown', reason: 'no-run-spans', detail: `the ${side} run's server spans name no route or call site: ${INDISTINCT_DETAIL}` } : result
 }
 
 // What a side saw, for a pass's detail (section 3, "A pass says what the run saw"): counts by kind,
@@ -76,7 +87,7 @@ export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderR
   const newErrors = [...fresh.values()].sort((a, b) => errorKey(a as never).localeCompare(errorKey(b as never)))
   if (newErrors.length === 0) {
     const { line, observed } = saw(base, head)
-    return { name, status: 'pass', detail: `no error the base run did not raise (${line})`, evidence: { observed } }
+    return passOrIndistinct({ name, status: 'pass', detail: `no error the base run did not raise (${line})`, evidence: { observed } }, base, head)
   }
   const nodes = [...new Set(newErrors.map((e) => e.affectedNode))]
   return {
@@ -101,7 +112,7 @@ export function reconDivergences(base: ScratchSide, head: ScratchSide): GateProv
   const evidence = { counted: counted.map(shape), listed: introduced.filter((d) => !isCountedDivergence(d)).map(shape) }
   if (counted.length === 0) {
     const { line, observed } = saw(base, head)
-    return { name, status: 'pass', detail: `no counted divergence introduced (${evidence.listed.length} listed; ${line})`, evidence: { ...evidence, observed } }
+    return passOrIndistinct({ name, status: 'pass', detail: `no counted divergence introduced (${evidence.listed.length} listed; ${line})`, evidence: { ...evidence, observed } }, base, head)
   }
   return { name, status: 'fail', detail: `${counted.length} divergence${counted.length === 1 ? '' : 's'} introduced`, evidence }
 }
@@ -125,13 +136,14 @@ export function reconObservedBreaks(input: {
   const name = 'recon-observed-breaks'
   const unknown = noSpans(name, input.base, input.head)
   if (unknown) return unknown
-  if (!input.production) return { name, status: 'pass', detail: NO_PRODUCTION, coverage: { note: NO_PRODUCTION } }
+  const judged = (r: GateProviderResult) => passOrIndistinct(r, input.base, input.head)
+  if (!input.production) return judged({ name, status: 'pass', detail: NO_PRODUCTION, coverage: { note: NO_PRODUCTION } })
   let env: string
   try {
     env = environmentFor(input.production)
   } catch {
     const note = 'several environments and none is production: production edges not checked'
-    return { name, status: 'pass', detail: note, coverage: { note } }
+    return judged({ name, status: 'pass', detail: note, coverage: { note } })
   }
   const prod = input.production
   const breaks = new Map<string, { edge: string; type: string; service: string; target: string }>()
@@ -154,6 +166,6 @@ export function reconObservedBreaks(input: {
     if (broke) breaks.set(e.id, { edge: e.id, type: e.type, service, target: e.target })
   }
   const list = [...breaks.values()].sort((a, b) => a.edge.localeCompare(b.edge))
-  if (list.length === 0) return { name, status: 'pass', detail: 'no production edge the run exercised broke' }
+  if (list.length === 0) return judged({ name, status: 'pass', detail: 'no production edge the run exercised broke' })
   return { name, status: 'fail', detail: `${list.length} production edge${list.length === 1 ? '' : 's'} broke`, evidence: { breaks: list } }
 }

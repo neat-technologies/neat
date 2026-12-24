@@ -217,11 +217,51 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     }
   })
 
-  it("says why a side has no spans when the sandbox added no preload because a script names NEAT's (neat#2397)", () => {
-    const quiet = { ...base, spans: 0, preloadScripts: ['start:prod'] }
-    const r = reconErrors(base, quiet)
-    expect(r).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
-    expect(r.detail).toBe("no spans from the head run; the app's package.json names NEAT's preload in start:prod with @neat.is/otel-node older than 0.13.12, so the sandbox added none of its own, and the start that ran may not use that script. Update @neat.is/otel-node to 0.14 or later and the sandbox traces the app itself")
+  // neat#2448: an app's own otel-node below 0.13.12, loaded beside the sandbox's, sends server spans with
+  // no route and no call site, so every error lands on the service. c7's case: an old 5xx in handler A on
+  // base, a new 5xx in handler B on head, read as the same error.
+  describe('a side whose requests carry no route or call site (neat#2448)', () => {
+    let failing: ScratchSide
+    beforeAll(async () => {
+      failing = await side(stat, await sinkText('failing', shop), shop)
+    })
+    const fiveXx = (affectedNode: string) => ({ ...failing.incidents[0]!, affectedNode, dependencyNode: undefined })
+    const blind = (s: ScratchSide, over: Partial<ScratchSide> = {}): ScratchSide => ({ ...s, ownOtelNode: true, locatedServer: 0, observed: { ...s.observed, server: 3, routed: 0 }, ...over })
+
+    it('with its own copy declared: the two handlers collapse, so recon-errors is unknown, not a pass', () => {
+      const b = blind(base, { incidents: [fiveXx('service:shop')] })
+      const h = blind(base, { incidents: [fiveXx('service:shop')] })
+      const r = reconErrors(b, h)
+      expect(r).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+      expect(r.detail).toBe("the base and head run's server spans name no route or call site: this app's own @neat.is/otel-node is loaded beside Recon's and its requests can't be told apart; update it to 0.14 or later")
+    })
+
+    it('with a current copy the handlers are told apart, and the new 5xx fails', () => {
+      const b = { ...base, ownOtelNode: true, incidents: [fiveXx('file:src/a.js')] }
+      const h = { ...base, ownOtelNode: true, incidents: [fiveXx('file:src/b.js')] }
+      expect(base.locatedServer).toBeGreaterThan(0)
+      expect(reconErrors(b, h).status).toBe('fail')
+    })
+
+    it('a failure it does find still fails', () => {
+      const b = blind(base, { incidents: [] })
+      const h = blind(base, { incidents: [fiveXx('service:shop')] })
+      expect(reconErrors(b, h).status).toBe('fail')
+    })
+
+    it('makes all three unknown on one blind side, where they would pass', () => {
+      const h = blind(base)
+      expect(reconErrors(base, h)).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+      expect(reconDivergences(base, h)).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+      expect(reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head: h })).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+      expect(reconObservedBreaks({ baseExtracted: stat, headExtracted: stat, base, head: h })).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+    })
+
+    it('a plain app that declares no otel-node and never had routes still passes', () => {
+      const plain = (s: ScratchSide): ScratchSide => ({ ...s, ownOtelNode: false, locatedServer: 0, observed: { ...s.observed, server: 3, routed: 0 } })
+      expect(reconErrors(plain(base), plain(base)).status).toBe('pass')
+      expect(reconDivergences(plain(base), plain(base)).status).toBe('pass')
+    })
   })
 
   it('with no production graph the break oracle passes with a coverage note', async () => {

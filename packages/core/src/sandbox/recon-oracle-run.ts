@@ -1,5 +1,3 @@
-import { expandWorkspaceGlobs } from '../extract/services.js'
-import { monorepoGlobs } from './test-scope.js'
 import { neatFetchFlags } from './runtime.js'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -59,15 +57,14 @@ export function rootServiceName(graph: NeatGraph): string | null {
 }
 
 /**
- * The OTLP variables a planned, attached service gets (recon-oracles.md section 2). With
- * `ownPreload`, the app's own start already loads otel-node, so the sandbox adds no preload of its
- * own: a second copy of the ESM loader hook stops the app at boot.
+ * The OTLP variables a planned, attached service gets (recon-oracles.md section 2), the preload included:
+ * every planned Node app is attached, also one whose own start loads otel-node (neat#2448).
  */
-export function otlpEnv(serviceName: string | null, opts: { ownPreload?: boolean } = {}): Record<string, string> {
+export function otlpEnv(serviceName: string | null): Record<string, string> {
   return {
     // --import, not --require: it installs the ESM loader hook, so an ES-module app's own imports are
     // traced too; a CommonJS app gets the same spans either way (recon-oracles.md, neat#2397).
-    ...(opts.ownPreload ? {} : { NODE_OPTIONS: `--import ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.mjs` }),
+    NODE_OPTIONS: `--import ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.mjs`,
     OTEL_EXPORTER_OTLP_ENDPOINT: `http://${SINK_ALIAS}:${SINK_PORT}`,
     OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
     ...(serviceName ? { OTEL_SERVICE_NAME: serviceName } : {}),
@@ -79,133 +76,61 @@ export function otlpEnv(serviceName: string | null, opts: { ownPreload?: boolean
 // NEAT's preload, however it was written: `neat init` writes `--require` or `--import` of
 // `@neat.is/otel-node/register`, by name or by a path to register.cjs or register.mjs.
 const OWN_PRELOAD = /@neat\.is\/otel-node\/register|otel-node\/register\.(?:c|m)?js/
+const OTEL_NODE_NAME = '@neat.is/otel-node'
+// The walk's bounds: directories visited, package.json files read, and one file's size. Hitting any
+// counts as declared, so a checkout too big to read is guarded rather than trusted.
+const DECLARES_MAX_DIRS = 5000
+const DECLARES_MAX_MANIFESTS = 500
+const DECLARES_MAX_BYTES = 1024 * 1024
+const DECLARES_SKIP = new Set(['node_modules', '.git'])
 
-// The first otel-node whose register entries share one claim (sdk-install.md, One copy per process),
-// as far as the attach layer is concerned: the sandbox's own copy beside the app's runs, answers and keeps
-// its routes from this version on. Below it, an ES-module app's own `--import` registers a second loader
-// hook after the sandbox's, and its framework spans (the routes) are lost (neat#2448).
-export const SHARED_CLAIM_FROM = '0.13.12'
-
-const semverParts = (v: string): number[] | null => {
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v)
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+/** One package.json names otel-node: a dependency by name or by an `npm:` alias, or a script that loads it. */
+function manifestDeclares(pkg: Record<string, unknown>): boolean {
+  for (const k of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+    const deps = pkg[k]
+    if (typeof deps !== 'object' || deps === null) continue
+    for (const [name, value] of Object.entries(deps)) {
+      if (name === OTEL_NODE_NAME || (typeof value === 'string' && value.startsWith(`npm:${OTEL_NODE_NAME}@`))) return true
+    }
+  }
+  const scripts = pkg['scripts']
+  return typeof scripts === 'object' && scripts !== null && Object.values(scripts).some((v) => typeof v === 'string' && OWN_PRELOAD.test(v))
 }
-/** a < b for plain x.y.z versions; false when either doesn't parse. */
-export function versionBelow(a: string, b: string): boolean {
-  const x = semverParts(a)
-  const y = semverParts(b)
-  if (!x || !y) return false
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! < y[i]!
+
+/**
+ * Whether the app may load its own otel-node beside the sandbox's (recon-oracles.md, "An app that loads
+ * its own otel-node", neat#2448): any package.json in the checkout outside node_modules (the root,
+ * members, nested apps, compose build contexts) declares it, by name or by an `npm:` alias, or a script
+ * loads it; or the start that runs, or its NODE_OPTIONS, does (`starts`, a vendored copy). Symlinks are
+ * never followed. A walk past its bounds counts as declared. Only for the oracles' guard against a run
+ * whose requests can't be told apart.
+ */
+export async function declaresOtelNode(dir: string, starts: readonly string[] = []): Promise<boolean> {
+  if (starts.some((s) => OWN_PRELOAD.test(s))) return true
+  const queue = [dir]
+  let dirs = 0
+  let manifests = 0
+  while (queue.length > 0) {
+    const d = queue.shift()!
+    if (++dirs > DECLARES_MAX_DIRS) return true
+    const entries = await fs.readdir(d, { withFileTypes: true }).catch(() => [])
+    for (const e of entries) {
+      if (e.isSymbolicLink()) continue
+      if (e.isDirectory()) {
+        if (!DECLARES_SKIP.has(e.name)) queue.push(path.join(d, e.name))
+        continue
+      }
+      if (e.name !== 'package.json' || !e.isFile()) continue
+      if (++manifests > DECLARES_MAX_MANIFESTS) return true
+      const file = path.join(d, e.name)
+      const st = await fs.lstat(file).catch(() => null)
+      if (!st || !st.isFile()) continue
+      if (st.size > DECLARES_MAX_BYTES) return true
+      const pkg = await fs.readFile(file, 'utf8').then((t) => JSON.parse(t) as unknown).catch(() => null)
+      if (typeof pkg === 'object' && pkg !== null && manifestDeclares(pkg as Record<string, unknown>)) return true
+    }
+  }
   return false
-}
-
-const OTEL_NODE = '@neat.is/otel-node'
-
-/**
- * The `@neat.is/otel-node` version the checkout's lockfile resolves for one package (`rel`, '' for the
- * root, else a workspace member's directory), from npm's or pnpm's lockfile, or Yarn's when it resolves
- * only one. Undefined when there is no lockfile, it can't be read or parsed, or it doesn't say for that
- * package: the sandbox then attaches (neat#2448).
- */
-export async function lockedOtelNodeVersion(dir: string, rel: string): Promise<string | undefined> {
-  const read = (f: string) => fs.readFile(path.join(dir, f), 'utf8').catch(() => null)
-  const npm = await read('package-lock.json')
-  if (npm !== null) {
-    try {
-      const pkgs = (JSON.parse(npm) as { packages?: Record<string, { version?: unknown; dependencies?: Record<string, unknown>; devDependencies?: Record<string, unknown> }> }).packages ?? {}
-      const own = pkgs[rel ? `${rel}/node_modules/${OTEL_NODE}` : `node_modules/${OTEL_NODE}`]
-      if (typeof own?.version === 'string') return own.version
-      // A member's dependency hoisted to the root's node_modules, when the member declares it.
-      const member = pkgs[rel]
-      const hoisted = pkgs[`node_modules/${OTEL_NODE}`]
-      if (rel && member && (member.dependencies?.[OTEL_NODE] !== undefined || member.devDependencies?.[OTEL_NODE] !== undefined) && typeof hoisted?.version === 'string') return hoisted.version
-      return undefined
-    } catch {
-      return undefined
-    }
-  }
-  const pnpm = await read('pnpm-lock.yaml')
-  if (pnpm !== null) return pnpmImporterVersion(pnpm, rel || '.')
-  const yarn = await read('yarn.lock')
-  if (yarn !== null) {
-    const versions = new Set([...yarn.matchAll(/^"?@neat\.is\/otel-node@[^\n]*:\n\s+version:? "?(\d+\.\d+\.\d+[^"\s]*)"?/gm)].map((m) => m[1]!))
-    return versions.size === 1 ? [...versions][0] : undefined
-  }
-  return undefined
-}
-
-// pnpm's lockfile, `importers.<rel>.(dev)dependencies['@neat.is/otel-node']`: `version: x.y.z` (v9) or
-// the value itself (v6), read by indentation without a YAML parser. A peer suffix `(…)` is dropped.
-function pnpmImporterVersion(text: string, rel: string): string | undefined {
-  const lines = text.split('\n')
-  const start = lines.findIndex((l) => /^importers:\s*$/.test(l))
-  if (start < 0) return undefined
-  const indent = (l: string) => l.length - l.trimStart().length
-  const key = (l: string) => l.trim().replace(/:\s*.*$/, '').replace(/^['"]|['"]$/g, '')
-  let i = start + 1
-  // The importer's own block.
-  for (; i < lines.length && (lines[i]!.trim() === '' || indent(lines[i]!) > 0); i++) if (indent(lines[i]!) === 2 && key(lines[i]!) === rel) break
-  if (i >= lines.length || indent(lines[i]!) === 0) return undefined
-  for (i++; i < lines.length && (lines[i]!.trim() === '' || indent(lines[i]!) > 2); i++) {
-    const l = lines[i]!
-    if (indent(l) !== 6 || key(l) !== OTEL_NODE) continue
-    const inline = /:\s*['"]?(\d+\.\d+\.\d+[^'"\s(]*)/.exec(l.trim().slice(l.trim().indexOf(':')))
-    if (inline) return inline[1]
-    for (let j = i + 1; j < lines.length && indent(lines[j]!) > 6; j++) {
-      const v = /^version:\s*['"]?(\d+\.\d+\.\d+[^'"\s(]*)/.exec(lines[j]!.trim())
-      if (v) return v[1]
-    }
-    return undefined
-  }
-  return undefined
-}
-
-/**
- * Whether the sandbox must add no preload of its own (recon-oracles.md, "An app that carries its own
- * preload"). The sandbox attaches by default, also to an app whose start loads its own copy: from
- * SHARED_CLAIM_FROM on, the two copies share one claim, and the app boots, answers and exports each
- * request once with its routes (neat#2448). It skips only where that isn't so: NEAT's register module is
- * named (by the start command, its NODE_OPTIONS, or any script in the package.json or a workspace
- * member's), AND the checkout's lockfile resolves an otel-node below SHARED_CLAIM_FROM. `scripts` names
- * the scripts that carry it, for a side with no spans. A workspace whose members carry a current copy is
- * attached to whichever member the start runs, so a member that isn't traced is still judged.
- */
-export async function ownPreloadOf(dir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> } = {}): Promise<{ carries: boolean; scripts: string[] }> {
-  const named = async (pkgDir: string, prefix: string): Promise<string[]> => {
-    const pkg = await fs.readFile(path.join(pkgDir, 'package.json'), 'utf8').then((t) => JSON.parse(t) as { scripts?: Record<string, unknown> }).catch(() => null)
-    return Object.entries(pkg?.scripts ?? {})
-      .filter(([, v]) => typeof v === 'string' && OWN_PRELOAD.test(v))
-      .map(([k]) => `${prefix}${k}`)
-  }
-  // A workspace root's start runs a member's (`pnpm --filter api start`, `npm run start -w api`,
-  // `turbo run start`), and `neat init` writes the preload into the member's scripts, so every member
-  // counts too, named `<dir>:<script>`.
-  const globs = await monorepoGlobs(dir)
-  const members = globs ? await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!'))) : []
-  const rels = members.map((m) => path.relative(dir, m).split(path.sep).join('/'))
-  const byPackage = [
-    { rel: '', scripts: await named(dir, '') },
-    ...(await Promise.all(members.map(async (m, i) => ({ rel: rels[i]!, scripts: await named(m, `${rels[i]}:`) })))),
-  ]
-  const inStart = OWN_PRELOAD.test(start.env?.['NODE_OPTIONS'] ?? '') || OWN_PRELOAD.test((start.command ?? []).join(' '))
-  // The packages that name the preload: the root when its start does, and each whose script does.
-  const matched = byPackage.filter((p) => p.scripts.length > 0 || (p.rel === '' && inStart))
-  if (matched.length === 0) return { carries: false, scripts: [] }
-  // Only a package's own copy, too old to share the claim, keeps the sandbox's off (neat#2448).
-  const tooOld = async (rel: string) => {
-    const v = await lockedOtelNodeVersion(dir, rel)
-    return v !== undefined && versionBelow(v, SHARED_CLAIM_FROM)
-  }
-  const old: typeof matched = []
-  for (const p of matched) if (await tooOld(p.rel)) old.push(p)
-  if (old.length === 0) return { carries: false, scripts: [] }
-  // The start that runs names it itself: no script to point at.
-  return { carries: true, scripts: inStart ? [] : old.flatMap((p) => p.scripts).sort() }
-}
-
-/** Whether the sandbox adds no preload of its own to this start (ownPreloadOf, as a yes or no). */
-export async function startCarriesPreload(dir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> } = {}): Promise<boolean> {
-  return (await ownPreloadOf(dir, start)).carries
 }
 
 /**
@@ -294,7 +219,7 @@ async function runComposeSide(
   try {
     sinkName = await startSink(exec, network, id)
     if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be started` } }
-    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv, ownPreload: startCarriesPreload } })
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv } })
     const root = composeRootService(plan.services)
     const target = boot.services.find((s) => s.name === root.name)
     if (!target || target.state !== 'ready' || target.port === undefined) {
@@ -329,11 +254,9 @@ async function runComposeSide(
       errorsPath: path.join(work, `${which}-errors.ndjson`),
     })
     const unattached = boot.services.filter((s) => !s.attached).map((s) => s.name)
-    // The root service's own preload, when it came from a script alone, for a side with no spans.
-    const rootOwn = 'build' in root.source
-      ? await ownPreloadOf(path.resolve(dir, root.source.build.context), { ...(root.entrypoint || root.command ? { command: [...(root.entrypoint ?? []), ...(root.command ?? [])] } : {}), env: root.env })
-      : { carries: false, scripts: [] }
-    return { ok: true, side: rootOwn.scripts.length > 0 ? { ...side, preloadScripts: rootOwn.scripts } : side, unattached: unattached.length > 0 ? unattached.join(', ') : null }
+    // Every planned service's start and NODE_OPTIONS, as compose runs them, besides the checkout's manifests.
+    const starts = plan.services.flatMap((s) => [[...(s.entrypoint ?? []), ...(s.command ?? [])].join(' '), s.env['NODE_OPTIONS'] ?? ''])
+    return { ok: true, side: { ...side, ownOtelNode: await declaresOtelNode(dir, starts) }, unattached: unattached.length > 0 ? unattached.join(', ') : null }
   } finally {
     await boot?.teardown()
     if (sinkName) await removeContainer(exec, sinkName)
@@ -353,8 +276,6 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   let unattached: string | null = null
   const qaApp = await readQaConfig(dir).catch(() => null)
   const appConfig = qaApp && qaApp.ok ? (qaApp.config.app ?? {}) : {}
-  const own = await ownPreloadOf(dir, { ...(appConfig.start ? { command: [appConfig.start] } : {}), ...(appConfig.env ? { env: appConfig.env } : {}) })
-  const ownPreload = own.carries
   const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, hold }) => {
     sinkName = await startSink(x, network, id)
     if (!sinkName) return null
@@ -363,9 +284,6 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       unattached = service ?? which
       return { teardown: stopSink }
     }
-    // The app's own start already loads otel-node (what `neat init` writes): no layer and no second
-    // preload, only where to send the spans.
-    if (ownPreload) return { env: otlpEnv(service, { ownPreload: true }), teardown: stopSink }
     const layer = path.join(scratch, 'attach')
     await fs.mkdir(layer, { recursive: true })
     await fs.writeFile(path.join(layer, 'Dockerfile'), attachDockerfile(image))
@@ -395,7 +313,8 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     scanPath: dir,
     errorsPath: path.join(work, `${which}-errors.ndjson`),
   })
-  return { ok: true, side: own.scripts.length > 0 ? { ...side, preloadScripts: own.scripts } : side, unattached }
+  const starts = [appConfig.start ?? '', appConfig.env?.['NODE_OPTIONS'] ?? '']
+  return { ok: true, side: { ...side, ownOtelNode: await declaresOtelNode(dir, starts) }, unattached }
 }
 
 const ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const
