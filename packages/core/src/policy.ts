@@ -810,7 +810,7 @@ function matchPolicyToNode(
       if (subject) {
         return {
           match: 'region',
-          reason: `this node is in the blast radius of ${subject} (a ${rule.nodeType} held to a blast radius of ${rule.maxAffected}${depthLabel}) — it breaks if that ${rule.nodeType} changes`,
+          reason: `this node is in the blast radius of ${subject} (a ${rule.nodeType} held to a blast radius of ${rule.maxAffected}${depthLabel}), so it breaks if that ${rule.nodeType} changes`,
         }
       }
       return null

@@ -154,7 +154,7 @@ describe('createPrVerdictRunner', () => {
     await extractFromDirectory(quiet, dir)
     const v = await run(request(), { liveGraph: quiet })
     expect(v.gate?.evidence).toMatchObject({ productionEdges: 0, staticOnly: true })
-    expect(v.body).toContain('NEAT — static-only check')
+    expect(v.body).toContain('NEAT: static-only check')
     expect(v.body).toContain('No production traffic reaches what this PR touches')
     expect(v.body).not.toMatch(/all clear|✅/i)
   })
@@ -181,7 +181,7 @@ describe('createPrVerdictRunner', () => {
     const v = await run(request({ changedFiles: ['src/index.js'] }), { liveGraph: live, productionEnv: 'staging' })
     const n = v.gate!.evidence!.productionEdges
     expect(n).toBeGreaterThan(0)
-    expect(v.body).toContain('NEAT — all clear')
+    expect(v.body).toContain('NEAT: all clear')
     expect(v.body).toContain(`Checked against ${n} observed edge${n === 1 ? '' : 's'} in this PR's scope in production.`)
 
     // The same traffic on a project whose production environment isn't among them: no environment
@@ -189,7 +189,7 @@ describe('createPrVerdictRunner', () => {
     const other = await run(request({ changedFiles: ['src/index.js'] }), { liveGraph: live, productionEnv: 'live' })
     expect(other.gate?.evidence).toBeUndefined()
     expect(other.gate?.evidenceAbsent).toBe('environment-required')
-    expect(other.body).toContain('NEAT — production evidence unknown')
+    expect(other.body).toContain('NEAT: production evidence unknown')
     expect(other.body).toContain('several environments and none is named production')
     expect(other.body).not.toMatch(/all clear|✅|Static-only check\./i)
   })
@@ -221,7 +221,7 @@ describe('createPrVerdictRunner', () => {
     expect(v.gate?.evidence).toMatchObject({ env: 'staging', production: false, staticOnly: false })
     const n = v.gate!.evidence!.productionEdges
     expect(n).toBeGreaterThan(0)
-    expect(v.body).toContain('NEAT — static-only check')
+    expect(v.body).toContain('NEAT: static-only check')
     expect(v.body).toContain(`NEAT counted ${n} observed edge${n === 1 ? '' : 's'} in this PR's scope in the \`staging\` environment, shown for information only`)
     expect(v.body).not.toMatch(/all clear|✅/i)
   })

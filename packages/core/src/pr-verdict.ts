@@ -317,7 +317,7 @@ async function computePrVerdict(
     } catch (err) {
       if (err instanceof PrVerdictError) throw err
       const why = scrubCloneToken((err as Error).message ?? String(err)).slice(0, 300)
-      throw new PrVerdictError(`${name} failed — ${why}`, 422, name)
+      throw new PrVerdictError(`${name} failed: ${why}`, 422, name)
     } finally {
       if (timer) clearTimeout(timer)
     }
