@@ -242,7 +242,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     const ownCtx = 'build' in s.source && copied ? path.resolve(copied, s.source.build.context) : null
     const owns =
       image && o.attach?.ownPreload && ownCtx && plannedFor.get(s.name)?.runtime === 'node'
-        ? await o.attach.ownPreload(ownCtx, { ...(s.command ? { command: s.command } : {}), env: s.env })
+        ? await o.attach.ownPreload(ownCtx, { ...(s.entrypoint || s.command ? { command: [...(s.entrypoint ?? []), ...(s.command ?? [])] } : {}), env: s.env })
         : false
     if (owns) {
       attached.add(s.name)
