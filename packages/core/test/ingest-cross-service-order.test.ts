@@ -43,9 +43,8 @@ describe('a cross-service fetch, by arrival order of its two spans', () => {
     expect(edges[0]!.source).toContain('cjs-app.cjs')
   })
 
-  // #2408: with the callee's span first, ingest can't resolve its parent and
-  // mints nothing. Fixing #2408 makes this pass; it then moves to `it`.
-  it.fails('callee first: the same single CALLS edge (#2408)', async () => {
+  // The order #2408 used to lose: the callee's span arrives first (#2411).
+  it('callee first: the same single CALLS edge (#2408)', async () => {
     await ingest(pair.server, pair.client)
     const edges = callsToEsm()
     expect(edges).toHaveLength(1)
