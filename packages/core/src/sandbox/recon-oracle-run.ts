@@ -6,7 +6,7 @@ import { NodeType, type GraphNode, type QaStep } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type BeforeStart } from './app.js'
-import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { buildImage, buildImageRetryingFetch, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import { bootCompose, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
@@ -133,6 +133,11 @@ export async function declaresOtelNode(dir: string, starts: readonly string[] = 
   return false
 }
 
+// The two parts the sandbox starts beside a Node app, each with its own words when it fails (neat#2448):
+// one shared sentence hid which one it was. Both are NEAT's side.
+export const RECEIVER_FAILED = 'the trace receiver could not be started'
+export const LAYER_FAILED = 'the tracing layer could not be built'
+
 /**
  * Where the attach layer installs otel-node: a directory of its own in the unprivileged user's
  * home, outside the app's tree, that must not exist yet (a repo's install script could have made it).
@@ -218,7 +223,7 @@ async function runComposeSide(
   let boot: Awaited<ReturnType<typeof bootCompose>> | null = null
   try {
     sinkName = await startSink(exec, network, id)
-    if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be started` } }
+    if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's ${RECEIVER_FAILED.replace(/^the /, '')}` } }
     boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv } })
     const root = composeRootService(plan.services)
     const target = boot.services.find((s) => s.name === root.name)
@@ -278,7 +283,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   const appConfig = qaApp && qaApp.ok ? (qaApp.config.app ?? {}) : {}
   const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, hold }) => {
     sinkName = await startSink(x, network, id)
-    if (!sinkName) return null
+    if (!sinkName) return { failed: RECEIVER_FAILED }
     const stopSink = async () => removeContainer(x, sinkName!)
     if (planned !== 'node') {
       unattached = service ?? which
@@ -289,10 +294,10 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     await fs.writeFile(path.join(layer, 'Dockerfile'), attachDockerfile(image))
     const tag = `${image}-otel`
     hold(tag)
-    const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
+    const built = await buildImageRetryingFetch(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
     if (built.code !== 0) {
       await stopSink()
-      return null
+      return { failed: LAYER_FAILED }
     }
     return { image: tag, env: otlpEnv(service), teardown: async () => { await stopSink(); await removeBuild(x, tag, id) } }
   }

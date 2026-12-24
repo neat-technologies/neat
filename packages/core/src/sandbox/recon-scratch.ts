@@ -24,8 +24,18 @@ export interface ScratchSide {
   truncated: boolean
   /** What the side's spans showed, by kind (recon-oracles.md section 3, "A pass says what the run saw"). */
   observed: ObservedKinds
-  /** Server spans that carry an `http.route` or a call site (`code.file.path`/`code.filepath`). */
-  locatedServer: number
+  /**
+   * Per service (the span's `service.name`): its server spans, and how many of them carry an `http.route`
+   * or a call site (`code.file.path`/`code.filepath`), so a request can be told from another (neat#2448).
+   */
+  serverByService: Record<string, { server: number; located: number }>
+  /**
+   * The services the checkout's extracted graph holds routes for (RouteNode `service`), and whether it
+   * holds any. A service with none, such as a plain `node:http` app, never had routes to lose.
+   */
+  routedServices: string[]
+  /** The service names the extracted graph knows, to tell a span's service from one it can't match. */
+  knownServices: string[]
   /**
    * A package.json in the checkout declares `@neat.is/otel-node`, so the app may load its own copy beside
    * the sandbox's (recon-oracles.md, "An app that loads its own otel-node", neat#2448).
@@ -95,15 +105,35 @@ export async function buildScratchGraph(input: {
   const graph = input.extracted.copy() as NeatGraph
   const ctx: IngestContext = { graph, errorsPath: input.errorsPath, scanPath: input.scanPath }
   let spans = 0
-  let locatedServer = 0
+  const serverByService: Record<string, { server: number; located: number }> = {}
   const observed: ObservedKinds = { server: 0, routed: 0, outbound: 0, database: 0, messaging: 0 }
   for (const body of input.bodies) {
     for (const span of parseOtlpRequest(body)) {
       spans++
       kindOf(span, observed)
-      if (span.kind === SPAN_KIND_SERVER && !span.dbSystem && !span.messagingSystem && isLocated(span)) locatedServer++
+      if (span.kind === SPAN_KIND_SERVER && !span.dbSystem && !span.messagingSystem) {
+        const c = (serverByService[span.service] ??= { server: 0, located: 0 })
+        c.server++
+        if (isLocated(span)) c.located++
+      }
       await handleSpan(ctx, { ...span, env: RECON_ENV })
     }
   }
-  return { graph, incidents: await readErrorEvents(input.errorsPath), spans, truncated: input.truncated ?? false, observed, locatedServer }
+  const routed = new Set<string>()
+  const known = new Set<string>()
+  input.extracted.forEachNode((_id, a) => {
+    const n = a as { type?: string; service?: unknown; name?: unknown }
+    if (n.type === 'RouteNode' && typeof n.service === 'string') routed.add(n.service)
+    if (n.type === 'ServiceNode' && typeof n.name === 'string') known.add(n.name)
+  })
+  return {
+    graph,
+    incidents: await readErrorEvents(input.errorsPath),
+    spans,
+    truncated: input.truncated ?? false,
+    observed,
+    serverByService,
+    routedServices: [...routed].sort(),
+    knownServices: [...known].sort(),
+  }
 }

@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DRIVER_IMAGE } from './app.js'
 import { copyBuildContext } from './context.js'
-import { buildImage, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
+import { buildImage, buildImageRetryingFetch, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
 import { planImage, withBuildStep } from './runtime.js'
@@ -239,7 +239,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       await fs.writeFile(path.join(layerDir, 'Dockerfile'), o.attach.dockerfile(image))
       const tag = `neat-compose-${id}-${slug(s)}-otel`
       images.push(tag)
-      const r = await buildImage(exec, { contextDir: layerDir, dockerfile: path.join(layerDir, 'Dockerfile'), tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
+      const r = await buildImageRetryingFetch(exec, { contextDir: layerDir, dockerfile: path.join(layerDir, 'Dockerfile'), tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
       if (r.code === 0) attached.add(s.name)
       image = r.code === 0 ? tag : null
     }

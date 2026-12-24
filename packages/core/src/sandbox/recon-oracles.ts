@@ -31,14 +31,22 @@ function noSpans(name: string, base: ScratchSide, head: ScratchSide): GateProvid
   return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run` }
 }
 
-// A side whose requests can't be told apart (neat#2448): it has server spans, none of them names a route
-// or a call site, and the checkout declares its own @neat.is/otel-node. An app's own copy below 0.13.12,
-// loaded beside the sandbox's, loses both, so every request's error lands on the service and a new
-// error in one handler reads as an old one in another. Such a side can't pass an oracle; a failure it
-// does find still fails. A plain app that declares no otel-node and never had routes is judged as before.
+// A side whose requests can't be told apart (neat#2448). An app's own copy below 0.13.12, loaded beside
+// the sandbox's, loses both route and call site, so every request's error lands on the service and a new
+// error in one handler reads as an old one in another. A side is blind when the checkout may load its own
+// otel-node AND some service has server spans, none of them naming a route or call site, AND the
+// extracted graph holds routes for that service (for a span service the graph doesn't know: any routes
+// at all). Counted per service, so a routed service can't hide a blind one beside it. Such a side can't
+// pass an oracle; a failure it does find still fails. An app that never had routes (plain node:http) or
+// declares no otel-node is judged as before.
 export const INDISTINCT_DETAIL = "this app's own @neat.is/otel-node is loaded beside Recon's and its requests can't be told apart; update it to 0.14 or later"
 function indistinct(base: ScratchSide, head: ScratchSide): string | null {
-  const blind = (s: ScratchSide) => s.ownOtelNode === true && s.observed.server > 0 && s.locatedServer === 0
+  const blind = (s: ScratchSide) =>
+    s.ownOtelNode === true &&
+    Object.entries(s.serverByService).some(([svc, c]) => {
+      if (c.server === 0 || c.located > 0) return false
+      return s.knownServices.includes(svc) ? s.routedServices.includes(svc) : s.routedServices.length > 0
+    })
   const b = blind(base)
   const h = blind(head)
   return b || h ? (b && h ? 'base and head' : b ? 'base' : 'head') : null

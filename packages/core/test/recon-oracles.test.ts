@@ -222,16 +222,23 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
   // base, a new 5xx in handler B on head, read as the same error.
   describe('a side whose requests carry no route or call site (neat#2448)', () => {
     let failing: ScratchSide
+    let svc: string
     beforeAll(async () => {
       failing = await side(stat, await sinkText('failing', shop), shop)
+      svc = base.routedServices[0]!
     })
     const fiveXx = (affectedNode: string) => ({ ...failing.incidents[0]!, affectedNode, dependencyNode: undefined })
-    const blind = (s: ScratchSide, over: Partial<ScratchSide> = {}): ScratchSide => ({ ...s, ownOtelNode: true, locatedServer: 0, observed: { ...s.observed, server: 3, routed: 0 }, ...over })
+    // A side whose routed service `svc` sent server spans with neither a route nor a call site.
+    const blind = (s: ScratchSide, over: Partial<ScratchSide> = {}): ScratchSide => ({ ...s, ownOtelNode: true, serverByService: { [svc]: { server: 3, located: 0 } }, ...over })
+
+    it('reads routes and call sites per service from the real shop', () => {
+      expect(base.routedServices.length).toBeGreaterThan(0)
+      expect(base.knownServices).toContain(svc)
+      expect(Object.values(base.serverByService).some((c) => c.located > 0)).toBe(true)
+    })
 
     it('with its own copy declared: the two handlers collapse, so recon-errors is unknown, not a pass', () => {
-      const b = blind(base, { incidents: [fiveXx('service:shop')] })
-      const h = blind(base, { incidents: [fiveXx('service:shop')] })
-      const r = reconErrors(b, h)
+      const r = reconErrors(blind(base, { incidents: [fiveXx(`service:${svc}`)] }), blind(base, { incidents: [fiveXx(`service:${svc}`)] }))
       expect(r).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
       expect(r.detail).toBe("the base and head run's server spans name no route or call site: this app's own @neat.is/otel-node is loaded beside Recon's and its requests can't be told apart; update it to 0.14 or later")
     })
@@ -239,14 +246,18 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     it('with a current copy the handlers are told apart, and the new 5xx fails', () => {
       const b = { ...base, ownOtelNode: true, incidents: [fiveXx('file:src/a.js')] }
       const h = { ...base, ownOtelNode: true, incidents: [fiveXx('file:src/b.js')] }
-      expect(base.locatedServer).toBeGreaterThan(0)
       expect(reconErrors(b, h).status).toBe('fail')
     })
 
+    it('counts per service: a routed service beside a blind one does not hide it (compose)', () => {
+      const other = base.knownServices.find((n) => n !== svc) ?? 'service-b'
+      const mixed = (s: ScratchSide) =>
+        blind(s, { serverByService: { [svc]: { server: 3, located: 0 }, [other]: { server: 5, located: 5 } }, routedServices: [...new Set([...s.routedServices, other])] })
+      expect(reconErrors(mixed(base), mixed(base))).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+    })
+
     it('a failure it does find still fails', () => {
-      const b = blind(base, { incidents: [] })
-      const h = blind(base, { incidents: [fiveXx('service:shop')] })
-      expect(reconErrors(b, h).status).toBe('fail')
+      expect(reconErrors(blind(base, { incidents: [] }), blind(base, { incidents: [fiveXx(`service:${svc}`)] })).status).toBe('fail')
     })
 
     it('makes all three unknown on one blind side, where they would pass', () => {
@@ -257,10 +268,20 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
       expect(reconObservedBreaks({ baseExtracted: stat, headExtracted: stat, base, head: h })).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
     })
 
-    it('a plain app that declares no otel-node and never had routes still passes', () => {
-      const plain = (s: ScratchSide): ScratchSide => ({ ...s, ownOtelNode: false, locatedServer: 0, observed: { ...s.observed, server: 3, routed: 0 } })
-      expect(reconErrors(plain(base), plain(base)).status).toBe('pass')
-      expect(reconDivergences(plain(base), plain(base)).status).toBe('pass')
+    it('an app that never had routes (plain node:http) still passes, own copy declared or not', () => {
+      const plain = (s: ScratchSide, own: boolean): ScratchSide => ({ ...s, ownOtelNode: own, serverByService: { web: { server: 3, located: 0 } }, routedServices: [], knownServices: ['web'] })
+      for (const own of [true, false]) {
+        expect(reconErrors(plain(base, own), plain(base, own)).status).toBe('pass')
+        expect(reconDivergences(plain(base, own), plain(base, own)).status).toBe('pass')
+      }
+      // Declared nothing: judged as before, routes or not.
+      expect(reconErrors(blind(base, { ownOtelNode: false }), blind(base, { ownOtelNode: false })).status).toBe('pass')
+    })
+
+    it("a span service the graph can't match decides on whether the checkout has routes at all", () => {
+      const ghost = (s: ScratchSide, routed: string[]): ScratchSide => blind(s, { serverByService: { ghost: { server: 2, located: 0 } }, routedServices: routed })
+      expect(reconErrors(ghost(base, [svc]), ghost(base, [svc])).status).toBe('unknown')
+      expect(reconErrors(ghost(base, []), ghost(base, [])).status).toBe('pass')
     })
   })
 
