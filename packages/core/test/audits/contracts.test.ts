@@ -25,6 +25,7 @@ import {
   type GraphEdge,
   type GraphNode,
 } from '@neat.is/types'
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { NeatGraph } from '../../src/graph.js'
@@ -7657,24 +7658,32 @@ describe('Publish system contract (ADR-052)', () => {
     expect(unique).toHaveLength(1)
   })
 
-  it('cross-package dep ranges match the lockstep version (ADR-052 #2 — lockstep)', () => {
+  it('cross-package dependencies are exact pins to the lockstep version (ADR-052 #2, #2406)', () => {
     const version = readPackageJson('types').version as string
 
     const core = readPackageJson('core') as { dependencies: Record<string, string> }
-    expect(core.dependencies['@neat.is/types']).toBe(`^${version}`)
+    expect(core.dependencies['@neat.is/types']).toBe(version)
 
     const mcp = readPackageJson('mcp') as { dependencies: Record<string, string>; devDependencies: Record<string, string> }
-    expect(mcp.dependencies['@neat.is/types']).toBe(`^${version}`)
+    expect(mcp.dependencies['@neat.is/types']).toBe(version)
     // MCP reads the project registry through core (client-profiles.md level 4), from helpers bundled into its
     // dist at build time, so installing it installs no engine (mcp-tools.md, #2110). Core is a build-time
     // dependency, in lockstep like the rest.
     expect(mcp.dependencies['@neat.is/core']).toBeUndefined()
-    expect(mcp.devDependencies['@neat.is/core']).toBe(`^${version}`)
+    expect(mcp.devDependencies['@neat.is/core']).toBe(version)
 
     const umbrella = readPackageJson('neat.is') as { dependencies: Record<string, string> }
-    expect(umbrella.dependencies['@neat.is/core']).toBe(`^${version}`)
-    expect(umbrella.dependencies['@neat.is/mcp']).toBe(`^${version}`)
-    expect(umbrella.dependencies['@neat.is/claude-skill']).toBe(`^${version}`)
+    expect(umbrella.dependencies['@neat.is/core']).toBe(version)
+    expect(umbrella.dependencies['@neat.is/mcp']).toBe(version)
+    expect(umbrella.dependencies['@neat.is/claude-skill']).toBe(version)
+  })
+
+  it('the release check passes on main: no lockstep cross-dependency is a range (#2406)', () => {
+    const out = execFileSync(process.execPath, [join(REPO_ROOT, 'scripts/check-release-pins.mjs'), '--pins'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    })
+    expect(out).toContain('release pins: ok')
   })
 
   it('every publishable package declares engines.node: ">=20" (ADR-052 #8)', () => {

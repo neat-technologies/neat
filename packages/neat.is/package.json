@@ -26,8 +26,8 @@
     "README.md"
   ],
   "dependencies": {
-    "@neat.is/core": "^0.13.10",
-    "@neat.is/mcp": "^0.13.10",
-    "@neat.is/claude-skill": "^0.13.10"
+    "@neat.is/core": "0.13.10",
+    "@neat.is/mcp": "0.13.10",
+    "@neat.is/claude-skill": "0.13.10"
   }
 }
