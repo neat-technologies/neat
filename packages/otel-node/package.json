@@ -51,7 +51,7 @@
     "require-in-the-middle": "^7.4.0"
   },
   "devDependencies": {
-    "@neat.is/types": "^0.13.9",
+    "@neat.is/types": "0.13.10",
     "@grpc/grpc-js": "^1.14.3",
     "@koa/router": "^15.7.1",
     "@openfeature/server-sdk": "^1.23.0",
