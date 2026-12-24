@@ -83,6 +83,49 @@ describe('recon worker (recon-worker.md)', () => {
     ])
   })
 
+  // The tests check's closed fields reach the callback the control plane reads (neat#2441).
+  const withTestsFields = (): GateRunRecord =>
+    record({
+      verdict: {
+        conditions: [
+          { name: 'tests', status: 'unknown', detail: 'the test command ran (python -m pytest), but it collected no tests', reason: 'no-tests-ran', testRunner: 'pytest' },
+          { name: 'recon-errors', status: 'unknown', detail: 'x', reason: 'base-unrun', testNeeds: 'database' },
+          // A pair the schema doesn't allow is never sent.
+          { name: 'visual', status: 'unknown', detail: 'x', reason: 'build-failed', testRunner: 'pytest', testNeeds: 'database' } as never,
+        ],
+        findings: [],
+        passed: false,
+      },
+    })
+
+  it("carries the tests check's testRunner and testNeeds onto callback conditions, beside the reasons that allow them (rule 6)", () => {
+    expect(conditionsOf(withTestsFields())).toEqual([
+      { name: 'tests', status: 'unknown', source: 'oracle', reason: 'no-tests-ran', testRunner: 'pytest' },
+      { name: 'recon-errors', status: 'unknown', source: 'oracle', reason: 'base-unrun', testNeeds: 'database' },
+      { name: 'visual', status: 'unknown', source: 'agent', reason: 'build-failed' },
+    ])
+  })
+
+  it('sends them on the terminal callback, and leaves them off with the reason when the control plane answers 400 (rule 7)', async () => {
+    const cp = fakeCp((c) => {
+      if (!c.url.endsWith('rcn_abc')) return { status: 200, body: {} }
+      return /"testRunner"|"testNeeds"/.test(c.body) ? { status: 400, body: { error: 'invalid recon request' } } : { status: 200, body: {} }
+    })
+    // What the gate emits: only allowed pairs (gate-providers.ts holds them to the schema).
+    const gateRecord = withTestsFields()
+    gateRecord.verdict.conditions[2] = { name: 'visual', status: 'unknown', detail: 'x', reason: 'build-failed' }
+    const code = await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(gateRecord) }) })
+    expect(code).toBe(0)
+    const terminal = cp.callbacks().filter((b) => b.completed)
+    expect(terminal).toHaveLength(2)
+    expect(terminal[0]).toMatchObject({ conditions: [{ name: 'tests', testRunner: 'pytest' }, { name: 'recon-errors', testNeeds: 'database' }, { name: 'visual' }] })
+    expect(terminal[1].conditions).toEqual([
+      { name: 'tests', status: 'unknown', source: 'oracle' },
+      { name: 'recon-errors', status: 'unknown', source: 'oracle' },
+      { name: 'visual', status: 'unknown', source: 'agent' },
+    ])
+  })
+
   it('runs the gate on base and head and completes with its conditions, revision chained (rules 5-7)', async () => {
     const cp = fakeCp()
     const seen: Array<{ cmd: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = []

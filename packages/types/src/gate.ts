@@ -147,6 +147,18 @@ export const GateTestNeedsSchema = z.enum(['database'])
 export type GateTestNeeds = z.infer<typeof GateTestNeedsSchema>
 const TEST_NEEDS_REASONS: ReadonlySet<string> = new Set(['no-tests-ran', 'failing-on-base', 'base-unrun', 'tests-need-database'])
 
+/**
+ * A condition's `testRunner` and `testNeeds`, kept only beside the reasons the schema allows them
+ * with. The gate's condition rebuild and the Recon worker's callback both carry them through this
+ * (neat#2441), so neither can send a pair the control plane would drop.
+ */
+export function gateTestFields(c: { reason?: string; testRunner?: GateTestRunner; testNeeds?: GateTestNeeds }): { testRunner?: GateTestRunner; testNeeds?: GateTestNeeds } {
+  return {
+    ...(c.testRunner && c.reason === 'no-tests-ran' ? { testRunner: c.testRunner } : {}),
+    ...(c.testNeeds && c.reason !== undefined && TEST_NEEDS_REASONS.has(c.reason) ? { testNeeds: c.testNeeds } : {}),
+  }
+}
+
 export const GateConditionSchema = z
   .object({
     name: z.string().min(1),

@@ -122,7 +122,7 @@ A check that needs more than the two graphs (running the repo's tests, booting t
   - `testRunner` (`npm-test`, `pnpm-test`, `yarn-test`, `pytest`, `unittest`), only beside `no-tests-ran`;
   - `testNeeds` (`database`), only beside `no-tests-ran`, `failing-on-base`, `base-unrun` or `tests-need-database`.
 
-  The schema refuses either anywhere else.
+  The schema refuses either anywhere else. Like `reason` and `coverage`, both ride from the provider's result onto the verdict's condition unchanged, and from there into the Recon worker's callback (recon-worker.md rule 6, neat#2441).
 
   The five Recon run checks added (decided by the orchestrator, 2026-12-13, for Recon D1, D2 and D6):
   - `capacity` (repo): the app's services don't fit the run's 8 GB;
