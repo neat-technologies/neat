@@ -51,6 +51,12 @@ jobs:
       - name: Prove the artifact
         run: ./e2e/release/run.sh
 
+      # The Dockerfile start path NEAT writes must boot the app in each install
+      # layout (pnpm isolated workspace, npm workspace, single package), built
+      # into a real image with this build's otel-node (#2369).
+      - name: Prove the Dockerfile start path in real images
+        run: ./e2e/start-path-images/run.sh
+
       - name: Publish the lockstep packages under @nightly
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
