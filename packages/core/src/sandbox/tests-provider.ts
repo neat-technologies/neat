@@ -129,11 +129,30 @@ export function databaseUnreachable(output: string): boolean {
 const PYTEST_SUMMARY_LINE = /^(?:FAILED|ERROR) .*$/gm
 const DATABASE_SUMMARY = / - (?:psycopg2?|sqlalchemy\.exc|django\.db\.utils|pymysql\.err|MySQLdb|mysql\.connector\.errors)\.(?:OperationalError|InterfaceError)(?::|$)| - asyncpg\.exceptions\.(?:ConnectionDoesNotExistError|ConnectionFailureError|CannotConnectNowError|InvalidAuthorizationSpecificationError)(?::|$)/
 
-/** Whether a failed run's listed failures are all the database's, partly, or not listed at all. */
+const PYTEST_SUMMARY_HEADER = /^=+ short test summary info =+$/m
+// pytest's closing line, always last: "20 failed, 600 errors, 3 passed in 3.21s".
+const PYTEST_TOTALS = /^=*\s*((?:\d+ \w+(?: \w+)?, )*\d+ \w+(?: \w+)?) in [\d.]+s\b.*$/gm
+const CUT_MARKER = '\n[... output cut ...]\n'
+
+/**
+ * Whether a failed run's listed failures are all the database's, partly, or can't be told. It is
+ * 'only' just when the whole summary is there: its header, no cut inside it, and as many FAILED and
+ * ERROR lines as pytest's closing line counts (neat-c7's review of #2437: a cut can drop the app's
+ * failures and keep the database's).
+ */
 export function databaseFailures(output: string): 'only' | 'mixed' | 'unclear' {
   const lines = output.match(PYTEST_SUMMARY_LINE) ?? []
   if (lines.length === 0) return 'unclear'
-  return lines.every((line) => DATABASE_SUMMARY.test(line)) ? 'only' : 'mixed'
+  if (lines.some((line) => !DATABASE_SUMMARY.test(line))) return 'mixed'
+  const header = PYTEST_SUMMARY_HEADER.exec(output)
+  if (!header) return 'unclear'
+  const cut = output.lastIndexOf(CUT_MARKER)
+  if (cut > header.index) return 'unclear'
+  const totals = [...output.matchAll(PYTEST_TOTALS)].pop()?.[1]
+  if (!totals) return 'unclear'
+  const count = (word: RegExp): number => Number(totals.match(word)?.[1] ?? 0)
+  const expected = count(/(\d+) failed\b/) + count(/(\d+) errors?\b/)
+  return lines.length === expected ? 'only' : 'unclear'
 }
 
 // The words a host shows for a test runner (neat-infra#736 renders the same).

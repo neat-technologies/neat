@@ -62,6 +62,9 @@ describe.skipIf(!run)('the tests check on Python layouts, in real Docker', () =>
     const r = await gate(PLAIN, NEEDS_DB)
     expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'tests-need-database', testNeeds: 'database' })
     expect(r.ev.base).toEqual({ outcome: 'passed', exitCode: 0 })
+    // Read from pytest's whole summary, against its own totals: every failure is the database's.
+    expect(r.ev.failures).toBe('only')
+    expect(r.detail).not.toMatch(/Other failures may be present/)
     expect(r.detail).not.toMatch(/no test command/)
   }, 900_000)
 
