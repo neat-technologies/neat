@@ -74,7 +74,30 @@ const SDK_PACKAGES = [
 // call-site processor + its opentelemetry_post_instrument entry point), loaded
 // with no source edit by running the app under `opentelemetry-instrument`. The
 // source-edit path (--source-edit) instead inlines the processor as neat_otel.py.
-const NEAT_OTEL_PACKAGE = { name: 'neat-otel', version: '>=0.1.1' } as const
+// `>=0.1.0`: PyPI serves neat-otel 0.1.0 and nothing newer yet, because the
+// 0.1.1 and 0.1.2 publishes failed. A range no index can satisfy left 0.13.7 to
+// 0.13.10 projects with a requirements file that wouldn't install (sdk-install.md,
+// "neat-otel's version"). This range still resolves to the newest published
+// version on its own, once newer ones are on PyPI.
+const NEAT_OTEL_PACKAGE = { name: 'neat-otel', version: '>=0.1.0' } as const
+// What 0.13.7 to 0.13.10 wrote, which no index serves. A re-run rewrites exactly
+// this, and nothing a person wrote by hand.
+const UNSERVED_NEAT_OTEL_RANGE = '>=0.1.1'
+
+// The three shapes those versions wrote the requirement in: a requirements.txt
+// line, a PEP 621 `dependencies` string, and a Poetry table key.
+const UNSERVED_PIN_PATTERNS: readonly RegExp[] = [
+  /^(\s*neat[-_.]otel\s*)>=\s*0\.1\.1(\s*(?:#.*)?)$/gim,
+  /(["']neat[-_.]otel\s*)>=\s*0\.1\.1(["'])/gi,
+  /^(\s*neat[-_.]otel\s*=\s*["'])>=\s*0\.1\.1(["'])/gim,
+]
+
+/** The manifest text with an unserved `neat-otel>=0.1.1` rewritten to the served range, or null when it has none. */
+export function repairNeatOtelPin(raw: string): string | null {
+  let next = raw
+  for (const re of UNSERVED_PIN_PATTERNS) next = next.replace(re, `$1${NEAT_OTEL_PACKAGE.version}$2`)
+  return next === raw ? null : next
+}
 
 const OTEL_ENV: EnvEdit = {
   file: null,
@@ -463,6 +486,12 @@ interface AttachmentDeps {
 const HASHED_REASON =
   'the requirements are installed with hashes, and an entry without a hash would fail the whole install; add neat-otel, opentelemetry-distro and opentelemetry-exporter-otlp where the file is compiled from (pip-compile --generate-hashes, uv pip compile --generate-hashes) and re-run neat'
 
+// The rewrite of an unserved `neat-otel>=0.1.1` a past run left in `file`, as an upgrade edit.
+function repairEdit(file: string, raw: string): DependencyEdit[] {
+  if (repairNeatOtelPin(raw) === null) return []
+  return [{ file, kind: 'upgrade', name: NEAT_OTEL_PACKAGE.name, version: NEAT_OTEL_PACKAGE.version, fromVersion: UNSERVED_NEAT_OTEL_RANGE }]
+}
+
 async function planAttachmentDependencies(serviceDir: string): Promise<AttachmentDeps> {
   const toEdits = (file: string, missing: readonly { name: string; version: string }[]): DependencyEdit[] =>
     missing.map((p) => ({ file, kind: 'add' as const, name: p.name, version: p.version }))
@@ -501,7 +530,11 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
         blockReason: `its dependencies install from the hashed ${path.basename(reqs.manifest)}, which doesn't have the OTel packages yet`,
       }
     }
-    return { edits: toEdits(reqs.manifest, reqs.missing), unplaced: [], ready: true, skipped: reqSkipped }
+    return { edits: [...repairEdit(reqs.manifest, raw), ...toEdits(reqs.manifest, reqs.missing)], unplaced: [], ready: true, skipped: reqSkipped }
+  }
+  // A requirements.txt with nothing missing may still carry the unserved range a past run wrote.
+  if (reqsRaw && repairNeatOtelPin(reqsRaw) !== null) {
+    return { edits: repairEdit(reqsFile, reqsRaw), unplaced: [], ready: true, skipped: reqSkipped }
   }
   const pyproject = path.join(serviceDir, 'pyproject.toml')
   if (await exists(pyproject)) {
@@ -541,7 +574,7 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
     if ('reason' in trial) {
       return { edits: [], unplaced: [{ file: pyproject, start: 'dependencies', reason: trial.reason }], ready: false }
     }
-    const edits = toEdits(pyproject, missing)
+    const edits = [...repairEdit(pyproject, raw), ...toEdits(pyproject, missing)]
     // A locked project installs from its lockfile (`uv sync --frozen`,
     // `poetry install`), so the packages reach the image only after its own
     // lock tool runs. Without the tool, nothing is wrapped yet.
@@ -766,12 +799,14 @@ async function applyRequirementsTxt(
   edits: DependencyEdit[],
   original: string,
 ): Promise<void> {
-  // Append missing packages on their own lines. Preserve a trailing newline.
+  // Rewrite an unserved neat-otel range a past run wrote, then append missing
+  // packages on their own lines. Preserve a trailing newline.
+  const base = edits.some((e) => e.kind === 'upgrade') ? (repairNeatOtelPin(original) ?? original) : original
   const newlines = edits
     .filter((e) => e.kind === 'add')
     .map((e) => `${e.name}${e.version}`)
-  const trailing = original.endsWith('\n') ? '' : '\n'
-  const next = `${original}${trailing}${newlines.join('\n')}\n`
+  const trailing = base.endsWith('\n') ? '' : '\n'
+  const next = newlines.length > 0 ? `${base}${trailing}${newlines.join('\n')}\n` : base
   const tmp = `${manifest}.${process.pid}.${Date.now()}.tmp`
   await fs.writeFile(tmp, next, 'utf8')
   await fs.rename(tmp, manifest)
@@ -844,8 +879,9 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
           writtenFiles.push(file)
         }
       } else if (base === 'pyproject.toml' && installPlan.dependencyEdits.some((e) => e.file === file)) {
+        const repaired = installPlan.dependencyEdits.some((e) => e.file === file && e.kind === 'upgrade') ? (repairNeatOtelPin(raw) ?? raw) : raw
         const added = addPyprojectDeps(
-          raw,
+          repaired,
           installPlan.dependencyEdits.filter((e) => e.file === file && e.kind === 'add'),
         )
         if ('reason' in added) throw new Error(`python installer: ${file}: ${added.reason}`)
