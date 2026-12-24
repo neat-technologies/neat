@@ -32,16 +32,27 @@ function runEngine(target) {
 // exits 1 for a verdict that did not pass and still prints that verdict. With it
 // set, an exit of exactly 1 is read from stdout like a clean one. Any other
 // failure, or an exit 1 with nothing parseable, stays null.
-export function runEngineJson(args, cwd, { resultOnExit1 = false } = {}) {
+//
+// `onFail` hears how a run that gave no result ended: its exit status (null when it
+// didn't exit, or the output wasn't JSON) and its stderr. The gate step reads it to
+// tell one known usage error from every other failure.
+export function runEngineJson(args, cwd, { resultOnExit1 = false, onFail } = {}) {
   try {
     const [cmd, argv] = engineCommand(args)
-    return JSON.parse(sh(cmd, argv, { cwd, maxBuffer: 64 * 1024 * 1024 }))
+    const out = sh(cmd, argv, { cwd, maxBuffer: 64 * 1024 * 1024 })
+    try {
+      return JSON.parse(out)
+    } catch {
+      onFail?.({ status: 0, stderr: '' })
+      return null
+    }
   } catch (e) {
-    if (!resultOnExit1 || e?.status !== 1 || typeof e.stdout !== 'string') return null
+    const failed = () => (onFail?.({ status: typeof e?.status === 'number' ? e.status : null, stderr: String(e?.stderr ?? '') }), null)
+    if (!resultOnExit1 || e?.status !== 1 || typeof e.stdout !== 'string') return failed()
     try {
       return JSON.parse(e.stdout)
     } catch {
-      return null
+      return failed()
     }
   }
 }

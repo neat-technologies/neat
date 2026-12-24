@@ -14,6 +14,9 @@ import {
   type ConditionsCheckResponse,
   type GateRunRecord,
   type StatedConditionInput,
+  BLAST_RADIUS_WARNS_TEXT,
+  blastRadiusWarns,
+  blockingConditions,
 } from '@neat.is/types'
 import type { HttpClient } from '../client.js'
 import { HttpError, ProjectNotFoundError } from '../client.js'
@@ -40,10 +43,11 @@ export async function gateVerdict(client: HttpClient, input: GateVerdictInput): 
     return formatErrorResponse(`Error talking to neat-core: ${(err as Error).message}`)
   }
   const v = run.verdict
-  const notPassing = v.conditions.filter((c) => c.status !== 'pass')
+  // Only the conditions that count: an advisory one is shown and never blocks (ADR-325).
+  const notPassing = blockingConditions(v).filter((c) => c.status !== 'pass')
   // The wire name stays `security`; what an agent reads says what it measures (ADR-291).
   const label = (name: string): string => (name === 'security' ? 'security (dependency advisories only)' : name)
-  const lines = v.conditions.map((c) => `  • ${c.status === 'unknown' ? 'not run' : c.status}  ${label(c.name)}: ${c.detail}`)
+  const lines = v.conditions.map((c) => `  • ${c.status === 'unknown' ? 'not run' : c.status}  ${label(c.name)}: ${c.detail}${blastRadiusWarns(v, c) ? ` ${BLAST_RADIUS_WARNS_TEXT}` : ''}`)
   if (v.findings.length > 0) lines.push(`  ${v.findings.length} finding(s) a fix can target.`)
   if (run.testsSource === 'attested') lines.push('  The tests outcome was attested by the caller (--tests), not run by NEAT.')
   // Only the count: a verdict may be posted on a public PR (ADR-310).

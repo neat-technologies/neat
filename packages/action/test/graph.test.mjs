@@ -45,7 +45,7 @@ test('fused tier renders the divergence section and the connected footer', () =>
     graph: head,
     delta,
     changedFiles: [],
-    divergences: ['missing-observed: `GET /customers` — declared, never observed in prod'],
+    divergences: ['missing-observed: `GET /customers`: declared, never observed in prod'],
     connected: true,
   })
   assert.ok(body.includes('Divergence (declared vs observed)'))

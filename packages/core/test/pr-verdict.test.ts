@@ -154,7 +154,7 @@ describe('createPrVerdictRunner', () => {
     await extractFromDirectory(quiet, dir)
     const v = await run(request(), { liveGraph: quiet })
     expect(v.gate?.evidence).toMatchObject({ productionEdges: 0, staticOnly: true })
-    expect(v.body).toContain('NEAT — static-only check')
+    expect(v.body).toContain('NEAT: static-only check')
     expect(v.body).toContain('No production traffic reaches what this PR touches')
     expect(v.body).not.toMatch(/all clear|✅/i)
   })
@@ -181,7 +181,7 @@ describe('createPrVerdictRunner', () => {
     const v = await run(request({ changedFiles: ['src/index.js'] }), { liveGraph: live, productionEnv: 'staging' })
     const n = v.gate!.evidence!.productionEdges
     expect(n).toBeGreaterThan(0)
-    expect(v.body).toContain('NEAT — all clear')
+    expect(v.body).toContain('NEAT: all clear')
     expect(v.body).toContain(`Checked against ${n} observed edge${n === 1 ? '' : 's'} in this PR's scope in production.`)
 
     // The same traffic on a project whose production environment isn't among them: no environment
@@ -189,7 +189,7 @@ describe('createPrVerdictRunner', () => {
     const other = await run(request({ changedFiles: ['src/index.js'] }), { liveGraph: live, productionEnv: 'live' })
     expect(other.gate?.evidence).toBeUndefined()
     expect(other.gate?.evidenceAbsent).toBe('environment-required')
-    expect(other.body).toContain('NEAT — production evidence unknown')
+    expect(other.body).toContain('NEAT: production evidence unknown')
     expect(other.body).toContain('several environments and none is named production')
     expect(other.body).not.toMatch(/all clear|✅|Static-only check\./i)
   })
@@ -221,7 +221,7 @@ describe('createPrVerdictRunner', () => {
     expect(v.gate?.evidence).toMatchObject({ env: 'staging', production: false, staticOnly: false })
     const n = v.gate!.evidence!.productionEdges
     expect(n).toBeGreaterThan(0)
-    expect(v.body).toContain('NEAT — static-only check')
+    expect(v.body).toContain('NEAT: static-only check')
     expect(v.body).toContain(`NEAT counted ${n} observed edge${n === 1 ? '' : 's'} in this PR's scope in the \`staging\` environment, shown for information only`)
     expect(v.body).not.toMatch(/all clear|✅/i)
   })
@@ -506,5 +506,58 @@ describe('prVerdictTimeoutFromEnv (#1995)', () => {
       if (before === undefined) delete process.env.NEAT_PR_VERDICT_TIMEOUT_MS
       else process.env.NEAT_PR_VERDICT_TIMEOUT_MS = before
     }
+  })
+})
+
+// ADR-325 (Deniz, 2026-12-24): the control plane sends the project's own ceilings in the body, only when
+// set. Absent, over the default warns; a pre-0.14.2 control plane that sends nothing gets the warning.
+describe('POST /pr-verdict: the project\'s own blast-radius ceiling (ADR-325)', () => {
+  const many: Record<string, string> = {}
+  for (let i = 0; i < 60; i++) many[`src/m${i}.js`] = `exports.v${i}=${i}`
+  const headMany: Record<string, string> = {}
+  for (let i = 0; i < 60; i++) headMany[`src/m${i}.js`] = `exports.v${i}=${i + 1}`
+
+  async function app() {
+    const dir = await tmp('neat-pr-ceiling-')
+    const registry = new Projects()
+    registry.set('shop', { paths: pathsForProject('shop', dir) })
+    // The real runner over fixture clones: base and head differ in 60 files and nothing else.
+    const prVerdict = createPrVerdictRunner({
+      cloneCommit: async (_u, sha, dest) => write(dest, sha === BASE ? { ...BASE_TREE, ...many } : { ...BASE_TREE, ...headMany }),
+    })
+    return buildApi({ projects: registry, prVerdict })
+  }
+  const blastOf = (body: { gate: { conditions: Array<{ name: string; status: string }> } }) => body.gate.conditions.find((c) => c.name === 'blast-radius')!
+
+  it('with no ceiling sent, over the default is advisory and does not fail the gate', async () => {
+    const a = await app()
+    const res = await a.inject({ method: 'POST', url: '/projects/shop/pr-verdict', payload: request() })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    expect(blastOf(body).status).toBe('fail')
+    expect(body.gate.advisory).toContain('blast-radius')
+    // tests is unknown on the hosted path (Recon decides it); blast radius is not what holds the gate.
+    expect(body.gate.conditions.filter((c: { name: string; status: string }) => c.status !== 'pass').map((c: { name: string }) => c.name)).toEqual(['blast-radius', 'tests'])
+    await a.close()
+  })
+
+  it('with the project\'s ceiling sent, over it blocks', async () => {
+    const a = await app()
+    const res = await a.inject({ method: 'POST', url: '/projects/shop/pr-verdict', payload: { ...request(), gate: { blastRadius: { maxFiles: 50 } } } })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    expect(blastOf(body).status).toBe('fail')
+    expect(body.gate.advisory ?? []).not.toContain('blast-radius')
+    expect(body.gate.passed).toBe(false)
+    await a.close()
+  })
+
+  it('refuses a ceiling that is not a positive whole number, or an empty one', async () => {
+    const a = await app()
+    for (const blastRadius of [{ maxFiles: 0 }, { maxServices: 1.5 }, {}]) {
+      const res = await a.inject({ method: 'POST', url: '/projects/shop/pr-verdict', payload: { ...request(), gate: { blastRadius } } })
+      expect(res.statusCode).toBe(400)
+    }
+    await a.close()
   })
 })

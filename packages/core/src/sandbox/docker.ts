@@ -202,6 +202,19 @@ export function buildImage(
   )
 }
 
+// A build that failed fetching from a registry, its only network step (an attach layer's npm install).
+const FETCH_FAILURE = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|network (?:is )?unreachable|fetch failed|ERR_SOCKET_TIMEOUT/i
+
+/** buildImage, once more when the first build failed on a network fetch (neat#2448). Any other failure stands. */
+export async function buildImageRetryingFetch(
+  exec: Exec,
+  opts: { contextDir: string; dockerfile: string; tag: string; id: string; timeoutMs: number },
+): Promise<ExecResult & { retried: boolean }> {
+  const first = await buildImage(exec, opts)
+  if (first.code === 0 || first.timedOut || !FETCH_FAILURE.test(`${first.stderr}\n${first.stdout}`)) return { ...first, retried: false }
+  return { ...(await buildImage(exec, opts)), retried: true }
+}
+
 // The flags every sandboxed run gets. No network (or, for tests that need services, the run's
 // internal one, which has no route out), no added capabilities, no volumes and no
 // host environment: the container sees the image and nothing else. The file system stays

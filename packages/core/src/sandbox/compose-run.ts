@@ -26,6 +26,7 @@ import { STUB_LIMITS } from './stub-container.js'
 /** A booted service's state, as the gate's reason (no-regression-gate.md section 5). */
 export const SERVICE_STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUnknownReason> = {
   'build-failed': 'build-failed',
+  'layer-failed': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
 }

@@ -113,7 +113,7 @@ export function formatDivergences(data, changedIds) {
       const s = shortId(f.source ?? f.nodeId ?? '')
       const t = f.target ? ' → `' + shortId(f.target) + '`' : ''
       const why = f.reason || f.message || ''
-      return `${kind}: \`${s}\`${t}${why ? ' — ' + why : ''}`
+      return `${kind}: \`${s}\`${t}${why ? ': ' + why : ''}`
     })
 }
 
@@ -184,7 +184,7 @@ export function renderComment({
   divergences = [],
   connected = false,
 }) {
-  const L = [MARKER, '### 🔷 NEAT — graph impact of this PR', '']
+  const L = [MARKER, '### 🔷 NEAT: graph impact of this PR', '']
 
   const anyDelta =
     delta.routesAdded.length +
@@ -199,7 +199,7 @@ export function renderComment({
     L.push(
       '- ➖ tables: ' +
         delta.tablesRemoved.map(fence).join(', ') +
-        '  ⚠️ removed reference — confirm nothing else still reads it',
+        '  ⚠️ removed reference: confirm nothing else still reads it',
     )
   if (!anyDelta) L.push('- no route/table/dependency changes detected')
 
@@ -220,7 +220,7 @@ export function renderComment({
   }
 
   if (divergences.length) {
-    L.push('', '**Divergence (declared vs observed)** — from the connected NEAT host')
+    L.push('', '**Divergence (declared vs observed)**, from the connected NEAT host')
     for (const d of divergences) L.push('- ' + d)
   }
 
@@ -228,7 +228,7 @@ export function renderComment({
     '',
     connected
       ? '> _Weighted against production traffic (OBSERVED) via the connected NEAT host._'
-      : '> _Static graph (EXTRACTED) only — this run cannot see production. Without the OBSERVED layer the Action has no way to know whether anything here is called in prod, so it does not flag observed breaks. Point `neat-api-url` at a connected NEAT host to weight this by production traffic (OBSERVED), flag declared-vs-observed divergence, and get observed-break detection._',
+      : '> _Static graph (EXTRACTED) only: this run cannot see production. Without the OBSERVED layer the Action has no way to know whether anything here is called in prod, so it does not flag observed breaks. Point `neat-api-url` at a connected NEAT host to weight this by production traffic (OBSERVED), flag declared-vs-observed divergence, and get observed-break detection._',
   )
   return { marker: MARKER, body: L.join('\n') }
 }
@@ -300,17 +300,17 @@ function observedTraffic(b) {
 // EXTRACTED static graph fused with OBSERVED traffic from the connected host —
 // and never invent a "last seen 14m ago" timestamp the host doesn't hand us.
 const FUSION_NOTE =
-  '<sub>Fused view — the static graph (EXTRACTED) weighted against production traffic (OBSERVED) from the connected NEAT host. Observed-break checks ran live against that host.</sub>'
+  '<sub>Fused view: the static graph (EXTRACTED) weighted against production traffic (OBSERVED) from the connected NEAT host. Observed-break checks ran live against that host.</sub>'
 
 // The two tiers a PR with no findings lands in when it wasn't checked against
 // production (neat-infra#527). Neither is green, and neither changes with the tone.
 const NOT_CHECKED_COPY = {
-  'static-only': '## ⚪ NEAT — static-only check',
-  unverified: '## ⚪ NEAT — production evidence unknown',
+  'static-only': '## ⚪ NEAT: static-only check',
+  unverified: '## ⚪ NEAT: production evidence unknown',
 }
 
 const STATIC_NOTE =
-  '<sub>Static view — this PR was compared against the extracted graph (EXTRACTED) only. Once production traffic (OBSERVED) is in scope, NEAT checks it against what production runs.</sub>'
+  '<sub>Static view: this PR was compared against the extracted graph (EXTRACTED) only. Once production traffic (OBSERVED) is in scope, NEAT checks it against what production runs.</sub>'
 
 const EVIDENCE_ABSENT_WORDS = {
   'no-live-graph': 'this check ran without a live graph to count against',
@@ -372,14 +372,14 @@ function evidenceNote({ evidence, evidenceAbsent, evidenceScope }) {
 
 const TONE_COPY = {
   loud: {
-    green: '## ✅ NEAT — all clear',
-    yellow: '## ⚠️ NEAT — a few minor problems',
-    red: '## 🛑 NEAT — FUCK NO. Here are the problems:',
+    green: '## ✅ NEAT: all clear',
+    yellow: '## ⚠️ NEAT: a few minor problems',
+    red: '## 🛑 NEAT: FUCK NO. Here are the problems:',
   },
   professional: {
-    green: '## ✅ NEAT — all clear',
-    yellow: '## ⚠️ NEAT — Minor issues to review',
-    red: '## 🛑 NEAT — Critical: production will break',
+    green: '## ✅ NEAT: all clear',
+    yellow: '## ⚠️ NEAT: Minor issues to review',
+    red: '## 🛑 NEAT: Critical, production will break',
   },
 }
 
@@ -401,19 +401,19 @@ function breakHeadline(b) {
         : 'Live callers break.'
   const traffic = observedTraffic(b)
   if (traffic) {
-    return `**🔴 Production will break** — this PR ${verb} ${what}, ${traffic} (OBSERVED). ${consequence}`
+    return `**🔴 Production will break**: this PR ${verb} ${what}, ${traffic} (OBSERVED). ${consequence}`
   }
   if (b.dependentCount > 0) {
-    return `**🔴 Production will break** — this PR ${verb} ${what}, ${b.dependentCount} observed dependent${plural(b.dependentCount)} (OBSERVED). ${consequence}`
+    return `**🔴 Production will break**: this PR ${verb} ${what}, ${b.dependentCount} observed dependent${plural(b.dependentCount)} (OBSERVED). ${consequence}`
   }
-  return `**🔴 Production will break** — this PR ${verb} ${what}, seen live in production making ${b.callCount} observed call${plural(b.callCount)} (OBSERVED). Runtime behavior changes.`
+  return `**🔴 Production will break**: this PR ${verb} ${what}, seen live in production making ${b.callCount} observed call${plural(b.callCount)} (OBSERVED). Runtime behavior changes.`
 }
 
 function breakDetail(b) {
   return (
     '- ' +
     fence(b.label) +
-    ` — ${b.change} ${b.type ?? 'node'}; ` +
+    `: ${b.change} ${b.type ?? 'node'}; ` +
     `${b.dependentCount} observed inbound dependent${plural(b.dependentCount)}, ` +
     `${b.callCount} observed outbound call${plural(b.callCount)}. ` +
     'Provenance: OBSERVED (live traffic on the connected host).'
@@ -456,15 +456,15 @@ export function renderVerdict({
   for (const r of delta.routesRemoved ?? []) {
     if (brokenRoutes.has(r)) continue
     staticConcerns.push({
-      headline: `**🟠 Removed route** — ${fence(r)} no longer exists; confirm nothing in-repo still calls it.`,
-      detail: `- Route ${fence(r)} removed. The connected host observed no production traffic on it — static-only concern.`,
+      headline: `**🟠 Removed route**: ${fence(r)} no longer exists; confirm nothing in-repo still calls it.`,
+      detail: `- Route ${fence(r)} removed. The connected host observed no production traffic on it, so this is a static-only concern.`,
     })
   }
   for (const t of delta.tablesRemoved ?? []) {
     if (brokenTables.has(t)) continue
     staticConcerns.push({
-      headline: `**🟠 Removed reference** — ${fence(t)} no longer exists; confirm nothing in-repo still reads it.`,
-      detail: `- Table/infra ${fence(t)} removed. The connected host observed no production traffic on it — static-only concern.`,
+      headline: `**🟠 Removed reference**: ${fence(t)} no longer exists; confirm nothing in-repo still reads it.`,
+      detail: `- Table/infra ${fence(t)} removed. The connected host observed no production traffic on it, so this is a static-only concern.`,
     })
   }
 
@@ -473,7 +473,7 @@ export function renderVerdict({
   const findings = [
     ...observedBreaks.map((b) => ({ headline: breakHeadline(b), detail: breakDetail(b) })),
     ...divergences.map((d) => ({
-      headline: `**🟠 Divergence** — ${d}`,
+      headline: `**🟠 Divergence**: ${d}`,
       detail: `- ${d}`,
     })),
     ...staticConcerns,
@@ -528,7 +528,7 @@ export function renderVerdict({
     L.push(
       copy.yellow,
       '',
-      `${findings.length} minor problem${plural(findings.length)} — read ${findings.length === 1 ? 'it' : 'them'} below.`,
+      `${findings.length} minor problem${plural(findings.length)}; read ${findings.length === 1 ? 'it' : 'them'} below.`,
       '',
       '<details><summary>Read them →</summary>',
       '',

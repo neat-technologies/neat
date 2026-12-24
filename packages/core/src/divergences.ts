@@ -257,7 +257,7 @@ function reasonForMissingObserved(source: string, target: string, type: string):
 
 function reasonForStaleObserved(source: string, target: string, type: string, lastObserved?: string): string {
   const when = lastObserved ? ` (last observed ${lastObserved})` : ''
-  return `Code declares ${source} → ${target} (${type}) and production once observed it, but the edge has gone quiet${when} — the declared dependency stopped being exercised.`
+  return `Code declares ${source} → ${target} (${type}) and production once observed it, but the edge has gone quiet${when}: the declared dependency stopped being exercised.`
 }
 
 function reasonForMissingExtracted(source: string, target: string, type: string): string {
@@ -267,11 +267,11 @@ function reasonForMissingExtracted(source: string, target: string, type: string)
 const RECOMMENDATION_MISSING_OBSERVED =
   'Verify the code path is exercised in production; check feature flags or conditional branches that might gate the call.'
 const RECOMMENDATION_STALE_OBSERVED =
-  'A declared dependency that was serving and went quiet points at a severed path — blocked traffic, a network/DNS/policy change, or a dependency that stopped. Check what changed around the last-observed time; the dependency, not a coverage gap, is the likely fault.'
+  'A declared dependency that was serving and went quiet points at a severed path: blocked traffic, a network/DNS/policy change, or a dependency that stopped. Check what changed around the last-observed time; the dependency, not a coverage gap, is the likely fault.'
 const RECOMMENDATION_MISSING_EXTRACTED =
   'Likely dynamic dispatch, reflection, or a coverage gap in tree-sitter extraction. Consider an `aliases` entry on the source service or file an extractor issue.'
 const RECOMMENDATION_HOST_MISMATCH =
-  'Check environment-specific config overrides — the runtime host differs from what static configuration declares.'
+  'Check environment-specific config overrides; the runtime host differs from what static configuration declares.'
 
 // ADR-066 §4 — reweight against graded confidence.
 //
@@ -562,7 +562,7 @@ function detectCompatDivergences(
 const RECOMMENDATION_COLUMN_MISSING_OBSERVED =
   'Verify the column is exercised in production; a migration that renamed or dropped it may have left a writer declaring the old name.'
 const RECOMMENDATION_COLUMN_MISSING_EXTRACTED =
-  'The schema or migration is likely behind the code — production writes a column the declared schema does not carry. Check for a field rename that updated the query but not the model.'
+  'The schema or migration is likely behind the code: production writes a column the declared schema does not carry. Check for a field rename that updated the query but not the model.'
 
 // Column-drift (ADR-157 §4) — the same missing-observed / missing-extracted
 // semantics, computed over the declared and observed column sets on one
@@ -640,9 +640,9 @@ function detectColumnDrift(node: InfraNode): Divergence[] {
 // (`latest`, a digest/sha) leave the direction undetermined and keep a neutral
 // mid-confidence. The detector never narrates a stuck rollout it cannot establish.
 const RECOMMENDATION_DEPLOY_STUCK_ROLLOUT =
-  'The running image is older than the manifest-declared image — the rollout has not taken (the old ReplicaSet is still serving). Re-apply the deployment or investigate why the new image failed to roll out.'
+  'The running image is older than the manifest-declared image: the rollout has not taken (the old ReplicaSet is still serving). Re-apply the deployment or investigate why the new image failed to roll out.'
 const RECOMMENDATION_DEPLOY_RUNNING_AHEAD =
-  'The running image is newer than the manifest-declared image — the running cluster is ahead of the manifest (the manifest, or the checkout it was extracted from, is behind the deployed image). Update the manifest to the deployed image, or confirm the newer image is intended. This is not a stuck rollout and is not an incident.'
+  'The running image is newer than the manifest-declared image: the running cluster is ahead of the manifest (the manifest, or the checkout it was extracted from, is behind the deployed image). Update the manifest to the deployed image, or confirm the newer image is intended. This is not a stuck rollout and is not an incident.'
 const RECOMMENDATION_DEPLOY_IMAGE_DIFFERS =
   'The running image differs from the manifest-declared image, but their tags are not directly comparable, so the direction of the drift is undetermined. Reconcile the manifest with the running image.'
 const DEPLOY_STUCK_ROLLOUT_CONFIDENCE = 0.9
@@ -711,20 +711,20 @@ function detectDeployDivergence(svc: ServiceNode): Divergence[] {
       // The stuck rollout: the manifest declares a newer image the cluster has
       // not rolled to, so the old ReplicaSet still serves — up, no incident.
       confidence = DEPLOY_STUCK_ROLLOUT_CONFIDENCE
-      reason = `Service ${svc.name} declares image ${svc.declaredImage} but its running pods report the older ${svc.observedImage} — the deploy has not taken (the old version is still serving), so no incident fires.`
+      reason = `Service ${svc.name} declares image ${svc.declaredImage} but its running pods report the older ${svc.observedImage}: the deploy has not taken (the old version is still serving), so no incident fires.`
       recommendation = RECOMMENDATION_DEPLOY_STUCK_ROLLOUT
     } else if (direction === 'running-newer') {
       // Running ahead of the manifest: the cluster serves a newer image than the
       // checkout declares — a stale manifest or an out-of-band change, not a
       // rollout that failed. Dampened so it never anchors a root cause.
       confidence = DEPLOY_RUNNING_AHEAD_CONFIDENCE
-      reason = `Service ${svc.name} declares image ${svc.declaredImage} but its running pods report the newer ${svc.observedImage} — the running cluster is ahead of the manifest (the manifest, or the checkout it was extracted from, is behind the deployed image), not a stuck rollout, so no incident fires.`
+      reason = `Service ${svc.name} declares image ${svc.declaredImage} but its running pods report the newer ${svc.observedImage}: the running cluster is ahead of the manifest (the manifest, or the checkout it was extracted from, is behind the deployed image), not a stuck rollout, so no incident fires.`
       recommendation = RECOMMENDATION_DEPLOY_RUNNING_AHEAD
     } else {
       // The tags disagree but are not comparable (a `latest`/digest tag on either
       // side): a real mismatch whose direction the detector does not assert.
       confidence = DEPLOY_IMAGE_DIFFERS_CONFIDENCE
-      reason = `Service ${svc.name} declares image ${svc.declaredImage} but its running pods report ${svc.observedImage} — the two differ; their tags are not directly comparable, so the direction of the drift is undetermined.`
+      reason = `Service ${svc.name} declares image ${svc.declaredImage} but its running pods report ${svc.observedImage}. The two differ; their tags are not directly comparable, so the direction of the drift is undetermined.`
       recommendation = RECOMMENDATION_DEPLOY_IMAGE_DIFFERS
     }
     out.push({
@@ -1026,7 +1026,7 @@ function detectSymbolMismatches(
       incidentCount: g.count,
       confidence: SYMBOL_MISMATCH_CONFIDENCE,
       reason:
-        `Code${where} declares access to ${member} the runtime object does not have — ` +
+        `Code${where} declares access to ${member} the runtime object does not have: ` +
         `${g.latest.service} raised "${g.latest.errorMessage}"${times}. ` +
         `The declared access (EXTRACTED) and the runtime shape (OBSERVED) disagree at symbol grain.`,
       recommendation:
@@ -1121,7 +1121,7 @@ function detectObservedFailingEdge(graph: NeatGraph, bucket: EdgeBucket): Diverg
       confidence: OBSERVED_FAILING_CONFIDENCE,
       reason:
         `Code declares ${bucket.source} → ${bucket.target} (${bucket.type}) and production observes it, ` +
-        `but ${errorCount}/${spanCount} observed calls fail (${pct}% error rate) — the declared dependency ` +
+        `but ${errorCount}/${spanCount} observed calls fail (${pct}% error rate), so the declared dependency ` +
         `is predominantly failing. The declared intent (EXTRACTED) and the observed behaviour (OBSERVED) diverge.`,
       recommendation:
         'Treat this as a broken declared dependency, not a coverage gap: production runs the call the code ' +
@@ -1298,13 +1298,13 @@ function detectObservedFailingIncidents(
       ...(typeof g.httpStatusCode === 'number' ? { httpStatusCode: g.httpStatusCode } : {}),
       confidence: OBSERVED_FAILING_CONFIDENCE,
       reason:
-        `Code${where} declares an external call that production observes failing — ` +
+        `Code${where} declares an external call that production observes failing: ` +
         `${g.latest.service} recorded ${label}: "${g.latest.errorMessage}"${times}. ` +
-        `The declared call (EXTRACTED) and the observed failure (OBSERVED) diverge — ` +
+        `The declared call (EXTRACTED) and the observed failure (OBSERVED) diverge: ` +
         `the dependency is reached and does not work.`,
       recommendation:
         `The declared call is running in production and failing at the transport or response level (${label}). ` +
-        'Check the target host/endpoint the code reaches, connectivity, and the call’s deadline — a wrong or ' +
+        'Check the target host/endpoint the code reaches, connectivity, and the call’s deadline. A wrong or ' +
         'unreachable host and an exceeded deadline both land here.',
     })
   }
@@ -1420,9 +1420,9 @@ function dampenDeadCodeProbes(
       confidence: Math.min(d.confidence, DEAD_CODE_PROBE_CONFIDENCE),
       reason:
         `${d.source} declares a ${engine} connection to a hardcoded-literal host (${host}) that production has never observed, ` +
-        `while it does observe another ${engine} store — this reads as a flag-gated or dead-code declaration (e.g. a fault-injection probe), not a real declared-vs-observed gap.`,
+        `while it does observe another ${engine} store, so this reads as a flag-gated or dead-code declaration (e.g. a fault-injection probe), not a real declared-vs-observed gap.`,
       recommendation:
-        'Confirm this is an intentional dead alternate — a fault-injection probe or a flag-gated branch. ' +
+        'Confirm this is an intentional dead alternate: a fault-injection probe or a flag-gated branch. ' +
         'If it is meant to run in production, check the feature flag or conditional that gates it; if not, it can be ignored or removed.',
     }
   })

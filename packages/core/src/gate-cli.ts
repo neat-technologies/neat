@@ -3,8 +3,9 @@ import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
+import { BLAST_RADIUS_WARNS_TEXT, blastRadiusWarns, blockingConditions } from '@neat.is/types'
 import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
-import { SECURITY_SCOPE, advisoryConditionNames, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
+import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
@@ -37,10 +38,9 @@ import { bold, dim, green, red, amber } from './style.js'
 //   The base defaults to where this branch forked from the default branch, the head
 //   to the working tree, uncommitted changes included.
 // - The checkout form, the CI seam neat-action shells to: `--base` and `--head` are
-//   two directories already on disk, and the ceilings are required. It prints the
+//   two directories already on disk, and the ceilings are optional (ADR-325). It prints the
 //   bare verdict as JSON and nothing else, exactly as before the verb was public.
 
-const DEFAULT_CEILING = { maxFiles: 50, maxServices: 10 }
 // --budget is read by the scan guard (scan-supervisor.ts) before the verb runs; it's accepted here.
 const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--findings', '--budget', '--conditions', '--proof']
 const USAGE = [
@@ -64,9 +64,10 @@ const USAGE = [
   '  --steps <file>      with --sandbox: more QA steps to run, from a JSON file',
   '  --findings <file>   with --sandbox: a Recon QA agent pass\'s findings, replayed on base',
   '                      and head with no model (recon-repro); the agent\'s own call is advisory',
-  '  --max-files <N>     blast-radius ceiling on changed files plus their direct',
-  '                      dependents (default 50)',
-  '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
+  '  --max-files <N>     blast-radius limit on changed files plus their direct',
+  '                      dependents. Unset, over 50 is reported but doesn\'t fail the gate',
+  '  --max-services <N>  blast-radius limit on services touched. Unset, over 10 is',
+  '                      reported but doesn\'t fail the gate',
   '  --budget <seconds>  stop extracting after this long and report partial coverage',
   '                      (default 900; 0 for none). Partial coverage is a note, except',
   '                      that security is unknown (not passing) if the budget ran out',
@@ -365,8 +366,11 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
       })),
     ]
   }
+  // Only the ceilings the caller set: an unset one is measured at its default and only warns (ADR-325).
   const gateInput: GateInput = {
-    blastRadius: { maxFiles: maxFiles ?? DEFAULT_CEILING.maxFiles, maxServices: maxServices ?? DEFAULT_CEILING.maxServices },
+    ...(maxFiles !== undefined || maxServices !== undefined
+      ? { blastRadius: { ...(maxFiles !== undefined ? { maxFiles } : {}), ...(maxServices !== undefined ? { maxServices } : {}) } }
+      : {}),
     ...(tests ? { tests: tests as 'pass' | 'fail' } : {}),
   }
 
@@ -374,8 +378,8 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   const baseIsDir = base !== undefined && (await isDir(path.resolve(cwd, base)))
   const headIsDir = head !== undefined && (await isDir(path.resolve(cwd, head)))
   if (baseIsDir || headIsDir) {
-    if (!baseIsDir || !headIsDir || maxFiles === undefined || maxServices === undefined || parsed.json) {
-      err('neat gate: with checkout directories, pass --base and --head as directories and both ceilings, without --json\n')
+    if (!baseIsDir || !headIsDir || parsed.json) {
+      err('neat gate: with checkout directories, pass --base and --head as directories, without --json\n')
       return 2
     }
     let verdict: NoRegressionGateVerdict
@@ -541,7 +545,8 @@ async function runRefForm(a: {
       subject = undefined
     }
   }
-  const advisory = advisoryConditionNames(evaluated)
+  // The verdict's own list: non-required providers and an advisory blast radius (ADR-325).
+  const advisory = verdict.advisory ?? []
   const run: GateRun = {
     verdict,
     baseSha,
@@ -582,13 +587,13 @@ function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string
   const lines = [
     `${bold('neat gate')} ${dim(`base ${(run.baseSha ?? "").slice(0, 7)} (${baseLabel}), head ${headLabel}`)}`,
     '',
-    ...v.conditions.map((c) => `  ${STATUS_COLOR[c.status](c.status.padEnd(7))} ${label(c.name).padEnd(width)}  ${dim(c.detail)}`),
+    ...v.conditions.map((c) => `  ${STATUS_COLOR[c.status](c.status.padEnd(7))} ${label(c.name).padEnd(width)}  ${dim(c.detail)}${blastRadiusWarns(v, c) ? amber(` ${BLAST_RADIUS_WARNS_TEXT}`) : ''}`),
     '',
   ]
   if (v.findings.length > 0) lines.push(`  ${v.findings.length} finding(s). --json lists them.`, '')
   const note = coverageNote(v.coverage)
   if (note) lines.push(`  ${amber(note)}`, '')
-  const notPassing = v.conditions.filter((c) => c.status !== 'pass').length
+  const notPassing = blockingConditions(v).filter((c) => c.status !== 'pass').length
   lines.push(v.passed ? green('passed.') : red(`did not pass: ${notPassing} condition(s) not passing.`), '')
   return lines.join('\n')
 }
