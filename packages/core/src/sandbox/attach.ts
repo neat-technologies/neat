@@ -1,7 +1,7 @@
 import { INSTRUMENTATION_RELEASE } from '../installers/python-instrumentations.js'
 import { placeWrapper, shellTokens, WRAPPER } from '../installers/python-start-path.js'
 import { RECON_ENV } from '../recon-coverage.js'
-import type { SandboxRuntime } from './runtime.js'
+import { neatFetchFlags, type SandboxRuntime } from './runtime.js'
 import { SINK_ALIAS, SINK_PORT } from './sink.js'
 
 // How a service whose image NEAT planned runs with NEAT's instrumentation (recon-oracles.md
@@ -27,9 +27,25 @@ function otlpEnv(serviceName: string | null): Record<string, string> {
   }
 }
 
-/** The attach layer FROM a planned Node image. */
+/**
+ * Where the attach layer installs otel-node: a directory of its own in the unprivileged user's
+ * home, outside the app's tree, that must not exist yet (a repo's install script could have made it).
+ */
+export const OTEL_PREFIX = '/home/node/.neat-otel'
+
+/**
+ * The attach layer FROM a planned Node image (recon-oracles.md). It runs as the image's
+ * unprivileged user, never root: the image already holds the repo's code, and no root step runs
+ * after that (sandbox-qa.md section 1). otel-node goes into a directory of its own, never the app's
+ * node_modules (npm in a pnpm or Yarn tree re-resolves and rebuilds the app's own dependencies,
+ * neat#2375), fetched with no user, project or global npm config, from the public registry.
+ */
 export function nodeAttachDockerfile(image: string): string {
-  return `FROM ${image}\nRUN npm install --no-save --no-audit --no-fund @neat.is/otel-node@${OTEL_NODE_VERSION}\n`
+  return [
+    `FROM ${image}`,
+    `RUN test ! -e ${OTEL_PREFIX} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && : > ${OTEL_PREFIX}/.npm-globalconfig && npm install ${neatFetchFlags(OTEL_PREFIX)} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
+    '',
+  ].join('\n')
 }
 
 /**
@@ -102,7 +118,7 @@ export const NOT_INSTALLED = 'neat-otel did not install beside its dependencies'
 
 export function planAttach(o: { runtime: SandboxRuntime; image: string; serviceName: string | null; command: readonly string[] }): Attach {
   if (o.runtime === 'node') {
-    return { ok: true, dockerfile: nodeAttachDockerfile(o.image), env: { NODE_OPTIONS: '--require @neat.is/otel-node/register', ...otlpEnv(o.serviceName) }, optional: false }
+    return { ok: true, dockerfile: nodeAttachDockerfile(o.image), env: { NODE_OPTIONS: `--require ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.cjs`, ...otlpEnv(o.serviceName) }, optional: false }
   }
   const command = wrapPythonCommand(o.command)
   if (!command) return { ok: false, reason: NOT_PLACED }

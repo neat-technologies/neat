@@ -272,7 +272,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   let sinkName: string | null = null
   let stubName: string | null = null
   let unattached: string | null = NOT_PLANNED
-  const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, command }) => {
+  const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, command, hold }) => {
     sinkName = await startSink(x, network, id)
     if (!sinkName) return null
     // Everything started or built here, the last first. A boot that stops part way drops it all.
@@ -282,6 +282,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     }
     let caPath: string | null = null
     if (stubPlan.hosts.length > 0) {
+      hold(`neat-stub-${id}`)
       undo.push(async () => removeBuild(x, `neat-stub-${id}`, id))
       const stub = await startStub(x, network, stubPlan, id, scratch, options.stubBase)
       if (!stub) {
@@ -300,6 +301,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       await fs.mkdir(layer, { recursive: true })
       await fs.writeFile(path.join(layer, 'Dockerfile'), attach.dockerfile)
       const tag = `${image}-otel`
+      hold(tag)
       undo.push(async () => removeBuild(x, tag, id))
       const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
       if (built.code === 0) {
@@ -314,6 +316,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     }
     if (caPath) {
       const tag = `${image}-trust`
+      hold(tag)
       undo.push(async () => removeBuild(x, tag, id))
       if (!(await buildTrustLayer(x, { image: run, caPath, dir: path.join(scratch, 'trust'), tag, id }))) {
         await teardown()

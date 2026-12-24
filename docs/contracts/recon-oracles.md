@@ -53,7 +53,7 @@ Recon reuses all of it; none of it is rebuilt.
 ## 2. Telemetry: attach and sink
 
 **Attach, only in images NEAT plans.** A booted service whose image NEAT plans ([`sandbox-qa.md`](./sandbox-qa.md) §3, Node and Python) gets NEAT's instrumentation:
-- **Node.** `@neat.is/otel-node` is installed in the image build, the only phase with network, and loaded with `NODE_OPTIONS=--require @neat.is/otel-node/register`, the same attach `neat init` writes (ADR-069, ADR-232). Its start command is unchanged.
+- **Node.** `@neat.is/otel-node` is installed in the image build, the only phase with network, in a layer `FROM` the planned image, as that image's unprivileged user, never root: the image already holds the repo's code (sandbox-qa.md section 1). It goes into a directory of its own that must not exist yet, `/home/node/.neat-otel`, never the app's `node_modules`: an install into the app's tree would re-resolve the app's own dependencies with npm, which a pnpm or Yarn workspace does not survive (neat#2375). It is fetched with sandbox-qa.md section 1's fetch flags, and loaded with `NODE_OPTIONS=--require /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.cjs`, the same register module `neat init` wires (ADR-069, ADR-232), by path instead of by name. A layer that fails to build makes the side `unknown` with `sandbox-unavailable` (NEAT's side), since the layer is NEAT's.
 - **Python** (neat#2139). `neat-otel` is installed in the image build too, with a JSON exporter for the sink and the instrumentation for each library the image has. The start command then runs under `opentelemetry-instrument`, where the start-path plan `neat init` uses puts it (ADR-322).
   - **The app's own packages never change.** What the image already has is a constraint on the install, so the layer only adds. When the two can't both be met (an app pinned to an older OpenTelemetry, a Python the pinned instrumentation doesn't support), the layer doesn't build, and the service runs without it.
   - **A command NEAT can't place runs unattached.** One launcher is placed, bare or as `sh -c "<one command>"` (which is how `app.start` runs). A chained shell command, a script, a launcher the plan doesn't know, and one in an environment of its own (a path, `uv run`) are not rewritten or guessed at.
@@ -64,7 +64,7 @@ Recon reuses all of it; none of it is rebuilt.
 
 | Variable | Value |
 |---|---|
-| `NODE_OPTIONS` (Node) | `--require @neat.is/otel-node/register` |
+| `NODE_OPTIONS` (Node) | `--require /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.cjs` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://neat-sink:4318` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` |
 | `OTEL_SERVICE_NAME` | the graph's service name for that service (the compose name's service, [`sandbox-qa.md`](./sandbox-qa.md) §7) |
