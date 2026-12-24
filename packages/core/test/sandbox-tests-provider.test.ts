@@ -269,6 +269,7 @@ describe('the reason on each unknown (neat#2214)', () => {
       'timed-out': 'repo-timeout',
       'out-of-memory': 'capacity',
       'failing-on-base': 'failing-on-base',
+      'browser-unavailable': 'sandbox-unavailable',
     })
   })
 
