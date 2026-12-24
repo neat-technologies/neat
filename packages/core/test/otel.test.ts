@@ -92,6 +92,42 @@ describe('parseOtlpRequest', () => {
     expect(spans[1].dbName).toBe('neatdemo')
   })
 
+  // The stable semconv names (instrumentation-pg 0.76: db.system.name, db.namespace) (#2379).
+  function dbSpanBody(attributes: { key: string; value: { stringValue: string } }[]): OtlpTracesRequest {
+    return {
+      resourceSpans: [
+        {
+          resource: { attributes: [{ key: 'service.name', value: { stringValue: 'service-a' } }] },
+          scopeSpans: [{ spans: [{ traceId: 't', spanId: 's', name: 'pg.query:SELECT orders', kind: 3, attributes }] }],
+        },
+      ],
+    }
+  }
+
+  it('carries db.namespace as sent beside db.name (#2379)', () => {
+    const [span] = parseOtlpRequest(
+      dbSpanBody([
+        { key: 'db.system.name', value: { stringValue: 'postgresql' } },
+        { key: 'db.namespace', value: { stringValue: 'orders' } },
+      ]),
+    )
+    expect(span!.dbSystem).toBe('postgresql')
+    expect(span!.dbName).toBeUndefined()
+    expect(span!.dbNamespace).toBe('orders')
+  })
+
+  it('keeps db.name and db.namespace apart when a span carries both (#2379)', () => {
+    const [span] = parseOtlpRequest(
+      dbSpanBody([
+        { key: 'db.system', value: { stringValue: 'postgresql' } },
+        { key: 'db.name', value: { stringValue: 'legacy' } },
+        { key: 'db.namespace', value: { stringValue: 'stable' } },
+      ]),
+    )
+    expect(span!.dbName).toBe('legacy')
+    expect(span!.dbNamespace).toBe('stable')
+  })
+
   it('hoists messaging.system and the canonical destination onto the parsed span', () => {
     const spans = parseOtlpRequest({
       resourceSpans: [
