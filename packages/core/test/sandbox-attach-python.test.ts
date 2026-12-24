@@ -61,7 +61,14 @@ describe('the Python attach', () => {
     const a = plan(['python', 'main.py'])
     if (!a.ok) throw new Error('attach')
     expect(a.dockerfile).toMatch(/^FROM img:1\nRUN python -m pip list --format=freeze/)
-    expect(a.dockerfile.match(/pip install [^&]*/g)!.every((i) => i.includes('-c /tmp/neat-app.txt'))).toBe(true)
+    const installs = a.dockerfile.match(/[^&]*pip [^&]*install [^&]*/g)!
+    expect(installs).toHaveLength(2)
+    for (const i of installs) {
+      expect(i).toContain('-c /tmp/neat-app.txt')
+      // Nothing of the repo's can redirect the fetch (sandbox-qa.md section 1).
+      expect(i).toContain('PIP_CONFIG_FILE=/dev/null python -m pip --isolated install')
+      expect(i).toContain('--index-url https://pypi.org/simple/')
+    }
     expect(a.dockerfile).toContain('neat-otel==0.1.0 ')
     expect(a.optional).toBe(true)
     expect(a.env).toEqual({

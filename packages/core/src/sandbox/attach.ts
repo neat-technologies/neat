@@ -53,10 +53,12 @@ export function nodeAttachDockerfile(image: string): string {
  * OTLP/JSON, and the instrumentation for each library the image has, which
  * `opentelemetry-bootstrap` lists. What the app installed is a constraint on every install here,
  * so the layer adds packages and never changes one of the app's. When the two can't both be met
- * the layer doesn't build, and the service runs without it.
+ * the layer doesn't build, and the service runs without it. It runs as the image's unprivileged
+ * user, and fetches from the public index with no config file or PIP_* variable to redirect it
+ * (sandbox-qa.md section 1).
  */
 export function pythonAttachDockerfile(image: string): string {
-  const pip = 'python -m pip install --no-cache-dir -c /tmp/neat-app.txt'
+  const pip = 'PIP_CONFIG_FILE=/dev/null python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple/ -c /tmp/neat-app.txt'
   return [
     `FROM ${image}`,
     'RUN python -m pip list --format=freeze --exclude-editable > /tmp/neat-app.txt \\',

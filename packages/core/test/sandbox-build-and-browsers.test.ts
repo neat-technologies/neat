@@ -152,10 +152,16 @@ describe('browsers for tests that drive one', () => {
     const tests = await planTests(dir)
     const app = await planImage(dir)
     if (!tests.ok || !app.ok) throw new Error('no plan')
-    const { nodeAttachDockerfile } = await import('../src/sandbox/attach.js')
+    const { nodeAttachDockerfile, pythonAttachDockerfile } = await import('../src/sandbox/attach.js')
+    const py = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-py-chain-'))
+    await fs.writeFile(path.join(py, 'requirements.txt'), 'flask\n')
+    const pyApp = await planImage(py)
+    await fs.rm(py, { recursive: true, force: true })
+    if (!pyApp.ok) throw new Error('no python plan')
     const chains = [
       [browserDockerfile('node:20-slim', tests.plan.browsers!), fromImage(tests.plan.dockerfile, 'browsers')!.dockerfile],
       [withBuildStep(app.plan.dockerfile, app.plan.buildCommand), nodeAttachDockerfile('app')],
+      [pyApp.plan.dockerfile, pythonAttachDockerfile('app')],
     ]
     for (const chain of chains) {
       let repoIn = false

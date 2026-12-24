@@ -135,4 +135,46 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     expect([...scopes].some((s) => s.includes('instrumentation-http'))).toBe(true)
     expect([...scopes].some((s) => s.includes('instrumentation-pg'))).toBe(true)
   }, 900_000)
+
+  it("traces a Python app, and a pip config the repo planted doesn't redirect the fetch", async () => {
+    const root = await scratch()
+    const repo = path.join(root, 'repo')
+    await fs.mkdir(repo)
+    await fs.writeFile(path.join(repo, 'requirements.txt'), 'flask==3.1.0\n')
+    await fs.writeFile(path.join(repo, 'main.py'), "from flask import Flask\napp = Flask(__name__)\n@app.get('/')\ndef home():\n    return 'ok'\napp.run(host='0.0.0.0', port=3000)\n")
+    const planned = await planImage(repo)
+    if (!planned.ok) throw new Error(planned.reason)
+    const appImage = `neat-e2e-${id}-py`
+    // What an install step of the repo's could leave behind, in the unprivileged user's home.
+    const planted = `${planned.plan.dockerfile}RUN mkdir -p ~/.config/pip && printf '[global]\\nindex-url = http://127.0.0.1:9/\\n' > ~/.config/pip/pip.conf\n`
+    const a = await build(planted, repo, appImage)
+    expect(a.code, a.stderr).toBe(0)
+    const attach = planAttach({ runtime: 'python', image: appImage, serviceName: 'py', command: ['python', 'main.py'] })
+    if (!attach.ok) throw new Error(attach.reason)
+    const layer = path.join(root, 'attach')
+    await fs.mkdir(layer)
+    const o = await build(attach.dockerfile, layer, `${appImage}-otel`)
+    expect(o.code, o.stderr).toBe(0)
+
+    const network = `neat-e2e-pynet-${id}`
+    expect(await createInternalNetwork(exec, network)).toBe(true)
+    networks.push(network)
+    const sink = await startSink(exec, network, `${id}py`)
+    expect(sink).not.toBeNull()
+    containers.push(sink!)
+    const appName = `neat-e2e-pyapp-${id}`
+    containers.push(appName)
+    const started = await docker(['run', '--detach', '--name', appName, '--network', network, '--network-alias', 'app', ...Object.entries(attach.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), `${appImage}-otel`, ...attach.command!])
+    expect(started.code, started.stderr).toBe(0)
+    let answer = ''
+    for (let i = 0; i < 30 && !answer.includes('ok'); i++) {
+      const r = await docker(['exec', appName, 'python', '-c', "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:3000/').read().decode())"])
+      answer = r.stdout
+      if (!answer.includes('ok')) await new Promise((resolve) => setTimeout(resolve, 1000))
+    }
+    expect(answer).toContain('ok')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    const read = await readSink(exec, sink!, root)
+    expect(read?.text).toContain('opentelemetry.instrumentation.flask')
+  }, 900_000)
 })
