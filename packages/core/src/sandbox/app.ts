@@ -157,7 +157,7 @@ export type BeforeStart = (ctx: {
   image?: string
   env?: Record<string, string>
   teardown?: () => Promise<void>
-} | null>
+} | { failed: string } | null>
 
 export interface AppOptions extends PlanOptions {
   exec: Exec
@@ -421,6 +421,8 @@ export async function withSandboxedApp<T>(
       const plannedRuntime = !useRepoDockerfile && planned.ok ? planned.plan.runtime : null
       const before = await options.beforeStart({ exec, network, image, id, scratch, planned: plannedRuntime, hold: (img) => void resources.images.push(img) }).catch(() => null)
       if (!before) return fail('sandbox-failed', 'the containers beside the app could not be started')
+      // A step that says which part failed is reported as that, so one sentence never covers two problems.
+      if ('failed' in before) return fail('sandbox-failed', before.failed)
       if (before.teardown) beforeTeardown = before.teardown
       if (before.image) runImage = before.image
       extraEnv = before.env ?? {}

@@ -1,4 +1,4 @@
-import type { GateCondition, GateEvidenceSection, GateRunRecord } from '@neat.is/types'
+import { gateTestFields, type GateCondition, type GateEvidenceSection, type GateRunRecord } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { markDeadlineOverrun, MIN_CHECK_START_MS, reportCheck } from './gate-progress.js'
 
@@ -164,13 +164,15 @@ export async function evaluateGateProviders(
       }
       const weighted = p.runWeighted === true && typeof result.required === 'boolean'
       // The provider's name wins over whatever `run` returned. Its reason (only on an
-      // unknown, as the schema holds) and its coverage note ride along unchanged.
+      // unknown, as the schema holds), its coverage note, and the tests check's testRunner and
+      // testNeeds (beside the reasons that allow them, neat#2441) ride along unchanged.
       const condition: GateCondition = {
         name: p.name,
         status: result.status,
         detail: weighted ? `${result.detail} (${result.required ? 'required' : 'not required'} in this run)` : result.detail,
         ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
         ...(result.coverage ? { coverage: result.coverage } : {}),
+        ...(result.status === 'unknown' ? gateTestFields(result) : {}),
       }
       out.push({
         condition,

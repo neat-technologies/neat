@@ -202,11 +202,12 @@ describe('bootCompose with a fake exec', () => {
     await boot.teardown()
   })
 
-  it("adds no layer and no second preload to a planned service whose own start loads otel-node (neat#2397)", async () => {
+  it('attaches to a planned service whose own start loads otel-node, as to any other (neat#2448)', async () => {
     const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
     dirs.push(checkout)
     await fs.mkdir(path.join(checkout, 'api'))
     await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node --import @neat.is/otel-node/register server.js' } }))
+    await fs.writeFile(path.join(checkout, 'api', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/@neat.is/otel-node': { version: '0.14.1' } } }))
     const calls: string[][] = []
     const exec: Exec = async (_cmd, args) => {
       calls.push(args)
@@ -217,39 +218,41 @@ describe('bootCompose with a fake exec', () => {
     }
     const plan = planComposeBoot({ services: svcs({ api: { build: './api' } }) })
     if (!plan.ok) throw new Error('plan')
-    const { otlpEnv, startCarriesPreload } = await import('../src/sandbox/recon-oracle-run.js')
-    const attach = { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv, ownPreload: startCarriesPreload }
-    const boot = await bootCompose({ exec, checkout, services: plan.services, attach, sleep: async () => {} })
-    expect(boot.services.find((s) => s.name === 'api')).toMatchObject({ attached: true, planned: 'node' })
-    // No attach image was built, and the run sets where to send spans without a preload of its own.
-    expect(calls.some((c) => c[0] === 'build' && c.some((a) => a.endsWith('-api-otel')))).toBe(false)
+    const { otlpEnv } = await import('../src/sandbox/recon-oracle-run.js')
+    const boot = await bootCompose({ exec, checkout, services: plan.services, attach: { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv }, sleep: async () => {} })
+    expect(calls.some((c) => c[0] === 'build' && c.some((a) => a.endsWith('-api-otel')))).toBe(true)
     const apiRun = calls.find((c) => c[0] === 'run' && c[1] === '--detach' && c.some((a) => a.endsWith('-api')))!
-    expect(apiRun).toEqual(expect.arrayContaining(['--env', 'OTEL_EXPORTER_OTLP_ENDPOINT=http://neat-sink:4318', '--env', 'OTEL_SERVICE_NAME=api']))
-    expect(apiRun.some((a) => a.startsWith('NODE_OPTIONS='))).toBe(false)
+    expect(apiRun.some((a) => a.startsWith('NODE_OPTIONS=--import /home/node/.neat-otel/'))).toBe(true)
     await boot.teardown()
   })
 
-  it("reads a preload the service's compose entrypoint carries, with its command after it (neat#2397)", async () => {
+  it("calls a planned service whose attach layer didn't build layer-failed, NEAT's side, never the repo's build-failed (neat#2448)", async () => {
     const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
     dirs.push(checkout)
     await fs.mkdir(path.join(checkout, 'api'))
     await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }))
-    const calls: string[][] = []
+    const builds: string[][] = []
     const exec: Exec = async (_cmd, args) => {
-      calls.push(args)
+      if (args[0] === 'build') {
+        builds.push(args)
+        // The repo's planned image builds; NEAT's attach layer on it doesn't, and not for a network reason.
+        if (args.some((a) => a.endsWith('-api-otel'))) return ok({ code: 1, stderr: 'npm error code E403' })
+        return ok()
+      }
       if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
       if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
       if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
       return ok()
     }
-    const plan = planComposeBoot({ services: svcs({ api: { build: './api', entrypoint: ['node', '--import', '@neat.is/otel-node/register'], command: ['server.js'] } }) })
+    const plan = planComposeBoot({ services: svcs({ api: { build: './api' } }) })
     if (!plan.ok) throw new Error('plan')
-    const { otlpEnv, startCarriesPreload } = await import('../src/sandbox/recon-oracle-run.js')
-    const boot = await bootCompose({ exec, checkout, services: plan.services, attach: { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv, ownPreload: startCarriesPreload }, sleep: async () => {} })
-    expect(calls.some((c) => c[0] === 'build' && c.some((a) => a.endsWith('-api-otel')))).toBe(false)
-    const apiRun = calls.find((c) => c[0] === 'run' && c[1] === '--detach' && c.some((a) => a.endsWith('-api')))!
-    expect(apiRun.some((a) => a.startsWith('NODE_OPTIONS='))).toBe(false)
-    expect(apiRun).toEqual(expect.arrayContaining(['--env', 'OTEL_EXPORTER_OTLP_ENDPOINT=http://neat-sink:4318']))
+    const { otlpEnv } = await import('../src/sandbox/recon-oracle-run.js')
+    const { SERVICE_STATE_REASON } = await import('../src/sandbox/compose-run.js')
+    const boot = await bootCompose({ exec, checkout, services: plan.services, attach: { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv }, sleep: async () => {} })
+    expect(boot.services.find((s) => s.name === 'api')).toMatchObject({ state: 'layer-failed' })
+    expect(SERVICE_STATE_REASON['layer-failed']).toBe('sandbox-unavailable')
+    // Not a network failure, so built once.
+    expect(builds.filter((b) => b.some((a) => a.endsWith('-api-otel')))).toHaveLength(1)
     await boot.teardown()
   })
 
