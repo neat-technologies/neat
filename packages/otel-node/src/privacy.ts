@@ -12,12 +12,16 @@
 // backstop for a URL attribute set after start, not the main path.
 import type { Context } from '@opentelemetry/api'
 import { honestServerRoute, MountTemplates } from './route.js'
+import dbErrorTypes from './db-error-types.json' with { type: 'json' }
+import grpcStatusCodes from './grpc-status-codes.json' with { type: 'json' }
 
 type Attrs = Record<string, unknown>
 interface MutableSpan {
   kind?: number
   attributes?: Attrs
-  spanContext?: () => { traceId?: string }
+  spanContext?: () => { traceId?: string; spanId?: string }
+  status?: { code?: number; message?: string }
+  events?: Array<{ name?: string; attributes?: Attrs }>
 }
 
 // Attributes that carry a whole URL or a path-plus-query. `url.query` is the
@@ -233,6 +237,279 @@ export function stripRedisArguments(attrs: Attrs | undefined): boolean {
 
 const SPAN_KIND_CLIENT = 2
 
+// ── Database error text (#2370) ────────────────────────────────────────────
+// A database server that rejects a bound value echoes it in its error message
+// (`invalid input syntax for type integer: "<value>"`), and the instrumentation
+// copies that message into the span's status, the exception event's message
+// and the stack header. Only the text goes: the error class or code
+// (`exception.type`), the stack frames (the code locus, ADR-216) and every
+// attribute stay.
+
+// Off only when explicitly switched off; unset means on.
+export function stripDbErrorsEnabled(env: Env = process.env): boolean {
+  return onUnlessOff(env.NEAT_OTEL_STRIP_DB_ERRORS)
+}
+
+export const DB_ERROR_REDACTED = 'database error text redacted (NEAT_OTEL_STRIP_DB_ERRORS=0 keeps it)'
+
+// A Node system error code (`ECONNREFUSED`, `EAI_AGAIN`). Its message is
+// Node's own, names the peer and carries no bound value. No SQLSTATE starts
+// with E, and MySQL's `ER_*` codes don't match. A driver can use the same
+// shape for a server error (tedious's `EREQUEST`), so the message must also
+// read as Node's: it names the code itself (`connect ECONNREFUSED <addr>`).
+const NODE_SYSTEM_ERROR = /^(?:E[A-Z]+|EAI_[A-Z]+)$/
+
+function isNodeNetworkError(type: unknown, message: unknown): boolean {
+  return typeof type === 'string' && NODE_SYSTEM_ERROR.test(type) && typeof message === 'string' && new RegExp(`\\b${type}\\b`).test(message)
+}
+const STACK_FRAME = /^\s+at\s/
+
+function isDbClientSpan(span: MutableSpan): boolean {
+  const a = span.attributes
+  if (span.kind !== SPAN_KIND_CLIENT || !a) return false
+  const set = (v: unknown) => typeof v === 'string' && v.length > 0
+  return set(a['db.system']) || set(a['db.system.name'])
+}
+
+// Keeps the frames and the error's name; the header's message lines go.
+function redactStackHeader(stack: string, type: unknown, replacement: string = DB_ERROR_REDACTED): string {
+  const lines = stack.split('\n')
+  const firstFrame = lines.findIndex((l) => STACK_FRAME.test(l))
+  const head = /^([A-Za-z_$][\w$.]*)(?::|$)/.exec(lines[0] ?? '')?.[1] ?? (typeof type === 'string' && type ? type : 'Error')
+  const header = `${head}: ${replacement}`
+  return firstFrame === -1 ? header : [header, ...lines.slice(firstFrame)].join('\n')
+}
+
+// An exception type that marks a database error wherever it is recorded: the
+// app's own span, a framework's request-handler span, an ORM span. The codes
+// and classes are data (db-error-types.json), each captured from a real driver
+// error; code reads them and names no driver.
+const DB_ERROR_CODES = (dbErrorTypes as { codes: Array<{ pattern: string }> }).codes.map((c) => new RegExp(c.pattern))
+const DB_ERROR_CLASSES = new Set((dbErrorTypes as { classes: Array<{ name: string }> }).classes.map((c) => c.name))
+
+export function isDbErrorType(type: unknown): boolean {
+  if (typeof type !== 'string' || !type) return false
+  return DB_ERROR_CLASSES.has(type) || DB_ERROR_CODES.some((re) => re.test(type))
+}
+
+const GRPC_STATUS_NAMES = (grpcStatusCodes as { names: Record<string, string> }).names
+
+// A native gRPC failure: the span is an RPC and the exception's numeric type is
+// its own gRPC status code. Its text is not kept either: grpc-js sends a server
+// handler's error message to the caller as the status details, so the caller's
+// `14 UNAVAILABLE: <details>` can carry a database error's text, in a process
+// that never saw the database span. What stays is `<code> <NAME>`
+// (`2 UNKNOWN`), from the status code table. Undefined for any other span.
+export function grpcStatusLine(type: unknown, attrs: Attrs | undefined): string | undefined {
+  if (typeof type !== 'string' || !attrs || attrs['rpc.system'] === undefined) return undefined
+  if (String(attrs['rpc.grpc.status_code']) !== type) return undefined
+  const name = GRPC_STATUS_NAMES[type]
+  return name ? `${type} ${name}` : DB_ERROR_REDACTED
+}
+
+function redactEvent(a: Attrs, replacement: string = DB_ERROR_REDACTED): boolean {
+  let changed = false
+  if (typeof a['exception.message'] === 'string' && a['exception.message'] !== replacement) {
+    a['exception.message'] = replacement
+    changed = true
+  }
+  const st = a['exception.stacktrace']
+  if (typeof st === 'string') {
+    const next = redactStackHeader(st, a['exception.type'], replacement)
+    if (next !== st) {
+      a['exception.stacktrace'] = next
+      changed = true
+    }
+  }
+  return changed
+}
+
+// A remembered message shorter than this is not matched inside other text:
+// too short a string would redact unrelated messages that happen to hold it.
+const MIN_REMEMBERED = 12
+
+function containsAny(text: string, known: Iterable<string>): boolean {
+  for (const m of known) if (m.length >= MIN_REMEMBERED && text.includes(m)) return true
+  return false
+}
+
+// Mutates the span in place. Returns the original messages it redacted, so
+// the caller can match them on later spans of the same trace.
+//   - On a database CLIENT span, every exception event's text and the status
+//     message go, except a Node network error's (which names the peer).
+//   - On any span, an exception event whose type marks a database error
+//     (isDbErrorType) loses its text, and so does a status message equal to
+//     that event's original message: a framework or the app recorded the
+//     driver's error on its own span.
+//   - On any span, an exception message, stack header or status message that
+//     contains a message in `known` (database error text already redacted in
+//     this trace) loses its text: the same error re-recorded, or wrapped
+//     (`load failed: <message>`), with a type that says nothing.
+export function redactDbErrorText(span: MutableSpan, known: Iterable<string> = []): string[] {
+  const dbClient = isDbClientSpan(span)
+  const knownList = [...known]
+  let kept: string | undefined
+  let anyRedacted = false
+  let grpcStatus: string | undefined
+  const redacted = new Set<string>()
+  for (const ev of span.events ?? []) {
+    const a = ev?.attributes
+    if (ev?.name !== 'exception' || !a) continue
+    const type = a['exception.type']
+    const message = a['exception.message']
+    const stack = a['exception.stacktrace']
+    if (dbClient && isNodeNetworkError(type, message)) {
+      if (typeof message === 'string') kept = message
+      continue
+    }
+    const grpcLine = grpcStatusLine(type, span.attributes)
+    if (grpcLine !== undefined) {
+      redactEvent(a, grpcLine)
+      grpcStatus = grpcLine
+      continue
+    }
+    const seen =
+      (typeof message === 'string' && containsAny(message, knownList)) ||
+      (typeof stack === 'string' && containsAny(stackHeader(stack), knownList))
+    if (!dbClient && !isDbErrorType(type) && !seen) continue
+    if (typeof message === 'string' && message !== DB_ERROR_REDACTED) redacted.add(message)
+    redactEvent(a)
+    anyRedacted = true
+  }
+  const status = span.status
+  if (status && typeof status.message === 'string' && status.message && status.message !== DB_ERROR_REDACTED) {
+    const msg = status.message
+    const redact = dbClient
+      ? msg !== kept
+      : // A database error was on this span and the span failed: whatever the
+        // status says (a copy, a truncated copy, the app's own wording around
+        // the value) is about that error, so none of it is kept.
+        (anyRedacted && status.code === SPAN_STATUS_ERROR) ||
+        relatedTo(msg, redacted) ||
+        relatedTo(msg, knownList)
+    if (redact) {
+      if (dbClient) redacted.add(msg)
+      status.message = DB_ERROR_REDACTED
+    } else if (grpcStatus !== undefined) {
+      // The gRPC status message carries the same details as the exception.
+      status.message = grpcStatus
+    }
+  }
+  return [...redacted]
+}
+
+const SPAN_STATUS_ERROR = 2
+
+// A status message tied to a database error message: equal, containing it, or
+// contained in it (a truncated copy, as an app that caps its status length
+// writes). The shorter side must be long enough for the match to mean something.
+function relatedTo(status: string, messages: Iterable<string>): boolean {
+  for (const m of messages) {
+    if (status === m) return true
+    if (m.length >= MIN_REMEMBERED && status.includes(m)) return true
+    if (status.length >= MIN_REMEMBERED && m.includes(status)) return true
+  }
+  return false
+}
+
+function stackHeader(stack: string): string {
+  const lines = stack.split('\n')
+  const firstFrame = lines.findIndex((l) => STACK_FRAME.test(l))
+  return (firstFrame === -1 ? lines : lines.slice(0, firstFrame)).join('\n')
+}
+
+// A failed gRPC call's text: the instrumentation copies the error message to
+// the `grpc.error_message` attribute and the status message on both sides.
+// On the server it is the handler's own error (a database error's text, with
+// its code as `rpc.grpc.status_code`, `22P02`); grpc-js then sends that
+// message to the caller as the status details, so the client's text carries
+// it too. Both become `<code> <NAME>` from the status code table (`2 UNKNOWN`)
+// for a known code, else the redaction line. Returns whether anything changed.
+export function redactGrpcErrorText(span: MutableSpan): boolean {
+  const a = span.attributes
+  if (!a || a['rpc.system'] === undefined || a['rpc.grpc.status_code'] === undefined) return false
+  const code = String(a['rpc.grpc.status_code'])
+  if (code === '0') return false
+  // Fail closed: only a known gRPC status code (0 to 16) keeps anything, and
+  // that is its name. Any other code (a database code, tedious's `EREQUEST`,
+  // an `ERR_*`) is the handler's own error, so its text goes.
+  const name = GRPC_STATUS_NAMES[code]
+  const line = name ? `${code} ${name}` : DB_ERROR_REDACTED
+  let changed = false
+  if (typeof a['grpc.error_message'] === 'string' && a['grpc.error_message'] !== line) {
+    a['grpc.error_message'] = line
+    changed = true
+  }
+  const status = span.status
+  if (status && typeof status.message === 'string' && status.message && status.message !== line && status.message !== DB_ERROR_REDACTED) {
+    status.message = line
+    changed = true
+  }
+  return changed
+}
+
+// Per trace, the database error messages already redacted, so a later span of
+// the same trace that carries one (an ancestor recording the same error, or
+// wrapping it) loses it too. A database client span ends before the spans
+// that called it. Bounded three ways: at most `traceCap` traces (the oldest
+// goes first) and `perTrace` messages each; a trace's entry goes when the
+// first span this process started in it (its local root) ends; and an entry
+// older than `ttlMs` is dropped on the next look.
+export class DbErrorMessages {
+  private readonly byTrace = new Map<string, { root?: string; messages: Set<string>; at: number }>()
+  constructor(
+    private readonly traceCap = 1024,
+    private readonly perTrace = 16,
+    private readonly ttlMs = 60_000,
+    private readonly now: () => number = Date.now,
+  ) {}
+  private entry(traceId: string, create: boolean) {
+    let e = this.byTrace.get(traceId)
+    if (e && this.now() - e.at > this.ttlMs) {
+      this.byTrace.delete(traceId)
+      e = undefined
+    }
+    if (!e && create) {
+      if (this.byTrace.size >= this.traceCap) {
+        const oldest = this.byTrace.keys().next().value
+        if (oldest !== undefined) this.byTrace.delete(oldest)
+      }
+      e = { messages: new Set(), at: this.now() }
+      this.byTrace.set(traceId, e)
+    }
+    return e
+  }
+  started(traceId: string | undefined, spanId: string | undefined): void {
+    if (!traceId || !spanId) return
+    const e = this.entry(traceId, true)!
+    if (e.root === undefined) e.root = spanId
+  }
+  known(traceId: string | undefined): Iterable<string> {
+    return (traceId && this.entry(traceId, false)?.messages) || []
+  }
+  remember(traceId: string | undefined, messages: string[]): void {
+    if (!traceId || messages.length === 0) return
+    const e = this.entry(traceId, true)!
+    for (const m of messages) if (e.messages.size < this.perTrace) e.messages.add(m)
+  }
+  ended(traceId: string | undefined, spanId: string | undefined): void {
+    if (!traceId) return
+    const e = this.byTrace.get(traceId)
+    if (e && e.root === spanId) this.byTrace.delete(traceId)
+  }
+  get size(): number {
+    return this.byTrace.size
+  }
+}
+
+function spanIdOf(span: MutableSpan): string | undefined {
+  try {
+    return typeof span.spanContext === 'function' ? span.spanContext().spanId : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function traceIdOf(span: MutableSpan): string | undefined {
   try {
     return typeof span.spanContext === 'function' ? span.spanContext().traceId : undefined
@@ -243,7 +520,8 @@ function traceIdOf(span: MutableSpan): string | undefined {
 
 // Strips query strings from every span; on SERVER spans the end user's address
 // and user agent, and the concrete path once the route is templated; on CLIENT
-// spans the path of a push-service call; and the arguments of Redis commands.
+// spans the path of a push-service call; the arguments of Redis commands; and,
+// at a span's end, a database client span's error text.
 // Each part can be turned off on its own. Before any of that, a SERVER span's
 // route is checked against its own path (route.ts, #2271); that check is not a
 // strip and always runs.
@@ -252,12 +530,15 @@ export class NeatQueryStripSpanProcessor {
   private readonly client: boolean
   private readonly path: boolean
   private readonly redis: boolean
+  private readonly dbErrors: boolean
   private readonly mounts = new MountTemplates()
-  constructor(opts: { query?: boolean; client?: boolean; path?: boolean; redis?: boolean } = {}) {
+  private readonly dbMessages = new DbErrorMessages()
+  constructor(opts: { query?: boolean; client?: boolean; path?: boolean; redis?: boolean; dbErrors?: boolean } = {}) {
     this.query = opts.query ?? true
     this.client = opts.client ?? true
     this.path = opts.path ?? true
     this.redis = opts.redis ?? true
+    this.dbErrors = opts.dbErrors ?? true
   }
   private strip(span: MutableSpan): void {
     if (this.query) stripQueryAttributes(span.attributes)
@@ -270,6 +551,7 @@ export class NeatQueryStripSpanProcessor {
     // An Express router span names its mount template in http.route when it
     // starts; the server span reads them at its end.
     if (span.kind !== SPAN_KIND_SERVER) this.mounts.record(traceIdOf(span), span.attributes)
+    if (this.dbErrors) this.dbMessages.started(traceIdOf(span), spanIdOf(span))
     this.strip(span)
   }
   onEnd(span: MutableSpan): void {
@@ -278,6 +560,14 @@ export class NeatQueryStripSpanProcessor {
       honestServerRoute(span.attributes, mounts, opaque)
     }
     this.strip(span)
+    // The status and the exception event are set after the span starts, so the
+    // database error text comes off here, ahead of the exporter.
+    if (this.dbErrors) {
+      const trace = traceIdOf(span)
+      this.dbMessages.remember(trace, redactDbErrorText(span, this.dbMessages.known(trace)))
+      redactGrpcErrorText(span)
+      this.dbMessages.ended(trace, spanIdOf(span))
+    }
   }
   forceFlush(): Promise<void> {
     return Promise.resolve()
