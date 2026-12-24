@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "rename-account",
+  "platform": "ios",
+  "start": "app",
+  "inputs": { "name": "Weekend Reads" },
+  "steps": [
+    { "op": "press", "role": "button", "label": "Don’t Allow" },
+    { "op": "press", "role": "button", "label": "Settings" },
+    { "op": "press", "role": "button", "label": "On My iPhone" },
+    { "op": "fill", "role": "textField", "label": "On My iPhone", "input": "name" },
+    { "op": "back" },
+    { "op": "press", "role": "button", "label": "Done" },
+    { "op": "press", "role": "button", "label": "Settings" }
+  ],
+  "anchors": {
+    "present": [{ "role": "button", "label": "Weekend Reads" }],
+    "absent": [{ "role": "button", "label": "On My iPhone" }]
+  }
+}
