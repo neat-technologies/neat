@@ -78,7 +78,7 @@ describe('uiCandidates (recon-ui-flows.md §1)', () => {
 })
 
 const recording = (over: Partial<UiFlowRecording> = {}): UiFlowRecording => ({
-  version: 1, name: 'book-trial', platform: 'web', start: '/book', inputs: { pickup: 'NR2 4AB' }, allow: [], reach: [],
+  version: 1, name: 'book-trial', platform: 'web', start: '/book', inputs: { pickup: 'NR2 4AB' }, accounts: [], allow: [], reach: [],
   steps: [{ op: 'fill', role: 'textbox', label: 'Pickup address', input: 'pickup' }, { op: 'press', role: 'button', label: 'See prices' }],
   anchors: { present: [{ role: 'heading', label: 'Trial lesson' }], absent: [] },
   ...over,

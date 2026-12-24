@@ -61,6 +61,8 @@ export const UiFlowRecordingSchema = z
     /** A route template to open, or `app` for a native app's launch screen. */
     start: z.union([z.literal('app'), z.string().regex(/^\/\S{0,199}$/)]),
     inputs: z.record(INPUT, z.string().max(200)).default({}),
+    /** Names of the inputs the run's seed hook supplies (recon-ui-flows.md §4c). Never a value. */
+    accounts: z.array(INPUT).max(20).default([]),
     allow: z.array(UiDestructiveClassSchema).default([]),
     /**
      * The routes the flow reaches beyond its start, as `METHOD /template` (recon-ui-flows.md §4b), so
@@ -77,10 +79,17 @@ export const UiFlowRecordingSchema = z
       }),
   })
   .strict()
-  .refine((r) => r.steps.every((s) => !('input' in s) || s.input in r.inputs), {
-    message: 'every step input is declared in inputs',
+  .refine((r) => r.steps.every((s) => !('input' in s) || Object.hasOwn(r.inputs, s.input) || r.accounts.includes(s.input)), {
+    message: 'every step input is declared in inputs or accounts',
   })
+  .refine((r) => r.accounts.every((a) => !Object.hasOwn(r.inputs, a)), { message: 'a name is in inputs or accounts, not both' })
 export type UiFlowRecording = z.infer<typeof UiFlowRecordingSchema>
+
+/** The most characters one account value may have (recon-ui-flows.md §4c). */
+export const UI_ACCOUNT_VALUE_MAX = 2000
+
+/** The seed hook's answer, the last line of its stdout: every value a string. Never stored. */
+export const UiSeedHookOutputSchema = z.object({ accounts: z.record(z.string().min(1).max(UI_ACCOUNT_VALUE_MAX)) }).strict()
 
 /** One side's replay of one flow (recon-ui-flows.md §3). */
 export const UiFlowSideResultSchema = z.discriminatedUnion('status', [

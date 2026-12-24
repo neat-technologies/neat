@@ -52,21 +52,31 @@ export async function readSeededDatabase(baseDir: string): Promise<SeededDatabas
   if (!suite.ok || suite.suite.testData?.database !== 'seeded') return { ok: true, seed: null }
   const file = suite.suite.testData.seed
   if (file === undefined) return { ok: true, seed: { sql: '' } }
+  const found = await fileInCheckout(baseDir, file, 'seed file')
+  if (!found.ok) return found
+  if (found.size > SEED_MAX_BYTES) return { ok: false, detail: `the seed file ${file} is over ${SEED_MAX_BYTES} bytes` }
+  const sql = await fs.readFile(found.real, 'utf8').catch(() => null)
+  if (sql === null) return { ok: false, detail: `the seed file ${file} could not be read` }
+  return { ok: true, seed: { sql, file } }
+}
+
+/**
+ * A file base's suite names, as a regular file inside the checkout: a missing one, a symbolic link
+ * and one a linked directory leads out to are refused. `what` names it in the detail.
+ */
+export async function fileInCheckout(baseDir: string, file: string, what: string): Promise<{ ok: true; real: string; size: number } | { ok: false; detail: string }> {
   // Relative to the repository root, where the suite file itself is read from.
   const top = await gitRootOf(baseDir)
   const root = await fs.realpath(top).catch(() => path.resolve(top))
   const abs = path.resolve(root, file)
-  if (!abs.startsWith(root + path.sep)) return { ok: false, detail: `the seed file ${file} is outside the checkout` }
+  if (!abs.startsWith(root + path.sep)) return { ok: false, detail: `the ${what} ${file} is outside the checkout` }
   const st = await fs.lstat(abs).catch(() => null)
-  if (!st) return { ok: false, detail: `the seed file ${file} is missing` }
-  if (!st.isFile()) return { ok: false, detail: `the seed file ${file} is not a regular file` }
-  if (st.size > SEED_MAX_BYTES) return { ok: false, detail: `the seed file ${file} is over ${SEED_MAX_BYTES} bytes` }
+  if (!st) return { ok: false, detail: `the ${what} ${file} is missing` }
+  if (!st.isFile()) return { ok: false, detail: `the ${what} ${file} is not a regular file` }
   // Every parent must resolve inside the checkout too: a linked directory could lead out.
   const real = await fs.realpath(abs).catch(() => null)
-  if (!real || !real.startsWith(root + path.sep)) return { ok: false, detail: `the seed file ${file} is outside the checkout` }
-  const sql = await fs.readFile(real, 'utf8').catch(() => null)
-  if (sql === null) return { ok: false, detail: `the seed file ${file} could not be read` }
-  return { ok: true, seed: { sql, file } }
+  if (!real || !real.startsWith(root + path.sep)) return { ok: false, detail: `the ${what} ${file} is outside the checkout` }
+  return { ok: true, real, size: st.size }
 }
 
 /** NEAT's Postgres as a compose service, so it is planned and booted like any section 7 service. */
