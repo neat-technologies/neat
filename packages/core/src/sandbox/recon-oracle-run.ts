@@ -1,4 +1,3 @@
-import { neatFetchFlags } from './runtime.js'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -6,6 +5,7 @@ import { NodeType, Provenance, serviceId, type GraphEdge, type GraphNode, type Q
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { isRuntimeEdgeIn } from '../runtime-env.js'
+import { NOT_INSTALLED, NOT_PLANNED, planAttach } from './attach.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type BeforeStart } from './app.js'
 import { buildImageRetryingFetch, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
@@ -18,25 +18,23 @@ import { readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
 import { RECON_ORACLES, reconConnectors, reconDivergences, reconErrors, reconObservedBreaks, type ConnectorSide, type StubCall } from './recon-oracles.js'
 import { routeCalls, SAFE_METHODS } from './routes-provider.js'
-import { readSink, SINK_ALIAS, SINK_PORT, startSink } from './sink.js'
+import { readSink, startSink } from './sink.js'
 import { toRequest } from './steps-provider.js'
 import { buildTrustLayer, readStubLog, startStub } from './stub-container.js'
 import { externalHostOf, planRunStub, serviceIds, type StubPlan } from './stub-plan.js'
 import { readStubFixtures } from './stubs.js'
 
 // Recon's oracles in a real `neat gate --sandbox` (recon-oracles.md sections 1 to 3, neat#1982
-// D1b). Each side boots on its own internal network beside its own neat-sink. A planned Node
-// image gets @neat.is/otel-node in a layer built FROM it (the build is the only phase with
-// network) and the OTLP variables. A repo Dockerfile, and a planned Python image until neat-otel's
-// attach is wired, run unattached and are named in the coverage note. The same traffic goes to
+// D1b). Each side boots on its own internal network beside its own neat-sink. A planned image runs
+// attached (attach.ts): otel-node or neat-otel in a layer built FROM it, and the OTLP variables. A
+// repo Dockerfile, a pulled image and a Python start NEAT can't place run unattached and are named
+// in the coverage note. The same traffic goes to
 // both sides: the routes check's calls on head's graph, then the QA steps planQaSteps runs. Two
 // seconds after the last request the sink is read back, and each side's scratch graph is built.
 // When the graphs or the fixtures name an external host, each side also gets its own stub
 // (sandbox-qa.md section 8, neat#2140): no vendor is ever called, and recon-connectors compares
 // the two stub logs.
 
-/** The @neat.is/otel-node release a planned Node image installs. */
-export const OTEL_NODE_VERSION = '0.14.0'
 /** Wait after the last request so the batch processors flush (recon-oracles.md section 2). */
 const FLUSH_MS = 2000
 
@@ -64,23 +62,6 @@ export function rootServiceName(graph: NeatGraph): string | null {
   const root = services.find((s) => ['', '.', undefined].includes((s as { repoPath?: string }).repoPath))
   const pick = root ?? (services.length === 1 ? services[0] : undefined)
   return pick ? (pick as { name: string }).name : null
-}
-
-/**
- * The OTLP variables a planned, attached service gets (recon-oracles.md section 2), the preload included:
- * every planned Node app is attached, also one whose own start loads otel-node (neat#2448).
- */
-export function otlpEnv(serviceName: string | null): Record<string, string> {
-  return {
-    // --import, not --require: it installs the ESM loader hook, so an ES-module app's own imports are
-    // traced too; a CommonJS app gets the same spans either way (recon-oracles.md, neat#2397).
-    NODE_OPTIONS: `--import ${OTEL_PREFIX}/node_modules/@neat.is/otel-node/register.mjs`,
-    OTEL_EXPORTER_OTLP_ENDPOINT: `http://${SINK_ALIAS}:${SINK_PORT}`,
-    OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
-    ...(serviceName ? { OTEL_SERVICE_NAME: serviceName } : {}),
-    OTEL_RESOURCE_ATTRIBUTES: `deployment.environment.name=${RECON_ENV}`,
-    OTEL_BSP_SCHEDULE_DELAY: '200',
-  }
 }
 
 // NEAT's preload, however it was written: `neat init` writes `--require` or `--import` of
@@ -151,27 +132,6 @@ export const LAYER_FAILED = 'the tracing layer could not be built'
 const STUB_FAILED = 'the stub for outbound hosts could not be started'
 const TRUST_FAILED = "the layer that trusts the stub's certificate could not be built"
 
-/**
- * Where the attach layer installs otel-node: a directory of its own in the unprivileged user's
- * home, outside the app's tree, that must not exist yet (a repo's install script could have made it).
- */
-export const OTEL_PREFIX = '/home/node/.neat-otel'
-
-/**
- * The attach layer FROM a planned Node image (recon-oracles.md). It runs as the image's
- * unprivileged user, never root: the image already holds the repo's code, and no root step runs
- * after that (sandbox-qa.md section 1). otel-node goes into a directory of its own, never the app's
- * node_modules (npm in a pnpm or Yarn tree re-resolves and rebuilds the app's own dependencies,
- * neat#2375), fetched with no user, project or global npm config, from the public registry.
- */
-export function attachDockerfile(image: string): string {
-  return [
-    `FROM ${image}`,
-    `RUN test ! -e ${OTEL_PREFIX} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && : > ${OTEL_PREFIX}/.npm-globalconfig && npm install ${neatFetchFlags(OTEL_PREFIX)} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
-    '',
-  ].join('\n')
-}
-
 /** One request of the run's traffic, with the compose service a QA step names (sandbox-qa.md section 5). */
 export type TrafficRequest = AppRequest & { service?: string }
 
@@ -195,8 +155,14 @@ export async function oracleTraffic(ctx: GateContext, options: ReconOracleOption
   return [...calls, ...plan.run.map((s) => ({ ...toRequest(s.step), ...(s.step.service ? { service: s.step.service } : {}) }))]
 }
 
+/** One booted service: whether it ran attached, and why not (attach.ts), when it didn't. */
+interface Attachment {
+  name: string
+  unattached?: string
+}
+
 type SideRun =
-  | { ok: true; side: ScratchSide; unattached: string | null; stub: ConnectorSide }
+  | { ok: true; side: ScratchSide; attachment: Attachment[]; stub: ConnectorSide }
   | { ok: false; result: Omit<GateProviderResult, 'name'> }
 
 const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'sandbox-unavailable' | 'repo-timeout' | 'service-exited'> = {
@@ -316,7 +282,7 @@ async function runComposeSide(
       stub = await startStub(exec, network, stubPlan, id, scratch, options.stubBase)
       if (!stub) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's stub could not be started` } }
     }
-    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, ...(stub ? { caPath: stub.caPath } : {}), attach: { dockerfile: attachDockerfile, env: otlpEnv } })
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, ...(stub ? { caPath: stub.caPath } : {}), attach: planAttach })
     const root = composeRootService(plan.services)
     const target = boot.services.find((s) => s.name === root.name)
     if (!target || target.state !== 'ready' || target.port === undefined) {
@@ -355,10 +321,10 @@ async function runComposeSide(
       scanPath: dir,
       errorsPath: path.join(work, `${which}-errors.ndjson`),
     })
-    const unattached = boot.services.filter((s) => !s.attached).map((s) => s.name)
+    const attachment = boot.services.map((s) => ({ name: s.name, ...(s.attached ? {} : { unattached: s.unattached ?? NOT_PLANNED }) }))
     // Every planned service's start and NODE_OPTIONS, as compose runs them, besides the checkout's manifests.
     const starts = plan.services.flatMap((s) => [[...(s.entrypoint ?? []), ...(s.command ?? [])].join(' '), s.env['NODE_OPTIONS'] ?? ''])
-    return { ok: true, side: { ...side, ownOtelNode: await declaresOtelNode(dir, starts) }, unattached: unattached.length > 0 ? unattached.join(', ') : null, stub: calls }
+    return { ok: true, side: { ...side, ownOtelNode: await declaresOtelNode(dir, starts) }, attachment, stub: calls }
   } finally {
     await boot?.teardown()
     if (sinkName) await removeContainer(exec, sinkName)
@@ -378,10 +344,10 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   const service = rootServiceName(extracted)
   let sinkName: string | null = null
   let stubName: string | null = null
-  let unattached: string | null = null
+  let unattached: string | null = NOT_PLANNED
   const qaApp = await readQaConfig(dir).catch(() => null)
   const appConfig = qaApp && qaApp.ok ? (qaApp.config.app ?? {}) : {}
-  const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, hold }) => {
+  const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, command, hold }) => {
     sinkName = await startSink(x, network, id)
     if (!sinkName) return { failed: RECEIVER_FAILED }
     // Everything started or built here, the last first. A boot that stops part way drops it all.
@@ -402,22 +368,27 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       caPath = stub.caPath
     }
     let run = image
-    let env: Record<string, string> | undefined
-    if (planned === 'node') {
+    const attach = planned ? planAttach({ runtime: planned, image, serviceName: service, command: command ?? [] }) : null
+    let attached: typeof attach = null
+    if (attach && !attach.ok) unattached = attach.reason
+    if (attach?.ok) {
       const layer = path.join(scratch, 'attach')
       await fs.mkdir(layer, { recursive: true })
-      await fs.writeFile(path.join(layer, 'Dockerfile'), attachDockerfile(image))
+      await fs.writeFile(path.join(layer, 'Dockerfile'), attach.dockerfile)
       const tag = `${image}-otel`
       hold(tag)
       undo.push(async () => removeBuild(x, tag, id))
       const built = await buildImageRetryingFetch(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
-      if (built.code !== 0) {
+      if (built.code === 0) {
+        run = tag
+        attached = attach
+        unattached = null
+      } else if (attach.optional) unattached = NOT_INSTALLED
+      else {
         await teardown()
         return { failed: LAYER_FAILED }
       }
-      run = tag
-      env = otlpEnv(service)
-    } else unattached = service ?? which
+    }
     if (caPath) {
       const tag = `${image}-trust`
       hold(tag)
@@ -428,7 +399,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       }
       run = tag
     }
-    return { image: run, ...(env ? { env } : {}), teardown }
+    return { image: run, ...(attached?.ok ? { env: attached.env, ...(attached.command ? { command: attached.command } : {}) } : {}), teardown }
   }
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, beforeStart }, async (app) => {
@@ -453,7 +424,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     errorsPath: path.join(work, `${which}-errors.ndjson`),
   })
   const starts = [appConfig.start ?? '', appConfig.env?.['NODE_OPTIONS'] ?? '']
-  return { ok: true, side: { ...side, ownOtelNode: await declaresOtelNode(dir, starts) }, unattached, stub }
+  return { ok: true, side: { ...side, ownOtelNode: await declaresOtelNode(dir, starts) }, attachment: [{ name: service ?? 'the app', ...(unattached ? { unattached } : {}) }], stub }
 }
 
 type OracleName = (typeof RECON_ORACLES)[number]
@@ -478,7 +449,7 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
     if (!base.ok) return all(base.result)
     const head = await runSide(ctx, 'head', traffic, plan, options, work)
     if (!head.ok) return all(head.result)
-    const unattached = [...new Set([base.unattached, head.unattached].filter((s): s is string => s !== null))]
+    const unattached = [...new Set([...base.attachment, ...head.attachment].flatMap((s) => (s.unattached ? [`${s.name} (${s.unattached})`] : [])))]
     const note = unattached.length > 0 ? { note: `unattached, so its calls are missing from the run graph: ${unattached.join(', ')}` } : null
     const withNote = (r: GateProviderResult): GateProviderResult => (note && !r.coverage ? { ...r, coverage: note } : r)
     // What the runs called that the stub didn't answer for: said on recon-connectors, never passed over.
@@ -491,10 +462,14 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
       headServices: serviceIds(ctx.headGraph),
       hosts: { served: plan.hosts.length, unserved },
     })
+    // A service attached on one side only would read as calls that broke, or errors that are new.
+    const uneven = base.attachment.filter((b) => head.attachment.some((h) => h.name === b.name && !h.unattached !== !b.unattached)).map((s) => s.name)
+    const spans = (name: OracleName, judge: () => GateProviderResult): GateProviderResult =>
+      withNote(uneven.length > 0 ? { name, status: 'unknown', reason: 'no-run-spans', detail: `attached on one side only, so the runs can't be compared: ${uneven.join(', ')}` } : judge())
     return {
-      'recon-errors': withNote(reconErrors(base.side, head.side)),
-      'recon-divergences': withNote(reconDivergences(base.side, head.side)),
-      'recon-observed-breaks': withNote(
+      'recon-errors': spans('recon-errors', () => reconErrors(base.side, head.side)),
+      'recon-divergences': spans('recon-divergences', () => reconDivergences(base.side, head.side)),
+      'recon-observed-breaks': spans('recon-observed-breaks', () =>
         reconObservedBreaks({
           ...(ctx.liveGraph ? { production: ctx.liveGraph } : {}),
           baseExtracted: ctx.baseGraph,

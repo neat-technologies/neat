@@ -4,7 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ComposeService } from '../src/extract/shared.js'
 import { composeArgv, isImageReference, literalEnv, planComposeBoot, type PlannedService } from '../src/sandbox/compose-plan.js'
-import { bootCompose, serviceRunArgs } from '../src/sandbox/compose-boot.js'
+import { planAttach } from '../src/sandbox/attach.js'
+import { bootCompose, serviceRunArgs, type ComposeBootOptions } from '../src/sandbox/compose-boot.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 
 // Booting a compose topology (sandbox-qa.md section 7). The planner is pure; the boot runs
@@ -189,10 +190,10 @@ describe('bootCompose with a fake exec', () => {
     }
     const plan = planComposeBoot({ services: svcs({ api: { build: './api', depends_on: ['cache'] }, cache: { image: 'redis:7' } }) })
     if (!plan.ok) throw new Error('plan')
-    const attach = { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: (name: string) => ({ OTEL_SERVICE_NAME: name, NODE_OPTIONS: '--require x' }) }
+    const attach: ComposeBootOptions['attach'] = (s) => ({ ok: true, dockerfile: `FROM ${s.image}\nRUN true\n`, env: { OTEL_SERVICE_NAME: s.serviceName, NODE_OPTIONS: '--require x' }, optional: false })
     const boot = await bootCompose({ exec, checkout, services: plan.services, attach, sleep: async () => {} })
     expect(boot.services.find((s) => s.name === 'api')).toMatchObject({ attached: true, planned: 'node' })
-    expect(boot.services.find((s) => s.name === 'cache')!.attached).toBeUndefined()
+    expect(boot.services.find((s) => s.name === 'cache')).toMatchObject({ unattached: 'NEAT did not plan its image' })
     const runs = calls.filter((c) => c[0] === 'run' && c[1] === '--detach')
     const apiRun = runs.find((r) => r.some((a) => a.endsWith('-api')))!
     const cacheRun = runs.find((r) => r.some((a) => a.endsWith('-cache')))!
@@ -218,8 +219,7 @@ describe('bootCompose with a fake exec', () => {
     }
     const plan = planComposeBoot({ services: svcs({ api: { build: './api' } }) })
     if (!plan.ok) throw new Error('plan')
-    const { otlpEnv } = await import('../src/sandbox/recon-oracle-run.js')
-    const boot = await bootCompose({ exec, checkout, services: plan.services, attach: { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv }, sleep: async () => {} })
+    const boot = await bootCompose({ exec, checkout, services: plan.services, attach: planAttach, sleep: async () => {} })
     expect(calls.some((c) => c[0] === 'build' && c.some((a) => a.endsWith('-api-otel')))).toBe(true)
     const apiRun = calls.find((c) => c[0] === 'run' && c[1] === '--detach' && c.some((a) => a.endsWith('-api')))!
     expect(apiRun.some((a) => a.startsWith('NODE_OPTIONS=--import /home/node/.neat-otel/'))).toBe(true)
@@ -246,9 +246,8 @@ describe('bootCompose with a fake exec', () => {
     }
     const plan = planComposeBoot({ services: svcs({ api: { build: './api' } }) })
     if (!plan.ok) throw new Error('plan')
-    const { otlpEnv } = await import('../src/sandbox/recon-oracle-run.js')
     const { SERVICE_STATE_REASON } = await import('../src/sandbox/compose-run.js')
-    const boot = await bootCompose({ exec, checkout, services: plan.services, attach: { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv }, sleep: async () => {} })
+    const boot = await bootCompose({ exec, checkout, services: plan.services, attach: planAttach, sleep: async () => {} })
     expect(boot.services.find((s) => s.name === 'api')).toMatchObject({ state: 'layer-failed' })
     expect(SERVICE_STATE_REASON['layer-failed']).toBe('sandbox-unavailable')
     // Not a network failure, so built once.

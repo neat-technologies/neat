@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { buildImage, createInternalNetwork, removeBuild, removeContainer, removeNetwork, spawnExec } from '../src/sandbox/docker.js'
-import { OTEL_PREFIX, attachDockerfile, otlpEnv } from '../src/sandbox/recon-oracle-run.js'
+import { OTEL_PREFIX, nodeAttachDockerfile, otlpEnv, planAttach } from '../src/sandbox/attach.js'
 import { browserDockerfile, planImage, withBuildStep } from '../src/sandbox/runtime.js'
 import { POSTGRES_IMAGE } from '../src/sandbox/seeded-postgres.js'
 import { readSink, startSink } from '../src/sandbox/sink.js'
@@ -122,7 +122,9 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     const layer = path.join(root, 'attach')
     await fs.mkdir(layer)
     const attached = `${appImage}-otel`
-    const o = await build(attachDockerfile(appImage), layer, attached)
+    const attach = planAttach({ runtime: 'node', image: appImage, serviceName: 'api', command: ['pnpm', 'start'] })
+    if (!attach.ok) throw new Error(attach.reason)
+    const o = await build(attach.dockerfile!, layer, attached)
     expect(o.code, o.stderr).toBe(0)
 
     const network = `neat-e2e-net-${id}`
@@ -136,7 +138,7 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     expect((await docker(['run', '--detach', '--name', db, '--network', network, '--network-alias', 'db', '-e', 'POSTGRES_PASSWORD=neat', POSTGRES_IMAGE], 300_000)).code).toBe(0)
     const appName = `neat-e2e-app-${id}`
     containers.push(appName)
-    const env = { ...otlpEnv('api'), PORT: '3000', DATABASE_URL: 'postgres://postgres:neat@db:5432/postgres' }
+    const env = { ...attach.env, PORT: '3000', DATABASE_URL: 'postgres://postgres:neat@db:5432/postgres' }
     const started = await docker(['run', '--detach', '--name', appName, '--network', network, '--network-alias', 'app', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), attached, 'pnpm', 'start'])
     expect(started.code, started.stderr).toBe(0)
 
@@ -157,6 +159,48 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     }
     expect([...scopes].some((s) => s.includes('instrumentation-http'))).toBe(true)
     expect([...scopes].some((s) => s.includes('instrumentation-pg'))).toBe(true)
+  }, 900_000)
+
+  it("traces a Python app, and a pip config the repo planted doesn't redirect the fetch", async () => {
+    const root = await scratch()
+    const repo = path.join(root, 'repo')
+    await fs.mkdir(repo)
+    await fs.writeFile(path.join(repo, 'requirements.txt'), 'flask==3.1.0\n')
+    await fs.writeFile(path.join(repo, 'main.py'), "from flask import Flask\napp = Flask(__name__)\n@app.get('/')\ndef home():\n    return 'ok'\napp.run(host='0.0.0.0', port=3000)\n")
+    const planned = await planImage(repo)
+    if (!planned.ok) throw new Error(planned.reason)
+    const appImage = `neat-e2e-${id}-py`
+    // What an install step of the repo's could leave behind, in the unprivileged user's home.
+    const planted = `${planned.plan.dockerfile}RUN mkdir -p ~/.config/pip && printf '[global]\\nindex-url = http://127.0.0.1:9/\\n' > ~/.config/pip/pip.conf\n`
+    const a = await build(planted, repo, appImage)
+    expect(a.code, a.stderr).toBe(0)
+    const attach = planAttach({ runtime: 'python', image: appImage, serviceName: 'py', command: ['python', 'main.py'] })
+    if (!attach.ok) throw new Error(attach.reason)
+    const layer = path.join(root, 'attach')
+    await fs.mkdir(layer)
+    const o = await build(attach.dockerfile!, layer, `${appImage}-otel`)
+    expect(o.code, o.stderr).toBe(0)
+
+    const network = `neat-e2e-pynet-${id}`
+    expect(await createInternalNetwork(exec, network)).toBe(true)
+    networks.push(network)
+    const sink = await startSink(exec, network, `${id}py`)
+    expect(sink).not.toBeNull()
+    containers.push(sink!)
+    const appName = `neat-e2e-pyapp-${id}`
+    containers.push(appName)
+    const started = await docker(['run', '--detach', '--name', appName, '--network', network, '--network-alias', 'app', ...Object.entries(attach.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), `${appImage}-otel`, ...attach.command!])
+    expect(started.code, started.stderr).toBe(0)
+    let answer = ''
+    for (let i = 0; i < 30 && !answer.includes('ok'); i++) {
+      const r = await docker(['exec', appName, 'python', '-c', "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:3000/').read().decode())"])
+      answer = r.stdout
+      if (!answer.includes('ok')) await new Promise((resolve) => setTimeout(resolve, 1000))
+    }
+    expect(answer).toContain('ok')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    const read = await readSink(exec, sink!, root)
+    expect(read?.text).toContain('opentelemetry.instrumentation.flask')
   }, 900_000)
 
   it("traces an ES-module app's own imports through the attach layer: its queries and its routes (neat#2397)", async () => {
@@ -186,7 +230,7 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     const layer = path.join(root, 'attach')
     await fs.mkdir(layer)
     const attached = `${appImage}-otel`
-    const o = await build(attachDockerfile(appImage), layer, attached)
+    const o = await build(nodeAttachDockerfile(appImage), layer, attached)
     expect(o.code, o.stderr).toBe(0)
 
     const network = `neat-e2e-esmnet-${id}`
@@ -259,7 +303,7 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     const layer = path.join(root, 'attach')
     await fs.mkdir(layer)
     const attached = `${appImage}-otel`
-    expect((await build(attachDockerfile(appImage), layer, attached)).code).toBe(0)
+    expect((await build(nodeAttachDockerfile(appImage), layer, attached)).code).toBe(0)
 
     const network = `neat-e2e-oldnet-${id}`
     expect(await createInternalNetwork(exec, network)).toBe(true)
@@ -403,7 +447,7 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
       const layerDir = path.join(root, 'attach')
       await fs.mkdir(layerDir)
       const doubled = `${image}-otel`
-      expect((await build(attachDockerfile(image), layerDir, doubled)).code).toBe(0)
+      expect((await build(nodeAttachDockerfile(image), layerDir, doubled)).code).toBe(0)
       // Server spans for the route so far: the request above, answered once.
       const serverSpans = async () => {
         let n = 0
