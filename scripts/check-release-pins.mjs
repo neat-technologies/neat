@@ -6,10 +6,11 @@
 //     older umbrella resolve newer code, so a rollback or a reproduction runs
 //     something else.
 //  2. otel-node, which the installer writes into users' apps with a caret, is
-//     versioned by what those apps receive: a patch release may not change its
-//     @opentelemetry/* ranges or its engines (fails), and a change to its
-//     load path (register.*, src/wire.ts) is reported for the person cutting
-//     the release to judge (warns).
+//     versioned by what those apps receive: a patch release may not move a
+//     runtime dependency to a new release line, add or remove one, or change
+//     its engines (fails); a change to its load path (register.*, src/wire.ts)
+//     is reported for the person cutting the release to judge (warns), and
+//     the release notes must mention otel-node (fails when they don't).
 //
 //   node scripts/check-release-pins.mjs            # both checks, against the previous release tag
 //   node scripts/check-release-pins.mjs --pins     # check 1 only (no git history needed)
@@ -65,13 +66,24 @@ if (!process.argv.includes('--pins')) {
     // A patch release: what changed in otel-node since the previous tag?
     const before = JSON.parse(git('show', `${prev.t}:${OTEL_NODE}/package.json`))
     const now = pkgs.find((p) => p.dir === 'otel-node').json
-    const otelRanges = (j) =>
-      Object.fromEntries(Object.entries(j.dependencies ?? {}).filter(([n]) => n.startsWith('@opentelemetry/')))
-    const a = otelRanges(before)
-    const b = otelRanges(now)
-    for (const n of new Set([...Object.keys(a), ...Object.keys(b)])) {
-      if (a[n] !== b[n]) {
-        fail(`${OTEL_NODE}: ${n} moved from ${a[n] ?? '(none)'} to ${b[n] ?? '(none)'} since ${prev.t}; that reaches every instrumented app through its caret, so it ships as a minor (${maj}.${min + 1}.0), not ${version}`)
+    // Every runtime dependency reaches users' apps through the caret the
+    // installer writes, so compare them all, by release line: the major, or
+    // the minor on 0.x (the range a caret allows). A new line, or a
+    // dependency added or removed, ships as a minor; a range moved within
+    // its line (a security floor) is reported.
+    const lineOf = (spec) => {
+      const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(spec))
+      if (!m) return String(spec)
+      return m[1] === '0' ? `0.${m[2]}` : m[1]
+    }
+    const a = before.dependencies ?? {}
+    const b = now.dependencies ?? {}
+    for (const n of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
+      if (a[n] === b[n]) continue
+      if (a[n] === undefined || b[n] === undefined || lineOf(a[n]) !== lineOf(b[n])) {
+        fail(`${OTEL_NODE}: dependency ${n} moved from ${a[n] ?? '(none)'} to ${b[n] ?? '(none)'} since ${prev.t}; that reaches every instrumented app through its caret, so it ships as a minor (${maj}.${min + 1}.0), not ${version}`)
+      } else {
+        warn(`${OTEL_NODE}: dependency ${n} moved from ${a[n]} to ${b[n]} since ${prev.t}, within its release line`)
       }
     }
     if (JSON.stringify(before.engines ?? {}) !== JSON.stringify(now.engines ?? {})) {
@@ -79,6 +91,18 @@ if (!process.argv.includes('--pins')) {
     }
     const commits = git('log', '--format=%h %s', `${prev.t}..HEAD`, '--', ...LOAD_PATH)
     if (commits) {
+      // The release notes must tell users what changed in their apps.
+      let notes
+      try {
+        notes = readFileSync(`docs/releases/v${version}.md`, 'utf8')
+      } catch {
+        notes = undefined
+      }
+      if (notes === undefined) {
+        warn(`docs/releases/v${version}.md is missing; it must say what the otel-node load-path change does in users' apps`)
+      } else if (!/otel-node/.test(notes)) {
+        fail(`${OTEL_NODE} load path changed since ${prev.t}, but docs/releases/v${version}.md doesn't mention otel-node; say what changes in users' apps`)
+      }
       warn(`${OTEL_NODE} load path changed since ${prev.t} in a patch release (${version}). Redaction and fail-closed fixes ship as patches; a change to the SDK's wiring or start-up behaviour ships as a minor:\n${commits}`)
     }
   }
