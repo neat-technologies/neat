@@ -51,7 +51,8 @@ afterEach(async () => {
   while (dirs.length) await fs.rm(dirs.pop()!, { recursive: true, force: true })
 })
 
-const PYPI_TODAY = { 'PyPI:neat-otel': { versions: ['0.1.0'] } }
+// An index that serves nothing the installer's own range (>=0.1.0) accepts.
+const PYPI_TOO_OLD = { 'PyPI:neat-otel': { versions: ['0.0.9'] } }
 
 async function reqsService(extra = ''): Promise<string> {
   const dir = await tmp('neat-2420-reqs-')
@@ -74,8 +75,8 @@ async function pyprojectService(tail = ''): Promise<string> {
 
 describe('checkServed', () => {
   it('PyPI: no served version satisfies the range', async () => {
-    setIndexLookup(fakeIndex(PYPI_TODAY))
-    expect(await checkServed('PyPI', 'neat-otel', '>=0.1.1')).toEqual({ status: 'not-served', served: ['0.1.0'] })
+    setIndexLookup(fakeIndex(PYPI_TOO_OLD))
+    expect(await checkServed('PyPI', 'neat-otel', '>=0.1.1')).toEqual({ status: 'not-served', served: ['0.0.9'] })
   })
   it('PyPI: a served version satisfies the range', async () => {
     setIndexLookup(fakeIndex({ 'PyPI:neat-otel': { versions: ['0.1.0', '0.1.2'] } }))
@@ -101,32 +102,32 @@ describe('checkServed', () => {
 
 describe('Python: neat-otel not served', () => {
   it('requirements.txt: the plan changes nothing, lists it unplaced, and the apply fails with the file untouched', async () => {
-    setIndexLookup(fakeIndex(PYPI_TODAY))
+    setIndexLookup(fakeIndex(PYPI_TOO_OLD))
     const dir = await reqsService()
     const before = await fs.readFile(path.join(dir, 'requirements.txt'), 'utf8')
     const plan = await pythonInstaller.plan(dir, { project: 'shop' })
     expect(plan.dependencyEdits).toEqual([])
     expect(plan.entrypointEdits).toEqual([])
     expect(plan.unserved).toEqual([
-      { file: path.join(dir, 'requirements.txt'), name: 'neat-otel', range: '>=0.1.1', index: 'PyPI', served: ['0.1.0'] },
+      { file: path.join(dir, 'requirements.txt'), name: 'neat-otel', range: '>=0.1.0', index: 'PyPI', served: ['0.0.9'] },
     ])
-    expect(plan.warnings?.[0]).toContain('neat-otel>=0.1.1 is not on PyPI (PyPI serves 0.1.0)')
+    expect(plan.warnings?.[0]).toContain('neat-otel>=0.1.0 is not on PyPI (PyPI serves 0.0.9)')
     expect(plan.warnings?.[0]).toContain('NEAT changed nothing in this service')
     const patch = renderPatch([{ installer: 'python', plan }])
     expect(patch).toContain('### unplaced: NEAT package not served by its index')
-    expect(patch).toContain('  neat-otel>=0.1.1')
+    expect(patch).toContain('  neat-otel>=0.1.0')
     expect(patch).not.toContain('### dependencies')
 
     const result = await pythonInstaller.apply(plan)
     expect(result.outcome).toBe('failed')
-    expect(result.reason).toBe('neat-otel>=0.1.1 is not on PyPI; NEAT changed nothing in this service')
+    expect(result.reason).toBe('neat-otel>=0.1.0 is not on PyPI; NEAT changed nothing in this service')
     expect(result.writtenFiles).toEqual([])
     expect(await fs.readFile(path.join(dir, 'requirements.txt'), 'utf8')).toBe(before)
     expect(await fs.readFile(path.join(dir, 'Procfile'), 'utf8')).toBe('web: python app.py\n')
   })
 
   it('pyproject.toml: the same', async () => {
-    setIndexLookup(fakeIndex(PYPI_TODAY))
+    setIndexLookup(fakeIndex(PYPI_TOO_OLD))
     const dir = await pyprojectService()
     const before = await fs.readFile(path.join(dir, 'pyproject.toml'), 'utf8')
     const plan = await pythonInstaller.plan(dir, { project: 'shop' })
@@ -153,15 +154,15 @@ describe('Python: not checked never blocks', () => {
     expect(plan.unserved).toBeUndefined()
     expect(plan.dependencyEdits.map((e) => e.name)).toContain('neat-otel')
     expect(plan.warnings).toContainEqual(
-      expect.stringContaining('neat-otel>=0.1.1 not verified: PyPI could not be reached (no answer in 5s). Writing it as planned'),
+      expect.stringContaining('neat-otel>=0.1.0 not verified: PyPI could not be reached (no answer in 5s). Writing it as planned'),
     )
     const result = await pythonInstaller.apply(plan)
     expect(result.outcome).toBe('instrumented')
-    expect(await fs.readFile(path.join(dir, 'requirements.txt'), 'utf8')).toContain('neat-otel>=0.1.1')
+    expect(await fs.readFile(path.join(dir, 'requirements.txt'), 'utf8')).toContain('neat-otel>=0.1.0')
   })
 
   it('a private index in the environment: not asked, not blocked', async () => {
-    setIndexLookup(fakeIndex(PYPI_TODAY))
+    setIndexLookup(fakeIndex(PYPI_TOO_OLD))
     process.env.PIP_INDEX_URL = 'https://pypi.internal.example.com/simple'
     const dir = await reqsService()
     const plan = await pythonInstaller.plan(dir, { project: 'shop' })
@@ -171,21 +172,21 @@ describe('Python: not checked never blocks', () => {
   })
 
   it('PIP_INDEX_URL pointing at pypi.org is still checked', async () => {
-    setIndexLookup(fakeIndex(PYPI_TODAY))
+    setIndexLookup(fakeIndex(PYPI_TOO_OLD))
     process.env.PIP_INDEX_URL = 'https://pypi.org/simple'
     const plan = await pythonInstaller.plan(await reqsService(), { project: 'shop' })
     expect(plan.unserved).toHaveLength(1)
   })
 
   it('an --index-url line in requirements.txt', async () => {
-    setIndexLookup(fakeIndex(PYPI_TODAY))
+    setIndexLookup(fakeIndex(PYPI_TOO_OLD))
     const plan = await pythonInstaller.plan(await reqsService('--index-url https://mirror.example.com/simple\n'), { project: 'shop' })
     expect(plan.unserved).toBeUndefined()
     expect(plan.warnings).toContainEqual(expect.stringContaining('requirements.txt sets --index-url'))
   })
 
   it('a [[tool.uv.index]] or [[tool.poetry.source]] in pyproject.toml', async () => {
-    setIndexLookup(fakeIndex(PYPI_TODAY))
+    setIndexLookup(fakeIndex(PYPI_TOO_OLD))
     for (const tail of [
       '\n[[tool.uv.index]]\nname = "internal"\nurl = "https://mirror.example.com/simple"\n',
       '\n[[tool.poetry.source]]\nname = "internal"\nurl = "https://mirror.example.com/simple"\n',
@@ -198,7 +199,7 @@ describe('Python: not checked never blocks', () => {
   })
 
   it('NEAT_INDEX_CHECK=off skips the check', async () => {
-    setIndexLookup(fakeIndex(PYPI_TODAY))
+    setIndexLookup(fakeIndex(PYPI_TOO_OLD))
     process.env.NEAT_INDEX_CHECK = 'off'
     const plan = await pythonInstaller.plan(await reqsService(), { project: 'shop' })
     expect(asked).toEqual([])
@@ -226,7 +227,7 @@ describe('Node: @neat.is/otel-node not served', () => {
 
 describe('neat init --apply exits 1 when an apply failed', () => {
   it('a service whose neat-otel is not served', async () => {
-    setIndexLookup(fakeIndex(PYPI_TODAY))
+    setIndexLookup(fakeIndex(PYPI_TOO_OLD))
     const repo = await reqsService()
     const home = await tmp('neat-2420-home-')
     const prevHome = process.env.NEAT_HOME
@@ -260,14 +261,14 @@ describe('neat init --apply exits 1 when an apply failed', () => {
     expect(exitCode).toBe(1)
     const text = out.join('\n')
     expect(text).toMatch(/apply: .*failed 1/)
-    expect(text).toContain('neat-otel>=0.1.1 is not on PyPI')
+    expect(text).toContain('neat-otel>=0.1.0 is not on PyPI')
     expect(await fs.readFile(path.join(repo, 'requirements.txt'), 'utf8')).toBe('flask==3.0.0\n')
   })
 })
 
 describe('the bare run counts a failed apply', () => {
   it('applyInstallersOver tallies the service as failed and writes nothing', async () => {
-    setIndexLookup(fakeIndex(PYPI_TODAY))
+    setIndexLookup(fakeIndex(PYPI_TOO_OLD))
     const repo = await reqsService()
     const { discoverServices } = await import('../src/extract/services.js')
     const { applyInstallersOver } = await import('../src/orchestrator.js')
@@ -287,7 +288,7 @@ describe('the bare run counts a failed apply', () => {
       console.warn = prevWarn
       console.log = prevLog
     }
-    expect(err.join('\n')).toContain('neat-otel>=0.1.1 is not on PyPI; NEAT changed nothing in this service')
+    expect(err.join('\n')).toContain('neat-otel>=0.1.0 is not on PyPI; NEAT changed nothing in this service')
     expect(await fs.readFile(path.join(repo, 'requirements.txt'), 'utf8')).toBe('flask==3.0.0\n')
   })
 })
