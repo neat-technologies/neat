@@ -21,12 +21,14 @@ export interface ExecResult {
 // sit on a command line (a case's expected recipients) reaches a container. Otherwise stdin is closed.
 // `outputCap` raises how much of stdout and stderr is kept, for a caller that reads data back (the
 // request container's `json` answers, app.ts).
-export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string; outputCap?: number }) => Promise<ExecResult>
+// `keepTail`: past the cap, keep the last `outputCap` characters as well as the first, joined by a
+// marker line, so a run's closing summary survives a chatty run (the tests check reads it).
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string; outputCap?: number; keepTail?: boolean }) => Promise<ExecResult>
 
 // Enough to read an exit summary, small enough that a chatty test run cannot fill memory.
 const OUTPUT_CAP = 64 * 1024
 
-export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPUT_CAP }) =>
+export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPUT_CAP, keepTail = false }) =>
   new Promise((resolve) => {
     // Once a stop signal has arrived nothing new is started and no call returns (cleanup.ts):
     // the run stays where it is while everything it made is removed, and the process then
@@ -36,6 +38,9 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPU
     const started = Date.now()
     let stdout = ''
     let stderr = ''
+    // With keepTail, what came past the cap, cut to its last `outputCap` characters.
+    let stdoutTail = ''
+    let stderrTail = ''
     let timedOut = false
     let settled = false
     const finish = (code: number | null): void => {
@@ -43,7 +48,8 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPU
       settled = true
       clearTimeout(timer)
       if (sandboxStopping()) return
-      resolve({ code, timedOut, stdout, stderr, durationMs: Date.now() - started })
+      const joined = (head: string, tail: string): string => (tail ? `${head}\n[... output cut ...]\n${tail}` : head)
+      resolve({ code, timedOut, stdout: joined(stdout, stdoutTail), stderr: joined(stderr, stderrTail), durationMs: Date.now() - started })
     }
     // Its own process group, so that ending it ends what it started too. `docker build` hands
     // the work to a separate plugin process, which outlives a client killed on its own and
@@ -60,10 +66,16 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPU
     }, timeoutMs)
     // Both are pipes (stdio: [..., 'pipe', 'pipe']), so they're never null here.
     child.stdout!.on('data', (chunk: Buffer) => {
-      if (stdout.length < outputCap) stdout += chunk.toString('utf8').slice(0, outputCap - stdout.length)
+      const text = chunk.toString('utf8')
+      const room = outputCap - stdout.length
+      if (room > 0) stdout += text.slice(0, room)
+      if (keepTail && text.length > Math.max(room, 0)) stdoutTail = (stdoutTail + text.slice(Math.max(room, 0))).slice(-outputCap)
     })
     child.stderr!.on('data', (chunk: Buffer) => {
-      if (stderr.length < outputCap) stderr += chunk.toString('utf8').slice(0, outputCap - stderr.length)
+      const text = chunk.toString('utf8')
+      const room = outputCap - stderr.length
+      if (room > 0) stderr += text.slice(0, room)
+      if (keepTail && text.length > Math.max(room, 0)) stderrTail = (stderrTail + text.slice(Math.max(room, 0))).slice(-outputCap)
     })
     child.on('error', () => finish(null))
     child.on('close', (code) => finish(code))
@@ -204,6 +216,8 @@ export interface SandboxRun {
   network?: string
   /** Literal values the repo's QA file declares, never the host's environment. */
   env?: Record<string, string>
+  /** Keep the end of the output as well as the start (`Exec`). */
+  keepTail?: boolean
 }
 
 export function runArgs(opts: SandboxRun): string[] {
@@ -247,7 +261,7 @@ export async function runInSandbox(
 ): Promise<SandboxRunResult> {
   reportStep('run')
   try {
-    const result = await exec('docker', runArgs(opts), { timeoutMs: opts.limits.runTimeoutMs })
+    const result = await exec('docker', runArgs(opts), { timeoutMs: opts.limits.runTimeoutMs, ...(opts.keepTail ? { keepTail: true } : {}) })
     let outOfMemory = false
     if (!result.timedOut) {
       const inspect = await exec('docker', ['inspect', '--format', '{{.State.OOMKilled}}', opts.name], {

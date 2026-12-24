@@ -202,6 +202,57 @@ describe('bootCompose with a fake exec', () => {
     await boot.teardown()
   })
 
+  it("adds no layer and no second preload to a planned service whose own start loads otel-node (neat#2397)", async () => {
+    const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+    dirs.push(checkout)
+    await fs.mkdir(path.join(checkout, 'api'))
+    await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node --import @neat.is/otel-node/register server.js' } }))
+    const calls: string[][] = []
+    const exec: Exec = async (_cmd, args) => {
+      calls.push(args)
+      if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
+      if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      return ok()
+    }
+    const plan = planComposeBoot({ services: svcs({ api: { build: './api' } }) })
+    if (!plan.ok) throw new Error('plan')
+    const { otlpEnv, startCarriesPreload } = await import('../src/sandbox/recon-oracle-run.js')
+    const attach = { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv, ownPreload: startCarriesPreload }
+    const boot = await bootCompose({ exec, checkout, services: plan.services, attach, sleep: async () => {} })
+    expect(boot.services.find((s) => s.name === 'api')).toMatchObject({ attached: true, planned: 'node' })
+    // No attach image was built, and the run sets where to send spans without a preload of its own.
+    expect(calls.some((c) => c[0] === 'build' && c.some((a) => a.endsWith('-api-otel')))).toBe(false)
+    const apiRun = calls.find((c) => c[0] === 'run' && c[1] === '--detach' && c.some((a) => a.endsWith('-api')))!
+    expect(apiRun).toEqual(expect.arrayContaining(['--env', 'OTEL_EXPORTER_OTLP_ENDPOINT=http://neat-sink:4318', '--env', 'OTEL_SERVICE_NAME=api']))
+    expect(apiRun.some((a) => a.startsWith('NODE_OPTIONS='))).toBe(false)
+    await boot.teardown()
+  })
+
+  it("reads a preload the service's compose entrypoint carries, with its command after it (neat#2397)", async () => {
+    const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+    dirs.push(checkout)
+    await fs.mkdir(path.join(checkout, 'api'))
+    await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }))
+    const calls: string[][] = []
+    const exec: Exec = async (_cmd, args) => {
+      calls.push(args)
+      if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
+      if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      return ok()
+    }
+    const plan = planComposeBoot({ services: svcs({ api: { build: './api', entrypoint: ['node', '--import', '@neat.is/otel-node/register'], command: ['server.js'] } }) })
+    if (!plan.ok) throw new Error('plan')
+    const { otlpEnv, startCarriesPreload } = await import('../src/sandbox/recon-oracle-run.js')
+    const boot = await bootCompose({ exec, checkout, services: plan.services, attach: { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv, ownPreload: startCarriesPreload }, sleep: async () => {} })
+    expect(calls.some((c) => c[0] === 'build' && c.some((a) => a.endsWith('-api-otel')))).toBe(false)
+    const apiRun = calls.find((c) => c[0] === 'run' && c[1] === '--detach' && c.some((a) => a.endsWith('-api')))!
+    expect(apiRun.some((a) => a.startsWith('NODE_OPTIONS='))).toBe(false)
+    expect(apiRun).toEqual(expect.arrayContaining(['--env', 'OTEL_EXPORTER_OTLP_ENDPOINT=http://neat-sink:4318']))
+    await boot.teardown()
+  })
+
   it('probes the port compose moved a planned service to with a literal PORT', async () => {
     const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
     dirs.push(checkout)

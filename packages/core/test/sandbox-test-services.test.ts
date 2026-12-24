@@ -50,6 +50,8 @@ interface World {
   /** Readiness never comes. */
   unready?: boolean
   noNetwork?: boolean
+  /** What the first test run prints. */
+  says?: string
 }
 
 function docker(w: World = {}) {
@@ -68,7 +70,7 @@ function docker(w: World = {}) {
     if (args[0] === 'run' && name.includes('-probe-')) return ok({ code: w.unready ? 1 : 0 })
     if (args[0] === 'run' && name.startsWith('neat-sandbox-')) {
       testRuns.push(args)
-      return ok({ code: w.tests?.[testRuns.length - 1] ?? 0 })
+      return ok({ code: w.tests?.[testRuns.length - 1] ?? 0, stdout: testRuns.length === 1 ? (w.says ?? '') : '' })
     }
     return ok()
   }
@@ -117,6 +119,18 @@ describe('tests beside their services', () => {
     expect((await run({ tests: [1, 1] })).r).toMatchObject({ status: 'unknown', reason: 'failing-on-base' })
   })
 
+  it("says NEAT gave the tests no database only when the repo named no services, and then how to name one", async () => {
+    const says = 'Error: connect ECONNREFUSED 10.0.0.2:5432'
+    await both({ db: DB })
+    const without = await run({ tests: [1, 0], says })
+    expect(without.r).toMatchObject({ status: 'unknown', reason: 'tests-need-database', testNeeds: 'database' })
+    expect(without.r.detail).toContain('name it under tests.services')
+    await both({ db: DB }, { services: ['db'], env: URL })
+    const beside = await run({ tests: [1, 0], says })
+    expect(beside.r.status).toBe('fail')
+    expect(beside.r.testNeeds).toBeUndefined()
+  })
+
   it('narrows the workspaces under blast-radius and still boots every service', async () => {
     for (const dir of [base, head]) {
       await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ workspaces: ['p/*'], scripts: { test: 'x' } }))
@@ -161,7 +175,7 @@ describe('the same services on base and head', () => {
     await fs.writeFile(path.join(head, 'api/Dockerfile'), 'FROM scratch\n')
     await qa(head, { services: ['api'] })
     const { r, e } = await run({ tests: [1, 0] })
-    expect(r).toMatchObject({ status: 'unknown', reason: 'no-runtime-plan' })
+    expect(r).toMatchObject({ status: 'unknown', reason: 'base-unrun' })
     expect(e.outcome).toBe('base-unrun')
   })
 

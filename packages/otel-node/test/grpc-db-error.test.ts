@@ -22,7 +22,7 @@ interface Span {
   attributes?: Array<{ key: string; value: Record<string, unknown> }>
 }
 
-async function run(extra: Record<string, string> = {}): Promise<{ body: string; spans: Span[] }> {
+async function run(extra: Record<string, string> = {}, fixture = 'grpc-db-error.cjs'): Promise<{ body: string; spans: Span[] }> {
   const bodies: string[] = []
   const s = createServer((req, res) => {
     const c: Buffer[] = []
@@ -37,7 +37,7 @@ async function run(extra: Record<string, string> = {}): Promise<{ body: string; 
   const port = (s.address() as { port: number }).port
   const env: Record<string, string | undefined> = { ...process.env }
   for (const k of Object.keys(env)) if (k.startsWith('OTEL_') || k.startsWith('NEAT_')) delete env[k]
-  const child = spawn(process.execPath, ['--require', path.join(PKG_ROOT, 'register.cjs'), path.join(FIXTURES, 'grpc-db-error.cjs')], {
+  const child = spawn(process.execPath, ['--require', path.join(PKG_ROOT, 'register.cjs'), path.join(FIXTURES, fixture)], {
     env: {
       ...env,
       OTEL_SERVICE_NAME: 'grpc-db-error',
@@ -80,4 +80,19 @@ describe('a gRPC handler failing with a database error', () => {
     const client = spans.find((s) => s.kind === 3 && attr(s, 'rpc.system') === 'grpc')!
     expect(attr(client, 'grpc.error_message')).toBe('5 NOT_FOUND')
   }, 30000)
+})
+
+// The same rule on instrumentation-grpc 0.223 (the SDK 2.x line), for details
+// the app wrote rather than a database error, from a handler that throws and
+// one that calls back with the error (#2387).
+describe('a gRPC handler failing with app-written details', () => {
+  for (const [label, THROW] of [['throws', '1'], ['calls back with an error', '0']] as const) {
+    it(`exports 2 UNKNOWN on the client span, and no canary, when the handler ${label}`, async () => {
+      const { body, spans } = await run({ THROW }, 'grpc-fail.cjs')
+      const client = spans.find((s) => s.kind === 3 && attr(s, 'rpc.system') === 'grpc')!
+      expect(client).toBeDefined()
+      expect(attr(client, 'grpc.error_message')).toBe('2 UNKNOWN')
+      expect(body.split('CANARY-7731').length - 1).toBe(0)
+    }, 30000)
+  }
 })

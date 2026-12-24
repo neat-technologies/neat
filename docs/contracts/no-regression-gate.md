@@ -110,8 +110,19 @@ A check that needs more than the two graphs (running the repo's tests, booting t
   On main, `GateRunRecord` also carries an optional `testsSource` (`attested` or `provider`) (`packages/types/src/gate.ts:94-107`).
 - **Coverage notes.** A check that ran but couldn't fully evaluate is not a fail (Deniz, 2026-11-29). It says what it couldn't cover in the condition's optional `coverage`, `{ note, covered?, total? }` (`GateCoverageNoteSchema` in `gate.ts`): `note` is one line, and `covered` of `total` is the measure when the check has one, with `covered` never above `total`. It is shown beside the status and never read by `passed` (Recon D2 decision 6, ruled by Deniz 2026-12-13, neat-infra#509). A check with nothing to cover returns `pass` with a note, never `unknown`: `routes` with no route to call is the first case ([`sandbox-qa.md`](./sandbox-qa.md) section 5). `coverage` on a condition is a different thing from the verdict's `coverage` (section 3), which says how much of the two checkouts extraction read.
 - **Why a condition is unknown.** An `unknown` condition may carry a `reason` from a closed set (`GateUnknownReasonSchema` in `gate.ts`), and only an `unknown` one may; the schema refuses it on `pass` or `fail`. Each reason has a side, in `GATE_UNKNOWN_REASON_SIDE`:
-  - the repo's: `no-runtime-plan`, `no-test-command`, `build-failed`, `repo-timeout`, `quarantined`, `capacity`, `service-exited`, `finding-refused`, `nothing-judged`, `failing-on-base`, `advisories-off`, `spec-unreadable`, `expectation-changed`, `recording-stale`;
-  - NEAT's: `sandbox-unavailable`, `budget`, `allowance`, `superseded`, `worker-lost`, `teardown-failed`, `no-run-spans`, `sink-truncated`, `fault-unproven`, `stub-missed-host`, `stub-unread-body`, `visual-unproven`, `test-data-unavailable`, `prover-unavailable`, `graph-uncovered`, `advisories-unavailable`, `tests-not-run`, `platform-unavailable`.
+  - the repo's: `no-runtime-plan`, `no-test-command`, `build-failed`, `repo-timeout`, `quarantined`, `capacity`, `service-exited`, `finding-refused`, `nothing-judged`, `failing-on-base`, `advisories-off`, `spec-unreadable`, `no-tests-ran`, `base-unrun`, `expectation-changed`, `recording-stale`;
+  - NEAT's: `sandbox-unavailable`, `budget`, `allowance`, `superseded`, `worker-lost`, `teardown-failed`, `no-run-spans`, `sink-truncated`, `fault-unproven`, `stub-missed-host`, `stub-unread-body`, `visual-unproven`, `test-data-unavailable`, `prover-unavailable`, `graph-uncovered`, `advisories-unavailable`, `tests-not-run`, `tests-need-database`, `platform-unavailable`.
+
+  The tests check's three (neat#2436; `no-tests-ran` and `base-unrun` agreed with neat-infra#736, `tests-need-database` ruled by the orchestrator on 2026-12-24, neat-infra#738):
+  - `no-tests-ran` (repo): the test command ran and collected no tests. It is never `no-test-command`, which means the repo names no test command at all;
+  - `base-unrun` (repo): this change's tests fail, and base's couldn't be run to a result for a repo-side cause, so there is nothing to compare against. A head that failed never carries base's bare reason. When base's cause is NEAT's (no Docker, say), that NEAT reason stays;
+  - `tests-need-database` (NEAT): this change's tests fail and base's pass, and every failure head's output lists is a database driver failing to connect, or the output lists none NEAT can read. The sandbox's test run gives tests no database unless the repo names one under `tests.services` (sandbox-qa.md section 5), and it is only said of a repo that names no services. It is neither the change's fault nor the repo's. Like every reason, it never passes. Failures that aren't the database's, next to it, stay a fail.
+
+  Two closed fields go with them, from NEAT's own plan and run and never from repo text, so a host can say what happened without the command line or the output (either can carry a repo's values):
+  - `testRunner` (`npm-test`, `pnpm-test`, `yarn-test`, `pytest`, `unittest`), only beside `no-tests-ran`;
+  - `testNeeds` (`database`), only beside `no-tests-ran`, `failing-on-base`, `base-unrun` or `tests-need-database`.
+
+  The schema refuses either anywhere else.
 
   The five Recon run checks added (decided by the orchestrator, 2026-12-13, for Recon D1, D2 and D6):
   - `capacity` (repo): the app's services don't fit the run's 8 GB;

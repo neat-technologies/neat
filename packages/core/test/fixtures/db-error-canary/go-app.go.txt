@@ -1,0 +1,39 @@
+// Capture app for #2384: each route trips a Postgres error with a bound canary value.
+package main
+
+import (
+	"database/sql"
+	"net/http"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+)
+
+const canary = "canary-7f3a@example.com"
+
+func main() {
+	db, err := sql.Open("pgx", "postgres://postgres@127.0.0.1:55440/shop")
+	if err != nil {
+		panic(err)
+	}
+	query := func() error {
+		var n int
+		return db.QueryRow("SELECT $1::int", canary).Scan(&n)
+	}
+	http.HandleFunc("/caught", func(w http.ResponseWriter, r *http.Request) {
+		if err := query(); err != nil {
+			w.Write([]byte("caught"))
+		}
+	})
+	http.HandleFunc("/fail", func(w http.ResponseWriter, r *http.Request) {
+		if err := query(); err != nil {
+			http.Error(w, "failed", 500)
+		}
+	})
+	http.HandleFunc("/unique", func(w http.ResponseWriter, r *http.Request) {
+		db.Exec("INSERT INTO users (email) VALUES ($1) ON CONFLICT DO NOTHING", canary)
+		if _, err := db.Exec("INSERT INTO users (email) VALUES ($1)", canary); err != nil {
+			http.Error(w, "failed", 500)
+		}
+	})
+	http.ListenAndServe("127.0.0.1:55445", nil)
+}

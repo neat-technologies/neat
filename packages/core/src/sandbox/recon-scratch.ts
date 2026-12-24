@@ -1,7 +1,7 @@
 import type { ErrorEvent } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { handleSpan, readErrorEvents, type IngestContext } from '../ingest.js'
-import { parseOtlpRequest, type OtlpTracesRequest } from '../otel.js'
+import { parseOtlpRequest, type OtlpTracesRequest, type ParsedSpan } from '../otel.js'
 import { RECON_ENV } from '../recon-coverage.js'
 
 // A Recon run's scratch graph, one per side (recon-oracles.md section 1, neat#1982). A copy
@@ -21,6 +21,35 @@ export interface ScratchSide {
   spans: number
   /** The sink hit its cap and stopped storing spans (`sink-truncated`): the graph is missing some. */
   truncated: boolean
+  /** What the side's spans showed, by kind (recon-oracles.md section 3, "A pass says what the run saw"). */
+  observed: ObservedKinds
+  /**
+   * The package.json scripts that name NEAT's preload, when the sandbox added none for that reason alone
+   * (recon-oracles.md, "An app that carries its own preload"). A side with no spans then says the start
+   * that ran may not use them.
+   */
+  preloadScripts?: string[]
+}
+
+/** Counts of what a run's spans showed: an oracle's pass names them, so "nothing new" says how much it saw. */
+export interface ObservedKinds {
+  server: number
+  routed: number
+  outbound: number
+  database: number
+  messaging: number
+}
+
+const SPAN_KIND_SERVER = 2
+const SPAN_KIND_CLIENT = 3
+
+function kindOf(span: ParsedSpan, observed: ObservedKinds): void {
+  if (span.dbSystem) observed.database++
+  else if (span.messagingSystem) observed.messaging++
+  else if (span.kind === SPAN_KIND_SERVER) {
+    observed.server++
+    if (typeof span.attributes['http.route'] === 'string' && span.attributes['http.route'] !== '') observed.routed++
+  } else if (span.kind === SPAN_KIND_CLIENT) observed.outbound++
 }
 
 /**
@@ -59,11 +88,13 @@ export async function buildScratchGraph(input: {
   const graph = input.extracted.copy() as NeatGraph
   const ctx: IngestContext = { graph, errorsPath: input.errorsPath, scanPath: input.scanPath }
   let spans = 0
+  const observed: ObservedKinds = { server: 0, routed: 0, outbound: 0, database: 0, messaging: 0 }
   for (const body of input.bodies) {
     for (const span of parseOtlpRequest(body)) {
       spans++
+      kindOf(span, observed)
       await handleSpan(ctx, { ...span, env: RECON_ENV })
     }
   }
-  return { graph, incidents: await readErrorEvents(input.errorsPath), spans, truncated: input.truncated ?? false }
+  return { graph, incidents: await readErrorEvents(input.errorsPath), spans, truncated: input.truncated ?? false, observed }
 }
