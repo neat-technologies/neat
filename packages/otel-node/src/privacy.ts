@@ -256,11 +256,21 @@ const COMMAND_STATEMENT_SYSTEMS = new Set(['redis', 'memcached'])
 // key is often built from a user id or an email. Ingest never reads it.
 const MEMCACHED_KEY = 'db.memcached.key'
 
-// Mutates the attribute map in place. Returns whether anything changed.
-export function maskStatementAttributes(attrs: Attrs | undefined): boolean {
+// The instrumentation scope that made a span: `instrumentationScope` on the
+// SDK 2.x span, `instrumentationLibrary` on 1.x.
+function scopeNameOf(span: object): string | undefined {
+  const s = span as { instrumentationScope?: { name?: unknown }; instrumentationLibrary?: { name?: unknown } }
+  const name = s.instrumentationScope?.name ?? s.instrumentationLibrary?.name
+  return typeof name === 'string' ? name : undefined
+}
+
+// Mutates the attribute map in place. Returns whether anything changed. A span
+// with no database system is read with the conservative rules, except a Prisma
+// query span (scope `prisma`), whose SQL quotes identifiers with "".
+export function maskStatementAttributes(attrs: Attrs | undefined, scope?: string): boolean {
   if (!attrs || typeof attrs !== 'object') return false
   const sys = attrs['db.system'] ?? attrs['db.system.name']
-  const system = typeof sys === 'string' ? sys.toLowerCase() : ''
+  const system = typeof sys === 'string' && sys ? sys.toLowerCase() : scope === 'prisma' ? 'prisma' : ''
   if (system === 'redis') return false
   let changed = false
   if (system === 'memcached' && MEMCACHED_KEY in attrs) {
@@ -319,7 +329,7 @@ export class NeatQueryStripSpanProcessor {
     if (this.path && span.kind === SPAN_KIND_SERVER) templateServerPath(span.attributes)
     if (this.path && span.kind === SPAN_KIND_CLIENT) stripPushPath(span.attributes)
     if (this.redis) stripRedisArguments(span.attributes)
-    if (this.statements) maskStatementAttributes(span.attributes)
+    if (this.statements) maskStatementAttributes(span.attributes, scopeNameOf(span))
   }
   onStart(span: MutableSpan, _ctx?: Context): void {
     // An Express router span names its mount template in http.route when it

@@ -34,6 +34,72 @@ describe('maskSqlStatement', () => {
     })
   }
 
+  // The review probe of #2400: systems outside the named dialects, or none,
+  // must not keep a value. SECRET is the value in each.
+  describe('unknown and named non-core dialects never keep a value', () => {
+    const probes: Array<[string | undefined, string]> = [
+      [undefined, "SELECT a FROM t WHERE a = '\\'SECRET\\''"],
+      ['clickhouse', "SELECT a FROM t WHERE a = '\\'SECRET\\''"],
+      ['snowflake', "SELECT a FROM t WHERE a = '\\'SECRET\\''"],
+      ['sqlite', 'SELECT id FROM users WHERE email = "SECRET@x.com"'],
+      ['bigquery', 'SELECT id FROM users WHERE email = "SECRET"'],
+      ['oracle', "SELECT a FROM t WHERE a = q'[a'b SECRET 'c]'"],
+      // The same probes with no system set.
+      [undefined, 'SELECT id FROM users WHERE email = "SECRET@x.com"'],
+      [undefined, 'SELECT id FROM users WHERE email = "SECRET"'],
+      [undefined, "SELECT a FROM t WHERE a = q'[a'b SECRET 'c]'"],
+      // An unknown system name reads like none.
+      ['somedb', "SELECT a FROM t WHERE a = '\\'SECRET\\''"],
+      ['somedb', 'SELECT id FROM users WHERE email = "SECRET"'],
+      ['somedb', "SELECT a FROM t WHERE a = q'{SECRET}'"],
+      // More of each dialect's own quoting.
+      ['oracle', "SELECT a FROM t WHERE a = q'{x SECRET}' AND b = Q'(SECRET)' AND c = nq'<SECRET>' AND d = q'!SECRET!'"],
+      ['bigquery', "SELECT r'SECRET\\'', b\"SECRET\", '''SECRET ' x''', \"\"\"SECRET \" y\"\"\" FROM `p.d.t`"],
+      ['snowflake', 'SELECT $$SECRET$$ FROM t'],
+      ['clickhouse', "SELECT a FROM t WHERE a = 'SECRET' # SECRET"],
+      ['sqlite', "SELECT [id] FROM [users] WHERE e = 'SECRET'"],
+    ]
+    for (const [system, sql] of probes) {
+      it(`${system ?? 'no system'}: ${sql.slice(0, 70)}`, () => {
+        const out = maskSqlStatement(sql, system) ?? ''
+        expect(out).not.toContain('SECRET')
+        expect(maskSqlStatement(sql, system) ?? '').toBe(out)
+      })
+    }
+
+    it('pins the outputs', () => {
+      expect(maskSqlStatement("SELECT a FROM t WHERE a = '\\'SECRET\\''")).toBe('SELECT a FROM t WHERE a = ?')
+      expect(maskSqlStatement("SELECT a FROM t WHERE a = '\\'SECRET\\''", 'clickhouse')).toBe('SELECT a FROM t WHERE a = ?')
+      expect(maskSqlStatement("SELECT a FROM t WHERE a = '\\'SECRET\\''", 'snowflake')).toBe('SELECT a FROM t WHERE a = ?')
+      expect(maskSqlStatement('SELECT id FROM users WHERE email = "SECRET@x.com"', 'sqlite')).toBe('SELECT id FROM users WHERE email = ?')
+      expect(maskSqlStatement('SELECT id FROM users WHERE email = "SECRET"', 'bigquery')).toBe('SELECT id FROM users WHERE email = ?')
+      expect(maskSqlStatement("SELECT a FROM t WHERE a = q'[a'b SECRET 'c]'", 'oracle')).toBe('SELECT a FROM t WHERE a = ?')
+      // With no system, q'' quoting fails closed to the verb and tables.
+      expect(maskSqlStatement("SELECT a FROM t WHERE a = q'[a'b SECRET 'c]'")).toBe('SELECT FROM t')
+      expect(maskSqlStatement('SELECT id FROM users WHERE email = "SECRET"')).toBe('SELECT id FROM users WHERE email = ?')
+    })
+
+    it('reads "x" as a literal on an unknown system, losing a quoted identifier rather than keeping a possible string', () => {
+      expect(maskSqlStatement('SELECT "id" FROM "users"')).toBe('SELECT ? FROM ?')
+      expect(maskSqlStatement('SELECT "id" FROM "users"', 'postgresql')).toBe('SELECT "id" FROM "users"')
+      expect(maskSqlStatement('SELECT "id" FROM "users"', 'oracle')).toBe('SELECT "id" FROM "users"')
+      // An ANSI string that ends in a backslash runs unterminated under the
+      // conservative reading and falls back to the verb and tables.
+      expect(maskSqlStatement("SELECT a FROM t WHERE p = 'C:\\'")).toBe('SELECT FROM t')
+    })
+
+    it('reads a Prisma query span (no db.system, scope prisma) with "x" as an identifier', () => {
+      const attrs: Record<string, unknown> = {
+        'db.statement': 'SELECT "public"."User"."id", "public"."User"."email" FROM "public"."User" WHERE "public"."User"."email" = $1 AND "public"."User"."note" = \'SECRET\'',
+      }
+      maskStatementAttributes(attrs, 'prisma')
+      expect(attrs['db.statement']).toBe('SELECT "public"."User"."id", "public"."User"."email" FROM "public"."User" WHERE "public"."User"."email" = $1 AND "public"."User"."note" = ?')
+      const other: Record<string, unknown> = { 'db.statement': 'SELECT "id" FROM "t" WHERE e = "SECRET"' }
+      maskStatementAttributes(other, 'some-other-scope')
+      expect(other['db.statement']).toBe('SELECT ? FROM ? WHERE e = ?')
+    })
+  })
+
   it('fails closed to the verb and the tables it read when a quote never ends', () => {
     expect(maskSqlStatement("SELECT a FROM users WHERE email = 'canary@example.com", 'mysql')).toBe('SELECT FROM users')
     expect(maskSqlStatement("UPDATE public.accounts SET x = 'canary", 'postgresql')).toBe('UPDATE public.accounts')
@@ -54,9 +120,13 @@ describe('maskSqlStatement', () => {
     const quotes = "SELECT '" + "''".repeat(500_000)
     const dollars = 'SELECT ' + '$a'.repeat(500_000)
     const brackets = 'SELECT ' + '['.repeat(500_000)
-    for (const s of [big, quotes, dollars, brackets]) {
+    const triples = 'SELECT ' + "'".repeat(1_000_000)
+    const qquotes = 'SELECT ' + "q'[".repeat(300_000)
+    for (const [s, system] of [big, quotes, dollars, brackets, triples, qquotes].flatMap((x) =>
+      ['postgresql', 'mysql', 'oracle', 'bigquery', undefined].map((sys) => [x, sys] as const),
+    )) {
       const t0 = performance.now()
-      const out = maskSqlStatement(s, 'postgresql')
+      const out = maskSqlStatement(s, system)
       const ms = performance.now() - t0
       expect(ms).toBeLessThan(500)
       expect(out ?? '').not.toContain('canary')

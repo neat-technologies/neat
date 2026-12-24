@@ -13,23 +13,99 @@
 // comment), it fails closed: the statement becomes its leading verb and the
 // tables named before the point it stopped.
 
-type Dialect = 'mysql' | 'postgres' | 'mssql' | 'ansi'
+// How a dialect reads the constructs that decide where a literal ends. A
+// system NEAT doesn't know, or a span with no system at all, gets the
+// conservative reading (UNKNOWN): backslash escapes on, double-quoted text a
+// literal, `#` a comment, `$tag$` a literal, triple quotes read, and Oracle
+// `q'` quoting fails closed. Reading too much as a literal loses detail;
+// reading too little leaks.
+interface Rules {
+  // A backslash escapes the next character inside '' and "".
+  backslash: boolean
+  // "..." is a string literal (true) or a quoted identifier (false).
+  dqLiteral: boolean
+  // `#` starts a line comment.
+  hashComment: boolean
+  // $$...$$ and $tag$...$tag$ are literals.
+  dollar: boolean
+  // Block comments nest.
+  nestedComments: boolean
+  // [x] is an identifier where one can start.
+  brackets: boolean
+  // Oracle q'[...]' quoting: read it, fail closed on it, or not a construct.
+  qQuote: 'read' | 'fail' | 'none'
+  // Three quotes open a triple-quoted string (BigQuery).
+  triple: boolean
+}
+
+const UNKNOWN: Rules = {
+  backslash: true,
+  dqLiteral: true,
+  hashComment: true,
+  dollar: true,
+  nestedComments: false,
+  brackets: true,
+  qQuote: 'fail',
+  triple: true,
+}
+
+const NAMED: Rules = { ...UNKNOWN, backslash: false, dqLiteral: false, hashComment: false, dollar: false, brackets: false, qQuote: 'none', triple: false }
+
+const DIALECTS: Record<string, Rules> = {
+  mysql: { ...NAMED, backslash: true, dqLiteral: true, hashComment: true },
+  postgres: { ...NAMED, dollar: true, nestedComments: true, brackets: true },
+  mssql: { ...NAMED, brackets: true },
+  // SQLite reads "x" as a string when no column is named x.
+  sqlite: { ...NAMED, dqLiteral: true, brackets: true },
+  bigquery: { ...NAMED, backslash: true, dqLiteral: true, hashComment: true, triple: true },
+  clickhouse: { ...NAMED, backslash: true, hashComment: true, dollar: true },
+  snowflake: { ...NAMED, backslash: true, dollar: true },
+  oracle: { ...NAMED, qQuote: 'read' },
+  // Prisma's query engine writes parameterised SQL with double-quoted
+  // identifiers and, before Prisma 6, sets no db.system (otel-ingest.md, Prisma
+  // query spans). Its "x" stays an identifier so ingest can read the table;
+  // everything else is read as for an unknown system.
+  prisma: { ...UNKNOWN, dqLiteral: false },
+}
+
+const SYSTEM_DIALECT: Record<string, string> = {
+  mysql: 'mysql',
+  mariadb: 'mysql',
+  tidb: 'mysql',
+  singlestore: 'mysql',
+  memsql: 'mysql',
+  postgresql: 'postgres',
+  postgres: 'postgres',
+  cockroachdb: 'postgres',
+  redshift: 'postgres',
+  greenplum: 'postgres',
+  yugabytedb: 'postgres',
+  timescaledb: 'postgres',
+  mssql: 'mssql',
+  'microsoft.sql_server': 'mssql',
+  sqlite: 'sqlite',
+  bigquery: 'bigquery',
+  'gcp.bigquery': 'bigquery',
+  clickhouse: 'clickhouse',
+  snowflake: 'snowflake',
+  oracle: 'oracle',
+  'oracle.db': 'oracle',
+  prisma: 'prisma',
+}
+
+// The dialect for a db.system value; 'unknown' for anything else or none.
+export function dialectOf(system: unknown): string {
+  const s = typeof system === 'string' ? system.toLowerCase() : ''
+  return Object.prototype.hasOwnProperty.call(SYSTEM_DIALECT, s) ? SYSTEM_DIALECT[s]! : 'unknown'
+}
+
+function rulesOf(dialect: string): Rules {
+  return Object.prototype.hasOwnProperty.call(DIALECTS, dialect) ? DIALECTS[dialect]! : UNKNOWN
+}
 
 // Statements longer than this are masked on their first MAX_STATEMENT_CHARS
 // characters only; the rest is dropped.
 export const MAX_STATEMENT_CHARS = 32_768
-
-const MYSQL_SYSTEMS = new Set(['mysql', 'mariadb', 'tidb', 'singlestore', 'memsql'])
-const POSTGRES_SYSTEMS = new Set(['postgresql', 'postgres', 'cockroachdb', 'redshift', 'greenplum', 'yugabytedb', 'timescaledb'])
-const MSSQL_SYSTEMS = new Set(['mssql', 'microsoft.sql_server', 'sybase'])
-
-export function dialectOf(system: unknown): Dialect {
-  const s = typeof system === 'string' ? system.toLowerCase() : ''
-  if (MYSQL_SYSTEMS.has(s)) return 'mysql'
-  if (POSTGRES_SYSTEMS.has(s)) return 'postgres'
-  if (MSSQL_SYSTEMS.has(s)) return 'mssql'
-  return 'ansi'
-}
 
 type Kind = 'ws' | 'word' | 'ident' | 'literal' | 'param' | 'punct'
 interface Token {
@@ -47,7 +123,37 @@ const isWordChar = (c: string) => isWordStart(c) || isDigit(c) || c === '$'
 // Prefixes that turn a following quote into a literal: Postgres E'' (backslash
 // escapes) and U&'', SQL Server N'', hex X'' and bit B'', and a MySQL charset
 // introducer such as _utf8mb4''.
-const STRING_PREFIX = /^(?:[eEnNxXbB]|[uU]&|_[A-Za-z0-9]+)$/
+// BigQuery adds raw and bytes prefixes (r'', b'', rb'', br'').
+const STRING_PREFIX = /^(?:[eEnNxXbB]|[uU]&|_[A-Za-z0-9]+|[rR][bB]?|[bB][rR])$/
+// Oracle alternative quoting: q'<delim>...<delim>' (and nq''). An opening
+// bracket closes with its partner; any other character closes with itself.
+const Q_PREFIX = /^[nN]?[qQ]$/
+const Q_CLOSE: Record<string, string> = { '[': ']', '{': '}', '(': ')', '<': '>' }
+
+// Reads q'..' from the quote at `quoteAt`. Returns the index after it.
+function readQQuoted(s: string, quoteAt: number): number {
+  const open = s[quoteAt + 1]
+  if (open === undefined || isSpace(open)) throw new Unsafe()
+  const close = (Q_CLOSE[open] ?? open) + "'"
+  const end = s.indexOf(close, quoteAt + 2)
+  if (end === -1) throw new Unsafe()
+  return end + close.length
+}
+
+// A triple-quoted string: ends at the next unescaped run of three quotes.
+function readTriple(s: string, i: number, quote: string, backslash: boolean): number {
+  const triple = quote + quote + quote
+  let j = i + 3
+  while (j < s.length) {
+    if (backslash && s[j] === '\\') {
+      j += 2
+      continue
+    }
+    if (s.startsWith(triple, j)) return j + 3
+    j++
+  }
+  throw new Unsafe()
+}
 
 // Reads a quoted run starting at `i` (the opening quote). Returns the index
 // after the closing quote. `backslash` lets a backslash escape the next char.
@@ -72,8 +178,7 @@ function readQuoted(s: string, i: number, quote: string, backslash: boolean): nu
   throw new Unsafe()
 }
 
-function tokenize(s: string, dialect: Dialect, tokens: Token[]): void {
-  const mysql = dialect === 'mysql'
+function tokenize(s: string, rules: Rules, tokens: Token[]): void {
   let i = 0
   const n = s.length
   const lastSignificant = (): Token | undefined => {
@@ -93,7 +198,7 @@ function tokenize(s: string, dialect: Dialect, tokens: Token[]): void {
     }
     // Comments are dropped: they can carry values. A space keeps the tokens on
     // either side apart.
-    if ((c === '-' && next === '-') || (mysql && c === '#')) {
+    if ((c === '-' && next === '-') || (rules.hashComment && c === '#')) {
       let j = i
       while (j < n && s[j] !== '\n') j++
       tokens.push({ kind: 'ws', text: ' ' })
@@ -108,7 +213,7 @@ function tokenize(s: string, dialect: Dialect, tokens: Token[]): void {
         if (s[j] === '*' && s[j + 1] === '/') {
           depth--
           j += 2
-        } else if (dialect === 'postgres' && s[j] === '/' && s[j + 1] === '*') {
+        } else if (rules.nestedComments && s[j] === '/' && s[j + 1] === '*') {
           depth++
           j += 2
         } else j++
@@ -118,17 +223,23 @@ function tokenize(s: string, dialect: Dialect, tokens: Token[]): void {
       i = j
       continue
     }
-    // String literals.
-    if (c === "'") {
-      i = readQuoted(s, i, "'", mysql)
+    // Triple-quoted strings, where the dialect has them.
+    if (rules.triple && (c === "'" || (c === '"' && rules.dqLiteral)) && next === c && s[i + 2] === c) {
+      i = readTriple(s, i, c, rules.backslash)
       tokens.push({ kind: 'literal', text: '?' })
       continue
     }
-    // Double quotes: an identifier, except in MySQL, where (outside ANSI_QUOTES
-    // mode) they are a string.
+    // String literals.
+    if (c === "'") {
+      i = readQuoted(s, i, "'", rules.backslash)
+      tokens.push({ kind: 'literal', text: '?' })
+      continue
+    }
+    // Double quotes: a string where the dialect says so (MySQL outside
+    // ANSI_QUOTES, SQLite, BigQuery, any unknown system), else an identifier.
     if (c === '"') {
-      const j = readQuoted(s, i, '"', mysql)
-      tokens.push(mysql ? { kind: 'literal', text: '?' } : { kind: 'ident', text: s.slice(i, j) })
+      const j = readQuoted(s, i, '"', rules.dqLiteral && rules.backslash)
+      tokens.push(rules.dqLiteral ? { kind: 'literal', text: '?' } : { kind: 'ident', text: s.slice(i, j) })
       i = j
       continue
     }
@@ -140,7 +251,7 @@ function tokenize(s: string, dialect: Dialect, tokens: Token[]): void {
     }
     // [x] is an identifier where one can start (SQL Server, SQLite); after a
     // name or a closing bracket it is a Postgres subscript, read as punctuation.
-    if (c === '[' && !mysql) {
+    if (c === '[' && rules.brackets) {
       const prev = lastSignificant()
       const subscript = prev !== undefined && (prev.kind === 'word' || prev.kind === 'ident' || prev.text === ')' || prev.text === ']')
       if (!subscript) {
@@ -152,7 +263,7 @@ function tokenize(s: string, dialect: Dialect, tokens: Token[]): void {
       }
     }
     // Dollar quoting ($$...$$, $tag$...$tag$) and numbered placeholders ($1).
-    if (c === '$' && !mysql) {
+    if (c === '$' && rules.dollar) {
       if (isDigit(next)) {
         let j = i + 1
         while (j < n && isDigit(s[j]!)) j++
@@ -191,8 +302,14 @@ function tokenize(s: string, dialect: Dialect, tokens: Token[]): void {
       while (j < n && isWordChar(s[j]!)) j++
       if (s[j] === '&' && s[j + 1] === "'" && (c === 'u' || c === 'U') && j === i + 1) j++
       const word = s.slice(i, j)
+      if (s[j] === "'" && Q_PREFIX.test(word) && rules.qQuote !== 'none') {
+        if (rules.qQuote === 'fail') throw new Unsafe()
+        i = readQQuoted(s, j)
+        tokens.push({ kind: 'literal', text: '?' })
+        continue
+      }
       if (s[j] === "'" && STRING_PREFIX.test(word)) {
-        const backslash = mysql || word === 'e' || word === 'E'
+        const backslash = rules.backslash || word === 'e' || word === 'E'
         i = readQuoted(s, j, "'", backslash)
         tokens.push({ kind: 'literal', text: '?' })
         continue
@@ -315,7 +432,7 @@ export function maskSqlStatement(sql: string, system?: unknown): string | undefi
   const text = truncated ? sql.slice(0, MAX_STATEMENT_CHARS) : sql
   const tokens: Token[] = []
   try {
-    tokenize(text, dialect, tokens)
+    tokenize(text, rulesOf(dialect), tokens)
   } catch (err) {
     if (!(err instanceof Unsafe)) throw err
     // A statement cut at the cap ends inside whatever the cut split. The
