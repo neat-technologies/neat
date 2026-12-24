@@ -82,7 +82,8 @@ async function startSdk(claimed) {
     )
     const trace = pick(await import('@opentelemetry/api'), 'trace')
     const mod = await import('./dist/index.js')
-    mod.wire({ NodeSDK, getNodeAutoInstrumentations, trace, loaders: moduleLoaders(), claimed })
+    const loaders = moduleLoaders()
+    mod.wire({ NodeSDK, getNodeAutoInstrumentations, trace, require: loaders.require, loaders, claimed })
   } catch (err) {
     try {
       const mod = await import('./dist/index.js')
