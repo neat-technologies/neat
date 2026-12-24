@@ -8,7 +8,7 @@ import { copyBuildContext } from './context.js'
 import { buildImage, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
-import { planImage } from './runtime.js'
+import { planImage, withBuildStep } from './runtime.js'
 
 // Booting a planned compose topology (sandbox-qa.md section 7). Each service is one
 // `docker run` under section 1's rules on one `--internal` network: an alias for its compose
@@ -210,7 +210,9 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
           const plan = await planImage(ctx)
           if (plan.ok) {
             const written = path.join(scratch, `Dockerfile-${slug(s)}`)
-            await fs.writeFile(written, plan.plan.dockerfile)
+            // A service with no command of its own starts from the start script, so its build runs first (sandbox-qa.md section 3).
+            const fromStartScript = s.command === undefined && !s.entrypoint && plan.plan.startCommand !== null
+            await fs.writeFile(written, withBuildStep(plan.plan.dockerfile, fromStartScript ? plan.plan.buildCommand : null))
             images.push(tag)
             const r = await buildImage(exec, { contextDir: ctx, dockerfile: written, tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
             if (r.code === 0) {

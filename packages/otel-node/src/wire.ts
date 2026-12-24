@@ -4,6 +4,7 @@
 // import` them (top-level await), without this file having to be built twice.
 import { trace } from '@opentelemetry/api'
 import { NeatCallSiteSpanProcessor } from './processor.js'
+import { stripStatementsEnabled } from './privacy.js'
 import { installFacades } from './facades/index.js'
 import type { ModuleLoaders } from './facades/kit.js'
 import { applyNeatEnv, loadExtraInstrumentations, loadRedactor } from './env.js'
@@ -12,8 +13,16 @@ import { PostgresJsInstrumentation } from './instrumentations/postgres-js.js'
 import { MongodbCoreInstrumentation } from './instrumentations/mongodb-core.js'
 import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
 import { flushOnExit } from './exit.js'
-import { NeatQueryStripSpanProcessor, stripClientEnabled, stripPathEnabled, stripQueryEnabled, stripRedisEnabled } from './privacy.js'
+import {
+  NeatQueryStripSpanProcessor,
+  stripClientEnabled,
+  stripDbErrorsEnabled,
+  stripPathEnabled,
+  stripQueryEnabled,
+  stripRedisEnabled,
+} from './privacy.js'
 import { NeatSessionIdSpanProcessor } from './session.js'
+import { tracingDisabled } from './gate.js'
 
 // Shared with the processor's context wraps; keeps a double `--require` +
 // `--import` (or a leftover injected init) from registering twice in one process.
@@ -68,11 +77,9 @@ export function addSpanProcessorFirst(processor: unknown, api: { getTracerProvid
 
 // The off switch: NEAT_OTEL_DISABLED=1 (or OTEL_SDK_DISABLED=true, the
 // standard OpenTelemetry one) leaves the preload in NODE_OPTIONS but starts
-// nothing: no SDK, no exporter, no module hooks.
-export function tracingDisabled(env: Record<string, string | undefined> = process.env): boolean {
-  const on = (v: string | undefined) => ['1', 'true', 'yes', 'on'].includes((v ?? '').trim().toLowerCase())
-  return on(env.NEAT_OTEL_DISABLED) || on(env.OTEL_SDK_DISABLED)
-}
+// nothing: no SDK, no exporter, no module hooks. The register entries check it
+// before loading the SDK (gate.ts); wire() checks again for direct callers.
+export { tracingDisabled }
 
 // Adds a processor and moves it to the front of the provider's list, so it runs
 // before the exporter's batch processor. The batch processor can serialise a
@@ -90,6 +97,77 @@ function placeFirst(host: ProcessorHost, processor: unknown): boolean {
     list.unshift(processor)
   }
   return list[0] === processor
+}
+
+// Attaches NEAT's processors to the started provider, and throws when they
+// aren't attached: no provider, a throwing addSpanProcessor, or a readable
+// processor list that lacks the strip or the call-site processor. On the
+// provider NEAT's own SDK registered (`ours`), it also throws when the strip or
+// the app's redaction can't be placed ahead of the exporter: their onEnd work
+// (database error text, late attributes) would run after export.
+function attachProcessors(deps: WireDeps, ours: boolean): void {
+  // NodeSDK keeps its env-configured OTLP exporter; add the call-site processor
+  // to the started provider via addSpanProcessor (passing spanProcessors to the
+  // constructor would replace the exporter). Assert it attached — a silent
+  // wiring miss would ship service-level-only spans (file-awareness.md §4).
+  const delegate = resolveProvider(deps.trace)
+  if (!delegate) {
+    throw new Error(
+      '[neat] could not resolve a TracerProvider to attach the call-site processor; file-first OBSERVED capture would be silent',
+    )
+  }
+  // Query strings off HTTP spans, and the end user's address and user agent off
+  // server spans, before export, unless NEAT_OTEL_STRIP_QUERY=0 or
+  // NEAT_OTEL_STRIP_CLIENT=0 (#1965). It strips in onStart and again in onEnd,
+  // and goes first in the processor list so its onEnd runs before the exporter's.
+  // session.id from baggage onto each span, the one key a Recon flow is tied by
+  // (recon-flows.md section 1). It sets the attribute at start, so it needs no place
+  // ahead of the exporter.
+  delegate.addSpanProcessor(new NeatSessionIdSpanProcessor())
+  // The app's own redaction (NEAT_OTEL_REDACT_MODULE, #1978) goes ahead of the
+  // exporter too. It is placed first here and the built-in strip is placed
+  // first after it, so the order is: built-in strip, the app's rules, exporter.
+  const redactor = loadRedactor()
+  const redactorFirst = redactor ? placeFirst(delegate, redactor) : true
+  const query = stripQueryEnabled()
+  const client = stripClientEnabled()
+  // Also on by default (#1978): the templated route in place of a server span's
+  // concrete path, no path on calls to push services (NEAT_OTEL_STRIP_PATH=0),
+  // and Redis commands without their arguments (NEAT_OTEL_STRIP_REDIS=0).
+  const pathStrip = stripPathEnabled()
+  const redis = stripRedisEnabled()
+  // A database server's error text, which can echo a bound value, off database
+  // client spans (NEAT_OTEL_STRIP_DB_ERRORS=0 keeps it, #2370).
+  const dbErrors = stripDbErrorsEnabled()
+  // Literals in database statements read `?` (NEAT_OTEL_STRIP_STATEMENTS=0
+  // keeps them, #2386).
+  const statements = stripStatementsEnabled()
+  // Placed even with every strip off: it also checks each server span's route
+  // against the request it served (route.ts, #2271).
+  const strip = new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis, dbErrors, statements })
+  const stripFirst = placeFirst(delegate, strip)
+  const processor = new NeatCallSiteSpanProcessor()
+  delegate.addSpanProcessor(processor)
+  const registered = delegate._registeredSpanProcessors
+  if (Array.isArray(registered) && registered.indexOf(strip) === -1) {
+    throw new Error('[neat] the privacy strip did not attach to the active TracerProvider')
+  }
+  if (Array.isArray(registered) && registered.indexOf(processor) === -1) {
+    throw new Error('[neat] call-site processor did not attach to the active TracerProvider')
+  }
+  // Attached but not first. On NEAT's own SDK that fails closed like an
+  // unattached strip. On a provider the app or a vendor registered, NEAT
+  // leaves it exporting as it would without NEAT, and says so once.
+  const unplaced = [!stripFirst && 'the privacy strip', !redactorFirst && 'NEAT_OTEL_REDACT_MODULE'].filter(Boolean).join(' and ')
+  if (!unplaced) return
+  if (ours) {
+    throw new Error(
+      `[neat] ${unplaced} could not be placed ahead of the exporter, so tracing is off to keep database error text and other stripped values from leaving. The started TracerProvider exposes no processor list NEAT can reorder, which points to an @opentelemetry/sdk-trace-base other than the 1.x line @neat.is/otel-node is built against (often an override or dedupe); let @neat.is/otel-node resolve its own OpenTelemetry versions, or set NEAT_OTEL_DISABLED=1 to stop this message.`,
+    )
+  }
+  console.warn(
+    `[neat] the app's own TracerProvider was registered before the preload, and ${unplaced} could not be placed ahead of its exporter. NEAT leaves that provider exporting as it is, so text set after a span starts (database error text included) may leave unredacted. Remove the app's own provider setup to let the preload own the SDK, or redact in a processor the app places ahead of its exporter.`,
+  )
 }
 
 export function wire(deps: WireDeps): void {
@@ -117,55 +195,33 @@ export function wire(deps: WireDeps): void {
       ...loadExtraInstrumentations(),
     ],
   })
+  // A provider already registered globally is the app's or a vendor's, not
+  // the one this SDK is about to register (the API keeps the first).
+  const ours = resolveProvider(deps.trace) === undefined
   sdk.start()
+
+  // NEAT's processors attach to the provider the started SDK registered, so the
+  // exporter is already live. If they don't attach, fail closed: shut the SDK
+  // down before the app runs, so no span leaves without passing the strip
+  // (sdk-install.md, NEAT's processors attach, or nothing exports; #2376).
+  // Wiring is synchronous, so no app span exists yet for the shutdown to flush.
+  try {
+    attachProcessors(deps, ours)
+  } catch (err) {
+    if (typeof sdk.shutdown === 'function') {
+      try {
+        sdk.shutdown()!.catch(() => {})
+      } catch {
+        // Shutting down is best-effort; the throw below still reports the fault.
+      }
+    }
+    throw err
+  }
+
   // One line on the first failed export, instead of silence (#1993).
   warnOnFirstExportFailure()
   // Export what's pending when the process ends, bounded (#1353).
   if (typeof sdk.shutdown === 'function') flushOnExit({ shutdown: () => sdk.shutdown!() })
-
-  // NodeSDK keeps its env-configured OTLP exporter; add the call-site processor
-  // to the started provider via addSpanProcessor (passing spanProcessors to the
-  // constructor would replace the exporter). Assert it attached — a silent
-  // wiring miss would ship service-level-only spans (file-awareness.md §4).
-  const delegate = resolveProvider(deps.trace)
-  if (!delegate) {
-    throw new Error(
-      '[neat] could not resolve a TracerProvider to attach the call-site processor; file-first OBSERVED capture would be silent',
-    )
-  }
-  // Query strings off HTTP spans, and the end user's address and user agent off
-  // server spans, before export, unless NEAT_OTEL_STRIP_QUERY=0 or
-  // NEAT_OTEL_STRIP_CLIENT=0 (#1965). It strips in onStart and again in onEnd,
-  // and goes first in the processor list so its onEnd runs before the exporter's.
-  // session.id from baggage onto each span, the one key a Recon flow is tied by
-  // (recon-flows.md section 1). It sets the attribute at start, so it needs no place
-  // ahead of the exporter.
-  delegate.addSpanProcessor(new NeatSessionIdSpanProcessor())
-  // The app's own redaction (NEAT_OTEL_REDACT_MODULE, #1978) goes ahead of the
-  // exporter too. It is placed first here and the built-in strip is placed
-  // first after it, so the order is: built-in strip, the app's rules, exporter.
-  const redactor = loadRedactor()
-  if (redactor && !placeFirst(delegate, redactor)) {
-    console.warn('[neat] could not place NEAT_OTEL_REDACT_MODULE ahead of the exporter; it may miss attributes set after a span starts')
-  }
-  const query = stripQueryEnabled()
-  const client = stripClientEnabled()
-  // Also on by default (#1978): the templated route in place of a server span's
-  // concrete path, no path on calls to push services (NEAT_OTEL_STRIP_PATH=0),
-  // and Redis commands without their arguments (NEAT_OTEL_STRIP_REDIS=0).
-  const pathStrip = stripPathEnabled()
-  const redis = stripRedisEnabled()
-  // Placed even with every strip off: it also checks each server span's route
-  // against the request it served (route.ts, #2271).
-  if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis }))) {
-    console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
-  }
-  const processor = new NeatCallSiteSpanProcessor()
-  delegate.addSpanProcessor(processor)
-  const registered = delegate._registeredSpanProcessors
-  if (Array.isArray(registered) && registered.indexOf(processor) === -1) {
-    throw new Error('[neat] call-site processor did not attach to the active TracerProvider')
-  }
 
   try {
     installFacades(deps.loaders)

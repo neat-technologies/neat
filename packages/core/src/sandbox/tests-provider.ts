@@ -19,7 +19,7 @@ import {
   type SandboxLimits,
   type SandboxRunResult,
 } from './docker.js'
-import { planTests, type SandboxRuntime } from './runtime.js'
+import { browserDockerfile, fromImage, planTests, type SandboxRuntime } from './runtime.js'
 import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
 import { isProblem, leftOutNote, planTestServices, withTestServices, type ServiceProblem, type TestServicesPlan, type TestServiceState } from './test-services.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
@@ -52,6 +52,9 @@ export type SandboxTestsOutcome =
   | 'base-unrun'
   // A service the tests need couldn't be provided, or stopped while they ran (neat-infra#491).
   | 'services-unavailable'
+  // The browsers the tests drive could not be installed with the repo's own Playwright: NEAT's
+  // image, so NEAT's side (sandbox-qa.md section 3).
+  | 'browser-unavailable'
 
 // What is stored with the gate run. Identifiers and numbers only, never test output: a
 // verdict is posted on public pull requests, and output can quote source or a secret.
@@ -93,6 +96,7 @@ export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnkno
   'timed-out': 'repo-timeout',
   'out-of-memory': 'capacity',
   'failing-on-base': 'failing-on-base',
+  'browser-unavailable': 'sandbox-unavailable',
 }
 
 const seconds = (ms: number): string => `${Math.max(1, Math.round(ms / 1000))}s`
@@ -149,10 +153,41 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         // the build reads a filtered copy of the checkout, never the checkout (context.ts).
         const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
         // The image and the test container share the tag as their name.
-        const release = holdResources({ containers: [tag], networks: [], images: [tag], labels: [id], dirs: [scratch] })
+        const resources = { containers: [tag], networks: [] as string[], images: [tag], labels: [id], dirs: [scratch] }
+        const release = holdResources(resources)
         try {
+          // The browsers the tests drive go into a base image of their own, built FROM the plain
+          // runtime image before any of the repo enters (sandbox-qa.md sections 1 and 3), and the
+          // tests image is built FROM it. One that can't be built is unknown, never a failed build.
+          let source = plan.dockerfile
+          let browserMs = 0
+          if (plan.browsers) {
+            const blankRun = { ...blank, runtime: plan.runtime }
+            if (plan.browsers.version === null) {
+              return result('unknown', `the tests drive a browser that could not be installed: ${plan.browsers.why}, so the tests could not run`, { ...blankRun, outcome: 'browser-unavailable' })
+            }
+            const browserTag = `${tag}-browsers`
+            const swapped = fromImage(plan.dockerfile, browserTag)
+            if (!swapped) return result('unknown', 'the tests image could not be planned on a browser base', { ...blankRun, outcome: 'browser-unavailable' })
+            const layer = path.join(scratch, 'browsers')
+            await fs.mkdir(layer, { recursive: true })
+            await fs.writeFile(path.join(layer, 'Dockerfile'), browserDockerfile(swapped.base, plan.browsers))
+            // Registered before its build starts, so a stop mid-build removes it.
+            resources.images.push(browserTag)
+            const installed = await buildImage(exec, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag: browserTag, id, timeoutMs: limits.buildTimeoutMs })
+            browserMs = installed.durationMs
+            if (installed.timedOut || installed.code !== 0) {
+              const what = `${plan.browsers.browsers.join(', ')} for Playwright ${plan.browsers.version}`
+              return result('unknown', `the browsers the tests drive (${what}) could not be installed${installed.timedOut ? ` within ${seconds(limits.buildTimeoutMs)}` : ''}, so the tests could not run`, {
+                ...blankRun,
+                buildMs: browserMs,
+                outcome: 'browser-unavailable',
+              })
+            }
+            source = swapped.dockerfile
+          }
           const dockerfile = path.join(scratch, 'Dockerfile')
-          const labelled = labelStagesIfSafe(plan.dockerfile, id)
+          const labelled = labelStagesIfSafe(source, id)
           if (!labelled.labelled) notes.add(STAGES_NOT_LABELLED)
           await fs.writeFile(dockerfile, labelled.dockerfile)
           const contextDir = path.join(scratch, 'context')
@@ -170,7 +205,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           }
 
           const build = await buildImage(exec, { contextDir, dockerfile, tag, id, timeoutMs: limits.buildTimeoutMs })
-          const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs, runMs: null }
+          const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs + browserMs, runMs: null }
           if (build.timedOut) {
             return result('unknown', `the sandbox image did not build within ${seconds(limits.buildTimeoutMs)}`, {
               ...built,
@@ -240,7 +275,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             outcome: 'failed',
           }, scopeCoverage(scoped))
         } finally {
+          // The tests image first: it is built FROM the browser base.
           await removeBuild(exec, tag, id)
+          if (plan.browsers) await removeBuild(exec, `${tag}-browsers`, id)
           await fs.rm(scratch, { recursive: true, force: true })
           release()
         }
