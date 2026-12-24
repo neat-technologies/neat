@@ -217,6 +217,13 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     }
   })
 
+  it("says why a side has no spans when the sandbox added no preload because a script names NEAT's (neat#2397)", () => {
+    const quiet = { ...base, spans: 0, preloadScripts: ['start:prod'] }
+    const r = reconErrors(base, quiet)
+    expect(r).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+    expect(r.detail).toBe("no spans from the head run; the app's package.json names NEAT's preload in start:prod, so the sandbox added none of its own, and the start that ran may not use that script")
+  })
+
   it('with no production graph the break oracle passes with a coverage note', async () => {
     const head = await side(stat, await sinkText('failing', shop), shop)
     expect(reconObservedBreaks({ baseExtracted: stat, headExtracted: stat, base, head })).toMatchObject({

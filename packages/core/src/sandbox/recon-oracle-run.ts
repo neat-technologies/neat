@@ -79,20 +79,26 @@ export function otlpEnv(serviceName: string | null, opts: { ownPreload?: boolean
 const OWN_PRELOAD = /@neat\.is\/otel-node\/register|otel-node\/register\.(?:c|m)?js/
 
 /**
- * Whether the app's own start already loads otel-node (recon-oracles.md, "An app that carries its own
- * preload"): in the command it runs, in its NODE_OPTIONS, or, with no explicit command, in the
- * package's start script (else dev), following one `npm run`, `pnpm run`, `yarn run` or `bun run`.
+ * Whether the sandbox must add no preload of its own (recon-oracles.md, "An app that carries its own
+ * preload"): the command the app runs or its NODE_OPTIONS names NEAT's register module, or ANY script in
+ * its package.json does. Following one script into another misses real starts (`npm start`, a chained
+ * `npm run build && npm run start:prod`, `NODE_ENV=... npm run ...`), and a second loader hook stops an
+ * ES-module app at boot. So any script counts. If the start that runs doesn't use that script, the side
+ * has no spans and is unknown, with `scripts` naming why; it is never a crash, and never a pass.
  */
-export async function startCarriesPreload(dir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> } = {}): Promise<boolean> {
-  if (OWN_PRELOAD.test(start.env?.['NODE_OPTIONS'] ?? '')) return true
-  if (start.command && start.command.length > 0) return OWN_PRELOAD.test(start.command.join(' '))
+export async function ownPreloadOf(dir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> } = {}): Promise<{ carries: boolean; scripts: string[] }> {
   const pkg = await fs.readFile(path.join(dir, 'package.json'), 'utf8').then((t) => JSON.parse(t) as { scripts?: Record<string, unknown> }).catch(() => null)
-  const scripts = pkg?.scripts ?? {}
-  const script = (name: string): string => (typeof scripts[name] === 'string' ? (scripts[name] as string) : '')
-  const startScript = script('start') || script('dev')
-  if (OWN_PRELOAD.test(startScript)) return true
-  const ran = /^\s*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)/.exec(startScript)?.[1]
-  return ran !== undefined && OWN_PRELOAD.test(script(ran))
+  const scripts = Object.entries(pkg?.scripts ?? {})
+    .filter(([, v]) => typeof v === 'string' && OWN_PRELOAD.test(v))
+    .map(([k]) => k)
+    .sort()
+  const inStart = OWN_PRELOAD.test(start.env?.['NODE_OPTIONS'] ?? '') || OWN_PRELOAD.test((start.command ?? []).join(' '))
+  return { carries: inStart || scripts.length > 0, scripts: inStart ? [] : scripts }
+}
+
+/** Whether the sandbox adds no preload of its own to this start (ownPreloadOf, as a yes or no). */
+export async function startCarriesPreload(dir: string, start: { command?: readonly string[]; env?: Readonly<Record<string, string>> } = {}): Promise<boolean> {
+  return (await ownPreloadOf(dir, start)).carries
 }
 
 /**
@@ -216,7 +222,11 @@ async function runComposeSide(
       errorsPath: path.join(work, `${which}-errors.ndjson`),
     })
     const unattached = boot.services.filter((s) => !s.attached).map((s) => s.name)
-    return { ok: true, side, unattached: unattached.length > 0 ? unattached.join(', ') : null }
+    // The root service's own preload, when it came from a script alone, for a side with no spans.
+    const rootOwn = 'build' in root.source
+      ? await ownPreloadOf(path.resolve(dir, root.source.build.context), { ...(root.entrypoint || root.command ? { command: [...(root.entrypoint ?? []), ...(root.command ?? [])] } : {}), env: root.env })
+      : { carries: false, scripts: [] }
+    return { ok: true, side: rootOwn.scripts.length > 0 ? { ...side, preloadScripts: rootOwn.scripts } : side, unattached: unattached.length > 0 ? unattached.join(', ') : null }
   } finally {
     await boot?.teardown()
     if (sinkName) await removeContainer(exec, sinkName)
@@ -236,7 +246,8 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   let unattached: string | null = null
   const qaApp = await readQaConfig(dir).catch(() => null)
   const appConfig = qaApp && qaApp.ok ? (qaApp.config.app ?? {}) : {}
-  const ownPreload = await startCarriesPreload(dir, { ...(appConfig.start ? { command: [appConfig.start] } : {}), ...(appConfig.env ? { env: appConfig.env } : {}) })
+  const own = await ownPreloadOf(dir, { ...(appConfig.start ? { command: [appConfig.start] } : {}), ...(appConfig.env ? { env: appConfig.env } : {}) })
+  const ownPreload = own.carries
   const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned, hold }) => {
     sinkName = await startSink(x, network, id)
     if (!sinkName) return null
@@ -277,7 +288,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     scanPath: dir,
     errorsPath: path.join(work, `${which}-errors.ndjson`),
   })
-  return { ok: true, side, unattached }
+  return { ok: true, side: own.scripts.length > 0 ? { ...side, preloadScripts: own.scripts } : side, unattached }
 }
 
 const ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const

@@ -136,26 +136,31 @@ describe('attaching a planned Node image', () => {
     expect(attachDockerfile('img')).toContain(`@neat.is/otel-node@${OTEL_NODE_VERSION}`)
   })
 
-  it("recognises a start that already loads otel-node: its script, one npm run into another, its NODE_OPTIONS, an explicit command (neat#2397)", async () => {
-    const { startCarriesPreload } = await import('../src/sandbox/recon-oracle-run.js')
+  it("adds no preload of its own when the start or ANY package script names NEAT's, so real starts never get two (neat#2397)", async () => {
+    const { ownPreloadOf, startCarriesPreload } = await import('../src/sandbox/recon-oracle-run.js')
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-own-preload-'))
     try {
       const pkg = (scripts: Record<string, string>) => fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts }))
-      await pkg({ start: 'node --import @neat.is/otel-node/register server.js' })
+      const prod = { 'start:prod': 'node --require @neat.is/otel-node/register dist/index.js' }
+      // The four starts the release check found crashing (#2429): each a real `neat init --apply` shape.
+      await pkg({ ...prod, build: 'tsc' })
+      expect(await startCarriesPreload(dir, { command: ['npm run start:prod'] })).toBe(true)
+      await pkg({ ...prod, build: 'tsc', start: 'npm run build && npm run start:prod' })
       expect(await startCarriesPreload(dir)).toBe(true)
+      await pkg({ ...prod, start: 'NODE_ENV=production npm run start:prod' })
+      expect(await startCarriesPreload(dir)).toBe(true)
+      await pkg({ start: 'node --require @neat.is/otel-node/register server.js' })
+      expect(await startCarriesPreload(dir, { command: ['npm start'] })).toBe(true)
+      // Named in a script: the scripts are kept, for a side that then has no spans.
+      await pkg({ ...prod, start: 'node server.js' })
+      expect(await ownPreloadOf(dir)).toEqual({ carries: true, scripts: ['start:prod'] })
+      // Named by the start itself: nothing to explain.
+      expect(await ownPreloadOf(dir, { env: { NODE_OPTIONS: '--import @neat.is/otel-node/register' } })).toEqual({ carries: true, scripts: [] })
       await pkg({ start: 'node --require ./node_modules/@neat.is/otel-node/register.cjs dist/main.js' })
       expect(await startCarriesPreload(dir)).toBe(true)
-      await pkg({ start: 'npm run start:prod', 'start:prod': 'node --require @neat.is/otel-node/register dist/main.js' })
-      expect(await startCarriesPreload(dir)).toBe(true)
-      await pkg({ dev: 'node --import @neat.is/otel-node/register src/index.js' })
-      expect(await startCarriesPreload(dir)).toBe(true)
-      await pkg({ start: 'node server.js' })
-      expect(await startCarriesPreload(dir)).toBe(false)
-      expect(await startCarriesPreload(dir, { env: { NODE_OPTIONS: '--import @neat.is/otel-node/register' } })).toBe(true)
-      // An explicit command is what runs, whatever the scripts say.
-      expect(await startCarriesPreload(dir, { command: ['node', 'server.js'] })).toBe(false)
-      await pkg({ start: 'node --import @neat.is/otel-node/register server.js' })
-      expect(await startCarriesPreload(dir, { command: ['node', 'other.js'] })).toBe(false)
+      // No preload anywhere: the sandbox adds its own.
+      await pkg({ start: 'node server.js', build: 'tsc' })
+      expect(await ownPreloadOf(dir)).toEqual({ carries: false, scripts: [] })
       expect(otlpEnv('svc', { ownPreload: true })).not.toHaveProperty('NODE_OPTIONS')
       expect(otlpEnv('svc', { ownPreload: true }).OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://neat-sink:4318')
     } finally {

@@ -28,7 +28,12 @@ function noSpans(name: string, base: ScratchSide, head: ScratchSide): GateProvid
   }
   if (base.spans > 0 && head.spans > 0) return null
   const side = base.spans === 0 ? (head.spans === 0 ? 'base and head' : 'base') : 'head'
-  return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run` }
+  // The sandbox added no preload because a script names NEAT's: the start that ran may not use it.
+  const quiet = [base.spans === 0 ? base : null, head.spans === 0 ? head : null].find((x) => x?.preloadScripts?.length)
+  const why = quiet
+    ? `; the app's package.json names NEAT's preload in ${quiet.preloadScripts!.join(', ')}, so the sandbox added none of its own, and the start that ran may not use ${quiet.preloadScripts!.length === 1 ? 'that script' : 'those scripts'}`
+    : ''
+  return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run${why}` }
 }
 
 // What a side saw, for a pass's detail (section 3, "A pass says what the run saw"): counts by kind,

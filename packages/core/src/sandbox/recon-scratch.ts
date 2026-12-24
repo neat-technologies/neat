@@ -23,6 +23,12 @@ export interface ScratchSide {
   truncated: boolean
   /** What the side's spans showed, by kind (recon-oracles.md section 3, "A pass says what the run saw"). */
   observed: ObservedKinds
+  /**
+   * The package.json scripts that name NEAT's preload, when the sandbox added none for that reason alone
+   * (recon-oracles.md, "An app that carries its own preload"). A side with no spans then says the start
+   * that ran may not use them.
+   */
+  preloadScripts?: string[]
 }
 
 /** Counts of what a run's spans showed: an oracle's pass names them, so "nothing new" says how much it saw. */
