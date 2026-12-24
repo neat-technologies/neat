@@ -57,6 +57,11 @@ export interface OtlpTracesRequest {
   resourceSpans?: OtlpResourceSpans[]
 }
 
+/** Whether an `os.name` is a phone or tablet OS. SDKs send it in either case (`iOS`, `ios`). */
+export function isMobileOs(osName: string | undefined): boolean {
+  return osName !== undefined && ['ios', 'ipados', 'android'].includes(osName.toLowerCase())
+}
+
 // proto-loader output for the trace service has fields like resource_spans,
 // scope_spans, span_id, etc. (snake_case keys, since we leave keepCase: true
 // when loading). The HTTP path uses camelCase JSON, so we shape-shift the
@@ -74,7 +79,7 @@ interface GrpcAnyValue {
   // bytes/kvlist fields exist in the proto but the demo doesn't use them.
 }
 
-interface GrpcKeyValue {
+export interface GrpcKeyValue {
   key?: string
   value?: GrpcAnyValue
 }
@@ -117,7 +122,7 @@ export interface GrpcExportRequest {
   resource_spans?: GrpcResourceSpans[]
 }
 
-function bytesToHex(buf: Buffer | Uint8Array | undefined): string {
+export function bytesToHex(buf: Buffer | Uint8Array | undefined): string {
   if (!buf) return ''
   if (Buffer.isBuffer(buf)) return buf.toString('hex')
   // protobufjs hands back plain Uint8Arrays in environments where its Buffer
@@ -127,20 +132,14 @@ function bytesToHex(buf: Buffer | Uint8Array | undefined): string {
   return ''
 }
 
-function nanosToString(n: string | number | undefined): string {
+export function nanosToString(n: string | number | undefined): string {
   if (n === undefined || n === null) return '0'
   return typeof n === 'string' ? n : String(n)
 }
 
-function reshapeAttributes(
-  attrs: GrpcKeyValue[] | undefined,
-): OtlpTracesRequest['resourceSpans'] extends Array<infer R>
-  ? R extends { resource?: { attributes?: infer A } }
-    ? A
-    : never
-  : never {
+export function reshapeGrpcAttributes(attrs: GrpcKeyValue[] | undefined): OtlpKeyValue[] {
   // Map snake_case oneof fields to the camelCase the JSON path expects.
-  const out = (attrs ?? []).map((kv) => ({
+  return (attrs ?? []).map((kv) => ({
     key: kv.key ?? '',
     value: kv.value
       ? {
@@ -161,13 +160,12 @@ function reshapeAttributes(
         }
       : undefined,
   }))
-  return out as never
 }
 
 export function reshapeGrpcRequest(req: GrpcExportRequest): OtlpTracesRequest {
   return {
     resourceSpans: (req.resource_spans ?? []).map((rs) => ({
-      resource: rs.resource ? { attributes: reshapeAttributes(rs.resource.attributes) } : undefined,
+      resource: rs.resource ? { attributes: reshapeGrpcAttributes(rs.resource.attributes) } : undefined,
       scopeSpans: (rs.scope_spans ?? []).map((ss) => ({
         ...(ss.scope?.name ? { scope: { name: ss.scope.name } } : {}),
         spans: (ss.spans ?? []).map((s) => ({
@@ -178,11 +176,11 @@ export function reshapeGrpcRequest(req: GrpcExportRequest): OtlpTracesRequest {
           kind: s.kind,
           startTimeUnixNano: nanosToString(s.start_time_unix_nano),
           endTimeUnixNano: nanosToString(s.end_time_unix_nano),
-          attributes: reshapeAttributes(s.attributes),
+          attributes: reshapeGrpcAttributes(s.attributes),
           events: (s.events ?? []).map((e) => ({
             name: e.name,
             timeUnixNano: nanosToString(e.time_unix_nano),
-            attributes: reshapeAttributes(e.attributes),
+            attributes: reshapeGrpcAttributes(e.attributes),
           })),
           status: s.status ? { code: s.status.code, message: s.status.message } : undefined,
         })),

@@ -30,6 +30,7 @@ import { addJavaSymbolEdges } from './java-symbol-edges.js'
 import { addCsharpSymbolEdges } from './csharp-symbol-edges.js'
 import { addImports } from './imports.js'
 import { addServerActions } from './actions.js'
+import { addScreens } from './screens.js'
 import { addDatabasesAndCompat } from './databases/index.js'
 import { addConfigNodes } from './configs.js'
 import { addFlagStores } from './flags.js'
@@ -260,6 +261,8 @@ async function runCountedExtractionPass(
   // CONTAINS) and a `file ──CALLS──▶ action` edge on any client reference. Gated
   // on the `next` dependency; a no-op for every other service.
   const actionPhase = securityOnly ? SKIPPED : await addServerActions(graph, services)
+  // A mobile app's screens, onto the FileNodes that hold them (neat#2337).
+  if (!securityOnly) await addScreens(graph, services)
   const phase2 = securityOnly ? SKIPPED : await addDatabasesAndCompat(graph, services, scanPath)
   const phase3 = securityOnly ? SKIPPED : await addConfigNodes(graph, services, scanPath)
   // Flag grain (ADR-242): the committed flag definitions and the code that reads

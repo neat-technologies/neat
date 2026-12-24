@@ -12,6 +12,7 @@ import type {
   NodeClassification,
   NodeContext,
   ObservedDependenciesResult,
+  ProvenanceValue,
   RelatePath,
   RelateResult,
   RootCauseCandidate,
@@ -40,6 +41,7 @@ import {
   isAgentSessionNodeId,
   isDependencyNodeId,
   parseRouteId,
+  parseFileId,
   parseSymbolId,
   serviceId,
 } from '@neat.is/types'
@@ -649,6 +651,13 @@ export function incidentMatchesNode(ev: ErrorEvent, nodeId: string): boolean {
   // querying the function returns the function, querying its file still hits.
   const sym = parseSymbolId(ev.affectedNode)
   if (sym && fileId(sym.service, sym.relPath) === nodeId) return true
+  // A mobile error is recorded on its screen even when a helper file threw it
+  // (neat#2337). The helper is the file to fix, so it finds the incident too.
+  const helper = ev.screen?.status === 'placed' ? codeFilepathOf(ev.attributes ?? {}) : undefined
+  if (helper && ev.screen?.status === 'placed') {
+    const app = parseFileId(ev.screen.node)?.service
+    if (app && fileId(app, helper) === nodeId) return true
+  }
   // A route matches the incidents its own service recorded while serving it: the
   // serving span's `http.route` template and method (#1969). Only `http.route`,
   // the template a server span names, counts; a calling span's concrete path is
@@ -1301,6 +1310,65 @@ export const TRANSITIVE_DEPENDENCIES_MAX_DEPTH = 10
 // Reuses bestEdgeByTarget (FRONTIER filtered, PROV_RANK-best per pair) so
 // dedup behavior matches the rest of traversal. Result is schema-validated
 // before return per ADR-036 §Result schema validation.
+export interface ScreenBackendCall {
+  nodeId: string
+  distance: number
+  provenance: ProvenanceValue
+}
+
+const SCREEN_CALLS_DEPTH = 6
+const BACKEND_NODE_TYPES: ReadonlySet<string> = new Set([
+  NodeType.ServiceNode,
+  NodeType.RouteNode,
+  NodeType.GraphQLOperationNode,
+  NodeType.GrpcMethodNode,
+  NodeType.WebSocketChannelNode,
+  NodeType.InfraNode,
+  NodeType.DatabaseNode,
+])
+
+// The backend calls a screen's file makes, directly or through the modules it
+// imports (get-blast-radius.md §What a screen calls, neat#2337). Outbound over the
+// app's own files and symbols; the first node past the app is the call, and the
+// walk stops there.
+export function getScreenBackendCalls(graph: NeatGraph, screenFile: string): ScreenBackendCall[] {
+  const app = parseFileId(screenFile)?.service
+  if (!app || !graph.hasNode(screenFile)) return []
+  const calls: ScreenBackendCall[] = []
+  const seen = new Set([screenFile])
+  const queue = [{ id: screenFile, distance: 0 }]
+  while (queue.length > 0) {
+    const { id, distance } = queue.shift()!
+    if (distance >= SCREEN_CALLS_DEPTH) continue
+    for (const [target, edge] of bestEdgeByTarget(graph, graph.outboundEdges(id))) {
+      if (seen.has(target)) continue
+      const node = graph.getNodeAttributes(target) as GraphNode
+      if ((node.type === NodeType.FileNode || node.type === NodeType.SymbolNode) && node.service === app) {
+        seen.add(target)
+        // A file's own symbols are not a step away from it.
+        const next = { id: target, distance: edge.type === EdgeType.CONTAINS ? distance : distance + 1 }
+        if (edge.type === EdgeType.CONTAINS) queue.unshift(next)
+        else queue.push(next)
+      } else if (BACKEND_NODE_TYPES.has(node.type) && !('service' in node && node.service === app)) {
+        seen.add(target)
+        calls.push({ nodeId: target, distance: distance + 1, provenance: edge.provenance })
+      }
+    }
+  }
+  // A call matched to a route also has an edge to the route's service; the finer one says it.
+  const serviceOf = (id: string): string | undefined => {
+    const node = graph.getNodeAttributes(id) as GraphNode
+    return 'service' in node && typeof node.service === 'string' ? node.service : undefined
+  }
+  const named = new Set(calls.map((c) => serviceOf(c.nodeId)))
+  return calls
+    .filter((c) => {
+      const node = graph.getNodeAttributes(c.nodeId) as GraphNode
+      return node.type !== NodeType.ServiceNode || !named.has(node.name)
+    })
+    .sort((a, b) => a.distance - b.distance || a.nodeId.localeCompare(b.nodeId))
+}
+
 export function getTransitiveDependencies(
   graph: NeatGraph,
   nodeId: string,

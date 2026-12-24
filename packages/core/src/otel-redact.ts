@@ -50,18 +50,22 @@ interface SpanRef {
   knownAtFirstPass: number
 }
 
-// Only a span with a status message, an exception event or a gRPC error
-// message can carry error text.
+// Only a span with a status message, an exception event, `exception.*` of its
+// own or a gRPC error message can carry error text.
 function viewOf(span: OtlpSpan): DbErrorSpan | undefined {
   const hasStatusText = typeof span.status?.message === 'string' && span.status.message.length > 0
   const exceptions = (span.events ?? []).filter((e) => e.name === 'exception')
   const hasSpanText = (span.attributes ?? []).some((kv) => (SPAN_TEXT_KEYS as readonly string[]).includes(kv.key))
-  if (!hasStatusText && exceptions.length === 0 && !hasSpanText) return undefined
+  // Mobile SDKs write the exception on the span itself, and ingest reads it there
+  // (otel.ts, mobileFieldsOf), so the rules read it as one more exception event,
+  // always the last.
+  const own = (span.attributes ?? []).filter((kv) => kv.key?.startsWith('exception.'))
+  if (!hasStatusText && exceptions.length === 0 && own.length === 0 && !hasSpanText) return undefined
   return {
     client: span.kind === WIRE_SPAN_KIND_CLIENT,
     attributes: recordOf(span.attributes),
     ...(span.status ? { status: { code: span.status.code, message: span.status.message } } : {}),
-    events: exceptions.map((e) => ({ name: e.name, attributes: recordOf(e.attributes) })),
+    events: [...exceptions.map((e) => e.attributes), ...(own.length > 0 ? [own] : [])].map((attrs) => ({ name: 'exception', attributes: recordOf(attrs) })),
   }
 }
 
@@ -75,9 +79,14 @@ function redactedCopy(ref: SpanRef): OtlpSpan | undefined {
       ? ((changed = true), { ...wire.status, message: view.status.message })
       : wire.status
   let attrsChanged = false
+  // The span's own `exception.*`, when it has any: viewOf puts it last.
+  const own = view.events?.[(wire.events ?? []).filter((e) => e.name === 'exception').length]?.attributes
   const attributes = (wire.attributes ?? []).map((kv) => {
-    if (!(SPAN_TEXT_KEYS as readonly string[]).includes(kv.key)) return kv
-    const next = view.attributes?.[kv.key]
+    const next = (SPAN_TEXT_KEYS as readonly string[]).includes(kv.key)
+      ? view.attributes?.[kv.key]
+      : (ERROR_TEXT_KEYS as readonly string[]).includes(kv.key)
+        ? own?.[kv.key]
+        : undefined
     if (typeof next !== 'string' || stringOf(kv) === next) return kv
     attrsChanged = changed = true
     return { key: kv.key, value: { stringValue: next } }
