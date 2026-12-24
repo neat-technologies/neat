@@ -31,8 +31,9 @@ function noSpans(name: string, base: ScratchSide, head: ScratchSide): GateProvid
   return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run` }
 }
 
-// A side whose requests can't be told apart (neat#2448). An app's own copy below 0.13.12, loaded beside
-// the sandbox's, loses both route and call site, so every request's error lands on the service and a new
+// A side whose requests can't be told apart (neat#2448). An app's own copy older than 0.14.0 (the first
+// with the one-copy check), loaded beside the sandbox's, may lose both route and call site (measured with
+// 0.13.10), so every request's error lands on the service and a new
 // error in one handler reads as an old one in another. A side is blind when the checkout may load its own
 // otel-node AND some service has server spans, none of them naming a route or call site, AND the
 // extracted graph holds routes for that service (for a span service the graph doesn't know: any routes
