@@ -108,16 +108,32 @@ describe('the sink container', () => {
 })
 
 describe('attaching a planned Node image', () => {
-  it('installs the pinned otel-node in a layer FROM the planned image, and sets only the section 2 variables', () => {
-    expect(attachDockerfile('img:1')).toBe(`FROM img:1\nRUN npm install --no-save --no-audit --no-fund @neat.is/otel-node@${OTEL_NODE_VERSION}\n`)
+  it('installs the pinned otel-node as node in its own directory FROM the planned image, never the app tree and never as root, and sets only the section 2 variables', () => {
+    expect(attachDockerfile('img:1')).toBe(
+      `FROM img:1\nRUN test ! -e /home/node/.neat-otel && mkdir -m 0755 /home/node/.neat-otel && cd /home/node/.neat-otel && : > /home/node/.neat-otel/.npm-globalconfig && npm install --no-save --no-package-lock --no-audit --no-fund --prefix /home/node/.neat-otel --userconfig=/dev/null --globalconfig=/home/node/.neat-otel/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null @neat.is/otel-node@${OTEL_NODE_VERSION}\n`,
+    )
+    expect(attachDockerfile('img:1')).not.toContain('USER root')
     expect(otlpEnv('shop')).toEqual({
-      NODE_OPTIONS: '--require @neat.is/otel-node/register',
+      NODE_OPTIONS: '--require /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.cjs',
       OTEL_EXPORTER_OTLP_ENDPOINT: 'http://neat-sink:4318',
       OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
       OTEL_SERVICE_NAME: 'shop',
       OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment.name=recon',
       OTEL_BSP_SCHEDULE_DELAY: '200',
     })
+  })
+
+  it("keeps the otel-node contract the sandbox loads by path: ./register.cjs published, an endpoint always set (neat#2375)", async () => {
+    // The attach layer requires register.cjs by its path inside the package, so the package must
+    // keep publishing it there, and must start its SDK when it is given an endpoint, which the
+    // sandbox always gives. A change to either breaks every Recon run's runtime conditions.
+    const pkg = JSON.parse(await fs.readFile(path.resolve(__dirname, '../../otel-node/package.json'), 'utf8')) as { exports: Record<string, { require?: string }>; files: string[] }
+    expect(pkg.exports['./register']?.require).toBe('./register.cjs')
+    expect(pkg.files).toContain('register.cjs')
+    const env = otlpEnv(null)
+    expect(env.NODE_OPTIONS).toBe('--require /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.cjs')
+    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toMatch(/^http:\/\/\S+:\d+$/)
+    expect(attachDockerfile('img')).toContain(`@neat.is/otel-node@${OTEL_NODE_VERSION}`)
   })
 
   it('names the root service, else the only one', () => {

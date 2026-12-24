@@ -39,6 +39,10 @@ jobs:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The release check compares otel-node against the previous release tag.
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/setup-node@v4
         with:
@@ -65,6 +69,11 @@ jobs:
             echo "::error::Publishable packages have mismatched versions. All six must match."
             exit 1
           fi
+
+      # Exact pins inside the lockstep set, and otel-node versioned by what users'
+      # apps receive through the caret the installer writes (publish-system.md, #2406).
+      - name: Check release pins
+        run: node scripts/check-release-pins.mjs
 
       - name: Publish in dependency order
         env:
