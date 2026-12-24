@@ -141,3 +141,25 @@ describe('static coverage by language in the value-forward summary', () => {
     expect(out).not.toContain('static coverage by language')
   })
 })
+
+describe('services without OBSERVED coverage: what to do per package (#2373)', () => {
+  it('says to load .env.neat only where one exists, and names the packages NEAT did not attach', () => {
+    const g = newGraph()
+    addService(g, 'api', 'javascript')
+    addService(g, 'web', 'javascript')
+    const out = renderValueForwardSummary({ graph: g, divergences: [], verbose: false, notAttached: ['/repo/apps/web'] })
+    expect(out).toContain('for an unplaced start in a package that has a .env.neat (NODE_OPTIONS set), load it first.')
+    expect(out).not.toContain("load the service's .env.neat (NODE_OPTIONS set) first")
+    expect(out).toContain('not attached (no start carries the preload, so no dependency and no .env.neat):')
+    expect(out).toContain('      /repo/apps/web')
+    expect(out).toContain('add @neat.is/otel-node to the package.json, install, then re-run `neat init --apply`.')
+  })
+
+  it('leaves the not-attached lines out when every package was attached', () => {
+    const g = newGraph()
+    addService(g, 'api', 'javascript')
+    const out = renderValueForwardSummary({ graph: g, divergences: [], verbose: false })
+    expect(out).toContain('for an unplaced start in a package that has a .env.neat')
+    expect(out).not.toContain('not attached')
+  })
+})

@@ -4,6 +4,7 @@
 // import` them (top-level await), without this file having to be built twice.
 import { trace } from '@opentelemetry/api'
 import { NeatCallSiteSpanProcessor } from './processor.js'
+import { stripStatementsEnabled } from './privacy.js'
 import { installFacades } from './facades/index.js'
 import type { ModuleLoaders } from './facades/kit.js'
 import { applyNeatEnv, loadExtraInstrumentations, loadRedactor } from './env.js'
@@ -12,7 +13,14 @@ import { PostgresJsInstrumentation } from './instrumentations/postgres-js.js'
 import { MongodbCoreInstrumentation } from './instrumentations/mongodb-core.js'
 import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
 import { flushOnExit } from './exit.js'
-import { NeatQueryStripSpanProcessor, stripClientEnabled, stripPathEnabled, stripQueryEnabled, stripRedisEnabled } from './privacy.js'
+import {
+  NeatQueryStripSpanProcessor,
+  stripClientEnabled,
+  stripDbErrorsEnabled,
+  stripPathEnabled,
+  stripQueryEnabled,
+  stripRedisEnabled,
+} from './privacy.js'
 import { NeatSessionIdSpanProcessor } from './session.js'
 import { tracingDisabled } from './gate.js'
 
@@ -93,8 +101,11 @@ function placeFirst(host: ProcessorHost, processor: unknown): boolean {
 
 // Attaches NEAT's processors to the started provider, and throws when they
 // aren't attached: no provider, a throwing addSpanProcessor, or a readable
-// processor list that lacks the strip or the call-site processor.
-function attachProcessors(deps: WireDeps): void {
+// processor list that lacks the strip or the call-site processor. On the
+// provider NEAT's own SDK registered (`ours`), it also throws when the strip or
+// the app's redaction can't be placed ahead of the exporter: their onEnd work
+// (database error text, late attributes) would run after export.
+function attachProcessors(deps: WireDeps, ours: boolean): void {
   // NodeSDK keeps its env-configured OTLP exporter; add the call-site processor
   // to the started provider via addSpanProcessor (passing spanProcessors to the
   // constructor would replace the exporter). Assert it attached — a silent
@@ -117,9 +128,7 @@ function attachProcessors(deps: WireDeps): void {
   // exporter too. It is placed first here and the built-in strip is placed
   // first after it, so the order is: built-in strip, the app's rules, exporter.
   const redactor = loadRedactor()
-  if (redactor && !placeFirst(delegate, redactor)) {
-    console.warn('[neat] could not place NEAT_OTEL_REDACT_MODULE ahead of the exporter; it may miss attributes set after a span starts')
-  }
+  const redactorFirst = redactor ? placeFirst(delegate, redactor) : true
   const query = stripQueryEnabled()
   const client = stripClientEnabled()
   // Also on by default (#1978): the templated route in place of a server span's
@@ -127,12 +136,16 @@ function attachProcessors(deps: WireDeps): void {
   // and Redis commands without their arguments (NEAT_OTEL_STRIP_REDIS=0).
   const pathStrip = stripPathEnabled()
   const redis = stripRedisEnabled()
+  // A database server's error text, which can echo a bound value, off database
+  // client spans (NEAT_OTEL_STRIP_DB_ERRORS=0 keeps it, #2370).
+  const dbErrors = stripDbErrorsEnabled()
+  // Literals in database statements read `?` (NEAT_OTEL_STRIP_STATEMENTS=0
+  // keeps them, #2386).
+  const statements = stripStatementsEnabled()
   // Placed even with every strip off: it also checks each server span's route
   // against the request it served (route.ts, #2271).
-  const strip = new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis })
-  if (!placeFirst(delegate, strip)) {
-    console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
-  }
+  const strip = new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis, dbErrors, statements })
+  const stripFirst = placeFirst(delegate, strip)
   const processor = new NeatCallSiteSpanProcessor()
   delegate.addSpanProcessor(processor)
   const registered = delegate._registeredSpanProcessors
@@ -142,6 +155,19 @@ function attachProcessors(deps: WireDeps): void {
   if (Array.isArray(registered) && registered.indexOf(processor) === -1) {
     throw new Error('[neat] call-site processor did not attach to the active TracerProvider')
   }
+  // Attached but not first. On NEAT's own SDK that fails closed like an
+  // unattached strip. On a provider the app or a vendor registered, NEAT
+  // leaves it exporting as it would without NEAT, and says so once.
+  const unplaced = [!stripFirst && 'the privacy strip', !redactorFirst && 'NEAT_OTEL_REDACT_MODULE'].filter(Boolean).join(' and ')
+  if (!unplaced) return
+  if (ours) {
+    throw new Error(
+      `[neat] ${unplaced} could not be placed ahead of the exporter, so tracing is off to keep database error text and other stripped values from leaving. The started TracerProvider exposes no processor list NEAT can reorder, which points to an @opentelemetry/sdk-trace-base other than the 1.x line @neat.is/otel-node is built against (often an override or dedupe); let @neat.is/otel-node resolve its own OpenTelemetry versions, or set NEAT_OTEL_DISABLED=1 to stop this message.`,
+    )
+  }
+  console.warn(
+    `[neat] the app's own TracerProvider was registered before the preload, and ${unplaced} could not be placed ahead of its exporter. NEAT leaves that provider exporting as it is, so text set after a span starts (database error text included) may leave unredacted. Remove the app's own provider setup to let the preload own the SDK, or redact in a processor the app places ahead of its exporter.`,
+  )
 }
 
 export function wire(deps: WireDeps): void {
@@ -169,6 +195,9 @@ export function wire(deps: WireDeps): void {
       ...loadExtraInstrumentations(),
     ],
   })
+  // A provider already registered globally is the app's or a vendor's, not
+  // the one this SDK is about to register (the API keeps the first).
+  const ours = resolveProvider(deps.trace) === undefined
   sdk.start()
 
   // NEAT's processors attach to the provider the started SDK registered, so the
@@ -177,7 +206,7 @@ export function wire(deps: WireDeps): void {
   // (sdk-install.md, NEAT's processors attach, or nothing exports; #2376).
   // Wiring is synchronous, so no app span exists yet for the shutdown to flush.
   try {
-    attachProcessors(deps)
+    attachProcessors(deps, ours)
   } catch (err) {
     if (typeof sdk.shutdown === 'function') {
       try {
