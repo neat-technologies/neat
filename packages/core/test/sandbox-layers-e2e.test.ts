@@ -319,7 +319,21 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
         }
         return n
       }
-      const before = await serverSpans()
+      // Read a count only once it has stopped moving: three reads in a row, 1 s apart (well past the
+      // 200 ms batch delay), give the same number. A span still in flight can't land in the delta.
+      const settled = async () => {
+        let last = -1
+        let same = 0
+        for (let i = 0; i < 30 && same < 2; i++) {
+          const n = await serverSpans()
+          same = n === last ? same + 1 : 0
+          last = n
+          await new Promise((resolve) => setTimeout(resolve, 1000))
+        }
+        return last
+      }
+      const before = await settled()
+      expect(before, 'the single app answered once, so it exported one server span for the route').toBe(1)
       const doubledName = `${appName}-doubled`
       containers.push(doubledName)
       const doubledRun = await docker(['run', '--detach', '--name', doubledName, '--network', network, '--network-alias', 'app2', ...Object.entries({ ...otlpEnv('shop'), PORT: '3001' }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), doubled, 'sh', '-c', c.command])
@@ -333,7 +347,7 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
       await new Promise((resolve) => setTimeout(resolve, 3000))
       // The privacy strip templates the server span's path to its route, so the doubled app's request is
       // told apart by count: exactly one more server span for the route than before it was asked.
-      const served = (await serverSpans()) - before
+      const served = (await settled()) - before
       expect(served).toBe(1)
     }, 900_000)
   }
