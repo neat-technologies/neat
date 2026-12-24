@@ -23,8 +23,12 @@ import { parseOtlpRequest, type OtlpTracesRequest, type ParsedSpan } from '../sr
 //     0.67b2, SQLAlchemy 2.1.10, psycopg 3.3.11. The two are siblings.
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/db-span-pairs/', import.meta.url))
+// Loaded with ingest redaction off: these tests pick spans out by their statement
+// text, which redaction masks. The pairing reads a key taken before masking, so
+// it is the same either way; ingest-redaction-edges.test.ts replays these same
+// captures with redaction on and checks the graph doesn't move.
 const load = (f: string): ParsedSpan[] =>
-  parseOtlpRequest(JSON.parse(readFileSync(path.join(FIXTURE, f), 'utf8')) as OtlpTracesRequest)
+  parseOtlpRequest(JSON.parse(readFileSync(path.join(FIXTURE, f), 'utf8')) as OtlpTracesRequest, { redact: false })
 const KNEX = load('knex-pg.otlp.json')
 const SQLALCHEMY = load('sqlalchemy-psycopg.otlp.json')
 
@@ -158,6 +162,27 @@ describe('a database span nested in one for the same statement', () => {
     const [knexSelect] = byStatement(KNEX, 'knex', KNEX_SELECT)
     const version = byStatement(KNEX, 'pg', 'select version();')[0]!
     await ingest([clone(version, { parentSpanId: knexSelect!.spanId }), knexSelect!])
+    expect(observedCalls(DB)).toBe(2)
+  })
+
+  it('counts a parent and child with different statements twice with ingest redaction on (#2384)', async () => {
+    // Two queries that differ only in a literal mask to the same text; the
+    // pairing must still read them as different queries, from the key parse
+    // took before masking.
+    const body = JSON.parse(readFileSync(path.join(FIXTURE, 'knex-pg.otlp.json'), 'utf8')) as OtlpTracesRequest
+    const wire = body.resourceSpans!.flatMap((rs) => rs.scopeSpans!.flatMap((ss) => ss.spans!))
+    const statementAttr = (s: (typeof wire)[number]) => s.attributes!.find((a) => a.key === 'db.statement' || a.key === 'db.query.text')!
+    const knexWire = wire.find((s) => statementAttr(s)?.value?.stringValue === KNEX_SELECT)!
+    const versionWire = wire.find((s) => s.attributes?.some((a) => (a.key === 'db.statement' || a.key === 'db.query.text') && a.value?.stringValue === 'select version();'))!
+    versionWire.parentSpanId = knexWire.spanId
+    statementAttr(knexWire).value = { stringValue: 'select "id" from "users" where "id" = 1' }
+    statementAttr(versionWire).value = { stringValue: 'select "id" from "users" where "id" = 2' }
+    const parsed = parseOtlpRequest(body, { redact: true })
+    const pick = (id: string | undefined) => parsed.find((s) => s.spanId === id)!
+    const [version, knexSelect] = [pick(versionWire.spanId), pick(knexWire.spanId)]
+    const masked = (s: ParsedSpan) => s.attributes['db.statement'] ?? s.attributes['db.query.text']
+    expect(masked(version)).toBe(masked(knexSelect))
+    await ingest([version, knexSelect])
     expect(observedCalls(DB)).toBe(2)
   })
 

@@ -58,7 +58,9 @@ run_fixture() {
   cp -R "$HERE/fixtures/$fx" "$D"
   mkdir -p "$D/vendor" && cp "$OTEL_NODE_TGZ" "$D/vendor/otel-node.tgz"
   (cd "$D" && git init -q && eval "$install") >"$D.install0.log" 2>&1 || { echo "FAIL $fx: first install"; return 1; }
-  HOME="$W/home-$fx" node "$NEAT_CLI" init "$D" --apply >"$D.init.log" 2>&1 || { echo "FAIL $fx: neat init --apply"; return 1; }
+  # The tarball replaces the @neat.is/otel-node NEAT adds, so the version it
+  # writes needn't be on npm yet (#2420).
+  HOME="$W/home-$fx" NEAT_INDEX_CHECK=off node "$NEAT_CLI" init "$D" --apply >"$D.init.log" 2>&1 || { echo "FAIL $fx: neat init --apply"; return 1; }
   if ! grep -q 'otel-node/register' "$D/$svc/Dockerfile"; then
     echo "FAIL $fx: the Dockerfile CMD carries no preload: $(grep -E '^(CMD|ENTRYPOINT)' "$D/$svc/Dockerfile")"
     return 1

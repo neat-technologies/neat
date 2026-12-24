@@ -867,6 +867,8 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   // run (ADR-231) — `neat init` and `neat <path>` agree on that.
 
   // ── Step 7: write or apply patch ─────────────────────────────────────
+  // #2420: a service whose apply failed makes init exit 1, after the summary.
+  let applyFailed = 0
   if (!opts.noInstall) {
     if (opts.apply) {
       let instrumented = 0
@@ -948,6 +950,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         if (startUnplaced > 0) parts.push(`start-unplaced ${startUnplaced}`)
         if (failed > 0) parts.push(`failed ${failed}`)
         console.log(`apply: ${parts.join(', ')}`)
+        applyFailed = failed
         for (const f of followUps) console.log(`neat: dependencies staged in ${f.dir}; run \`${f.command}\` to install them.`)
         // #2373: `neat init --apply` runs no install, so name the repo's own
         // command per install root, and say the lockfile is stale until it runs.
@@ -1022,6 +1025,10 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   // misuse (2) and daemon-down (3) distinguishable per the CLI contract.
   if (result.extractionErrors > 0 && isStrictExtractionEnabled()) {
     return { exitCode: 4, writtenFiles: written }
+  }
+  if (applyFailed > 0) {
+    console.error(`neat init: the apply failed for ${applyFailed} service${applyFailed === 1 ? '' : 's'} (named above); exiting 1.`)
+    return { exitCode: 1, writtenFiles: written }
   }
 
   return { exitCode: 0, writtenFiles: written }
