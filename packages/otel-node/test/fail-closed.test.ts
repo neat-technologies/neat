@@ -21,12 +21,20 @@ afterEach(async () => {
   while (servers.length) await new Promise<void>((r) => servers.pop()!.close(() => r()))
 })
 
-async function run(failClosed: boolean): Promise<{ hits: string[]; stderr: string }> {
+async function run(
+  failClosed: boolean | 'strip',
+  extra: Record<string, string> = {},
+): Promise<{ hits: string[]; bodies: string[]; stderr: string }> {
   const hits: string[] = []
+  const bodies: string[] = []
   const s = createServer((req, res) => {
     hits.push(req.url ?? '')
-    req.resume()
-    req.on('end', () => res.end('{}'))
+    const c: Buffer[] = []
+    req.on('data', (d: Buffer) => c.push(d))
+    req.on('end', () => {
+      bodies.push(Buffer.concat(c).toString())
+      res.end('{}')
+    })
   })
   servers.push(s)
   await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()))
@@ -39,7 +47,9 @@ async function run(failClosed: boolean): Promise<{ hits: string[]; stderr: strin
       OTEL_SERVICE_NAME: 'fail-closed-test',
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${port}/v1/traces`,
       OTEL_BSP_SCHEDULE_DELAY: '50',
-      FAIL_CLOSED: failClosed ? '1' : '0',
+      OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+      FAIL_CLOSED: failClosed === 'strip' ? 'strip' : failClosed ? '1' : '0',
+      ...extra,
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   })
@@ -48,7 +58,7 @@ async function run(failClosed: boolean): Promise<{ hits: string[]; stderr: strin
   await new Promise((r) => child.on('exit', r))
   // Give a late request time to land.
   await new Promise((r) => setTimeout(r, 200))
-  return { hits, stderr }
+  return { hits, bodies, stderr }
 }
 
 describe('fail closed when NEAT processors cannot attach', () => {
@@ -63,5 +73,23 @@ describe('fail closed when NEAT processors cannot attach', () => {
     // One line (the error's own text also starts with [neat]).
     expect(stderr.trim().split('\n')).toHaveLength(1)
     expect(stderr).toContain('could not resolve a TracerProvider')
+  }, 20000)
+
+  // Merge of #2378 and #2383: the strip, DB-error paths included, is one of
+  // the processors the fail-closed check confirms before anything exports.
+  it('sends no OTLP request when only the privacy strip fails to attach', async () => {
+    const { hits, stderr } = await run('strip', { FIRST_SPAN_DB_ERROR: '1' })
+    expect(hits).toEqual([])
+    expect(stderr).toContain('the privacy strip did not attach')
+    expect(stderr.trim().split('\n')).toHaveLength(1)
+  }, 20000)
+
+  it('redacts a database error on the first span exported after startup', async () => {
+    const { hits, bodies } = await run(false, { FIRST_SPAN_DB_ERROR: '1' })
+    expect(hits).toContain('/v1/traces')
+    const all = bodies.join('\n')
+    expect(all).toContain('22P02')
+    expect(all).toContain('database error text redacted')
+    expect(all).not.toContain('CANARY-5521')
   }, 20000)
 })

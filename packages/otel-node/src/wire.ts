@@ -140,9 +140,7 @@ function attachProcessors(deps: WireDeps): void {
   // Placed even with every strip off: it also checks each server span's route
   // against the request it served (route.ts, #2271).
   const strip = new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis, dbErrors })
-  if (!placeFirst(delegate, strip)) {
-    console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
-  }
+  const stripFirst = placeFirst(delegate, strip)
   const processor = new NeatCallSiteSpanProcessor()
   delegate.addSpanProcessor(processor)
   const registered = delegate._registeredSpanProcessors
@@ -151,6 +149,11 @@ function attachProcessors(deps: WireDeps): void {
   }
   if (Array.isArray(registered) && registered.indexOf(processor) === -1) {
     throw new Error('[neat] call-site processor did not attach to the active TracerProvider')
+  }
+  // Attached but not first: it still strips each span as it starts. (Not
+  // attached at all is the throw above, and its one warning.)
+  if (!stripFirst) {
+    console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
   }
 }
 
