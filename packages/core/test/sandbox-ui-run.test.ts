@@ -185,6 +185,21 @@ describe('the shared run with a fake driver', () => {
     expect(byName.get('visual')!.condition).toMatchObject({ status: 'pass', detail: '2 pages within 0.1% (not required in this run)' })
     expect(byName.get('visual')!.required).toBe(false)
   })
+
+  it("carries the boot's own reason when head's app can't be booted, never no reason (neat#2375)", async () => {
+    const driver: UiDriver = {
+      async visit() { throw new Error('not reached') },
+      async compare() { throw new Error('not reached') },
+    }
+    const g = graph([['site', { framework: 'next' }]])
+    g.addNode('route:site:GET /', { id: 'route:site:GET /', type: NodeType.RouteNode, name: '/', service: 'site', method: 'GET', pathTemplate: '/' } as unknown as GraphNode)
+    const failingBuild: Exec = async (cmd, args, o) => (args[0] === 'build' ? ok({ code: 1 }) : fakeDocker()(cmd, args, o))
+    const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec: failingBuild, limits: DEFAULT_LIMITS, scope: 'blast-radius' })
+    const { evaluated } = await evaluateGateProviders(providers, ctxOf(g, g, { baseDir: base, headDir: head }))
+    for (const name of ['ui', 'visual']) {
+      expect(evaluated.find((e) => e.condition.name === name)!.condition).toMatchObject({ status: 'unknown', reason: 'build-failed' })
+    }
+  })
 })
 
 describe('the Docker-backed driver', () => {
