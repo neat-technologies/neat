@@ -1,6 +1,6 @@
 {
   "name": "@neat.is/otel-node",
-  "version": "0.13.12",
+  "version": "0.14.0",
   "description": "Attach NEAT's OpenTelemetry call-site instrumentation to a Node app with --require/--import, with no source edit",
   "license": "Apache-2.0",
   "homepage": "https://neat.is",
@@ -59,7 +59,7 @@
     "require-in-the-middle": "^7.4.0"
   },
   "devDependencies": {
-    "@neat.is/types": "0.13.12",
+    "@neat.is/types": "0.14.0",
     "@grpc/grpc-js": "^1.14.3",
     "@koa/router": "^15.7.1",
     "@openfeature/server-sdk": "^1.23.0",
