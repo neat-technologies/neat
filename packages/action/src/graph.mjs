@@ -175,6 +175,19 @@ export function blastRadius(graph, nodeId, maxDepth = 10) {
   return dependents
 }
 
+// One changed file's line in a blast radius section: the files that depend on it.
+function dependentsLine(graph, file) {
+  const deps = blastRadius(graph, file)
+    .filter((d) => d.startsWith('file:'))
+    .map(shortId)
+  return (
+    '- ' +
+    fence(shortId(file)) +
+    ' → depended on by ' +
+    (deps.length ? deps.map(fence).join(', ') : '_nothing else in-repo_')
+  )
+}
+
 // Render the sticky comment. `changedFiles` are FileNode ids (from git ∩ graph);
 // `connected` flips the footer to the fused-tier message.
 export function renderComment({
@@ -206,17 +219,7 @@ export function renderComment({
   const filesInGraph = changedFiles.filter((f) => graph.nodes.has(f))
   if (filesInGraph.length) {
     L.push('', '**Blast radius**')
-    for (const f of filesInGraph) {
-      const deps = blastRadius(graph, f)
-        .filter((d) => d.startsWith('file:'))
-        .map(shortId)
-      L.push(
-        '- ' +
-          fence(shortId(f)) +
-          ' → depended on by ' +
-          (deps.length ? deps.map(fence).join(', ') : '_nothing else in-repo_'),
-      )
-    }
+    L.push(...filesInGraph.map((f) => dependentsLine(graph, f)))
   }
 
   if (divergences.length) {
@@ -568,17 +571,7 @@ export function renderVerdict({
   const filesInGraph = (changedFiles ?? []).filter((f) => graph?.nodes?.has(f))
   if (filesInGraph.length) {
     L.push('', '**Blast radius (in-repo)**')
-    for (const f of filesInGraph) {
-      const deps = blastRadius(graph, f)
-        .filter((d) => d.startsWith('file:'))
-        .map(shortId)
-      L.push(
-        '- ' +
-          fence(shortId(f)) +
-          ' → depended on by ' +
-          (deps.length ? deps.map(fence).join(', ') : '_nothing else in-repo_'),
-      )
-    }
+    L.push(...filesInGraph.map((f) => dependentsLine(graph, f)))
   }
   L.push('', '</details>')
   if (actionLinks.length) L.push('', ...actionLinks)

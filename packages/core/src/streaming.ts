@@ -124,6 +124,27 @@ export function handleSse(
     reply.raw.write(`id: ${trigger.incidentId}\nevent: incident\ndata: ${JSON.stringify(trigger)}\n\n`)
   }
 
+  streamBusEvents(req, reply, { heartbeatMs, backpressureCap }, (envelope) => {
+    if (envelope.project !== opts.project) return null
+    if (opts.incidentOnly) {
+      if (envelope.type !== 'incident') return null
+      const trigger = IncidentTriggerSchema.safeParse(envelope.payload)
+      if (!trigger.success) return null
+      return `id: ${trigger.data.incidentId}\nevent: incident\ndata: ${JSON.stringify(trigger.data)}\n\n`
+    }
+    return `event: ${envelope.type}\ndata: ${JSON.stringify(envelope.payload)}\n\n`
+  })
+}
+
+// The live half of a stream: every bus event `frameOf` turns into a frame is
+// written, with the heartbeat, the backpressure cap and the clean-up on close.
+// `frameOf` returns null for an event this stream doesn't carry.
+function streamBusEvents(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  limits: { heartbeatMs: number; backpressureCap: number },
+  frameOf: (envelope: NeatEventEnvelope) => string | null,
+): void {
   let pending = 0
   let dropped = false
 
@@ -135,14 +156,15 @@ export function handleSse(
     if (!reply.raw.writableEnded) reply.raw.end()
   }
 
-  const writeFrame = (frame: string): void => {
+  const listener = (envelope: NeatEventEnvelope): void => {
     if (dropped) return
-    if (pending >= backpressureCap) {
+    const frame = frameOf(envelope)
+    if (frame === null) return
+    if (pending >= limits.backpressureCap) {
       // Past the cap — emit one final error frame and drop. Don't try to
       // gracefully drain; a slow consumer that's already 1000 frames behind
       // is not going to catch up.
-      const errFrame = `event: error\ndata: ${JSON.stringify({ reason: 'backpressure' })}\n\n`
-      reply.raw.write(errFrame)
+      reply.raw.write(`event: error\ndata: ${JSON.stringify({ reason: 'backpressure' })}\n\n`)
       closeConnection()
       return
     }
@@ -152,24 +174,12 @@ export function handleSse(
     })
   }
 
-  const listener = (envelope: NeatEventEnvelope): void => {
-    if (envelope.project !== opts.project) return
-    if (opts.incidentOnly) {
-      if (envelope.type !== 'incident') return
-      const trigger = IncidentTriggerSchema.safeParse(envelope.payload)
-      if (!trigger.success) return
-      writeFrame(`id: ${trigger.data.incidentId}\nevent: incident\ndata: ${JSON.stringify(trigger.data)}\n\n`)
-      return
-    }
-    writeFrame(`event: ${envelope.type}\ndata: ${JSON.stringify(envelope.payload)}\n\n`)
-  }
-
   eventBus.on(EVENT_BUS_CHANNEL, listener)
 
   const heartbeat = setInterval(() => {
     if (dropped) return
     reply.raw.write(':heartbeat\n\n')
-  }, heartbeatMs)
+  }, limits.heartbeatMs)
   if (typeof heartbeat.unref === 'function') heartbeat.unref()
 
   req.raw.on('close', closeConnection)
@@ -217,42 +227,10 @@ export function handleFindingTriggers(
   reply.raw.write(':open\n\n')
   for (const row of opts.replay) reply.raw.write(findingFrame(row))
 
-  let pending = 0
-  let dropped = false
-
-  const closeConnection = (): void => {
-    if (dropped) return
-    dropped = true
-    eventBus.off(EVENT_BUS_CHANNEL, listener)
-    clearInterval(heartbeat)
-    if (!reply.raw.writableEnded) reply.raw.end()
-  }
-
-  const listener = (envelope: NeatEventEnvelope): void => {
-    if (dropped || envelope.project !== opts.project || envelope.type !== 'finding') return
+  streamBusEvents(req, reply, { heartbeatMs, backpressureCap }, (envelope) => {
+    if (envelope.project !== opts.project || envelope.type !== 'finding') return null
     // Strict: a payload with a field outside the row's list is not forwarded.
     const row = FindingEventPayloadSchema.safeParse(envelope.payload)
-    if (!row.success) return
-    if (pending >= backpressureCap) {
-      reply.raw.write(`event: error\ndata: ${JSON.stringify({ reason: 'backpressure' })}\n\n`)
-      closeConnection()
-      return
-    }
-    pending++
-    reply.raw.write(findingFrame(row.data), () => {
-      pending = Math.max(0, pending - 1)
-    })
-  }
-
-  eventBus.on(EVENT_BUS_CHANNEL, listener)
-
-  const heartbeat = setInterval(() => {
-    if (dropped) return
-    reply.raw.write(':heartbeat\n\n')
-  }, heartbeatMs)
-  if (typeof heartbeat.unref === 'function') heartbeat.unref()
-
-  req.raw.on('close', closeConnection)
-  reply.raw.on('close', closeConnection)
-  reply.raw.on('error', closeConnection)
+    return row.success ? findingFrame(row.data) : null
+  })
 }

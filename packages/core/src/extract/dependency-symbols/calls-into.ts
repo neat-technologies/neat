@@ -1,10 +1,9 @@
 import path from 'node:path'
 import { callOptionsOf } from './call-options.js'
 import type Parser from 'tree-sitter'
-import type { DependencyNode, GraphEdge, GraphNode, SymbolKind } from '@neat.is/types'
+import type { DependencyNode, GraphEdge, SymbolKind } from '@neat.is/types'
 import {
   EdgeType,
-  NodeType,
   Provenance,
   confidenceForExtracted,
   dependencySymbolId,
@@ -498,10 +497,4 @@ export async function writeCallsIntoPackages(
   }
   for (const id of stale) graph.dropEdge(id)
   return { edgesAdded, edgesRemoved: stale.size }
-}
-
-export function dependencyNodeOf(graph: NeatGraph, depId: string): DependencyNode | null {
-  if (!graph.hasNode(depId)) return null
-  const n = graph.getNodeAttributes(depId) as GraphNode
-  return n.type === NodeType.DependencyNode ? (n as DependencyNode) : null
 }

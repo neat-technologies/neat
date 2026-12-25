@@ -10,7 +10,6 @@ import { readQaConfig } from '../src/sandbox/qa-config.js'
 import {
   fillPathTemplate,
   routeCalls,
-  routesApplicable,
   sandboxRoutesProvider,
   type SandboxRoutesEvidence,
 } from '../src/sandbox/routes-provider.js'
@@ -303,10 +302,10 @@ describe('turning extracted routes into calls', () => {
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /', 'GET /users/1'])
   })
 
-  it('does not apply to a graph with no route it would call', () => {
-    expect(routesApplicable(graphOf([]))).toBe(false)
-    expect(routesApplicable(graphOf([['POST', '/a']]))).toBe(false)
-    expect(routesApplicable(graphOf([['GET', '/a']]))).toBe(true)
+  it('plans no call for a graph with no route it would call', () => {
+    expect(routeCalls(graphOf([]))).toHaveLength(0)
+    expect(routeCalls(graphOf([['POST', '/a']]))).toHaveLength(0)
+    expect(routeCalls(graphOf([['GET', '/a']]))).toHaveLength(1)
   })
 })
 

@@ -124,6 +124,25 @@ function columnsFromObject(obj: Parser.SyntaxNode): string[] {
   return out
 }
 
+interface DrizzleTable {
+  tableName: string
+  object: Parser.SyntaxNode | null
+}
+
+// A table-builder call (`pgTable('orders', { … })`): its table name and its column
+// object, null when the second argument isn't an object literal. Null for any other
+// node, and for a name that isn't a string literal.
+function tableBuilderCall(node: Parser.SyntaxNode): DrizzleTable | null {
+  if (node.type !== 'call_expression') return null
+  const fn = node.childForFieldName('function')
+  if (fn?.type !== 'identifier' || !TABLE_BUILDERS.has(fn.text)) return null
+  const args = node.childForFieldName('arguments')
+  const argNodes = args ? namedChildren(args) : []
+  const tableName = stringLiteralText(argNodes[0] ?? null)
+  if (!tableName) return null
+  return { tableName, object: argNodes[1]?.type === 'object' ? argNodes[1] : null }
+}
+
 export function drizzleEndpointsFromFile(
   file: SourceFile,
   serviceDir: string,
@@ -136,32 +155,25 @@ export function drizzleEndpointsFromFile(
   const seen = new Set<string>()
 
   const walk = (node: Parser.SyntaxNode): void => {
-    if (node.type === 'call_expression') {
-      const fn = node.childForFieldName('function')
-      if (fn?.type === 'identifier' && TABLE_BUILDERS.has(fn.text)) {
-        const args = node.childForFieldName('arguments')
-        const argNodes = args ? namedChildren(args) : []
-        const tableName = stringLiteralText(argNodes[0] ?? null)
-        const obj = argNodes[1]
-        if (tableName && obj?.type === 'object' && !seen.has(tableName)) {
-          seen.add(tableName)
-          const columns = columnsFromObject(obj)
-          const line = node.startPosition.row + 1
-          out.push({
-            infraId: infraId('sql-table', tableName),
-            name: tableName,
-            kind: 'sql-table',
-            edgeType: 'CALLS',
-            confidenceKind: 'structural',
-            columns,
-            evidence: {
-              file: path.relative(serviceDir, file.path),
-              line,
-              snippet: snippet(file.content, line),
-            },
-          })
-        }
-      }
+    const table = tableBuilderCall(node)
+    if (table?.object && !seen.has(table.tableName)) {
+      const { tableName, object } = table
+      seen.add(tableName)
+      const columns = columnsFromObject(object)
+      const line = node.startPosition.row + 1
+      out.push({
+        infraId: infraId('sql-table', tableName),
+        name: tableName,
+        kind: 'sql-table',
+        edgeType: 'CALLS',
+        confidenceKind: 'structural',
+        columns,
+        evidence: {
+          file: path.relative(serviceDir, file.path),
+          line,
+          snippet: snippet(file.content, line),
+        },
+      })
     }
     for (const c of namedChildren(node)) walk(c)
   }
@@ -182,11 +194,6 @@ export function drizzleEndpointsFromFile(
 // reference to a table not declared in this file (imported from another schema
 // module) resolves to nothing and is left unclaimed — cross-file FK resolution is
 // a follow-on, not a guess.
-
-interface DrizzleTable {
-  tableName: string
-  object: Parser.SyntaxNode | null
-}
 
 // Climb from a table-builder call to the `const <var> = …` it is bound to, so the
 // variable a `.references()` names can be resolved back to the DB table. Returns
@@ -218,19 +225,11 @@ function collectDrizzleTables(root: Parser.SyntaxNode): {
   const tables: DrizzleTable[] = []
   const varToTable = new Map<string, string>()
   const walk = (node: Parser.SyntaxNode): void => {
-    if (node.type === 'call_expression') {
-      const fn = node.childForFieldName('function')
-      if (fn?.type === 'identifier' && TABLE_BUILDERS.has(fn.text)) {
-        const args = node.childForFieldName('arguments')
-        const argNodes = args ? namedChildren(args) : []
-        const tableName = stringLiteralText(argNodes[0] ?? null)
-        const obj = argNodes[1]?.type === 'object' ? argNodes[1] : null
-        if (tableName) {
-          tables.push({ tableName, object: obj })
-          const varName = enclosingVarName(node)
-          if (varName) varToTable.set(varName, tableName)
-        }
-      }
+    const table = tableBuilderCall(node)
+    if (table) {
+      tables.push(table)
+      const varName = enclosingVarName(node)
+      if (varName) varToTable.set(varName, table.tableName)
     }
     for (const c of namedChildren(node)) walk(c)
   }
