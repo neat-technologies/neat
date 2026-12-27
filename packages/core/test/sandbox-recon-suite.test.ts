@@ -236,6 +236,17 @@ describe('isDestructiveGet decodes before it judges (recon-flows.md section 5)',
     expect(isDestructiveGet('/x/%61rchive', ['archive'])).toBe(true)
   })
 
+  it('matches a word split by tab, CR or LF, raw or encoded, as a URL parser joins it', () => {
+    for (const ch of ['\t', '\r', '\n']) {
+      expect(new URL(`http://app/re${ch}set`).pathname).toBe('/reset')
+      expect(isDestructiveGet(`/re${ch}set`)).toBe(true)
+      expect(isDestructiveGet(`/x/pur${ch}ge`)).toBe(true)
+    }
+    expect(isDestructiveGet('/log%09out')).toBe(true)
+    expect(isDestructiveGet('/log%0D%0Aout')).toBe(true)
+    expect(isDestructiveGet('/users/\t:id')).toBe(false)
+  })
+
   it('leaves a clean or harmlessly encoded path alone', () => {
     expect(isDestructiveGet('/users/:id')).toBe(false)
     expect(isDestructiveGet('/caf%C3%A9')).toBe(false)
