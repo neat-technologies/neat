@@ -304,6 +304,14 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     })
   })
 
+  it('with a production graph that has no runtime edge the break oracle passes, flagged no-production-graph', async () => {
+    const head = await side(stat, await sinkText('failing', shop), shop)
+    expect(reconObservedBreaks({ production: stat, baseExtracted: stat, headExtracted: stat, base, head })).toMatchObject({
+      status: 'pass',
+      coverage: { note: 'no production edges in the production graph: production edges not checked', empty: 'no-production-graph' },
+    })
+  })
+
   it('names nodes and kinds in its detail, never a message', async () => {
     const head = await side(stat, await sinkText('failing', shop), shop)
     const all = JSON.stringify([reconErrors(base, head), reconDivergences(base, head), reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head })])

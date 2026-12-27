@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { GateUnknownReason, Policy } from '@neat.is/types'
+import type { GateCoverageEmpty, GateUnknownReason, Policy } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
 import { normalizePathTemplate } from '../identity/route.js'
 import { loadOpenApiSpec, normalizeSpecPath, type OpenApiOperation, type OpenApiSpec } from '../openapi.js'
@@ -203,13 +203,13 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
           specErrors: 0,
           bootMs: null,
         }
-        const result = (status: GateProviderResult['status'], detail: string, evidence: SandboxOpenApiEvidence, extra: { reason?: GateUnknownReason; note?: string } = {}): GateProviderResult => ({
+        const result = (status: GateProviderResult['status'], detail: string, evidence: SandboxOpenApiEvidence, extra: { reason?: GateUnknownReason; note?: string; empty?: GateCoverageEmpty } = {}): GateProviderResult => ({
           name: 'openapi',
           status,
           detail,
           evidence,
           ...(status === 'unknown' && extra.reason ? { reason: extra.reason } : {}),
-          ...(extra.note ? { coverage: { note: extra.note, covered: evidence.called, total: evidence.operations } } : {}),
+          ...(extra.note ? { coverage: { note: extra.note, covered: evidence.called, total: evidence.operations, ...(extra.empty ? { empty: extra.empty } : {}) } } : {}),
         })
 
         const head = await loadSpecs(ctx.headDir, files)
@@ -241,7 +241,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         const skipNote = skipped.length === 0 ? '' : `; ${skipped.length} skipped (${[...new Set(skipped.map((s) => s.reason === 'method' ? 'method not in routes.methods' : 'destructive GET'))].join(', ')})`
         if (planned.length === 0) {
           const why = base.operations === 0 ? 'no operations declared in the named specs' : `none of ${base.operations} operations can be called`
-          return result('pass', `${why}, not applicable`, { ...base, outcome: 'no-operations' }, { note: `called 0 of ${base.operations} operations${skipNote}` })
+          return result('pass', `${why}, not applicable`, { ...base, outcome: 'no-operations' }, { note: `called 0 of ${base.operations} operations${skipNote}`, empty: 'nothing-to-check' })
         }
 
         const requests = planned.map((p) => buildOpenApiRequest(p.spec, p.op))

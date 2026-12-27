@@ -156,7 +156,13 @@ export function reconObservedBreaks(input: {
   }
   const prod = input.production
   const breaks = new Map<string, { edge: string; type: string; service: string; target: string }>()
-  for (const e of productionSet(prod, env)) {
+  const edges = [...productionSet(prod, env)]
+  if (edges.length === 0) {
+    // A production graph with no runtime edge in production has nothing for this check to read.
+    const note = 'no production edges in the production graph: production edges not checked'
+    return judged({ name, status: 'pass', detail: note, coverage: { note, empty: 'no-production-graph' } })
+  }
+  for (const e of edges) {
     // The same owning-service call recon-coverage.md section 2 reads, on the project graph.
     // A source no service owns is matched as itself.
     const service = owningService(prod, e.source)

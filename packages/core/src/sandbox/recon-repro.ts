@@ -145,7 +145,10 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
         }
         const findings = parsed.data.findings
         if (findings.length === 0) {
-          return result('pass', 'the QA agent reported no findings, so there was nothing to replay', { outcome: 'no-findings', findings: [] })
+          return {
+            ...result('pass', 'the QA agent reported no findings, so there was nothing to replay', { outcome: 'no-findings', findings: [] }),
+            coverage: { note: 'no findings to replay', covered: 0, total: 0, empty: 'nothing-to-check' },
+          }
         }
 
         // A finding with a destructive GET under base's deny list is refused whole: none of its steps

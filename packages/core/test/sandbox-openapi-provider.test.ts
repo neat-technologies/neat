@@ -289,7 +289,7 @@ describe('the sandbox openapi check', () => {
     const r = await sandboxOpenApiProvider({ policies: [rule('a', 'block', 'post-only.yaml')], exec: docker.exec }).run(ctx())
     expect(r.status).toBe('pass')
     expect(r.detail).toBe('none of 1 operations can be called, not applicable')
-    expect(r.coverage).toEqual({ note: 'called 0 of 1 operations; 1 skipped (method not in routes.methods)', covered: 0, total: 1 })
+    expect(r.coverage).toEqual({ note: 'called 0 of 1 operations; 1 skipped (method not in routes.methods)', covered: 0, total: 1, empty: 'nothing-to-check' })
     expect(docker.calls).toEqual([])
   })
 
