@@ -585,6 +585,12 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
   const required = async (base: string, head: string) =>
     Object.fromEntries((await sandboxProviders(base, head, undefined, undefined)).map((p) => [p.name, p.required]))
 
+  it('runs the agent findings replay after every other sandbox check (recon-worker.md rule 12)', async () => {
+    const none = await side('order')
+    const names = (await sandboxProviders(none, none, undefined, { findings: [] })).map((p) => p.name)
+    expect(names.slice(-2)).toEqual(['recon-agent', 'recon-repro'])
+  })
+
   it('with no file every one of them blocks', async () => {
     const none = await side('none')
     expect(await required(none, none)).toMatchObject({ tests: true, routes: true, steps: true, cases: true, 'n8n-workflows': true, 'recon-errors': true })

@@ -13,6 +13,7 @@ import {
   type ReconReproEvidence,
 } from '../src/sandbox/recon-repro.js'
 import type { StepResult } from '../src/sandbox/steps-provider.js'
+import { setProgressSink } from '../src/gate-progress.js'
 
 // A Recon QA agent's findings (recon-findings.md), with Docker stood in for by a scripted `Exec`
 // as in the replay provider's tests. The fake remembers which checkout was built last, so `answer`
@@ -249,5 +250,76 @@ describe('the recon-agent provider', () => {
   it('passes when the pass reported nothing, and is left out with no pass', async () => {
     expect((await reconAgentProvider({ pass: { findings: [] } }).run(ctx())).status).toBe('pass')
     expect(await reconAgentProvider().applies!(ctx())).toBe(false)
+  })
+})
+
+describe('a replay set of up to 100 findings, and the deadline (recon-findings.md sections 1 and 3, neat#2460)', () => {
+  const many = (n: number) => ({ findings: Array.from({ length: n }, (_, i) => finding('server-error', step(`open ${i}`, `/item/${i}`))) })
+
+  it('replays 100 findings, and refuses 101 as outside the shape', async () => {
+    const hundred = await reconReproProvider({ pass: many(100), exec: fakeDocker().exec }).run(ctx())
+    expect(hundred.status).toBe('pass')
+    expect(evidence(hundred).findings).toHaveLength(100)
+    const over = await reconReproProvider({ pass: many(101), exec: fakeDocker().exec }).run(ctx())
+    expect(over).toMatchObject({ status: 'unknown', reason: 'finding-refused' })
+    expect(evidence(over).findings).toEqual([])
+  })
+
+  it('keeps the outcomes of findings that finished before the deadline, lists the rest as not replayed, and never passes', async () => {
+    let t = 0
+    const docker = fakeDocker({ answer: (p, side) => (p === '/item/3' && side === 'head' ? 500 : 200) })
+    // Each batch of ten requests takes 100 ms on this clock.
+    const exec: Exec = async (cmd, args) => {
+      const r = await docker.exec(cmd, args)
+      if (args[0] === 'run' && !args.includes('--detach') && r.stdout.startsWith('[') && r.stdout.trim() !== '[200]') t += 100
+      return r
+    }
+    // 1 s of sending before the stop margin: base gets 500 ms (5 batches), head the rest.
+    const r = await reconReproProvider({ pass: many(100), exec, deadline: 60_000 + 1_000, now: () => t }).run(ctx())
+    const ev = evidence(r)
+    expect(ev.findings).toHaveLength(50)
+    expect(ev.notReplayed).toHaveLength(50)
+    expect(ev.notReplayed).toContain(reconFindingId(many(100).findings[99]!))
+    // Head is asked only what base answered in full.
+    expect(docker.sent.head.length).toBeLessThanOrEqual(docker.sent.base.length)
+    // A finding that finished and regressed still fails the condition.
+    expect(r.status).toBe('fail')
+    expect(r.detail).toMatch(/50 findings not replayed before the deadline/)
+
+    t = 0
+    const clean = fakeDocker()
+    const cleanExec: Exec = async (cmd, args) => {
+      const out = await clean.exec(cmd, args)
+      if (args[0] === 'run' && !args.includes('--detach') && out.stdout.startsWith('[') && out.stdout.trim() !== '[200]') t += 100
+      return out
+    }
+    const cut = await reconReproProvider({ pass: many(100), exec: cleanExec, deadline: 60_000 + 1_000, now: () => t }).run(ctx())
+    expect(cut).toMatchObject({ status: 'unknown', reason: 'budget' })
+    expect(evidence(cut).notReplayed).toHaveLength(50)
+  })
+})
+
+describe('replay answers base did not give, and progress (recon-findings.md section 3)', () => {
+  it('gives no outcome, never pre-existing, to a finding head failed where base gave no answer', async () => {
+    // Neither side answers /gone; base doesn't answer /slow while head says 500.
+    const docker = fakeDocker({ answer: (p, side) => (p === '/gone' ? null : p === '/slow' ? (side === 'base' ? null : 500) : 200) })
+    const pass = { findings: [finding('server-error', step('gone', '/gone')), finding('server-error', step('slow', '/slow'))] }
+    const r = await reconReproProvider({ pass, exec: docker.exec }).run(ctx())
+    expect(r).toMatchObject({ status: 'unknown', reason: 'repo-timeout' })
+    expect(evidence(r).findings).toEqual([])
+    expect(evidence(r).uncompared).toEqual(pass.findings.map((f) => reconFindingId(f)))
+  })
+
+  it('reports progress on every batch it sends', async () => {
+    const lines: string[] = []
+    setProgressSink((p) => lines.push(p.stage))
+    try {
+      const pass = { findings: [finding('server-error', ...Array.from({ length: 30 }, (_, i) => step(`s${i}`, `/p/${i}`)))] }
+      await reconReproProvider({ pass, exec: fakeDocker().exec }).run(ctx())
+    } finally {
+      setProgressSink(null)
+    }
+    // 30 steps are three batches of ten, on each side.
+    expect(lines.filter((s) => s.endsWith('run')).length).toBeGreaterThanOrEqual(6)
   })
 })

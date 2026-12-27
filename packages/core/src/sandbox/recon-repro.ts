@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto'
 import {
-  ReconAgentPassSchema,
+  ReconReplaySetSchema,
   type GateUnknownReason,
   type ReconFinding,
   type ReconFindingCode,
   type ReconReproOutcome,
 } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import { reportStep } from '../gate-progress.js'
 import { canonicalJson } from '../spec-diff.js'
-import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
+import { bootFailureReason, sendUntil, withSandboxedApp, type BootedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { isDeniedStep } from './flow-steps.js'
 import { gradeStep, toRequest, type StepResult } from './steps-provider.js'
@@ -31,7 +32,14 @@ export interface ReconReproOptions {
   installScripts?: boolean
   // Base's deny words (`suiteDenyWords`), added to core's destructive-GET list.
   denyWords?: readonly string[]
+  // The gate's deadline (epoch ms, NEAT_GATE_DEADLINE). The replay stops sending before it, so it can still
+  // report the findings that finished (recon-findings.md section 3).
+  deadline?: number
+  now?: () => number
 }
+
+/** Kept back from the gate's deadline for tearing the replay's sandbox down and filing the condition. */
+export const REPRO_STOP_MARGIN_MS = 60_000
 
 /** A finding's stable id: `finding:` plus 12 hex of the sha256 of its code and steps. */
 export function reconFindingId(finding: Pick<ReconFinding, 'code' | 'steps'>): string {
@@ -57,6 +65,10 @@ export interface ReproFinding {
 export interface ReconReproEvidence {
   outcome: 'judged' | 'bad-findings' | 'no-findings' | 'calls-failed' | 'base-not-bootable' | BootFailure
   findings: ReproFinding[]
+  /** Findings the replay didn't finish before the deadline, by id: no outcome, never judged. */
+  notReplayed?: string[]
+  /** Findings head failed where base gave no answer, by id: no outcome, since nothing could be compared. */
+  uncompared?: string[]
   baseFailure?: BootFailure
 }
 
@@ -92,7 +104,7 @@ export function reconAgentProvider(options: Pick<ReconReproOptions, 'pass'> = {}
     section: 'sandbox',
     applies: () => options.pass !== undefined,
     async run() {
-      const parsed = ReconAgentPassSchema.safeParse(options.pass)
+      const parsed = ReconReplaySetSchema.safeParse(options.pass)
       if (!parsed.success) {
         return { name: 'recon-agent', status: 'unknown', detail: 'the agent pass does not match the expected shape' }
       }
@@ -139,7 +151,7 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
     async run(ctx) {
       const notes = new Set<string>()
       const out = await (async (): Promise<GateProviderResult> => {
-        const parsed = ReconAgentPassSchema.safeParse(options.pass)
+        const parsed = ReconReplaySetSchema.safeParse(options.pass)
         if (!parsed.success) {
           return result('unknown', 'the agent pass does not match the expected shape', { outcome: 'bad-findings', findings: [] }, 'finding-refused')
         }
@@ -159,11 +171,30 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
         const refusedFindings = (): ReproFinding[] =>
           [...refused].map((i) => ({ id: reconFindingId(findings[i]!), code: findings[i]!.code, outcome: 'refused', failing: [] }))
 
+        // The replay stops sending before the deadline: base gets the first half of the time left, head the rest,
+        // and head is asked only what base answered in full (recon-findings.md section 3).
+        const now = options.now ?? Date.now
+        const stopAt = options.deadline === undefined ? Infinity : options.deadline - REPRO_STOP_MARGIN_MS
+        const baseStopAt = Number.isFinite(stopAt) ? now() + (stopAt - now()) / 2 : Infinity
+        // How many of `replayed`, from the start, have every step answered in `answers`.
+        const finishedCount = (answers: number): number => {
+          let used = 0
+          let n = 0
+          for (const { f } of replayed) {
+            if (used + f.steps.length > answers) break
+            used += f.steps.length
+            n++
+          }
+          return n
+        }
+        // Each batch reports progress, so the worker's stall guard sees a long replay is still moving.
+        const reporting = (app: BootedApp): BootedApp => ({ ...app, send: (batch) => (reportStep('run'), app.send(batch)) })
         let baseAnswers: AppResponse[] = []
         let headAnswers: AppResponse[] = []
+        let finished = replayed.length
         if (requests.length > 0) {
           const appOptions = { exec, limits, installScripts: options.installScripts }
-          const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => sendAll(app, requests))
+          const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => sendUntil(reporting(app), requests, baseStopAt, now))
           for (const n of base.notes) notes.add(n)
           if (!base.ok) {
             return result('unknown', `base could not be booted in the sandbox to compare against: ${base.detail}`, {
@@ -172,7 +203,9 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
               baseFailure: base.failure,
             }, bootFailureReason(base.failure))
           }
-          const head = await withSandboxedApp(ctx.headDir, appOptions, (app) => sendAll(app, requests))
+          const baseDone = base.value === null ? 0 : finishedCount(base.value.length)
+          const headRequests = replayed.slice(0, baseDone).flatMap(({ f }) => f.steps.map(toRequest))
+          const head = await withSandboxedApp(ctx.headDir, appOptions, (app) => sendUntil(reporting(app), headRequests, stopAt, now))
           for (const n of head.notes) notes.add(n)
           if (!head.ok) {
             return result('unknown', `the app could not be booted in the sandbox: ${head.detail}`, { outcome: head.failure, findings: [] }, bootFailureReason(head.failure))
@@ -182,11 +215,14 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
           }
           baseAnswers = base.value
           headAnswers = head.value
+          finished = Math.min(baseDone, finishedCount(headAnswers.length))
         }
 
         const judged: ReproFinding[] = []
+        // A finding whose head failure base gave no answer to can't be compared: no outcome, never pre-existing.
+        const uncompared: string[] = []
         let offset = 0
-        for (const { f } of replayed) {
+        for (const { f } of replayed.slice(0, finished)) {
           const missing: AppResponse = { status: null, contains: null }
           const grade = (answers: AppResponse[]): StepResult[] =>
             f.steps.map((step, k) => gradeStep(step, answers[offset + k] ?? missing))
@@ -201,7 +237,12 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
               base: { status: b.status, httpStatus: b.httpStatus },
               head: { status: h.status, httpStatus: h.httpStatus },
             }))
-          judged.push({ id: reconFindingId(f), code: f.code, outcome: judgeFinding(onBase, onHead), failing })
+          const outcome = judgeFinding(onBase, onHead)
+          if (outcome !== 'regressed' && onHead.some((h, k) => h.status === 'fail' && onBase[k]!.httpStatus === null)) {
+            uncompared.push(reconFindingId(f))
+            continue
+          }
+          judged.push({ id: reconFindingId(f), code: f.code, outcome, failing })
         }
         const all = [...judged, ...refusedFindings()]
         const regressed = all.filter((f) => f.outcome === 'regressed')
@@ -211,14 +252,28 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
           refused.size > 0 ? `${plural(refused.size, 'finding')} refused: a step is a destructive GET under the deny list` : null,
         ].filter((s): s is string => s !== null)
         const suffix = tail.length > 0 ? `; ${tail.join('; ')}` : ''
-        const evidence: ReconReproEvidence = { outcome: 'judged', findings: all }
+        const notReplayed = replayed.slice(finished).map(({ f }) => reconFindingId(f))
+        const evidence: ReconReproEvidence = {
+          outcome: 'judged',
+          findings: all,
+          ...(notReplayed.length > 0 ? { notReplayed } : {}),
+          ...(uncompared.length > 0 ? { uncompared } : {}),
+        }
+        const unreached = notReplayed.length > 0 ? `; ${plural(notReplayed.length, 'finding')} not replayed before the deadline` : ''
         if (regressed.length > 0) {
           const first = regressed[0]!
           return result(
             'fail',
-            `${plural(regressed.length, 'finding')} of ${findings.length} regressed on replay: ${first.id} (${first.code})${suffix}`,
+            `${plural(regressed.length, 'finding')} of ${findings.length} regressed on replay: ${first.id} (${first.code})${suffix}${unreached}`,
             evidence,
           )
+        }
+        if (uncompared.length > 0 && notReplayed.length === 0) {
+          return result('unknown', `${plural(uncompared.length, 'finding')} could not be compared: base gave no answer where head failed${suffix}`, evidence, 'repo-timeout')
+        }
+        // A finding it didn't replay is never passed over (recon-findings.md section 3).
+        if (notReplayed.length > 0) {
+          return result('unknown', `no finding that finished regressed on replay${suffix}${unreached}`, evidence, 'budget')
         }
         if (refused.size > 0) {
           return result('unknown', `no finding regressed on replay${suffix}`, evidence, 'finding-refused')

@@ -4,7 +4,7 @@ import path from 'node:path'
 import type { GateRunRecord } from '@neat.is/types'
 import { advisoryConditionNames } from '../src/pr-verdict.js'
 import { reconFindingId } from '../src/sandbox/recon-repro.js'
-import { CONDITIONS_DROPPED, findingOutcomesOf, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, uiFlowsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
+import { CONDITIONS_DROPPED, FINDINGS_MAX_BYTES, findingOutcomesOf, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, uiFlowsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
 
 const HEAD = 'a'.repeat(40)
 const BASE = 'b'.repeat(40)
@@ -707,6 +707,18 @@ describe('an agent pass\'s findings on a hosted run (recon-worker.md rule 12, ne
     }
   })
 
+  it('takes a subject replay set of 100, and replays nothing of 101 (neat-infra#765 caps a subject at 100)', async () => {
+    const set = (n: number) => ({ findings: Array.from({ length: n }, (_, i) => finding(`/item/${i}`)) })
+    for (const [n, replays] of [[20, true], [21, true], [100, true], [101, false]] as const) {
+      const cp = fakeCp((c) => (c.url === FINDINGS_URL ? { status: 200, body: set(n) } : { status: 200, body: {} }))
+      const seen: { args?: readonly string[]; file?: unknown } = {}
+      expect(await runReconWorker(dispatch({ findings: { count: n, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(record(), seen) })).toBe(0)
+      if (replays) expect((seen.file as { findings: unknown[] }).findings, String(n)).toHaveLength(n)
+      else expect(seen.args, String(n)).not.toContain('--findings')
+      expect(cp.callbacks().at(-1)).not.toHaveProperty('findings')
+    }
+  })
+
   it('asks for nothing when the dispatch carries no findings, and still parses one that does', async () => {
     const cp = fakeCp()
     const seen: { args?: readonly string[] } = {}
@@ -730,6 +742,71 @@ describe('an agent pass\'s findings on a hosted run (recon-worker.md rule 12, ne
     expect(terminals[0].findings).toEqual([{ id: orders, outcome: 'not-reproduced' }])
     expect(terminals.at(-1)).not.toHaveProperty('findings')
     expect(terminals.at(-1).conditions).toEqual([{ name: 'blast-radius', status: 'pass', source: 'oracle' }])
+  })
+})
+
+describe('the findings fetch and callback, hardened (recon-worker.md rule 12)', () => {
+  const FINDINGS_URL = 'https://cp.test/internal/recon/runs/rcn_abc/findings'
+  const finding = (p: string) => ({ code: 'server-error' as const, nodes: [], steps: [{ name: 'open', request: { method: 'GET', path: p } }] })
+  const pass = { findings: [finding('/orders')] }
+  const id = reconFindingId(pass.findings[0]!)
+  const UI_FLOWS = {
+    flows: [{ name: 'add-todo', platform: 'web', steps: 3, start: '/', reach: ['POST /api/todos'], picked: 'selected', outcome: 'passed', base: { status: 'passed' }, head: { status: 'passed' }, anchors: [] }],
+    flowsLeftOut: 0, skipped: [], skippedLeftOut: 0, drafts: [], draftsLeftOut: 0,
+  }
+  const gate = (out: GateRunRecord, seen: { args?: readonly string[] } = {}): ExecFn => async (cmd, args) => {
+    if (cmd === 'git') return { code: 0, stdout: '', timedOut: false }
+    seen.args = args
+    return { code: 1, stdout: JSON.stringify(out), timedOut: false }
+  }
+  const replayed = (extra: Partial<GateRunRecord> = {}) =>
+    record({ sandbox: { 'recon-repro': { outcome: 'judged', findings: [{ id, code: 'server-error', outcome: 'regressed', failing: [] }] } }, ...extra })
+
+  it('drops the outcomes last: a control plane that refuses uiFlows still gets them', async () => {
+    const cp = fakeCp((c) => {
+      if (c.url === FINDINGS_URL) return { status: 200, body: pass }
+      if (c.url.endsWith('rcn_abc') && c.body.includes('"completed"') && c.body.includes('uiFlows')) return { status: 400, body: {} }
+      return { status: 200, body: {} }
+    })
+    const out = replayed({ sandbox: { 'ui-replay': UI_FLOWS, 'recon-repro': { outcome: 'judged', findings: [{ id, code: 'server-error', outcome: 'regressed', failing: [] }] } } as never })
+    expect(await runReconWorker(dispatch({ findings: { count: 1, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gate(out) })).toBe(0)
+    const terminals = cp.callbacks().filter((b) => b.completed)
+    expect(terminals[0].uiFlows).toBeDefined()
+    expect(terminals.at(-1).uiFlows).toBeUndefined()
+    expect(terminals.at(-1).findings).toEqual([{ id, outcome: 'regressed' }])
+  })
+
+  it('fetches only from the callback origin, never following a redirect, and with the credential nowhere else', async () => {
+    const cp = fakeCp(() => ({ status: 200, body: pass }))
+    const seen: { args?: readonly string[] } = {}
+    await runReconWorker(dispatch({ findings: { count: 1, url: 'https://elsewhere.test/findings' } }), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gate(record(), seen) })
+    expect(cp.calls.some((c) => c.url.startsWith('https://elsewhere.test'))).toBe(false)
+    expect(seen.args).not.toContain('--findings')
+    let init: RequestInit | undefined
+    const spy = (async (url: string, i: RequestInit) => {
+      if (url === FINDINGS_URL) init = i
+      return cp.doFetch(url, i)
+    }) as unknown as typeof fetch
+    await runReconWorker(dispatch({ findings: { count: 1, url: FINDINGS_URL } }), 't', { ...base, fetch: spy, exec: gate(record()) })
+    expect(init?.redirect).toBe('error')
+  })
+
+  it('replays nothing of an answer over the size cap', async () => {
+    const big = { findings: [{ ...finding('/x'), nodes: ['n'.repeat(400)] }] }
+    const huge = JSON.stringify(big).padEnd(FINDINGS_MAX_BYTES + 10, ' ')
+    const doFetch = (async (url: string, i: RequestInit) => (url === FINDINGS_URL ? new Response(huge, { status: 200 }) : fakeCp().doFetch(url, i))) as unknown as typeof fetch
+    const seen: { args?: readonly string[] } = {}
+    await runReconWorker(dispatch({ findings: { count: 1, url: FINDINGS_URL } }), 't', { ...base, fetch: doFetch, exec: gate(record(), seen) })
+    expect(seen.args).not.toContain('--findings')
+  })
+
+  it('still sends a terminal callback for a repository named findings.json', async () => {
+    const cp = fakeCp((c) => (c.url === FINDINGS_URL ? { status: 200, body: pass } : { status: 200, body: {} }))
+    const seen: { args?: readonly string[] } = {}
+    const code = await runReconWorker(dispatch({ repo: { owner: 'acme', name: 'findings.json' }, findings: { count: 1, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gate(replayed(), seen) })
+    expect(code).toBe(0)
+    expect(seen.args).toContain('--findings')
+    expect(cp.callbacks().at(-1)).toMatchObject({ completed: true, findings: [{ id, outcome: 'regressed' }] })
   })
 })
 
