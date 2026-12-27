@@ -317,6 +317,30 @@ describe('HubSpot read path', () => {
     expect(received.length).toBeGreaterThan(first)
   })
 
+  it('reads a new token at once after a full refusal, and clears the failure; the same token still waits', async () => {
+    const refused = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    for (const p of ['/crm-object-schemas/v3/schemas', '/crm/v3/properties/contacts', '/automation/v4/flows']) overrides[`GET ${p}`] = refused
+    let t = Date.parse('2026-12-27T00:00:00Z')
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts'] }), { now: () => new Date(t) })
+    await expect(connector.poll({ projectDir: '/repo', credentials: { token: TOKEN } })).rejects.toThrow('HubSpot answered 403')
+    const first = received.length
+    t += 60_000
+    await expect(connector.poll({ projectDir: '/repo', credentials: { token: TOKEN } })).rejects.toThrow('HubSpot answered 403')
+    expect(received.length).toBe(first)
+    // The customer reconnects with a token that has the scopes.
+    overrides = {}
+    t += 60_000
+    const NEW_TOKEN = 'neat-hubspot-test-token-0002-not-real'
+    expect((await connector.poll({ projectDir: '/repo', credentials: { token: NEW_TOKEN } })).length).toBeGreaterThan(0)
+    expect(received.length).toBeGreaterThan(first)
+    expect(received.at(-1)!.auth).toBe(`Bearer ${NEW_TOKEN}`)
+    // Read, so the next poll waits out the interval and reports nothing failed.
+    const after = received.length
+    t += 60_000
+    expect(await connector.poll({ projectDir: '/repo', credentials: { token: NEW_TOKEN } })).toEqual([])
+    expect(received.length).toBe(after)
+  })
+
   it('follows the workflows paging', async () => {
     const first = FIXTURES['GET /automation/v4/flows']!
     overrides['GET /automation/v4/flows'] = [

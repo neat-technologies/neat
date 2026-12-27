@@ -14,6 +14,7 @@
 // gate's `tests` comes only from the n8n sandbox replay (replay.ts, ADR-303); with no
 // replay, or with the other three CRM conditions still unruled, the write is refused.
 
+import { createHash } from 'node:crypto'
 import type { ResolveConnectorTarget } from '../index.js'
 import { bearerAuthHeader } from '../junction.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
@@ -52,6 +53,8 @@ export class HubspotConnector implements ObservedConnector {
   private refused: readonly string[] = []
   // The last full read's failure when HubSpot refused everything, kept until the next read so the status holds it.
   private failure: HubspotRefusedError | null = null
+  // A hash of the token that was refused, in memory only: another token (a reconnect, a renewal) is read at once.
+  private failedToken: string | null = null
 
   constructor(
     private readonly config: HubspotConnectorConfig,
@@ -62,7 +65,9 @@ export class HubspotConnector implements ObservedConnector {
     const credentials = readHubspotCredentials(ctx.credentials)
     const now = this.deps.now?.() ?? new Date()
     const every = this.config.readEveryMs ?? DEFAULT_HUBSPOT_READ_EVERY_MS
-    if (this.lastReadAt !== null && now.getTime() - this.lastReadAt < every) {
+    const token = createHash('sha256').update(credentials.token).digest('hex')
+    const renewed = this.failure !== null && token !== this.failedToken
+    if (this.lastReadAt !== null && !renewed && now.getTime() - this.lastReadAt < every) {
       if (this.failure) throw this.failure
       return []
     }
@@ -74,12 +79,14 @@ export class HubspotConnector implements ObservedConnector {
       if (err instanceof HubspotRefusedError) {
         this.lastReadAt = now.getTime()
         this.failure = err
+        this.failedToken = token
         this.refused = []
       }
       throw err
     }
     this.lastReadAt = now.getTime()
     this.failure = null
+    this.failedToken = null
     this.refused = read.refused
     return mapHubspotPortalToSignals(read)
   }
