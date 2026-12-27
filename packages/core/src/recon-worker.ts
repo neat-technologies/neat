@@ -627,7 +627,8 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       ...(workflows.workflows ? { workflows: workflows.workflows } : {}),
       ...(cases.cases ? { cases: cases.cases } : {}),
       ...(uiFlows.uiFlows ? { uiFlows: uiFlows.uiFlows } : {}),
-      ...(findings.length > 0 ? { findings, ...findingsAdvisoryOf(parsed) } : {}),
+      // A relaxation is taken only from a known base: one the dispatch names (rule 12).
+      ...(findings.length > 0 ? { findings, ...(dispatch.baseCommit ? findingsAdvisoryOf(parsed) : {}) } : {}),
     })
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
@@ -745,15 +746,15 @@ export async function fetchFindings(url: string, auth: Record<string, string>, d
   }
 }
 
-/**
- * Each fetched finding the gate replayed, with its outcome, from `recon-repro`'s evidence (recon-worker.md rule 12).
- * Only ids the worker fetched, each once.
- */
 /** `findingsAdvisory` when the gate ran `recon-repro` as advisory, which only base's suite can set (rule 12). */
 export function findingsAdvisoryOf(record: GateRunRecord): { findingsAdvisory?: true } {
   return Array.isArray(record.advisory) && record.advisory.includes('recon-repro') ? { findingsAdvisory: true } : {}
 }
 
+/**
+ * Each fetched finding the gate replayed, with its outcome, from `recon-repro`'s evidence (recon-worker.md rule 12).
+ * Only ids the worker fetched, each once.
+ */
 export function findingOutcomesOf(record: GateRunRecord, fetched: ReadonlySet<string>): WorkerFindingOutcome[] {
   const evidence = record.sandbox?.['recon-repro'] as { findings?: Array<{ id?: unknown; outcome?: unknown }> } | undefined
   const out: WorkerFindingOutcome[] = []

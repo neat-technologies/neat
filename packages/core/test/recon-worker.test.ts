@@ -754,6 +754,14 @@ describe('an agent pass\'s findings on a hosted run (recon-worker.md rule 12, ne
       }
     })
 
+    it('never sends it when the dispatch names no base', async () => {
+      const cp = fakeCp((c) => (c.url === FINDINGS_URL ? { status: 200, body: pass } : { status: 200, body: {} }))
+      await runReconWorker(dispatch({ baseCommit: undefined, findings: { count: 2, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(advisoryRun(['recon-repro']), {}) })
+      const terminal = cp.callbacks().at(-1)
+      expect(terminal.findings).toHaveLength(1)
+      expect(terminal).not.toHaveProperty('findingsAdvisory')
+    })
+
     it('never sends it without outcomes', async () => {
       const cp = fakeCp((c) => (c.url === FINDINGS_URL ? { status: 200, body: pass } : { status: 200, body: {} }))
       await runReconWorker(dispatch({ findings: { count: 2, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(advisoryRun(['recon-repro'], []), {}) })
