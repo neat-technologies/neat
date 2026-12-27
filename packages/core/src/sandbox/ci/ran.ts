@@ -8,7 +8,6 @@ const MAY_RUN_NOTHING =
   /\s--if-present(?=\s|$)|--pass-?with-?no-?tests|\s(?:-r|--recursive|-ws|--workspaces|--filter|-F)(?=[\s=]|$)|\bworkspaces\s|(?:^|[\s;|&(])(?:turbo|nx|lerna|moon|rush|wireit)\s/i
 
 // Terminal colour codes.
-// eslint-disable-next-line no-control-regex
 const COLOUR = /\x1b\[[\d;]*m/g
 
 /** A runner's own count of tests, above zero. */
