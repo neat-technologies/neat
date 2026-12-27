@@ -121,6 +121,28 @@ export function toolsLayerFailed(build: { stdout: string; stderr: string }): boo
   return `${build.stderr}\n${build.stdout}`.split('\n').some((line) => line.includes(`/bin/sh -c ${TOOLS_STEP}`) && /did not complete successfully|returned a non-zero code/.test(line))
 }
 
+/**
+ * The build copy as a git repository with one commit: `.git` never enters the context, and an install
+ * script or a test may ask git about the checkout it's in. A commit that fails leaves it without one.
+ */
+const GIT_REPO_STEP =
+  "RUN git init -q && { git add -A && git -c user.name=ci -c user.email=ci@localhost -c commit.gpgsign=false commit -q --allow-empty -m checkout || true; }"
+
+// The newest pnpm major that reads each lockfile version. 9.0 is also pnpm 9's and 11's, and 11
+// needs Node 22.
+const PNPM_FOR_LOCKFILE: Record<string, number> = { '5.3': 6, '5.4': 7, '6.0': 8, '6.1': 8, '9.0': 10 }
+const PNPM_DEFAULT_MAJOR = 10
+const PNPM_MAJORS = [10, 9, 8, 7, 6, 11]
+
+/** The pnpm major to pin, or null when `packageManager` names a version, which corepack follows itself. */
+async function pnpmMajor(dir: string, pkg: { engines?: { pnpm?: unknown }; packageManager?: unknown }): Promise<number | null> {
+  if (typeof pkg.packageManager === 'string' && /^pnpm@\d/.test(pkg.packageManager)) return null
+  const written = /^lockfileVersion:\s*['"]?(\d+\.\d+)/m.exec((await readText(path.join(dir, 'pnpm-lock.yaml'))) ?? '')?.[1]
+  const byLockfile = PNPM_FOR_LOCKFILE[written ?? ''] ?? PNPM_DEFAULT_MAJOR
+  const range = typeof pkg.engines?.pnpm === 'string' ? semver.validRange(pkg.engines.pnpm) : null
+  return (range === null ? undefined : [byLockfile, ...PNPM_MAJORS].find((m) => semver.intersects(range, `${m}.x`))) ?? byLockfile
+}
+
 /** Corepack for a Node that ships none, fetched as NEAT fetches its own packages. */
 function corepackLayer(): string {
   return `RUN ${[
@@ -136,7 +158,7 @@ function corepackLayer(): string {
 async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePlanResult | null> {
   const raw = await readText(path.join(dir, 'package.json'))
   if (raw === null) return null
-  let pkg: { scripts?: Record<string, unknown>; engines?: { node?: unknown }; volta?: { node?: unknown } }
+  let pkg: { scripts?: Record<string, unknown>; engines?: { node?: unknown; pnpm?: unknown }; volta?: { node?: unknown }; packageManager?: unknown }
   try {
     pkg = JSON.parse(raw) as typeof pkg
   } catch {
@@ -158,6 +180,7 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
   else if (pm === 'yarn') install = `yarn install${noScripts}`
   const corepack = pm !== 'npm'
   const major = await nodeMajor(dir, pkg)
+  const pnpm = pm === 'pnpm' ? await pnpmMajor(dir, pkg) : null
   // A root with no test script: its workspaces' own (sandbox-qa.md section 3).
   const members = hasTests ? null : await readWorkspaces(dir)
   const each = members ? everyWorkspace(members) : null
@@ -170,7 +193,9 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
     'RUN mkdir /app && chown node:node /app',
     'WORKDIR /app',
     'USER node',
+    ...(pnpm === null ? [] : [`RUN corepack prepare pnpm@${pnpm} --activate`]),
     'COPY --chown=node:node . .',
+    GIT_REPO_STEP,
     `RUN ${install}`,
     '',
   ].join('\n')
@@ -441,6 +466,7 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
     'WORKDIR /app',
     'USER sandbox',
     'COPY --chown=sandbox:sandbox . .',
+    GIT_REPO_STEP,
     ...requirements.map((name) => `RUN ${pip} -r ${name}`),
     ...(installable ? [`RUN ${pip} -e .`] : []),
     ...(mentionsPytest ? [`RUN python -c "import pytest" || ${pip} pytest`] : []),

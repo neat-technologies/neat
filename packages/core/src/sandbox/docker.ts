@@ -124,17 +124,15 @@ export function testWorkers(limits: Pick<SandboxLimits, 'memoryMb' | 'cpus'>): n
   return Math.max(1, Math.min(Math.floor(limits.cpus), Math.floor(limits.memoryMb / WORKER_MB)))
 }
 
-/** The variables test runners read their worker count from. Jest, Mocha and `node --test` have none. */
+/**
+ * The variables that go with a worker cap. The cap itself is the CPUs the container sees (`pinCpus`),
+ * which every runner sizes itself by, because Vitest's maximum is an override: it would raise a repo
+ * that asks for one worker. Its minimum is lowered to 1, since a minimum above the maximum makes
+ * Vitest 2 run nothing and exit 0. pytest-xdist's applies only to `-n auto`, which may count the
+ * machine's CPUs instead.
+ */
 export function workerEnv(workers: number): Record<string, string> {
-  const n = String(workers)
-  return {
-    VITEST_MAX_WORKERS: n,
-    VITEST_MAX_THREADS: n,
-    VITEST_MIN_THREADS: '1',
-    VITEST_MAX_FORKS: n,
-    VITEST_MIN_FORKS: '1',
-    PYTEST_XDIST_AUTO_NUM_WORKERS: n,
-  }
+  return { VITEST_MIN_THREADS: '1', VITEST_MIN_FORKS: '1', PYTEST_XDIST_AUTO_NUM_WORKERS: String(workers) }
 }
 
 export async function dockerAvailable(exec: Exec): Promise<boolean> {

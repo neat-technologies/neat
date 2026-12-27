@@ -306,19 +306,19 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             scoped = { kind: 'workspaces', workspaces: set.test, of: set.total, skipped: set.skipped.slice(0, SKIPPED_KEPT), ...(over > 0 ? { skippedLeftOut: over } : {}) }
           }
           // The tail too: the runner's closing summary is what says which failures are the database's.
-          const attempt = (workers: number, pinCpus?: number) =>
-            runInSandbox(exec, { image: tag, name: tag, command, limits, env: workerEnv(workers), ...(pinCpus ? { pinCpus } : {}), keepTail: true })
+          const attempt = async (workers: number) => {
+            const opts = { image: tag, name: tag, command, limits, env: workerEnv(workers), keepTail: true }
+            const pinned = await runInSandbox(exec, { ...opts, pinCpus: workers })
+            // Docker wouldn't pin those CPUs: the run goes ahead on all of them.
+            return pinned.code === DOCKER_REFUSED ? runInSandbox(exec, opts) : pinned
+          }
           const workers = testWorkers(limits)
           let run = await attempt(workers)
-          // Killed at the cap: once more with half the workers, on as many CPUs, since some runners
-          // only count those. Docker refusing the smaller run (125) leaves the first one's answer.
+          // Killed at the cap: once more with half the workers.
           const fewer = Math.floor(workers / 2)
           if (run.outOfMemory && fewer >= 1) {
-            const again = await attempt(fewer, fewer)
-            if (again.code !== DOCKER_REFUSED) {
-              run = again
-              notes.add(`the tests ran out of memory with ${workers} test workers, so they ran again with ${fewer}`)
-            }
+            run = await attempt(fewer)
+            notes.add(`the tests ran out of memory on ${workers} CPUs, so they ran again on ${fewer}`)
           }
           const output = `${run.stdout}\n${run.stderr}`
           const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}

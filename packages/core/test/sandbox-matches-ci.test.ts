@@ -87,6 +87,29 @@ describe('the planned image', () => {
     expect(await planImage(dir)).toMatchObject({ ok: true, plan: { testCommand: ['npm', 'test'] } })
   })
 
+  it('pins the pnpm major that reads the lockfile and engines.pnpm allows, unless packageManager names one', async () => {
+    const pnpm = async (lockfile: string, pkg: object) => {
+      await write('package.json', { scripts: { test: 'x' }, ...pkg })
+      await write('pnpm-lock.yaml', lockfile)
+      const p = await planImage(dir)
+      return p.ok ? (/corepack prepare pnpm@(\S+)/.exec(p.plan.dockerfile)?.[1] ?? null) : p.reason
+    }
+    expect(await pnpm('lockfileVersion: 5.4\n', {})).toBe('7')
+    expect(await pnpm("lockfileVersion: '6.0'\n", {})).toBe('8')
+    expect(await pnpm("lockfileVersion: '9.0'\n", {})).toBe('10')
+    expect(await pnpm("lockfileVersion: '9.0'\n", { engines: { pnpm: '^9.1.0' } })).toBe('9')
+    expect(await pnpm("lockfileVersion: '9.0'\n", { packageManager: 'pnpm@9.15.0' })).toBeNull()
+  })
+
+  it('makes the copy a git repository after the checkout enters and before the install', async () => {
+    await write('package.json', { scripts: { test: 'x' } })
+    const p = await planImage(dir)
+    const lines = p.ok ? p.plan.dockerfile.split('\n') : []
+    const at = (start: string) => lines.findIndex((l) => l.startsWith(start))
+    expect(at('COPY ')).toBeLessThan(at('RUN git init'))
+    expect(at('RUN git init')).toBeLessThan(at('RUN npm install'))
+  })
+
   it("is NEAT's side when its own tools layer doesn't build, and the repo's for any other step", async () => {
     await write('package.json', { scripts: { test: 'x' } })
     const failing = (step: string): Exec => async (_c, args) => (args[0] === 'build' ? ok({ code: 1, stderr: `ERROR: failed to solve: process "/bin/sh -c ${step}" did not complete successfully: exit code: 100` }) : ok())
@@ -166,17 +189,23 @@ describe("the test run's memory", () => {
     const d = killed([true, false])
     const r = await sandboxTestsProvider({ exec: d.exec }).run(ctx())
     expect(r.status).toBe('pass')
-    expect(r.detail).toContain('ran out of memory with 6 test workers, so they ran again with 3')
-    expect(d.runs[0]).toEqual(expect.arrayContaining(['--memory', '6144m', 'VITEST_MAX_WORKERS=6']))
-    expect(d.runs[0]).not.toContain('--cpuset-cpus')
-    expect(d.runs[1]).toEqual(expect.arrayContaining(['--cpuset-cpus', '0-2', 'VITEST_MAX_WORKERS=3', 'PYTEST_XDIST_AUTO_NUM_WORKERS=3']))
+    expect(r.detail).toContain('ran out of memory on 6 CPUs, so they ran again on 3')
+    expect(d.runs[0]).toEqual(expect.arrayContaining(['--memory', '6144m', '--cpuset-cpus', '0-5', 'PYTEST_XDIST_AUTO_NUM_WORKERS=6']))
+    expect(d.runs[1]).toEqual(expect.arrayContaining(['--cpuset-cpus', '0-2', 'PYTEST_XDIST_AUTO_NUM_WORKERS=3']))
+    // Vitest's maximum would raise a repo that asks for one worker, so it is never set.
+    for (const args of d.runs) expect(args.join(' ')).not.toContain('VITEST_MAX')
   })
-  it("is NEAT's side when the second run is killed too, or Docker refuses it, and never a third run", async () => {
+  it("is NEAT's side when the second run is killed too, and never a third run", async () => {
     await write('package.json', { scripts: { test: 'x' } })
-    for (const d of [killed([true, true]), killed([true, false], [137, 125])]) {
-      expect(await sandboxTestsProvider({ exec: d.exec }).run(ctx())).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
-      expect(d.runs).toHaveLength(2)
-    }
+    const d = killed([true, true])
+    expect(await sandboxTestsProvider({ exec: d.exec }).run(ctx())).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect(d.runs).toHaveLength(2)
+  })
+  it("runs on every CPU when Docker won't pin them, and never reads the refusal as failed tests", async () => {
+    await write('package.json', { scripts: { test: 'x' } })
+    const d = killed([false, false], [125, 0])
+    expect((await sandboxTestsProvider({ exec: d.exec }).run(ctx())).status).toBe('pass')
+    expect(d.runs[1]).not.toContain('--cpuset-cpus')
   })
 })
 

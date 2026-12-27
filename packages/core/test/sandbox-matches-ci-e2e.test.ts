@@ -58,6 +58,16 @@ const LIB_TEST = nodeTest("test('adds', () => assert.equal(require('./lib').add(
 const NOOP: Files = { 'NOTES.txt': 'nothing the tests read\n' }
 const BROKEN: Files = { 'lib.js': 'exports.add = (a, b) => a - b\n' }
 
+/** A Vitest 2 repo with this `test` config. */
+const vitest2 = (config: string, more: Files = {}): Files => ({
+  'package.json': json({ name: 'vitest2', type: 'module', engines: { node: '22.x' }, scripts: { test: 'vitest run' }, devDependencies: { vitest: '2.1.9' } }),
+  'vitest.config.js': `export default { test: ${config} }\n`,
+  'lib.js': 'export const add = (a, b) => a + b\n',
+  'lib.test.js': "import { expect, test } from 'vitest'\nimport { add } from './lib.js'\ntest('adds', () => expect(add(1, 2)).toBe(3))\n",
+  ...more,
+})
+const BROKEN_ESM: Files = { 'lib.js': 'export const add = (a, b) => a - b\n' }
+
 const FIXTURES: Array<{ name: string; files: Files; broken?: Files; limits?: Partial<SandboxLimits>; says?: RegExp }> = [
   {
     name: 'a suite that reads committed example and fixture env files',
@@ -75,16 +85,16 @@ const FIXTURES: Array<{ name: string; files: Files; broken?: Files; limits?: Par
     says: /1 committed env file left out of the sandbox: \.env$/,
   },
   {
-    name: 'a suite that calls git, with a native module compiled on install',
+    name: 'a suite that asks git about its checkout, on install too, with a native module',
     files: {
-      'package.json': json({ name: 'native', engines: { node: '22.x' }, scripts: { test: 'node --test' } }),
+      'package.json': json({ name: 'native', engines: { node: '22.x' }, scripts: { test: 'node --test', prepare: 'git rev-parse --show-toplevel' } }),
       'binding.gyp': json({ targets: [{ target_name: 'seven', sources: ['seven.c'] }] }),
       'seven.c':
         '#include <node_api.h>\nstatic napi_value init(napi_env env, napi_value exports) {\n  napi_value n;\n  napi_create_int32(env, 7, &n);\n  napi_set_named_property(env, exports, "seven", n);\n  return exports;\n}\nNAPI_MODULE(NODE_GYP_MODULE_NAME, init)\n',
       'lib.js': LIB,
       'lib.test.js': LIB_TEST,
       'tools.test.js': nodeTest(
-        "test('native', () => assert.equal(require('./build/Release/seven.node').seven, 7))\ntest('git', () => assert.match(require('node:child_process').execFileSync('git', ['--version'], { encoding: 'utf8' }), /git version/))",
+        "test('native', () => assert.equal(require('./build/Release/seven.node').seven, 7))\ntest('git', () => assert.match(require('node:child_process').execFileSync('git', ['ls-tree', '--name-only', 'HEAD'], { encoding: 'utf8' }), /lib\\.js/))",
       ),
     },
   },
@@ -113,6 +123,16 @@ const FIXTURES: Array<{ name: string; files: Files; broken?: Files; limits?: Par
     says: /the root has no test script, so each workspace's own ran: @shop\/api/,
   },
   {
+    // The newest pnpm doesn't run on Node 20.
+    name: 'a pnpm lockfile with no pnpm version named, on Node 20',
+    files: {
+      'package.json': json({ name: 'lockfile', engines: { node: '20.x' }, scripts: { test: 'node --test' } }),
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .: {}\n",
+      'lib.js': LIB,
+      'lib.test.js': LIB_TEST,
+    },
+  },
+  {
     name: 'a suite that needs more than 2 GB',
     files: {
       'package.json': json({ name: 'large', scripts: { test: 'node --test' } }),
@@ -122,7 +142,7 @@ const FIXTURES: Array<{ name: string; files: Files; broken?: Files; limits?: Par
     },
   },
   {
-    // `node --test` runs one file per CPU and reads no variable, so only the repeat on fewer CPUs fits.
+    // `node --test` runs one file per CPU, so only the repeat on fewer CPUs fits.
     name: 'a suite whose files fit one at a time and not all at once',
     limits: { memoryMb: 2048, cpus: 4 },
     files: {
@@ -136,7 +156,28 @@ const FIXTURES: Array<{ name: string; files: Files; broken?: Files; limits?: Par
         ]),
       ),
     },
-    says: /ran out of memory with 2 test workers, so they ran again with 1/,
+    says: /ran out of memory on 2 CPUs, so they ran again on 1/,
+  },
+  {
+    // A minimum above the CPUs it sees makes Vitest 2 run nothing and exit 0, so the broken pair is
+    // the proof here: it can only fail if the tests ran.
+    name: 'a Vitest 2 suite that asks for more workers than the cap',
+    limits: { memoryMb: 2048, cpus: 4 },
+    files: vitest2('{ poolOptions: { forks: { minForks: 8 }, threads: { minThreads: 8 } } }'),
+    broken: BROKEN_ESM,
+  },
+  {
+    // The two files hold the same lock, so they pass only one at a time, as the repo asks.
+    name: 'a Vitest 2 suite that asks for one worker',
+    files: vitest2('{ minWorkers: 1, maxWorkers: 1 }', {
+      ...Object.fromEntries(
+        ['a', 'b'].map((n) => [
+          `${n}.test.js`,
+          "import { mkdirSync, rmdirSync } from 'node:fs'\nimport { test } from 'vitest'\ntest('has the lock to itself', async () => {\n  mkdirSync('/tmp/lock')\n  await new Promise((r) => setTimeout(r, 3000))\n  rmdirSync('/tmp/lock')\n})\n",
+        ]),
+      ),
+    }),
+    broken: BROKEN_ESM,
   },
   {
     name: 'a suite that needs the Node version Volta names',
