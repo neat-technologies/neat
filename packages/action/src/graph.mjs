@@ -33,10 +33,14 @@ export function graphFromExport(raw) {
 const namesByType = (entries, type) =>
   entries.filter(([, a]) => a.type === type).map(([k, a]) => a.name ?? shortId(k))
 
+// A page a web framework declares (RouteNode.page). The comment is about what clients call, so a
+// page is neither an added or removed route nor scanned for observed breaks (action-hosted-seam.md).
+const isPage = (attrs) => attrs.type === 'RouteNode' && attrs.page === true
+
 // The route/table delta between base and head, keyed on node id.
 export function diffGraphs(base, head) {
-  const added = [...head.nodes].filter(([k]) => !base.nodes.has(k))
-  const removed = [...base.nodes].filter(([k]) => !head.nodes.has(k))
+  const added = [...head.nodes].filter(([k, a]) => !base.nodes.has(k) && !isPage(a))
+  const removed = [...base.nodes].filter(([k, a]) => !head.nodes.has(k) && !isPage(a))
   return {
     routesAdded: namesByType(added, 'RouteNode'),
     routesRemoved: namesByType(removed, 'RouteNode'),
@@ -245,13 +249,13 @@ const stable = (obj) =>
 export function changedNodesForObservedScan(base, head, { limit = 25 } = {}) {
   const out = []
   for (const [key, attrs] of base.nodes) {
-    if (!head.nodes.has(key)) {
+    if (!head.nodes.has(key) && !isPage(attrs)) {
       out.push({ id: key, type: attrs.type, label: attrs.name ?? shortId(key), change: 'removed' })
     }
   }
   for (const [key, attrs] of head.nodes) {
     const b = base.nodes.get(key)
-    if (b && stable(b) !== stable(attrs)) {
+    if (b && !isPage(attrs) && stable(b) !== stable(attrs)) {
       out.push({ id: key, type: attrs.type, label: attrs.name ?? shortId(key), change: 'changed' })
     }
   }
