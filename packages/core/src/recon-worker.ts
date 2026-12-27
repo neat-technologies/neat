@@ -31,9 +31,14 @@ import {
   type GateTestNeeds,
   gateTestFields,
   GateConditionNameSchema,
+  ReconAgentPassSchema,
+  ReconReproOutcomeSchema,
+  type ReconAgentPass,
+  type ReconReproOutcome,
 } from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
+import { reconFindingId } from './sandbox/recon-repro.js'
 import { readSubject as readSubjectDefault } from './recon-subject.js'
 
 export { ReconDispatchSchema, type ReconDispatch }
@@ -76,7 +81,17 @@ export interface TerminalCallback {
   cases?: Omit<CasesEvidence, 'cases'> & { cases: WorkerCase[] }
   /** The `ui-replay` check's per-flow evidence (recon-worker.md rule 7, neat-infra#701). */
   uiFlows?: UiReplayEvidence
+  /** Each fetched finding the gate replayed, with its outcome (recon-worker.md rule 12). */
+  findings?: WorkerFindingOutcome[]
 }
+
+export interface WorkerFindingOutcome {
+  id: string
+  outcome: ReconReproOutcome
+}
+
+/** Filed by the control plane from the findings' outcomes, and refused from the worker (recon-worker.md rule 12). */
+const CONTROL_PLANE_CONDITIONS: ReadonlySet<string> = new Set(['recon-agent', 'recon-repro'])
 
 /** Time kept back from the deadline for the terminal callback after the gate is stopped. */
 export const CALLBACK_RESERVE_MS = 60_000
@@ -139,7 +154,7 @@ const BUILTIN_NAMES: ReadonlySet<string> = new Set(GateConditionNameSchema.optio
 export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const advisory = new Set(record.advisory ?? [])
   const all = record.verdict.conditions
-  const sendable = all.filter((c) => CONDITION_NAME.test(c.name))
+  const sendable = all.filter((c) => CONDITION_NAME.test(c.name) && !CONTROL_PLANE_CONDITIONS.has(c.name))
   const mapped = sendable.map((c): WorkerCondition => {
     const coverage = coverageOf(c.coverage)
     // The reason, never the detail: the control plane stores no free text (neat-infra recon-runs rule 10).
@@ -157,7 +172,8 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
       ...(c.status === 'unknown' ? gateTestFields(c) : {}),
     }
   })
-  if (mapped.length === all.length && mapped.length <= MAX_CONDITIONS) return mapped
+  const owned = all.filter((c) => !CONTROL_PLANE_CONDITIONS.has(c.name))
+  if (mapped.length === owned.length && mapped.length <= MAX_CONDITIONS) return mapped
   return [...mapped.slice(0, MAX_CONDITIONS - 1), { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }]
 }
 
@@ -399,6 +415,13 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
   const phase = (p: WorkerPhase) => callback({ phase: p })
   const finish = async (t: TerminalCallback): Promise<number> => {
     if (await callback(t as unknown as Record<string, unknown>)) return 0
+    // The findings' outcomes are the newest thing a terminal callback carries: a control plane that doesn't take
+    // them yet still gets the verdict (recon-worker.md rule 12).
+    if (lastStatus === 400 && t.findings !== undefined) {
+      const { findings: _findings, ...rest } = t
+      if (await callback(rest as unknown as Record<string, unknown>)) return 0
+      t = rest
+    }
     // ui-replay's per-flow evidence is the newest thing a callback carries: a control plane that doesn't take it yet
     // keeps the rest (neat-infra#701).
     if (lastStatus === 400 && t.uiFlows !== undefined) {
@@ -488,6 +511,22 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       }
     }
 
+    // An agent pass's findings, when the attempt holds any (recon-worker.md rule 12). Written outside the
+    // checkout, so code under test never reads them. Nothing fetched means nothing replayed, never a fault.
+    const findingsArgs: string[] = []
+    let fetchedIds: ReadonlySet<string> = new Set()
+    if (dispatch.findings) {
+      const got = await fetchFindings(dispatch.findings.url, auth, doFetch)
+      if (typeof got === 'string') {
+        err(`neat recon worker: the agent's findings were not replayed: ${got}\n`)
+      } else {
+        const file = path.join(work, 'findings.json')
+        await fs.writeFile(file, JSON.stringify(got))
+        findingsArgs.push('--findings', file)
+        fetchedIds = new Set(got.findings.map((f) => reconFindingId(f)))
+      }
+    }
+
     await phase('exercise')
     const cli = deps.cliEntry ?? defaultCliEntry()
     if (!cli) return finish({ completed: true, reason: 'sandbox-unavailable' })
@@ -511,7 +550,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       ...(dispatch.blastRadius?.maxFiles !== undefined ? ['--max-files', String(dispatch.blastRadius.maxFiles)] : []),
       ...(dispatch.blastRadius?.maxServices !== undefined ? ['--max-services', String(dispatch.blastRadius.maxServices)] : []),
     ]
-    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, ...ceilings, '--json'], {
+    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, ...ceilings, ...findingsArgs, '--json'], {
       cwd: repo,
       timeoutMs: budget,
       env,
@@ -549,6 +588,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const cases = casesOf(parsed)
     const uiFlows = uiFlowsOf(parsed)
     for (const why of [workflows.why, cases.why, uiFlows.why]) if (why) err(`neat recon worker: ${why}, so it was not sent\n`)
+    const findings = findingOutcomesOf(parsed, fetchedIds)
     return finish({
       completed: true,
       conditions: conditionsOf(parsed),
@@ -556,6 +596,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       ...(workflows.workflows ? { workflows: workflows.workflows } : {}),
       ...(cases.cases ? { cases: cases.cases } : {}),
       ...(uiFlows.uiFlows ? { uiFlows: uiFlows.uiFlows } : {}),
+      ...(findings.length > 0 ? { findings } : {}),
     })
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
@@ -645,6 +686,40 @@ async function resolveCloneUrl(dispatch: ReconDispatch, auth: Record<string, str
   } catch {
     return publicUrl
   }
+}
+
+/**
+ * The attempt's findings in core's pass shape, or why there are none to replay (recon-worker.md rule 12):
+ * 404 none held, 410 the steps were released, anything else a refusal or an answer outside the shape.
+ */
+export async function fetchFindings(url: string, auth: Record<string, string>, doFetch: typeof fetch): Promise<ReconAgentPass | string> {
+  try {
+    const res = await doFetch(url, { headers: auth, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+    if (res.status === 404) return 'the control plane holds none for this attempt'
+    if (res.status === 410) return 'their steps were released'
+    if (!res.ok) return `the control plane answered ${res.status}`
+    const parsed = ReconAgentPassSchema.safeParse(await res.json().catch(() => null))
+    return parsed.success ? parsed.data : 'the answer was not an agent pass'
+  } catch {
+    return 'the control plane could not be reached'
+  }
+}
+
+/**
+ * Each fetched finding the gate replayed, with its outcome, from `recon-repro`'s evidence (recon-worker.md rule 12).
+ * Only ids the worker fetched, each once.
+ */
+export function findingOutcomesOf(record: GateRunRecord, fetched: ReadonlySet<string>): WorkerFindingOutcome[] {
+  const evidence = record.sandbox?.['recon-repro'] as { findings?: Array<{ id?: unknown; outcome?: unknown }> } | undefined
+  const out: WorkerFindingOutcome[] = []
+  const seen = new Set<string>()
+  for (const f of evidence?.findings ?? []) {
+    const outcome = ReconReproOutcomeSchema.safeParse(f.outcome)
+    if (typeof f.id !== 'string' || !fetched.has(f.id) || seen.has(f.id) || !outcome.success) continue
+    seen.add(f.id)
+    out.push({ id: f.id, outcome: outcome.data })
+  }
+  return out
 }
 
 async function fetchTestData(dispatch: ReconDispatch, auth: Record<string, string>, ask: { names: string[]; database: boolean }, doFetch: typeof fetch): Promise<'ok' | 'ended' | 'failed'> {

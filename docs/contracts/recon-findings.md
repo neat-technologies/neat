@@ -63,7 +63,10 @@ waits on his acceptance.
 ## 3. `recon-repro`: the replay, required
 
 - **Required** like every Recon condition, in the `sandbox` section. `.neat/recon.yml` can set it to `warn`
-  ([`recon-suite.md`](./recon-suite.md) §3). In the run only when findings are handed over.
+  ([`recon-suite.md`](./recon-suite.md) §3). In the run only when findings are handed over: `--findings` locally, and on a
+  hosted run the findings the control plane holds for the attempt, which the Recon worker fetches and hands over
+  (recon-worker.md rule 12). A hosted run reports each finding's outcome, never this condition, and the control plane
+  files it.
 - **The replay.** Base and head each boot once, from empty state. Every finding's steps are sent in order, finding by
   finding, the same requests in the same order on both sides, built by the steps check's own `toRequest` and graded
   with `gradeStep`, so a finding is sent and judged exactly as a QA step is. No model is involved.
