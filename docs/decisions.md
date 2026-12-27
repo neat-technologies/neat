@@ -8377,11 +8377,11 @@ The verdict already has a way to show a condition without letting it decide: a n
 - A connector write still requires every condition to be `pass` (ADR-295 decision 2), so an advisory blast radius that failed still refuses a gated write.
 - An older daemon ignores `gate` in a `POST /pr-verdict` body and fails over the default as before. An older control plane refuses a callback condition carrying `advisory`, and the worker's resend sends that condition as `agent`, which it already never fails a run on.
 
-## ADR-326: The tests check reads the repo's own CI, from base, before its own rules
+## ADR-326: The tests check reads the repo's own CI, from base, when its own rules have nothing to run
 
 ### Status
 
-Proposed. The scope (install, build and test, with declared services read and not started) and the safety rules came with the request for neat#2459. The choices in decisions 3 to 6 are the builder's, for Deniz to settle.
+Proposed. The scope (install, build and test, with declared services read and not started) and the safety rules came with the request for neat#2459. The choices in decisions 3 to 6 are the builder's and the reviewer's, for Deniz to settle.
 
 ### Contracts
 
@@ -8395,20 +8395,24 @@ Measured on 2026-12-27 on 30 public app repositories, each pinned by commit, non
 
 Taking the first test job found isn't safe. In large repositories the unit tests sit behind a reusable workflow, a local action, or a matrix worked out while CI runs, and what is left to read is a check on the docs or the repo's scripts. A pass from that job would say nothing about the change. On the 30, the reader as first run picked a right test command in 14 and used none in 15, and in one (redash) it picked the frontend's unit tests without noticing the backend's, which run in Docker. The four misses that run showed are fixed, so a later figure on the same 30 isn't an independent one: 16 right, 14 not used, none wrong.
 
-The numbers are the reader's alone, read against the files by eye. Which of those commands pass in the sandbox isn't measured.
+The numbers are the reader's alone, read against the files by eye. Which of those commands pass in the sandbox isn't measured there.
+
+The order was tried both ways in Docker on 2026-12-27, on small repositories written for it and on public ones. With CI first, good changes failed: a Node version bump, where CI's version comes from base's `.nvmrc` and the change uses the newer Node, and a test script renamed in `package.json` and in CI together. NEAT's own rules pass both. And changes that break something passed: CI running `pytest tests/unit` while the change breaks a test elsewhere, one job per package while the change breaks a dependent, `npm test` checking syntax and then testing while CI does the check in a step of its own. NEAT's own rules fail all three. healthchecks, where those rules find no test command, gets its verdict from CI in either order (1,806 tests, 137 s).
 
 ### Decision
 
 1. **Read CI from base.** A pull request can edit its own CI file, so the commands, for both sides, are base's. A difference on head is said, never followed.
 2. **Literal or nothing.** A secret, an expression with no literal value, a third-party action, a deploy step or a `pull_request_target` workflow is unreadable. Nothing is guessed and nothing from a workflow runs outside the sandbox.
-3. **One job, and only a fair one.** When the repo's main unit tests look unread, CI isn't used. CI goes before NEAT's own rules only when one job is the whole of the unit tests and starts no services. Otherwise it is for repos those rules find no test command for.
-4. **Base decides whether CI's commands work here.** If base doesn't pass them in the sandbox, NEAT's own rules run and give the answer they gave before.
-5. **Ten minutes for CI's turn.** So a repo that is slow by CI's commands still leaves the run most of its 30 minutes.
+3. **NEAT's own rules first, CI second.** Those rules run whole, and their pass or fail stands. CI is tried only when they had nothing to run, on head and on base: no test command, or no plan for the repo. CI's commands are base's, so they fail a change that moves the runtime or renames a script, and they can cover less than the repo's own test script, so they pass a change that breaks what they leave out. Neither may replace a verdict NEAT already has.
+4. **One job, and only a fair one.** When the repo's main unit tests look unread, or the job is for a folder the change leaves alone, CI isn't used. A run that shows no test having run is never a pass. Head failing is a fail only when base passes the same commands and the change leaves the CI job as it was. When CI is only part of the tests, the detail says so.
+5. **Five minutes for CI's turn, out of what the other checks don't need.** With a deadline, 20 minutes are kept for the checks after it, and CI gets the rest up to five.
 6. **Services are reported, not started.** neat#2343 runs tests beside a repo's compose services on an internal network, by name. A CI service can become one of the services that boot takes. What is missing is the address: a job on the runner reaches its services on `localhost`, so the tests' container would have to share their network namespace or have the port forwarded.
 
 ### Consequences
 
 - A repo with tests only its CI names can get a tests verdict with no NEAT config.
-- A repo whose rules give a verdict today still gets it, unless CI's turn uses time those rules then need: a run can now build and test up to four times.
-- A pass by CI's commands can cover less than all of CI. The coverage note says what was left.
+- A repo whose rules give a verdict today gets the same one, at the same cost: its CI isn't read.
+- A repo with a `test` script that fails in the sandbox on base too gets no help from CI, even when CI's own command would pass there.
+- A change that breaks the tests and edits the CI job that runs them gets `unknown`, not `fail`, when only CI names the tests. It never gets a pass.
+- A pass by CI's commands can cover less than all of CI. The detail and the coverage note say what was left.
 - The `tests` detail names the repo's CI file and job.
