@@ -107,6 +107,18 @@ describe('runGateProviders', () => {
     expect(marked!.condition).toEqual({ name: 'marked', status: 'pass', detail: 'ok' })
   })
 
+  it('files a pass whose coverage.empty is outside the closed set as unknown, even beside judged', async () => {
+    for (const empty of [null, '', false, 'made-up', 0]) {
+      const [r] = await runGateProviders(
+        [provider('odd', true, () => ({ name: 'odd', status: 'pass', judged: true, detail: 'x', coverage: { note: 'n', empty } }) as never)],
+        ctx(),
+      )
+      expect(r!.condition, String(empty)).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    }
+    const [good] = await runGateProviders([provider('ok', true, () => ({ name: 'ok', status: 'pass', detail: 'x', coverage: { note: 'n', empty: 'nothing-to-check' } }))], ctx())
+    expect(good!.condition).toMatchObject({ status: 'pass', coverage: { empty: 'nothing-to-check' } })
+  })
+
   it('keeps coverage.empty on a pass and drops it from any other status (neat-infra#757)', async () => {
     const empty = { note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' as const }
     const [p, u] = await runGateProviders(

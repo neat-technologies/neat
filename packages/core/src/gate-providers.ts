@@ -1,4 +1,4 @@
-import { gateCoverageFor, gateTestFields, type GateCondition, type GateCoverageEmpty, type GateCoverageNote, type GateEvidenceSection, type GateRunRecord } from '@neat.is/types'
+import { GateCoverageEmptySchema, gateCoverageFor, gateTestFields, type GateCondition, type GateCoverageEmpty, type GateCoverageNote, type GateEvidenceSection, type GateRunRecord } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { markDeadlineOverrun, MIN_CHECK_START_MS, reportCheck } from './gate-progress.js'
 
@@ -89,9 +89,14 @@ export function emptyPass(
   return { name, status: 'pass', detail, coverage, ...extras }
 }
 
-/** True when a provider's pass says neither that it checked nothing nor that it judged something. */
-export function passUnclassified(r: { status: string; coverage?: { empty?: unknown }; judged?: unknown }): boolean {
-  return r.status === 'pass' && r.coverage?.empty === undefined && r.judged !== true
+/**
+ * True when a provider's pass says neither that it checked nothing nor that it judged something. Only a value
+ * from the closed set counts as `empty`: null, '' or a made-up string is no flag, and the worker would drop it.
+ */
+export function passUnclassified(r: { status: string; coverage?: { empty?: unknown } | null; judged?: unknown }): boolean {
+  if (r.status !== 'pass') return false
+  if (r.coverage?.empty !== undefined) return !GateCoverageEmptySchema.safeParse(r.coverage.empty).success
+  return r.judged !== true
 }
 
 // A provider's outcome, ready for buildGateVerdict.
