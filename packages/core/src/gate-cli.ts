@@ -158,7 +158,7 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  */
 export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown): Promise<GateConditionProvider[]> {
   // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
-  const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv() })]
+  const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv(), deadline: gateDeadlineFromEnv() })]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
