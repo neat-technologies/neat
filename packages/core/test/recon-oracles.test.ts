@@ -49,10 +49,12 @@ async function side(extracted: NeatGraph, text: string, root: string, truncated 
 }
 
 // Production: the extracted shop with its captured healthy traffic, in its own environment.
-async function production(extracted: NeatGraph): Promise<NeatGraph> {
+async function production(extracted: NeatGraph, envs: string[] = ['production']): Promise<NeatGraph> {
   const ctx: IngestContext = { graph: extracted.copy() as NeatGraph, errorsPath: path.join(dir, `prod-${n++}.ndjson`), scanPath: shop }
-  for (const body of readSinkBodies(await sinkText('healthy', shop)).bodies) {
-    for (const span of parseOtlpRequest(body)) await handleSpan(ctx, { ...span, env: 'production' })
+  for (const env of envs) {
+    for (const body of readSinkBodies(await sinkText('healthy', shop)).bodies) {
+      for (const span of parseOtlpRequest(body)) await handleSpan(ctx, { ...span, env })
+    }
   }
   return ctx.graph
 }
@@ -289,7 +291,16 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     const head = await side(stat, await sinkText('failing', shop), shop)
     expect(reconObservedBreaks({ baseExtracted: stat, headExtracted: stat, base, head })).toMatchObject({
       status: 'pass',
-      coverage: { note: 'no production graph: production edges not checked' },
+      coverage: { note: 'no production graph: production edges not checked', empty: 'no-production-graph' },
+    })
+  })
+
+  it('with several environments and none production the break oracle passes, flagged no-production-graph', async () => {
+    const head = await side(stat, await sinkText('failing', shop), shop)
+    const several = await production(stat, ['staging', 'preview'])
+    expect(reconObservedBreaks({ production: several, baseExtracted: stat, headExtracted: stat, base, head })).toMatchObject({
+      status: 'pass',
+      coverage: { note: 'several environments and none is production: production edges not checked', empty: 'no-production-graph' },
     })
   })
 

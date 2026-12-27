@@ -391,6 +391,12 @@ describe('recon worker (recon-worker.md)', () => {
     expect(coverageOf({ note: 'ok', covered: 3, total: 2 })).toBeUndefined()
     expect(coverageOf({ note: 'ok', covered: 1.5 })).toBeUndefined()
     expect(coverageOf({ note: 'ok', covered: 1, total: 2 })).toEqual({ note: 'ok', covered: 1, total: 2 })
+    // `empty` rides only on a pass, and only from the closed set (neat-infra#757).
+    expect(coverageOf({ note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' }, 'pass')).toEqual({ note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' })
+    expect(coverageOf({ note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' }, 'unknown')).toEqual({ note: 'pages visited', covered: 0, total: 0 })
+    expect(coverageOf({ note: 'x', empty: 'made-up' }, 'pass')).toEqual({ note: 'x' })
+    const sent = conditionsOf(record({ advisory: [], verdict: { conditions: [{ name: 'recon-observed-breaks', status: 'pass', detail: 'x', coverage: { note: 'no production graph: production edges not checked', empty: 'no-production-graph' } }], findings: [], passed: true } as never }))
+    expect(sent).toEqual([{ name: 'recon-observed-breaks', status: 'pass', source: 'oracle', coverage: { note: 'no production graph: production edges not checked', empty: 'no-production-graph' } }])
     const conds = conditionsOf(record({ advisory: [], verdict: { conditions: [{ name: 'cases', status: 'pass', detail: 'x', coverage: { note: 'a\u0007b' } }], findings: [], passed: true } as never }))
     expect(conds).toEqual([{ name: 'cases', status: 'pass', source: 'oracle' }])
   })

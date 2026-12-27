@@ -1,4 +1,4 @@
-import { gateTestFields, type GateCondition, type GateEvidenceSection, type GateRunRecord } from '@neat.is/types'
+import { gateCoverageFor, gateTestFields, type GateCondition, type GateEvidenceSection, type GateRunRecord } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { markDeadlineOverrun, MIN_CHECK_START_MS, reportCheck } from './gate-progress.js'
 
@@ -171,7 +171,7 @@ export async function evaluateGateProviders(
         status: result.status,
         detail: weighted ? `${result.detail} (${result.required ? 'required' : 'not required'} in this run)` : result.detail,
         ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
-        ...(result.coverage ? { coverage: result.coverage } : {}),
+        ...(result.coverage ? { coverage: gateCoverageFor(result.status, result.coverage) } : {}),
         ...(result.status === 'unknown' ? gateTestFields(result) : {}),
       }
       out.push({

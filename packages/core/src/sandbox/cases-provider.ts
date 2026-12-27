@@ -294,7 +294,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
       const read = await readCases(ctx.baseDir, ctx.headDir)
       if (!read.ok) return { name: 'cases', status: 'unknown', detail: `.neat/qa.json: ${read.reason}`, evidence: none('bad-qa-config') }
       const cases = read.cases
-      if (cases.length === 0) return { name: 'cases', status: 'pass', detail: 'no cases declared', coverage: { note: 'none declared, not applicable' }, evidence: none('no-cases') }
+      if (cases.length === 0) return { name: 'cases', status: 'pass', detail: 'no cases declared', coverage: { note: 'none declared, not applicable', empty: 'nothing-to-check' }, evidence: none('no-cases') }
       for (const c of cases) {
         if (overlappingFaults(c.faults ?? []).length > 0) {
           return { name: 'cases', status: 'unknown', detail: `case ${c.name} has faults that overlap, so which one a request gets would be a guess`, evidence: none('overlapping-faults') }

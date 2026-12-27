@@ -146,13 +146,13 @@ export function reconObservedBreaks(input: {
   const unknown = noSpans(name, input.base, input.head)
   if (unknown) return unknown
   const judged = (r: GateProviderResult) => passOrIndistinct(r, input.base, input.head)
-  if (!input.production) return judged({ name, status: 'pass', detail: NO_PRODUCTION, coverage: { note: NO_PRODUCTION } })
+  if (!input.production) return judged({ name, status: 'pass', detail: NO_PRODUCTION, coverage: { note: NO_PRODUCTION, empty: 'no-production-graph' } })
   let env: string
   try {
     env = environmentFor(input.production)
   } catch {
     const note = 'several environments and none is production: production edges not checked'
-    return judged({ name, status: 'pass', detail: note, coverage: { note } })
+    return judged({ name, status: 'pass', detail: note, coverage: { note, empty: 'no-production-graph' } })
   }
   const prod = input.production
   const breaks = new Map<string, { edge: string; type: string; service: string; target: string }>()

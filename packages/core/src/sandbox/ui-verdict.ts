@@ -117,7 +117,7 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
     // nothing to visit, the way `routes` passes with no route to call.
     ui = cov.total! > 0
       ? unknown('ui', `no page was visited of ${cov.total} planned`)
-      : { name: 'ui', status: 'pass', detail: 'no pages to visit', coverage: cov }
+      : { name: 'ui', status: 'pass', detail: 'no pages to visit', coverage: { ...cov, empty: 'nothing-to-check' } }
   } else if (brokeOnHead.length === 0) {
     ui = { name: 'ui', status: 'pass', detail: `${headOut.size} page visits, none broke on head`, coverage: cov }
   } else if (input.base === undefined || isUnavailable(input.base)) {
@@ -151,7 +151,7 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
   } else if (comps.length === 0) {
     visual = cov.total! > 0
       ? unknown('visual', `no page was compared of ${cov.total} planned`)
-      : { name: 'visual', status: 'pass', detail: 'no pages to compare', coverage: cov }
+      : { name: 'visual', status: 'pass', detail: 'no pages to compare', coverage: cov.total === 0 ? { ...cov, empty: 'nothing-to-check' } : cov }
   } else {
     const over = comps.filter((c) => c.ratio !== null && c.ratio > UI_VISUAL_MAX_DIFF_RATIO)
     const missing = comps.filter((c) => c.ratio === null)

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { GateCondition, SecurityDiff } from '@neat.is/types'
+import { GateConditionSchema, type GateCondition, type SecurityDiff } from '@neat.is/types'
 import {
   GateProviderRegistry,
   gateEvidence,
@@ -92,6 +92,20 @@ describe('runGateProviders', () => {
     expect(verdict.passed).toBe(true)
     expect(verdict.conditions.find((c) => c.name === 'steps')!.coverage).toEqual({ note: 'none declared, not applicable' })
     expect(buildGateVerdict(greenInput([{ condition: u!.condition, required: true }])).passed).toBe(false)
+  })
+
+  it('keeps coverage.empty on a pass and drops it from any other status (neat-infra#757)', async () => {
+    const empty = { note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' as const }
+    const [p, u] = await runGateProviders(
+      [
+        provider('ui', true, () => ({ name: 'ui', status: 'pass', detail: 'no pages to visit', coverage: empty })),
+        provider('visual', true, () => ({ name: 'visual', status: 'unknown', detail: 'x', reason: 'visual-unproven', coverage: empty })),
+      ],
+      ctx(),
+    )
+    expect(p!.condition.coverage).toEqual(empty)
+    expect(u!.condition.coverage).toEqual({ note: 'pages visited', covered: 0, total: 0 })
+    expect(GateConditionSchema.safeParse(u!.condition).success).toBe(true)
   })
 
   it('drops a reason on a condition that is not unknown', async () => {

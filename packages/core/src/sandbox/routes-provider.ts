@@ -175,7 +175,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           // Nothing to call is not a failure: a library has no server. The contract has no
           // "not applicable" status yet, so this is a pass that says so in its detail.
           const why = plan.skipped.length > 0 ? `${plan.skipped.length} skipped as destructive GETs, none left to call` : 'none extracted, not applicable'
-          return result('pass', why, { ...none, outcome: 'no-routes' })
+          return { ...result('pass', why, { ...none, outcome: 'no-routes' }), coverage: { note: why, empty: 'nothing-to-check' } }
         }
         const appOptions = { exec, limits, installScripts: options.installScripts }
         const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))

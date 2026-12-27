@@ -166,7 +166,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           const note = `${total} step${total === 1 ? '' : 's'} skipped ${why}, none left to run`
           return {
             ...result('pass', note, { ...none, outcome: 'all-denied', ...flowsRun }),
-            coverage: { note, covered: 0, total },
+            coverage: { note, covered: 0, total, empty: 'nothing-to-check' },
           }
         }
         if (toRun.length === 0 && plan.skippedFlows.length > 0) {
@@ -175,7 +175,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           const note = 'no accepted flow in this change\'s selection'
           return {
             ...result('pass', note, { ...none, outcome: 'no-selected-flows', ...flowsRun }),
-            coverage: { note, covered: 0, total: plan.skippedFlows.length },
+            coverage: { note, covered: 0, total: plan.skippedFlows.length, empty: 'nothing-to-check' },
           }
         }
         const steps = toRun.map((s) => s.step)
