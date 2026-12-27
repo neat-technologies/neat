@@ -110,6 +110,8 @@ The suite a pull request runs under is resolved from the preset, the base checko
 
 On the change that first adds the file, base has none, so base is the preset and the head's tightenings apply. A file whose head copy is malformed doesn't loosen anything: base and the preset still govern, and the run reports the head file as malformed (section 7).
 
+**A relaxation comes only from a known base (neat#2477).** When the run's base was not named (recon-worker.md rule 5, `NEAT_GATE_BASE=parent`), the suite is resolved as though base had no file, apart from `testData`, which relaxes nothing. Nothing from that side relaxes a check, and head can still only tighten. A run whose base was named, and a local `neat gate`, read base's file as above.
+
 **The resolved suite has one hash.** `resolveReconSuite` returns the resolved suite with its `hash`: the sha256 of the resolved suite as canonical JSON (keys sorted, lists in their resolved order), as Recon v0's `policyHash` was. A run records it, and runs are compared only under one hash ([`recon-oracles.md`](./recon-oracles.md), neat#2019). The resolver is the hash's one owner, and no other module hashes the suite.
 
 **Budgets are capped from outside the repository.** The file can only lower a budget below the control-plane maxima, never raise it (D8 decision 5; neat-infra `recon-runs.md` rule 9). The resolved budgets are what the run pins before dispatch (`recon-runs.md` rule 1).
