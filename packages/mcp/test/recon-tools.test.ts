@@ -64,6 +64,19 @@ describe('renderRun', () => {
     expect(text(renderRun(view({ verdict: 'cancelled', blocks: true, reason: 'superseded' })))).toMatch(/cancelled .*blocks/)
   })
 
+  it('names a pass that checked nothing instead of counting it as passed (neat-infra#757)', () => {
+    const out = text(renderRun(view({
+      conditions: [
+        { name: 'ui', status: 'pass', source: 'oracle', empty: 'nothing-to-check' },
+        { name: 'recon-observed-breaks', status: 'pass', source: 'oracle', empty: 'no-production-graph' },
+        { name: 'routes', status: 'pass', source: 'oracle' },
+      ],
+    })))
+    expect(out).toContain('nothing to check  ui: no pages were opened')
+    expect(out).toContain('nothing to check  recon-observed-breaks: production edges not checked: no production graph')
+    expect(out).toContain('1 condition(s) passed.')
+  })
+
   it('renders each directive from its fixed template, with its graph ids and locus', () => {
     const out = text(renderRun(view({ verdict: 'failed', blocks: true, directives: [{ code: 'dns', nodes: ['service:api'], locus: { file: 'src/api.ts', lineStart: 12, provenance: 'OBSERVED' } }] })))
     expect(out).toContain("For the user to fix on the repo's side")

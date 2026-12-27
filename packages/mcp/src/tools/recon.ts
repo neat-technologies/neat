@@ -24,7 +24,7 @@ import {
   type N8nWorkflowsEvidence,
   type ReconCaseRefusalReason,
 } from '@neat.is/types'
-import { GATE_UNKNOWN_REASON_SIDE, ReconScopeSchema, type FlowProposal, type ReconExploreEndAnswer, type ReconExploreHttpResult, type ReconExploreSessionView, type ReconExploreStartAnswer, type ReconDirective, type ReconRunView, type ReconSubject, type ReconSuiteReadAnswer } from '@neat.is/types'
+import { GATE_UNKNOWN_REASON_SIDE, gateCoverageEmptyText, ReconScopeSchema, type FlowProposal, type ReconExploreEndAnswer, type ReconExploreHttpResult, type ReconExploreSessionView, type ReconExploreStartAnswer, type ReconDirective, type ReconRunView, type ReconSubject, type ReconSuiteReadAnswer } from '@neat.is/types'
 import {
   HttpError as CoreHttpError,
   ReconSetupError,
@@ -124,7 +124,10 @@ export function renderRun(v: ReconRunView, headline?: string): ToolResponse {
   for (const c of notPassing) {
     lines.push(`  • ${c.status === 'unknown' ? 'not run' : c.status}  ${c.name}${c.source === 'agent' ? ' (advisory)' : ''}${c.reason ? `: ${c.reason}${GATE_UNKNOWN_REASON_SIDE[c.reason] === 'neat' ? " (NEAT's side)" : " (the repo's side)"}` : ''}`)
   }
-  const passing = v.conditions.length - notPassing.length
+  // A pass that checked nothing is named, never counted as passed (neat-infra#757).
+  const empty = v.conditions.filter((c) => c.status === 'pass' && c.empty)
+  for (const c of empty) lines.push(`  • nothing to check  ${c.name}${c.source === 'agent' ? ' (advisory)' : ''}: ${gateCoverageEmptyText(c.name, c.empty!)}`)
+  const passing = v.conditions.length - notPassing.length - empty.length
   if (passing > 0) lines.push(`  ${passing} condition(s) passed.`)
   if (v.blockers?.length) lines.push(`  Hosted Recon can't take a run right now: ${v.blockers.join('; ')}.`)
   if (v.directives.length > 0) {

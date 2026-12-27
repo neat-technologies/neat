@@ -132,6 +132,12 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
 export const GateCoverageEmptySchema = z.enum(['nothing-to-check', 'no-production-graph'])
 export type GateCoverageEmpty = z.infer<typeof GateCoverageEmptySchema>
 
+/** The plain words for a pass that checked nothing, the same as the hosted check's (neat-infra#757). */
+export function gateCoverageEmptyText(name: string, empty: GateCoverageEmpty): string {
+  if (empty === 'no-production-graph') return 'production edges not checked: no production graph'
+  return name === 'ui' ? 'no pages were opened' : 'nothing to check'
+}
+
 // What a check that ran could not cover. `note` is one line; `covered` of `total` is the
 // measure when the check has one (Recon D2: production edges a run exercised). `empty` only on
 // a pass that checked nothing.
