@@ -88,6 +88,8 @@ function commands(script: string): string[] | null {
   return out.some((c) => BLOCK_WORD.test(c)) ? null : out
 }
 
+const MAX_CARRIED = 100
+
 export function splitScript(script: string): Split {
   const list = commands(script)
   if (!list) return { ok: false, whole: script.trim() }
@@ -95,6 +97,8 @@ export function splitScript(script: string): Split {
   let prelude: string[] = []
   let cd: string[] = []
   for (const text of list) {
+    // Every command after them carries these along.
+    if (cd.length > MAX_CARRIED || prelude.length > MAX_CARRIED) return { ok: false, whole: script.trim() }
     // A whole command in parentheses is its own small script.
     const sub = text.match(/^\(([\s\S]*)\)$/)
     if (sub) {
@@ -174,7 +178,7 @@ const DEPLOY =
 const DOCKER = /(?:^|[\n;|&(]\s*)(?:docker|docker-compose|podman|buildah|kind|minikube|act)(?:\s|$)/
 const ROOT = /(?:^|[\n;|&(]\s*)(?:sudo|apt|apt-get|apk|yum|dnf|brew|systemctl|service|update-alternatives|chown)\s/
 const ENV_FILE = /(?:^|[\s/'"=<>])\.env(?:\.[\w.-]+)?(?=$|[\s'";)])/
-const GIT_HISTORY = /(?:^|\s)(?:nx\s+affected|affected|--affected|--since(?:[=\s]|$)|--changed(?:Since)?(?:[=\s]|$)|--onlyChanged|--only-changed)|\[(?:origin|HEAD|main|master)[^\]]*\]|origin\/(?:main|master|HEAD)|(?:^|[\s;|&(])git\s+(?:diff|merge-base|log|rev-parse|fetch|show)\b/
+const GIT_HISTORY = /(?:^|\s)(?:nx\s+affected|affected|--affected|--since(?:[=\s]|$)|--changed(?:Since)?(?:[=\s]|$)|--onlyChanged|--only-changed)|\[(?:origin|HEAD|main|master)[^\][]{0,200}\]|origin\/(?:main|master|HEAD)|(?:^|[\s;|&(])git\s+(?:diff|merge-base|log|rev-parse|fetch|show)\b/
 
 /** Task runners and tools neither runtime's image has, and no package manager NEAT installs brings. */
 const MISSING_TOOL = /(?:^|[\n;|&(]\s*)(?:mise|just|task|vp|bazel|bazelisk|buck2|nix|nix-shell|devbox|earthly|dagger|flutter|dart|cargo|swift|tb)\s/

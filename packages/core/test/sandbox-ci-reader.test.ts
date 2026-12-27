@@ -353,6 +353,11 @@ describe('hostile YAML', () => {
       quick(() => expect(read({ 'ci.yml': text + step.repeat(45) })).toMatchObject({ jobs: [], unread: [{ tests: true }] }))
       quick(() => expect(read({ 'ci.yml': text.replace('env: &e', 'env: &e {}\n    unused:') + `      - run: *r\n`.repeat(90) })).toMatchObject({ jobs: [], unread: [{ why: 'too-much', tests: true }] }))
     })
+    it.each(['npm test && ', 'cd a\n', '[main', 'export A=1\n', 'a=b ', '('])('a script of %j in every step of every entry of a matrix', (s) => {
+      const run = JSON.stringify(`npm test ${s.repeat(Math.floor(8000 / s.length))}\nnpm test`)
+      const entries = Array.from({ length: 64 }, (_, i) => i).join(', ')
+      yml(`on: push\nx: &r ${run}\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy: { matrix: { a: [${entries}] } }\n    steps:\n${'      - run: *r\n'.repeat(90)}`)
+    })
     it('long names, and filters full of stars', () => {
       yml(`on: push\njobs:\n  ${'_unit'.repeat(40_000)}:\n    steps: []\n`)
       yml(job(`    name: ${'_unit'.repeat(40_000)}\n    steps:\n      - { name: ${'_unit'.repeat(10_000)}, run: npm test }\n`))

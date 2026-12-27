@@ -30,11 +30,13 @@ const MAX_INCLUDES = 256
 const MAX_MATRIX = 32 * 1024
 /**
  * What the reader does for one checkout, in characters of script looked at, with a flat charge
- * for each step and each value in scope. YAML aliases and a matrix make a small file say a lot,
+ * for each step, each command and each value in scope. YAML aliases and a matrix make a small file say a lot,
  * and this runs outside the sandbox.
  */
 const MAX_WORK = 2_000_000
 const STEP_WORK = 200
+/** Each command of a script is matched against every kind there is, which costs more than its length says. */
+const COMMAND_WORK = 150
 const VALUE_WORK = 20
 
 interface Work {
@@ -321,7 +323,9 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
       continue
     }
     // A browser suite that can't be read says nothing about the unit tests beside it.
-    const looksLikeTests = run !== null && splitUnits(run.replace(/\$\{\{[\s\S]*?\}\}/g, 'x')).some((u) => {
+    const commands = run === null ? [] : splitUnits(run.replace(/\$\{\{[\s\S]*?\}\}/g, 'x'))
+    if (!spend(work, COMMAND_WORK * commands.length)) return { why: 'too-much' }
+    const looksLikeTests = commands.some((u) => {
       const k = classify(u.script)
       return k.kind === 'test' && suiteGroup(stepSuite(k.suite, name, name)) === 0
     })
