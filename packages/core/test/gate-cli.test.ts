@@ -616,6 +616,25 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
     expect(await required(warned, warned)).toMatchObject({ tests: true, routes: false, steps: true, cases: false, 'recon-errors': false })
   })
 
+  it('takes a relaxation only from a known base (neat#2477)', async () => {
+    const relaxed = await side('relaxed', 'version: 1\nchecks: { routes: warn, cases: warn }\nflows: { deny: [orders] }\n')
+    const plain = await side('plain-known')
+    const before = process.env.NEAT_GATE_BASE
+    try {
+      process.env.NEAT_GATE_BASE = 'named'
+      expect(await required(relaxed, plain)).toMatchObject({ routes: false, cases: false })
+      process.env.NEAT_GATE_BASE = 'parent'
+      expect(await required(relaxed, plain)).toMatchObject({ routes: true, cases: true })
+      // Head still can't add one, and can still tighten.
+      expect(await required(plain, relaxed)).toMatchObject({ routes: true, cases: true })
+      delete process.env.NEAT_GATE_BASE
+      expect(await required(relaxed, plain)).toMatchObject({ routes: false, cases: false })
+    } finally {
+      if (before === undefined) delete process.env.NEAT_GATE_BASE
+      else process.env.NEAT_GATE_BASE = before
+    }
+  })
+
   it("a change can't warn a check for itself, and can put one back to block", async () => {
     const none = await side('plain')
     const warned = await side('change', 'version: 1\nchecks: { routes: warn }\n')

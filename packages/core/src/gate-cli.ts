@@ -14,7 +14,7 @@ import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { openApiCheckRules, sandboxOpenApiProvider } from './sandbox/openapi-provider.js'
 import { loadPolicyFile } from './policy.js'
-import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs, withSuiteChecks } from './sandbox/recon-suite.js'
+import { gateBaseNamedFromEnv, readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs, suiteFromUnnamedBase, withSuiteChecks } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
@@ -162,8 +162,9 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
-  // a change can't skip routes for itself (recon-suite.md section 5).
-  const baseSuite = await readReconSuite(baseDir)
+  // a change can't skip routes for itself (recon-suite.md section 5). A relaxation is taken only from a known base.
+  const baseRead = await readReconSuite(baseDir)
+  const baseSuite = gateBaseNamedFromEnv() ? baseRead : suiteFromUnnamedBase(baseRead)
   const headSuite = await readReconSuite(headDir)
   const denyWords = suiteDenyWords(baseSuite)
   providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))

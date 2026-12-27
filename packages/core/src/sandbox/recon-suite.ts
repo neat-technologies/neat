@@ -29,6 +29,20 @@ export type ReconSuiteRead =
 
 
 /** Parse the file's text. Any parser error or warning, including an explicit tag, is malformed. */
+/**
+ * Base's suite when the run's base was not named (recon-suite.md section 5, neat#2477): as though base had no file,
+ * apart from `testData`, which relaxes nothing. A relaxation is taken only from a known base.
+ */
+export function suiteFromUnnamedBase(read: ReconSuiteRead): ReconSuiteRead {
+  if (!read.ok) return read
+  return { ok: true, suite: read.suite.testData ? { testData: read.suite.testData } : {}, present: false, text: '' }
+}
+
+/** Whether the run's base was named (`NEAT_GATE_BASE`, recon-worker.md rule 5). Only `parent` says it wasn't. */
+export function gateBaseNamedFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NEAT_GATE_BASE !== 'parent'
+}
+
 export function parseReconSuite(text: string): ReconSuiteRead {
   let raw: unknown
   try {

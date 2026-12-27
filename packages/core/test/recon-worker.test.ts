@@ -539,6 +539,15 @@ describe('recon worker (recon-worker.md)', () => {
       expect(Number(env.NEAT_GATE_DEADLINE)).toBe(T0 + 30 * 60_000 - CALLBACK_RESERVE_MS - GATE_STOP_MARGIN_MS)
     })
 
+    it('tells the gate whether its base was named, so a relaxation comes only from a known base (neat#2477)', async () => {
+      const named: Array<{ env?: NodeJS.ProcessEnv }> = []
+      await runReconWorker(dispatch(), 't', { ...base, fetch: fakeCp().doFetch, exec: gateWithLines([], named) })
+      expect(named[0]!.env!.NEAT_GATE_BASE).toBe('named')
+      const parent: Array<{ env?: NodeJS.ProcessEnv }> = []
+      await runReconWorker(dispatch({ baseCommit: undefined }), 't', { ...base, fetch: fakeCp().doFetch, exec: gateWithLines([], parent) })
+      expect(parent[0]!.env!.NEAT_GATE_BASE).toBe('parent')
+    })
+
     it('sends a progress callback on each change of stage, with counts only when both are sound', async () => {
       const cp = fakeCp()
       const lines = [

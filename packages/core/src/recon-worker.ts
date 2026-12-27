@@ -565,6 +565,8 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       NEAT_GATE_PROGRESS: '1',
       NEAT_GATE_DEADLINE: String(gateDeadline),
       NEAT_GATE_SCOPE: dispatch.scope === 'full' ? 'full' : 'blast-radius',
+      // A relaxation in recon.yml is taken only from a known base (recon-suite.md section 5).
+      NEAT_GATE_BASE: dispatch.baseCommit ? 'named' : 'parent',
     }
     const watch = progressWatch({ now, send: (p) => callback({ phase: 'exercise', progress: p }) })
     // The project's own ceilings, only those it set: an unset one is measured at its default and warns (ADR-325).

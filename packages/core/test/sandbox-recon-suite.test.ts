@@ -6,11 +6,13 @@ import path from 'node:path'
 import git from 'isomorphic-git'
 import type { ReconSuitePreset } from '@neat.is/types'
 import {
+  gateBaseNamedFromEnv,
   parseReconSuite,
   readReconSuite,
   resolveReconSuite,
   suiteDenyWords,
   suiteFlowRefs,
+  suiteFromUnnamedBase,
   RECON_SUITE_PATH,
   type ReconSuiteRead,
 } from '../src/sandbox/recon-suite.js'
@@ -330,5 +332,26 @@ describe('suiteFlowRefs', () => {
     const base = read(`flows:\n  add: [${A}]`)
     const head = read(`flows:\n  add: [${B}, ${A}]`)
     expect(resolveReconSuite({ preset, base, head }).suite.flows.add).toEqual(suiteFlowRefs(base, head))
+  })
+})
+
+describe('a relaxation only from a known base (recon-suite.md section 5, neat#2477)', () => {
+  it('reads base as though it had no file, keeping only testData', () => {
+    const read = parseReconSuite('version: 1\nchecks: { routes: warn }\nflows: { deny: [orders], skip: ["step:a"] }\ntestData: { accounts: [admin] }\n')
+    expect(read.ok).toBe(true)
+    const unnamed = suiteFromUnnamedBase(read)
+    expect(unnamed).toMatchObject({ ok: true, present: false, suite: { testData: { accounts: ['admin'] } } })
+    expect(unnamed.ok && unnamed.suite.checks).toBeUndefined()
+    expect(unnamed.ok && unnamed.suite.flows).toBeUndefined()
+    expect(suiteDenyWords(read)).toContain('orders')
+    expect(suiteDenyWords(unnamed)).not.toContain('orders')
+    const bad = parseReconSuite('version: 1\nchecks: { tests: warn }\n')
+    expect(suiteFromUnnamedBase(bad)).toBe(bad)
+  })
+
+  it('takes the base as named unless NEAT_GATE_BASE says parent', () => {
+    expect(gateBaseNamedFromEnv({})).toBe(true)
+    expect(gateBaseNamedFromEnv({ NEAT_GATE_BASE: 'named' })).toBe(true)
+    expect(gateBaseNamedFromEnv({ NEAT_GATE_BASE: 'parent' })).toBe(false)
   })
 })
