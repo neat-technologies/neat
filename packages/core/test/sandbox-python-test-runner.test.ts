@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { failedPlannedStep } from '../src/sandbox/docker.js'
 import { planImage, planTests } from '../src/sandbox/runtime.js'
 
 // Which runner a Python checkout's tests get (sandbox-qa.md section 3, "Tests"). Generic layouts only.
@@ -83,5 +84,43 @@ describe('the test runner a Python checkout gets', () => {
     await put('package.json', JSON.stringify({ scripts: { test: 'node --test' } }))
     await put('pnpm-lock.yaml', "lockfileVersion: '9.0'\n")
     expect((await plan()).testRunner).toBe('pnpm-test')
+  })
+})
+
+describe('tests.py, uv and a failed build', () => {
+  const CASE = 'import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n'
+
+  it('finds tests.py at the root and in src/<app>/, only when there is no other test', async () => {
+    await put('requirements.txt', '')
+    await put('tests.py', CASE)
+    expect((await plan()).testCommand).toEqual(['python', '-m', 'unittest', 'discover'])
+    await fs.rm(path.join(dir, 'tests.py'))
+    await put('src/shop/tests.py', CASE)
+    expect((await plan()).testCommand).toEqual(['python', '-m', 'unittest', 'discover', '-s', 'src'])
+    await put('src/manage.py', '')
+    expect((await plan()).testCommand).toEqual(['sh', '-c', 'cd src && python manage.py test'])
+    await put('requirements.txt', 'pytest-django\n')
+    expect((await plan()).testCommand).toEqual(['python', '-m', 'pytest', '-q', 'src/shop/tests.py'])
+    await put('tests/test_a.py', CASE)
+    expect((await plan()).testCommand).toEqual(['python', '-m', 'pytest', '-q'])
+  })
+
+  it('installs a uv project from its lockfile with its test groups, and only a uv project', async () => {
+    await put('pyproject.toml', '[project]\nname = "a"\nversion = "1"\n[project.optional-dependencies]\ndev = []\ndocs = []\n[dependency-groups]\ntest = ["pytest"]\nlint = []\n[tool.uv.workspace]\nmembers = ["b"]\n')
+    await put('tests/test_a.py', CASE)
+    expect((await plan()).dockerfile).toContain('RUN pip install --no-cache-dir -e .\n')
+    await put('uv.lock', 'version = 1\n')
+    const { dockerfile } = await plan()
+    expect(dockerfile).toContain('RUN uv sync --frozen --all-packages --group test --extra dev\n')
+    expect(dockerfile).toContain('PATH=/app/.venv/bin:/home/sandbox/.local/bin:$PATH')
+    expect(dockerfile).not.toContain('-e .')
+  })
+
+  it("names NEAT's own build command that failed, and nothing else the build said", () => {
+    const planned = 'FROM x\nRUN npm ci --no-audit --no-fund\nRUN python -c "import pytest" || pip install pytest\n'
+    const said = (command: string) => ({ stdout: '', stderr: `#9 1.2 token=abc\nERROR: failed to build: failed to solve: process "/bin/sh -c ${command}" did not complete successfully: exit code: 1` })
+    expect(failedPlannedStep(said('npm ci --no-audit --no-fund'), planned)).toBe('`npm ci --no-audit --no-fund` exited 1')
+    expect(failedPlannedStep(said('python -c \\"import pytest\\" || pip install pytest'), planned)).toBe('`python -c "import pytest" || pip install pytest` exited 1')
+    expect(failedPlannedStep(said('curl https://user:pw@example.test'), planned)).toBe('')
   })
 })

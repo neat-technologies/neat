@@ -29,6 +29,8 @@ export interface Workspace {
   deps: string[]
   hasTest: boolean
   hasBuild: boolean
+  /** Its `main` or `exports` names a file the checkout doesn't have, and it has no `build` script: only the root's build makes it. */
+  builtByRoot?: boolean
 }
 
 /** A workspace a blast-radius run left out: the change doesn't reach it, or it is reached and has no test script. */
@@ -39,7 +41,7 @@ export interface SkippedWorkspace {
 
 export type TestScope =
   | { kind: 'full'; why: string }
-  | { kind: 'workspaces'; test: string[]; build: string[]; total: number; skipped: SkippedWorkspace[] }
+  | { kind: 'workspaces'; test: string[]; build: string[]; rootBuild?: boolean; total: number; skipped: SkippedWorkspace[] }
 
 /** NEAT_GATE_SCOPE: `blast-radius` or `full`; anything else, or unset, is `full`. */
 export function gateScopeFromEnv(env: NodeJS.ProcessEnv = process.env): GateScope {
@@ -69,12 +71,28 @@ export async function monorepoGlobs(dir: string): Promise<string[] | null> {
   }
 }
 
+/** Whether a package's `main`, or the `.` of its `exports`, is a file inside it that isn't there. */
+async function entryMissing(dir: string, pkg: Record<string, unknown>): Promise<boolean> {
+  let entry: unknown = pkg.exports ?? pkg.main
+  for (let depth = 0; depth < 4 && entry && typeof entry === 'object' && !Array.isArray(entry); depth++) {
+    const o = entry as Record<string, unknown>
+    entry = o['.'] ?? o.import ?? o.require ?? o.node ?? o.default
+  }
+  if (typeof entry !== 'string' || entry.includes('*')) return false
+  const file = path.resolve(dir, entry)
+  if (!file.startsWith(`${path.resolve(dir)}${path.sep}`)) return false
+  for (const f of [file, `${file}.js`, path.join(file, 'index.js')]) {
+    if (await fs.access(f).then(() => true, () => false)) return false
+  }
+  return true
+}
+
 /** Every workspace of a monorepo checkout, with its workspace dependencies. Null when it isn't one. */
 export async function readWorkspaces(dir: string): Promise<Workspace[] | null> {
   const globs = await monorepoGlobs(dir)
   if (!globs) return null
   const dirs = await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!')))
-  const raw: Array<{ name: string; dir: string; deps: string[]; scripts: Record<string, unknown> }> = []
+  const raw: Array<{ name: string; dir: string; deps: string[]; scripts: Record<string, unknown>; entryMissing: boolean }> = []
   for (const abs of dirs) {
     const pkg = await readJson(path.join(abs, 'package.json'))
     if (!pkg || typeof pkg.name !== 'string') continue
@@ -84,16 +102,19 @@ export async function readWorkspaces(dir: string): Promise<Workspace[] | null> {
       if (d && typeof d === 'object') for (const k of Object.keys(d)) deps.add(k)
     }
     const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? (pkg.scripts as Record<string, unknown>) : {}
-    raw.push({ name: pkg.name, dir: path.relative(dir, abs).split(path.sep).join('/'), deps: [...deps], scripts })
+    raw.push({ name: pkg.name, dir: path.relative(dir, abs).split(path.sep).join('/'), deps: [...deps], scripts, entryMissing: await entryMissing(abs, pkg) })
   }
   const names = new Set(raw.map((w) => w.name))
   const has = (s: unknown) => typeof s === 'string' && s.trim() !== '' && !s.includes('no test specified')
+  const root = await readJson(path.join(dir, 'package.json'))
+  const rootBuilds = has((root?.scripts as Record<string, unknown> | undefined)?.build)
   return raw.map((w) => ({
     name: w.name,
     dir: w.dir,
     deps: w.deps.filter((d) => names.has(d) && d !== w.name),
     hasTest: has(w.scripts.test),
     hasBuild: has(w.scripts.build),
+    ...(rootBuilds && w.entryMissing && !has(w.scripts.build) ? { builtByRoot: true } : {}),
   }))
 }
 
@@ -157,7 +178,9 @@ export function scopeWorkspaces(workspaces: readonly Workspace[], changedPaths: 
     .filter((w) => !test.includes(w.name))
     .map((w): SkippedWorkspace => ({ name: w.name, why: reached.has(w.name) ? 'no-test-script' : 'not-reached' }))
     .sort((a, b) => (a.name < b.name ? -1 : 1))
-  return { kind: 'workspaces', test, build, total: workspaces.filter((w) => w.hasTest).length, skipped }
+  // One that only the root's build makes: that build, once, in place of each workspace's own.
+  const rootBuild = [...test, ...needed].some((n) => byName.get(n)?.builtByRoot)
+  return { kind: 'workspaces', test, build, ...(rootBuild ? { rootBuild } : {}), total: workspaces.filter((w) => w.hasTest).length, skipped }
 }
 
 /** One workspace script through the package manager's own workspace flag. */
@@ -168,11 +191,12 @@ function workspaceRun(pm: PackageManagerName, name: string, script: 'build' | 't
 }
 
 /**
- * The scoped test command: build the dependencies (stopping at the first that fails), then every
+ * The scoped test command: build the dependencies, or the root when only its build makes one
+ * (stopping at the first that fails), then every
  * tested workspace's tests, each run whatever the one before did, exiting non-zero when any failed.
  */
-export function scopedTestCommand(pm: PackageManagerName, scope: { test: readonly string[]; build: readonly string[] }): string[] {
-  const builds = scope.build.map((n) => `${workspaceRun(pm, n, 'build')} || exit 1`)
+export function scopedTestCommand(pm: PackageManagerName, scope: { test: readonly string[]; build: readonly string[]; rootBuild?: boolean }): string[] {
+  const builds = scope.rootBuild ? [`${pm} run build || exit 1`] : scope.build.map((n) => `${workspaceRun(pm, n, 'build')} || exit 1`)
   const tests = scope.test.map((n) => `${workspaceRun(pm, n, 'test')} || status=1`)
   return ['sh', '-c', ['status=0', ...builds, ...tests, 'exit $status'].join('\n')]
 }

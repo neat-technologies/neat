@@ -9,6 +9,7 @@ import { providerStatus, type GateConditionProvider, type GateProviderResult, ty
 import {
   DEFAULT_LIMITS,
   buildImage,
+  failedPlannedStep,
   dockerAvailable,
   labelStagesIfSafe,
   STAGES_NOT_LABELLED,
@@ -268,7 +269,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             })
           }
           if (build.code !== 0) {
-            return result('unknown', 'the sandbox image did not build, so the tests could not run', {
+            const step = failedPlannedStep(build, plan.dockerfile)
+            return result('unknown', `the sandbox image did not build${step ? ` (${step})` : ''}, so the tests could not run`, {
               ...built,
               outcome: 'build-failed',
             })

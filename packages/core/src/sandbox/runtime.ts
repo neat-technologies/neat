@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { parse as parseToml } from 'smol-toml'
 import { expandWorkspaceGlobs } from '../extract/services.js'
 import { monorepoGlobs } from './test-scope.js'
 import type { GateTestRunner } from '@neat.is/types'
@@ -308,9 +309,28 @@ async function pythonTestFiles(dir: string, rel: string, out: string[], depth = 
   }
 }
 
+/** `tests.py` where Django and small apps keep it: the root, one folder down, or `src/<app>/`. */
+async function testsPyFiles(dir: string): Promise<string[]> {
+  const folders = async (rel: string) =>
+    (await fs.readdir(path.join(dir, rel), { withFileTypes: true }).catch(() => []))
+      .filter((e) => e.isDirectory() && PLAIN_FOLDER.test(e.name) && !/^(venv|env|node_modules)$/.test(e.name))
+      .map((e) => (rel ? `${rel}/${e.name}` : e.name))
+      .sort()
+  const out: string[] = []
+  for (const folder of ['', ...(await folders('')), ...(await folders('src'))]) {
+    const file = folder ? `${folder}/tests.py` : 'tests.py'
+    if (out.length < PYTHON_SCAN_FILES && (await exists(path.join(dir, file)))) out.push(file)
+  }
+  return out
+}
+// A folder name safe on a command line, and one a Python package can have.
+const PLAIN_FOLDER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/
+
 interface PythonTestLayout {
   // The folder test discovery starts in ('.' for test modules at the root), or null with no tests.
   root: string | null
+  // Test modules named `tests.py`, read only when no other test was found: pytest collects them by name only.
+  testsPy: string[]
   // Something in the tests themselves says pytest: a conftest.py, `import pytest`, or a top-level
   // `def test_` function, which unittest's discovery never collects.
   pytestByFiles: boolean
@@ -331,7 +351,10 @@ async function pythonTestLayout(dir: string): Promise<PythonTestLayout> {
   }
   const rootModules = (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => PYTHON_TEST_FILE.test(n) || n === 'conftest.py')
   files.push(...rootModules)
-  const root = withTests ?? present ?? (rootModules.some((n) => PYTHON_TEST_FILE.test(n)) ? '.' : null)
+  const usual = withTests ?? present ?? (rootModules.some((n) => PYTHON_TEST_FILE.test(n)) ? '.' : null)
+  const testsPy = usual === null ? await testsPyFiles(dir) : []
+  files.push(...testsPy)
+  const root = usual ?? (testsPy.length === 0 ? null : testsPy.every((f) => f.startsWith('src/')) ? 'src' : '.')
   let pytestByFiles = false
   for (const f of files) {
     if (path.basename(f) === 'conftest.py') {
@@ -344,7 +367,7 @@ async function pythonTestLayout(dir: string): Promise<PythonTestLayout> {
       break
     }
   }
-  return { root, pytestByFiles }
+  return { root, testsPy, pytestByFiles }
 }
 
 async function readHead(file: string): Promise<string | null> {
@@ -357,6 +380,29 @@ async function readHead(file: string): Promise<string | null> {
   } finally {
     await handle.close()
   }
+}
+
+// Where a project lists what its tests need beyond uv's default groups.
+const UV_TEST_GROUPS = ['test', 'tests', 'testing']
+const UV_VERSION = '0.14.0'
+
+/** The flags `uv sync` needs for a checkout's tests: every workspace member, and its test groups and extras. */
+function uvSyncFlags(pyproject: string): string {
+  type Table = Record<string, unknown>
+  const table = (v: unknown): Table => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Table) : {})
+  let doc: Table = {}
+  try {
+    doc = table(parseToml(pyproject))
+  } catch {
+    return ''
+  }
+  const groups = table(doc['dependency-groups'])
+  const extras = table(table(doc.project)['optional-dependencies'])
+  return [
+    ...(table(table(doc.tool).uv).workspace ? [' --all-packages'] : []),
+    ...UV_TEST_GROUPS.filter((g) => g in groups).map((g) => ` --group ${g}`),
+    ...[...UV_TEST_GROUPS, 'dev'].filter((e) => e in extras).map((e) => ` --extra ${e}`),
+  ].join('')
 }
 
 async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
@@ -383,24 +429,32 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
   if (layout.pytestByFiles) mentionsPytest = true
 
   const pip = 'pip install --no-cache-dir'
+  // A uv project installs from its own lockfile, with its test groups, as its CI does.
+  const uv = pyproject !== null && (await exists(path.join(dir, 'uv.lock')))
   const dockerfile = [
     `FROM python:${version}-slim`,
     // COLUMNS: pytest cuts its short summary to the terminal width, and the tests check reads it whole.
-    'ENV CI=true PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 COLUMNS=10000 PATH=/home/sandbox/.local/bin:$PATH',
+    `ENV CI=true PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 COLUMNS=10000 PATH=${uv ? '/app/.venv/bin:' : ''}/home/sandbox/.local/bin:$PATH`,
     'RUN useradd --create-home sandbox && mkdir /app && chown sandbox:sandbox /app',
     'WORKDIR /app',
     'USER sandbox',
     'COPY --chown=sandbox:sandbox . .',
-    ...requirements.map((name) => `RUN ${pip} -r ${name}`),
-    ...(installable ? [`RUN ${pip} -e .`] : []),
-    ...(mentionsPytest ? [`RUN python -c "import pytest" || ${pip} pytest`] : []),
+    ...(uv
+      ? [`RUN ${pip} uv==${UV_VERSION}`, `RUN uv sync --frozen${uvSyncFlags(pyproject ?? '')}`]
+      : [...requirements.map((name) => `RUN ${pip} -r ${name}`), ...(installable ? [`RUN ${pip} -e .`] : [])]),
+    ...(mentionsPytest ? [`RUN python -c "import pytest" || ${uv ? 'uv pip install' : pip} pytest`] : []),
     '',
   ].join('\n')
   // unittest only when nothing says pytest: its discovery starts in the tests folder, which needs no
   // __init__.py there (a plain `discover` from the root only walks packages).
+  // A Django project's tests.py files need its own runner, which sets the project up first.
+  let manage: string | null = null
+  if (layout.testsPy.length > 0 && !mentionsPytest) {
+    for (const d of ['.', 'src']) if (manage === null && (await exists(path.join(dir, d, 'manage.py')))) manage = d
+  }
   const testCommand = mentionsPytest
-    ? ['python', '-m', 'pytest', '-q']
-    : ['python', '-m', 'unittest', 'discover', ...(layout.root && layout.root !== '.' ? ['-s', layout.root] : [])]
+    ? ['python', '-m', 'pytest', '-q', ...layout.testsPy]
+    : manage !== null ? ['sh', '-c', `cd ${manage} && python manage.py test`] : ['python', '-m', 'unittest', 'discover', ...(layout.root && layout.root !== '.' ? ['-s', layout.root] : [])]
   return {
     ok: true,
     plan: {

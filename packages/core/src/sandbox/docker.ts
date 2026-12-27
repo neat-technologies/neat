@@ -202,6 +202,23 @@ export function buildImage(
   )
 }
 
+/**
+ * Which command of an image NEAT planned failed its build, with the exit code, or '' when docker's error
+ * names none of them. The text is `planned`'s own line, never the build's log, which can hold the
+ * repo's code or a secret (sandbox-qa.md section 2). Never call it with the repo's own Dockerfile.
+ */
+export function failedPlannedStep(build: { stdout: string; stderr: string }, planned: string): string {
+  const said = `${build.stderr}\n${build.stdout}`.split('\n').flatMap((line) => {
+    const m = /\/bin\/sh -c (.*)["'] (?:did not complete successfully: exit code|returned a non-zero code): (\d+)/.exec(line)
+    return m ? [{ command: m[1]!.replaceAll('\\"', '"'), code: m[2]! }] : []
+  })
+  for (const line of planned.split('\n')) {
+    const hit = line.startsWith('RUN ') ? said.find((s) => s.command === line.slice(4)) : undefined
+    if (hit) return `\`${hit.command}\` exited ${hit.code}`
+  }
+  return ''
+}
+
 // A build that failed fetching from a registry, its only network step (an attach layer's npm install).
 const FETCH_FAILURE = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|network (?:is )?unreachable|fetch failed|ERR_SOCKET_TIMEOUT/i
 
