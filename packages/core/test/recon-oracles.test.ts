@@ -10,6 +10,7 @@ import { parseOtlpRequest } from '../src/otel.js'
 import type { NeatGraph } from '../src/graph.js'
 import { buildScratchGraph, readSinkBodies, RECON_ENV, type ScratchSide } from '../src/sandbox/recon-scratch.js'
 import { reconDivergences, reconErrors, reconObservedBreaks } from '../src/sandbox/recon-oracles.js'
+import { productionSet } from '../src/production-edges.js'
 
 // Recon's graph oracles (recon-oracles.md, neat#1982) on real @neat.is/otel-node spans: the
 // #1961 shop's captured OTLP (fixtures/otel-node-shop, neat#2008), Postgres up and down, and
@@ -49,10 +50,12 @@ async function side(extracted: NeatGraph, text: string, root: string, truncated 
 }
 
 // Production: the extracted shop with its captured healthy traffic, in its own environment.
-async function production(extracted: NeatGraph): Promise<NeatGraph> {
+async function production(extracted: NeatGraph, envs: string[] = ['production']): Promise<NeatGraph> {
   const ctx: IngestContext = { graph: extracted.copy() as NeatGraph, errorsPath: path.join(dir, `prod-${n++}.ndjson`), scanPath: shop }
-  for (const body of readSinkBodies(await sinkText('healthy', shop)).bodies) {
-    for (const span of parseOtlpRequest(body)) await handleSpan(ctx, { ...span, env: 'production' })
+  for (const env of envs) {
+    for (const body of readSinkBodies(await sinkText('healthy', shop)).bodies) {
+      for (const span of parseOtlpRequest(body)) await handleSpan(ctx, { ...span, env })
+    }
   }
   return ctx.graph
 }
@@ -210,6 +213,20 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     expect((breaks.evidence as { breaks: { target: string }[] } | undefined)?.breaks.map((b) => b.target) ?? []).not.toContain(DB)
   })
 
+  it('with production edges neither run exercised the break oracle passes, flagged nothing-to-check (neat-infra#757)', async () => {
+    // A copy of one real production edge, moved onto two nodes neither run can reach.
+    const ghost = stat.copy() as NeatGraph
+    const real = productionSet(prod, 'production')[0]!
+    const src = `${real.source}-ghost`
+    const tgt = `${real.target}-ghost`
+    ghost.addNode(src, { ...prod.getNodeAttributes(real.source), id: src })
+    ghost.addNode(tgt, { ...prod.getNodeAttributes(real.target), id: tgt })
+    ghost.addEdgeWithKey(`${real.id}-ghost`, src, tgt, { ...real, id: `${real.id}-ghost`, source: src, target: tgt })
+    const head = await side(stat, await sinkText('healthy', shop), shop)
+    const r = reconObservedBreaks({ production: ghost, baseExtracted: stat, headExtracted: stat, base, head })
+    expect(r).toMatchObject({ status: 'pass', detail: 'neither run exercised a production edge', coverage: { note: 'production edges exercised', covered: 0, total: 1, empty: 'nothing-to-check' } })
+  })
+
   it('no spans from a side is unknown with no-run-spans', async () => {
     const empty = await side(stat, '', shop)
     for (const c of [reconErrors(base, empty), reconDivergences(empty, base), reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head: empty })]) {
@@ -289,7 +306,24 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     const head = await side(stat, await sinkText('failing', shop), shop)
     expect(reconObservedBreaks({ baseExtracted: stat, headExtracted: stat, base, head })).toMatchObject({
       status: 'pass',
-      coverage: { note: 'no production graph: production edges not checked' },
+      coverage: { note: 'no production graph: production edges not checked', empty: 'no-production-graph' },
+    })
+  })
+
+  it('with several environments and none production the break oracle passes, flagged no-production-graph', async () => {
+    const head = await side(stat, await sinkText('failing', shop), shop)
+    const several = await production(stat, ['staging', 'preview'])
+    expect(reconObservedBreaks({ production: several, baseExtracted: stat, headExtracted: stat, base, head })).toMatchObject({
+      status: 'pass',
+      coverage: { note: 'several environments and none is production: production edges not checked', empty: 'no-production-graph' },
+    })
+  })
+
+  it('with a production graph that has no runtime edge the break oracle passes, flagged no-production-graph', async () => {
+    const head = await side(stat, await sinkText('failing', shop), shop)
+    expect(reconObservedBreaks({ production: stat, baseExtracted: stat, headExtracted: stat, base, head })).toMatchObject({
+      status: 'pass',
+      coverage: { note: 'no production edges in the production graph: production edges not checked', empty: 'no-production-graph' },
     })
   })
 

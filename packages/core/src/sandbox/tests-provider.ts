@@ -1,11 +1,11 @@
-import type { GateTestRunner, GateUnknownReason } from '@neat.is/types'
+import type { GateCoverageNote, GateTestRunner, GateUnknownReason } from '@neat.is/types'
 import { holdResources } from './cleanup.js'
 import { BuildContextError, copyBuildContext } from './context.js'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import { providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import {
   DEFAULT_LIMITS,
   buildImage,
@@ -174,13 +174,13 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
   // Every unknown carries its reason from the closed list (no-regression-gate.md section 5), so a
   // host can show whose it is (neat#2214).
   const result = (
-    status: GateProviderResult['status'],
+    status: ProviderStatus,
     detail: string,
     evidence: SandboxTestsEvidence,
-    coverage?: GateProviderResult['coverage'],
+    coverage?: GateCoverageNote,
   ): GateProviderResult => {
     const reason = status === 'unknown' ? TESTS_UNKNOWN_REASON[evidence.outcome] : undefined
-    return { name: 'tests', status, detail, evidence, ...(reason ? { reason } : {}), ...(coverage ? { coverage } : {}) }
+    return { name: 'tests', ...providerStatus(status), detail, evidence, ...(reason ? { reason } : {}), ...(coverage ? { coverage } : {}) } as GateProviderResult
   }
 
   return {
@@ -306,7 +306,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             })
           }
           if (run.code === 0) {
-            return result('pass', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`, {
+            return result('judged', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`, {
               ...(scoped ? { scope: scoped } : {}),
               ...ran,
               outcome: 'passed',
