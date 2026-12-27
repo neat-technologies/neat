@@ -239,6 +239,9 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     await fs.mkdir(repo)
     await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'old-shop', private: true, type: 'module', scripts: { start: 'node --import @neat.is/otel-node/register server.js' }, dependencies: { express: '4.21.2', pg: '8.13.1', '@neat.is/otel-node': '0.13.10' } }))
     await fs.writeFile(path.join(repo, 'server.js'), [
+      // A per-run line keeps the build context unique, so an earlier build that was cut off
+      // mid-install can't hand this run a cached layer with an empty node_modules (neat#2451).
+      `// run ${id}`,
       "import express from 'express'",
       "import pg from 'pg'",
       'const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })',
