@@ -79,7 +79,12 @@ export function deniedUrl(url, words) {
   } catch {
     return true
   }
-  return words.some((w) => new RegExp(`(^|[^a-z0-9])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(path.toLowerCase()))
+  // In the same forms core judges (destructive-get.ts).
+  const forms = [path, path.replace(/[\t\r\n]/g, '')].map((f) => f.toLowerCase())
+  return words.some((w) => {
+    const match = new RegExp(`(^|[^a-z0-9])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`)
+    return forms.some((f) => match.test(f))
+  })
 }
 
 /** Stop a declared page's own navigations to a denied path at once. Everything else is `guardProxy`'s. */

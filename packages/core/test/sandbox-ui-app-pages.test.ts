@@ -133,7 +133,7 @@ describe('the driver and core read a path the same way', () => {
     }
   })
   it('on what is denied', () => {
-    for (const p of ['/logout', '/LOGOUT', '/re%73et', '/re%2573et', '/%zz', '/resetting', '/deleted-items', '/users/1/delete', '/x', '/wipe']) {
+    for (const p of ['/logout', '/LOGOUT', '/re%73et', '/re%2573et', '/%zz', '/resetting', '/deleted-items', '/users/1/delete', '/x', '/wipe', '/re\tset', '/RE%09SET', '/log%250Aout', '/x%0Adelete', '/x\tdelete', '/a%0Ab']) {
       expect(driver.deniedUrl(`http://app:3000${p}`, ['logout', 'reset', 'delete', 'wipe']), p).toBe(isDestructiveGet(p, ['wipe']))
     }
   })
