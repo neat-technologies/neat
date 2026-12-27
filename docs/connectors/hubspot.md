@@ -21,8 +21,10 @@ For each type it calls `GET /crm/v3/properties/{objectType}` and then
 `GET /crm/v3/objects/{objectType}?limit=<recordSample>&properties=<names>&archived=false`. A
 type that answers 403 or 404 (its scope wasn't granted, or the portal's tier doesn't have it) is
 listed as unreadable on the portal node, and the rest of the read still lands. A 403 is also the
-poll's warning (`connectors.md` §8), so the connector's status names what HubSpot refused. A portal
-that refuses and shows nothing at all fails the poll.
+poll's warning (`connectors.md` §8), so the connector's status names what HubSpot refused, unless
+the granted scopes are known and leave that type out (products without `e-commerce`, say): that is
+the grant, not a refusal. A portal that refuses and shows nothing at all fails the poll; it is read
+again at the usual interval, and the polls in between report the same failure.
 
 Workflows come from `GET /automation/v4/flows`, only when a workflow read scope is granted:
 `workflows.all.read`, or `automation` on a grant made before HubSpot retired that name (its
