@@ -5,7 +5,6 @@ import {
   N8N_EVIDENCE_WORKFLOWS_LIMIT,
   NodeType,
   parseFrontierId,
-  type GateCondition,
   type GraphEdge,
   type N8nNodeEvidence,
   type N8nNotJudgedWhy,
@@ -353,7 +352,7 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
     }
     record()
   }
-  const coverage: GateCondition['coverage'] = { note: 'workflow nodes the stub covers', covered: nodesCovered, total: nodesTotal }
+  const coverage = { note: 'workflow nodes the stub covers', covered: nodesCovered, total: nodesTotal }
   const evidence = boundN8nEvidence(judged)
   const tail = (xs: string[]) => `${xs.slice(0, 5).join('; ')}${xs.length > 5 ? '; ...' : ''}`
   if (failures.length > 0) {
@@ -375,7 +374,7 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
   }
   const news = added.length > 0 ? `; ${added.length} new in this change, no base to compare: ${tail(added)}` : ''
   const detail = `${ran} of ${workflows.length} workflows compared, no covered node regressed${news}${unknowns.length > 0 ? `; ${unknowns.length} not judged: ${tail(unknowns)}` : ''}`
-  return { name, status: 'pass', detail, coverage, evidence }
+  return { name, status: 'pass', judged: true, detail, coverage, evidence }
 }
 
 const NODE_ORDER: Record<N8nNodeEvidence['outcome'], number> = { regressed: 0, 'not-judged': 1, held: 2, 'not-run': 3 }

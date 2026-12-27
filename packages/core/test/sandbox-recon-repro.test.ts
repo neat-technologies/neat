@@ -232,7 +232,10 @@ describe('the recon-repro provider', () => {
     expect(provider.required).toBe(true)
     expect(await provider.applies!(ctx())).toBe(true)
     expect(await reconReproProvider().applies!(ctx())).toBe(false)
-    expect((await provider.run(ctx())).status).toBe('pass')
+    const empty = await provider.run(ctx())
+    expect(empty.status).toBe('pass')
+    // Nothing to replay is a pass that checked nothing, and says so (neat-infra#757).
+    expect(empty.coverage).toEqual({ note: 'no findings to replay', covered: 0, total: 0, empty: 'nothing-to-check' })
   })
 })
 

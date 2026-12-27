@@ -31,6 +31,8 @@ import {
   type GateTestNeeds,
   gateTestFields,
   GateConditionNameSchema,
+  GateCoverageEmptySchema,
+  type GateCoverageEmpty,
 } from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
@@ -46,6 +48,8 @@ export interface WorkerCoverage {
   note: string
   covered?: number
   total?: number
+  /** Only on a pass that checked nothing (no-regression-gate.md section 5, neat-infra#757). */
+  empty?: GateCoverageEmpty
 }
 
 export interface WorkerCondition {
@@ -141,7 +145,7 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const all = record.verdict.conditions
   const sendable = all.filter((c) => CONDITION_NAME.test(c.name))
   const mapped = sendable.map((c): WorkerCondition => {
-    const coverage = coverageOf(c.coverage)
+    const coverage = coverageOf(c.coverage, c.status)
     // The reason, never the detail: the control plane stores no free text (neat-infra recon-runs rule 10).
     // A built-in in `advisory` (an advisory blast radius, ADR-325) stays `oracle`, and says so when it
     // failed: a pass counts either way, so it carries nothing a control plane might not take. A
@@ -182,14 +186,24 @@ export const MAX_CASES = 200
 
 /**
  * A condition's coverage note as the control plane takes it (recon-worker.md rule 6): one line of at most 200
- * characters, counts that are whole and `covered` never above `total`. Undefined when it couldn't take it.
+ * characters, counts that are whole and `covered` never above `total`, and `empty` only on a pass. Undefined when
+ * it couldn't take it.
  */
-export function coverageOf(c: { note?: unknown; covered?: unknown; total?: unknown } | undefined): WorkerCoverage | undefined {
+export function coverageOf(
+  c: { note?: unknown; covered?: unknown; total?: unknown; empty?: unknown } | undefined,
+  status?: 'pass' | 'fail' | 'unknown',
+): WorkerCoverage | undefined {
   if (!c || !line(c.note, 200)) return undefined
   const whole = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= MAX_COUNT
   if ((c.covered !== undefined && !whole(c.covered)) || (c.total !== undefined && !whole(c.total))) return undefined
   if (whole(c.covered) && whole(c.total) && c.covered > c.total) return undefined
-  return { note: c.note, ...(whole(c.covered) ? { covered: c.covered } : {}), ...(whole(c.total) ? { total: c.total } : {}) }
+  const empty = status === 'pass' ? GateCoverageEmptySchema.safeParse(c.empty) : undefined
+  return {
+    note: c.note,
+    ...(whole(c.covered) ? { covered: c.covered } : {}),
+    ...(whole(c.total) ? { total: c.total } : {}),
+    ...(empty?.success ? { empty: empty.data } : {}),
+  }
 }
 
 /**
