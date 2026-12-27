@@ -14,11 +14,12 @@
 // gate's `tests` comes only from the n8n sandbox replay (replay.ts, ADR-303); with no
 // replay, or with the other three CRM conditions still unruled, the write is refused.
 
+import { createHash } from 'node:crypto'
 import type { ResolveConnectorTarget } from '../index.js'
 import { bearerAuthHeader } from '../junction.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import { runGatedConnectorWrite, type ConnectorWriteRecorder, type ConnectorWriteRequest, type ConnectorWriteResult } from '../write.js'
-import { readHubspotPortal } from './client.js'
+import { HubspotRefusedError, hubspotRefusal, readHubspotPortal } from './client.js'
 import { createHubspotWriteGate } from './gate.js'
 import type { HubspotReplayDeps } from './replay.js'
 import { mapHubspotPortalToSignals } from './map.js'
@@ -48,6 +49,12 @@ export interface HubspotConnectorDeps {
 export class HubspotConnector implements ObservedConnector {
   readonly provider = 'hubspot'
   private lastReadAt: number | null = null
+  // What the last full read was refused. Kept through the polls in between, which read nothing.
+  private refused: readonly string[] = []
+  // The last full read's failure when HubSpot refused everything, kept until the next read so the status holds it.
+  private failure: HubspotRefusedError | null = null
+  // A hash of the token that was refused, in memory only: another token (a reconnect, a renewal) is read at once.
+  private failedToken: string | null = null
 
   constructor(
     private readonly config: HubspotConnectorConfig,
@@ -58,10 +65,34 @@ export class HubspotConnector implements ObservedConnector {
     const credentials = readHubspotCredentials(ctx.credentials)
     const now = this.deps.now?.() ?? new Date()
     const every = this.config.readEveryMs ?? DEFAULT_HUBSPOT_READ_EVERY_MS
-    if (this.lastReadAt !== null && now.getTime() - this.lastReadAt < every) return []
-    const read = await readHubspotPortal(this.config, credentials, now, this.deps.fetchImpl)
+    const token = createHash('sha256').update(credentials.token).digest('hex')
+    const renewed = this.failure !== null && token !== this.failedToken
+    if (this.lastReadAt !== null && !renewed && now.getTime() - this.lastReadAt < every) {
+      if (this.failure) throw this.failure
+      return []
+    }
+    let read
+    try {
+      read = await readHubspotPortal(this.config, credentials, now, this.deps.fetchImpl)
+    } catch (err) {
+      // A refusal won't change in a minute: wait out the interval like a good read. Anything else is tried next poll.
+      if (err instanceof HubspotRefusedError) {
+        this.lastReadAt = now.getTime()
+        this.failure = err
+        this.failedToken = token
+        this.refused = []
+      }
+      throw err
+    }
     this.lastReadAt = now.getTime()
+    this.failure = null
+    this.failedToken = null
+    this.refused = read.refused
     return mapHubspotPortalToSignals(read)
+  }
+
+  pollWarning(): string | undefined {
+    return this.refused.length > 0 ? hubspotRefusal(this.refused) : undefined
   }
 }
 
