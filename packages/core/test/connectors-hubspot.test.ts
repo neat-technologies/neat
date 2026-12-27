@@ -255,6 +255,34 @@ describe('HubSpot read path', () => {
     expect(received.filter((r) => r.path === '/automation/v4/flows')).toHaveLength(1)
   })
 
+  it("names what HubSpot refused on the poll's warning, and keeps it between full reads", async () => {
+    overrides['GET /automation/v4/flows'] = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    const { connector } = createHubspotConnector(config())
+    const ctx = { projectDir: '/repo', credentials: { token: TOKEN } }
+    expect((await connector.poll(ctx)).length).toBeGreaterThan(0)
+    // Tickets answers 403 in the fixtures.
+    const warning = 'tickets, workflows not read: HubSpot answered 403, permission not granted'
+    expect(connector.pollWarning?.()).toBe(warning)
+    expect(await connector.poll(ctx)).toEqual([])
+    expect(connector.pollWarning?.()).toBe(warning)
+  })
+
+  it('does not call it a refusal when the portal lacks a type, or the grant leaves an optional scope out', async () => {
+    overrides['GET /crm-object-schemas/v3/schemas'] = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts', 'line_items'] }))
+    await connector.poll({ projectDir: '/repo', credentials: { token: TOKEN, scopes: ['crm.objects.contacts.read'] } })
+    expect(connector.pollWarning?.()).toBeUndefined()
+  })
+
+  it('fails the poll when HubSpot refuses all of it', async () => {
+    const refused = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    for (const p of ['/crm-object-schemas/v3/schemas', '/crm/v3/properties/contacts', '/automation/v4/flows']) overrides[`GET ${p}`] = refused
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts'] }))
+    await expect(connector.poll({ projectDir: '/repo', credentials: { token: TOKEN } })).rejects.toThrow(
+      'custom objects, contacts, workflows not read: HubSpot answered 403',
+    )
+  })
+
   it('follows the workflows paging', async () => {
     const first = FIXTURES['GET /automation/v4/flows']!
     overrides['GET /automation/v4/flows'] = [

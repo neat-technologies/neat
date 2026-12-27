@@ -54,6 +54,11 @@ export function sanitizePollError(err: unknown): string {
   return collapsed.length > MAX_ERROR_LEN ? `${collapsed.slice(0, MAX_ERROR_LEN - 1)}…` : collapsed
 }
 
+/** A partly-read poll's warning, `<what> not read: <why>` (connectors.md §8), short enough to be recorded whole. */
+export function unreadWarning(what: readonly string[], why: string): string {
+  return `${what.slice(0, 5).join(', ')}${what.length > 5 ? ' and more' : ''} not read: ${why}`
+}
+
 export interface PollTick {
   outcome: 'ok' | 'error'
   // The tick's own start time, ISO8601.

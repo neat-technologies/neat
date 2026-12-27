@@ -85,6 +85,15 @@ export class N8nConnector implements ObservedConnector {
     }
     return mapExecutionsToSignals(executions, this.serviceOf, this.crmObjectTypesOf)
   }
+
+  pollWarning(): string | undefined {
+    const r = this.lastReport
+    const unread = [
+      ...(r?.truncated ? [`older executions not read: the poll stopped at its page limit`] : []),
+      ...(r && r.lost > 0 ? [`some executions not read: ${r.lost} it was following can no longer be followed`] : []),
+    ]
+    return unread.length > 0 ? unread.join('; ') : undefined
+  }
 }
 
 /** The connector and its resolver, built together because both read the graph. */

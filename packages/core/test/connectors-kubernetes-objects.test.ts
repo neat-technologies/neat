@@ -333,3 +333,17 @@ describe('selectorMatches', () => {
     expect(selectorMatches({ matchExpressions: [{ key: 'tier', operator: 'Gt' }] }, labels)).toBe(false)
   })
 })
+
+describe('what the cluster refused shows on the poll (connectors.md §8)', () => {
+  const pollWith = async (c: Cluster) => {
+    const { connector } = createKubernetesConnector(newGraph(), { namespace: NS, apiServerUrl: 'https://k8s.test' }, stubFetch(c))
+    await connector.poll({ projectDir: '/repo', credentials: { token: 't' } })
+    return connector.pollWarning?.()
+  }
+
+  it('names the lists it could not read', async () => {
+    const warning = await pollWith({})
+    expect(warning).toMatch(/ and more not read: the cluster refused or failed the list$/)
+    expect(warning!.length).toBeLessThan(200)
+  })
+})

@@ -12,6 +12,7 @@
 //                                                 the base of a write's replay (ADR-303)
 
 import { bearerAuthHeader, junctionFetch } from '../junction.js'
+import { unreadWarning } from '../status.js'
 import type { HubspotBaseReader } from './replay.js'
 import {
   DEFAULT_HUBSPOT_API_URL,
@@ -51,6 +52,14 @@ interface ReadContext {
   config: HubspotConnectorConfig
   credentials: HubspotCredentials
   fetchImpl?: typeof fetch
+  // What HubSpot refused (403), by name, for the poll's warning (connectors.md §8). A 404 isn't added: the portal
+  // doesn't have it.
+  refused?: Set<string>
+}
+
+function noteRefused(ctx: ReadContext, err: HubspotReadError, what: string): void {
+  // A custom type is named with the portal's id, so it goes by its kind.
+  if (err.status === 403) ctx.refused?.add(/^[a-z_ ]+$/.test(what) ? what.replace(/_/g, ' ') : 'custom objects')
 }
 
 async function getJson<T>(ctx: ReadContext, path: string, what: string): Promise<T> {
@@ -73,13 +82,20 @@ function objectPath(objectType: string): string {
   return encodeURIComponent(objectType)
 }
 
+// Optional on a grant, and only some portals have custom objects, so a grant known to leave it out isn't a refusal.
+const CUSTOM_SCHEMA_SCOPE = 'crm.schemas.custom.read'
+
 export async function fetchHubspotCustomSchemas(ctx: ReadContext): Promise<HubspotSchema[]> {
   try {
     const body = await getJson<HubspotList<HubspotSchema>>(ctx, '/crm-object-schemas/v3/schemas', 'schemas')
     return (body.results ?? []).filter((s) => !s.archived)
   } catch (err) {
     // No custom-object scope: the portal has standard objects only, as far as we can see.
-    if (err instanceof HubspotReadError && isNotVisible(err.status)) return []
+    if (err instanceof HubspotReadError && isNotVisible(err.status)) {
+      const { scopes } = ctx.credentials
+      if (!scopes || scopes.includes(CUSTOM_SCHEMA_SCOPE)) noteRefused(ctx, err, 'custom objects')
+      return []
+    }
     throw err
   }
 }
@@ -89,7 +105,10 @@ export async function fetchHubspotProperties(ctx: ReadContext, objectType: strin
     const body = await getJson<HubspotList<HubspotProperty>>(ctx, `/crm/v3/properties/${objectPath(objectType)}`, 'properties')
     return (body.results ?? []).filter((p) => typeof p?.name === 'string' && p.name.length > 0)
   } catch (err) {
-    if (err instanceof HubspotReadError && isNotVisible(err.status)) return null
+    if (err instanceof HubspotReadError && isNotVisible(err.status)) {
+      noteRefused(ctx, err, objectType)
+      return null
+    }
     throw err
   }
 }
@@ -111,7 +130,10 @@ export async function fetchHubspotRecords(
     )
     return (body.results ?? []).filter((r) => typeof r?.id === 'string')
   } catch (err) {
-    if (err instanceof HubspotReadError && isNotVisible(err.status)) return []
+    if (err instanceof HubspotReadError && isNotVisible(err.status)) {
+      noteRefused(ctx, err, `${objectType} records`)
+      return []
+    }
     throw err
   }
 }
@@ -176,7 +198,10 @@ export async function fetchHubspotWorkflows(ctx: ReadContext): Promise<HubspotFl
     } catch (err) {
       // 403: the scope isn't granted. 404: the portal's tier has no flows API, or the
       // route moved. Either way the workflows are unread, and the CRM read stands.
-      if (err instanceof HubspotReadError && isNotVisible(err.status)) return null
+      if (err instanceof HubspotReadError && isNotVisible(err.status)) {
+        noteRefused(ctx, err, 'workflows')
+        return null
+      }
       throw err
     }
     for (const f of body.results ?? []) if (f && (typeof f.id === 'string' || typeof f.id === 'number')) flows.push({ ...f, id: String(f.id) })
@@ -194,6 +219,11 @@ function sampledPropertyNames(properties: readonly HubspotProperty[], max: numbe
     .slice(0, Math.max(0, max))
 }
 
+/** The status line for what HubSpot refused. */
+export function hubspotRefusal(refused: readonly string[]): string {
+  return unreadWarning(refused, 'HubSpot answered 403, permission not granted')
+}
+
 /** One full read of the portal: object types, their properties, a record sample, workflows. */
 export async function readHubspotPortal(
   config: HubspotConnectorConfig,
@@ -201,7 +231,8 @@ export async function readHubspotPortal(
   now: Date,
   fetchImpl?: typeof fetch,
 ): Promise<HubspotPortalRead> {
-  const ctx: ReadContext = { config, credentials, ...(fetchImpl ? { fetchImpl } : {}) }
+  const refused = new Set<string>()
+  const ctx: ReadContext = { config, credentials, refused, ...(fetchImpl ? { fetchImpl } : {}) }
   const sample = config.recordSample ?? DEFAULT_HUBSPOT_RECORD_SAMPLE
   const maxProps = config.maxSampledProperties ?? DEFAULT_HUBSPOT_MAX_SAMPLED_PROPERTIES
 
@@ -231,5 +262,7 @@ export async function readHubspotPortal(
   }
 
   const workflows = await fetchHubspotWorkflows(ctx)
-  return { portalId: config.portalId, objects, unreadable, workflows, readAt: now.toISOString() }
+  // Refused, and nothing else came back: a failed read, not an empty portal (connectors.md §8).
+  if (objects.length === 0 && workflows === null && refused.size > 0) throw new Error(hubspotRefusal([...refused]))
+  return { portalId: config.portalId, objects, unreadable, refused: [...refused], workflows, readAt: now.toISOString() }
 }

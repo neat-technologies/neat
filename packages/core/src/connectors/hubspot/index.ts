@@ -18,7 +18,7 @@ import type { ResolveConnectorTarget } from '../index.js'
 import { bearerAuthHeader } from '../junction.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import { runGatedConnectorWrite, type ConnectorWriteRecorder, type ConnectorWriteRequest, type ConnectorWriteResult } from '../write.js'
-import { readHubspotPortal } from './client.js'
+import { hubspotRefusal, readHubspotPortal } from './client.js'
 import { createHubspotWriteGate } from './gate.js'
 import type { HubspotReplayDeps } from './replay.js'
 import { mapHubspotPortalToSignals } from './map.js'
@@ -48,6 +48,8 @@ export interface HubspotConnectorDeps {
 export class HubspotConnector implements ObservedConnector {
   readonly provider = 'hubspot'
   private lastReadAt: number | null = null
+  // What the last full read was refused. Kept through the polls in between, which read nothing.
+  private refused: readonly string[] = []
 
   constructor(
     private readonly config: HubspotConnectorConfig,
@@ -61,7 +63,12 @@ export class HubspotConnector implements ObservedConnector {
     if (this.lastReadAt !== null && now.getTime() - this.lastReadAt < every) return []
     const read = await readHubspotPortal(this.config, credentials, now, this.deps.fetchImpl)
     this.lastReadAt = now.getTime()
+    this.refused = read.refused
     return mapHubspotPortalToSignals(read)
+  }
+
+  pollWarning(): string | undefined {
+    return this.refused.length > 0 ? hubspotRefusal(this.refused) : undefined
   }
 }
 
