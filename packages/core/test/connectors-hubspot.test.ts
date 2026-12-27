@@ -283,6 +283,40 @@ describe('HubSpot read path', () => {
     )
   })
 
+  it('does not call a 403 a refusal for an object type the grant never asked for', async () => {
+    const refused = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    for (const t of ['products', 'discounts']) {
+      overrides[`GET /crm/v3/properties/${t}`] = refused
+      overrides[`GET /crm/v3/objects/${t}`] = refused
+    }
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts', 'products', 'discounts'] }))
+    await connector.poll({ projectDir: '/repo', credentials: { token: TOKEN, scopes: ['crm.objects.contacts.read', 'crm.schemas.contacts.read'] } })
+    expect(connector.pollWarning?.()).toBeUndefined()
+  })
+
+  it('still warns when tickets are refused under a grant that holds the tickets scope', async () => {
+    // Tickets answers 403 in the fixtures.
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts', 'tickets'] }))
+    await connector.poll({ projectDir: '/repo', credentials: { token: TOKEN, scopes: ['crm.objects.contacts.read', 'crm.objects.tickets.read'] } })
+    expect(connector.pollWarning?.()).toBe('tickets not read: HubSpot answered 403, permission not granted')
+  })
+
+  it('reads a fully refused portal again only at its interval, and keeps the failure in between', async () => {
+    const refused = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    for (const p of ['/crm-object-schemas/v3/schemas', '/crm/v3/properties/contacts', '/automation/v4/flows']) overrides[`GET ${p}`] = refused
+    let t = Date.parse('2026-12-27T00:00:00Z')
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts'] }), { now: () => new Date(t) })
+    const ctx = { projectDir: '/repo', credentials: { token: TOKEN } }
+    await expect(connector.poll(ctx)).rejects.toThrow('HubSpot answered 403')
+    const first = received.length
+    t += 60_000
+    await expect(connector.poll(ctx)).rejects.toThrow('HubSpot answered 403')
+    expect(received.length).toBe(first)
+    t += 15 * 60_000
+    await expect(connector.poll(ctx)).rejects.toThrow('HubSpot answered 403')
+    expect(received.length).toBeGreaterThan(first)
+  })
+
   it('follows the workflows paging', async () => {
     const first = FIXTURES['GET /automation/v4/flows']!
     overrides['GET /automation/v4/flows'] = [

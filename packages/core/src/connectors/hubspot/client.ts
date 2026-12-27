@@ -62,6 +62,24 @@ function noteRefused(ctx: ReadContext, err: HubspotReadError, what: string): voi
   if (err.status === 403) ctx.refused?.add(/^[a-z_ ]+$/.test(what) ? what.replace(/_/g, ' ') : 'custom objects')
 }
 
+// The activity types have no scope of their own (contacts covers them), and payments' is named differently.
+const NO_OWN_SCOPE: ReadonlySet<string> = new Set(['calls', 'emails', 'meetings', 'notes', 'tasks', 'communications', 'postal_mail'])
+
+/** True when the grant's scopes are known and leave this object type out: that's the grant, not a refusal. */
+function knownLeftOut(ctx: ReadContext, objectType: string): boolean {
+  const { scopes } = ctx.credentials
+  if (!scopes || NO_OWN_SCOPE.has(objectType)) return false
+  const name = /^(p\d+_|\d+-\d+$)/.test(objectType) ? 'custom' : objectType === 'payments' ? 'commercepayments' : objectType
+  return (
+    !scopes.includes(`crm.objects.${name}.read`) &&
+    !scopes.includes(`crm.schemas.${name}.read`) &&
+    !(name === 'products' && scopes.includes('e-commerce'))
+  )
+}
+
+/** A poll that HubSpot refused everything it tried, and that read nothing. */
+export class HubspotRefusedError extends Error {}
+
 async function getJson<T>(ctx: ReadContext, path: string, what: string): Promise<T> {
   const base = (ctx.config.apiUrl ?? DEFAULT_HUBSPOT_API_URL).replace(/\/+$/, '')
   const res = await junctionFetch(
@@ -106,7 +124,7 @@ export async function fetchHubspotProperties(ctx: ReadContext, objectType: strin
     return (body.results ?? []).filter((p) => typeof p?.name === 'string' && p.name.length > 0)
   } catch (err) {
     if (err instanceof HubspotReadError && isNotVisible(err.status)) {
-      noteRefused(ctx, err, objectType)
+      if (!knownLeftOut(ctx, objectType)) noteRefused(ctx, err, objectType)
       return null
     }
     throw err
@@ -131,7 +149,7 @@ export async function fetchHubspotRecords(
     return (body.results ?? []).filter((r) => typeof r?.id === 'string')
   } catch (err) {
     if (err instanceof HubspotReadError && isNotVisible(err.status)) {
-      noteRefused(ctx, err, `${objectType} records`)
+      if (!knownLeftOut(ctx, objectType)) noteRefused(ctx, err, `${objectType} records`)
       return []
     }
     throw err
@@ -263,6 +281,6 @@ export async function readHubspotPortal(
 
   const workflows = await fetchHubspotWorkflows(ctx)
   // Refused, and nothing else came back: a failed read, not an empty portal (connectors.md §8).
-  if (objects.length === 0 && workflows === null && refused.size > 0) throw new Error(hubspotRefusal([...refused]))
+  if (objects.length === 0 && workflows === null && refused.size > 0) throw new HubspotRefusedError(hubspotRefusal([...refused]))
   return { portalId: config.portalId, objects, unreadable, refused: [...refused], workflows, readAt: now.toISOString() }
 }
