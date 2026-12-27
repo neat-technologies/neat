@@ -128,11 +128,11 @@ export function toolsLayerFailed(build: { stdout: string; stderr: string }): boo
 const GIT_REPO_STEP =
   "RUN git init -q && { git add -A && git -c user.name=ci -c user.email=ci@localhost -c commit.gpgsign=false commit -q --allow-empty -m checkout || true; }"
 
-// The newest pnpm major that reads each lockfile version. 9.0 is also pnpm 9's and 11's, and 11
-// needs Node 22.
+// The pnpm major for each lockfile version. 9.0 is read by 9 and every later one; from 11 on, a
+// dependency with an install script nobody approved fails the install.
 const PNPM_FOR_LOCKFILE: Record<string, number> = { '5.3': 6, '5.4': 7, '6.0': 8, '6.1': 8, '9.0': 10 }
 const PNPM_DEFAULT_MAJOR = 10
-const PNPM_MAJORS = [10, 9, 8, 7, 6, 11]
+const PNPM_MAJORS = [10, 9, 8, 7, 6, 11, 12]
 
 /** The pnpm major to pin, or null when `packageManager` names a version, which corepack follows itself. */
 async function pnpmMajor(dir: string, pkg: { engines?: { pnpm?: unknown }; packageManager?: unknown }): Promise<number | null> {

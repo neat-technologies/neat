@@ -128,7 +128,7 @@ export function testWorkers(limits: Pick<SandboxLimits, 'memoryMb' | 'cpus'>): n
  * The variables that go with a worker cap. The cap itself is the CPUs the container sees (`pinCpus`),
  * which every runner sizes itself by, because Vitest's maximum is an override: it would raise a repo
  * that asks for one worker. Its minimum is lowered to 1, since a minimum above the maximum makes
- * Vitest 2 run nothing and exit 0. pytest-xdist's applies only to `-n auto`, which may count the
+ * Vitest 2 run nothing. pytest-xdist's applies only to `-n auto`, which may count the
  * machine's CPUs instead.
  */
 export function workerEnv(workers: number): Record<string, string> {

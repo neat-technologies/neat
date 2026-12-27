@@ -123,11 +123,11 @@ const FIXTURES: Array<{ name: string; files: Files; broken?: Files; limits?: Par
     says: /the root has no test script, so each workspace's own ran: @shop\/api/,
   },
   {
-    // The newest pnpm doesn't run on Node 20.
-    name: 'a pnpm lockfile with no pnpm version named, on Node 20',
+    // The newest pnpm fails this install over a dependency's install script nobody approved.
+    name: 'a pnpm lockfile with no pnpm version named',
     files: {
-      'package.json': json({ name: 'lockfile', engines: { node: '20.x' }, scripts: { test: 'node --test' } }),
-      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .: {}\n",
+      'package.json': json({ name: 'lockfile', engines: { node: '22.x' }, scripts: { test: 'node --test' }, dependencies: { 'core-js-pure': '3.38.0' } }),
+      'pnpm-lock.yaml': 'lockfileVersion: \'9.0\'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .:\n    dependencies:\n      core-js-pure:\n        specifier: 3.38.0\n        version: 3.38.0\n\npackages:\n\n  core-js-pure@3.38.0:\n    resolution: {integrity: sha512-8balb/HAXo06aHP58mZMtXgD8vcnXz9tUDePgqBgJgKdmTlMt+jw3ujqniuBDQXMvTzxnMpxHFeuSM3g1jWQuQ==}\n\nsnapshots:\n\n  core-js-pure@3.38.0: {}\n',
       'lib.js': LIB,
       'lib.test.js': LIB_TEST,
     },
@@ -142,25 +142,25 @@ const FIXTURES: Array<{ name: string; files: Files; broken?: Files; limits?: Par
     },
   },
   {
-    // `node --test` runs one file per CPU, so only the repeat on fewer CPUs fits.
+    // `node --test` runs one file fewer at once than the CPUs it sees: two on the first run, which
+    // don't fit in 3 GB together, and one on the repeat.
     name: 'a suite whose files fit one at a time and not all at once',
-    limits: { memoryMb: 2048, cpus: 4 },
+    limits: { memoryMb: 3072, cpus: 4 },
     files: {
       'package.json': json({ name: 'parallel', scripts: { test: 'node --test' } }),
       'lib.js': LIB,
       'lib.test.js': LIB_TEST,
       ...Object.fromEntries(
-        [1, 2, 3, 4, 5, 6].map((n) => [
+        [1, 2, 3, 4].map((n) => [
           `big${n}.test.js`,
-          nodeTest("test('holds 1 GB for a while', async () => {\n  const held = Array.from({ length: 10 }, () => Buffer.alloc(100 * 1024 * 1024, 1))\n  await new Promise((r) => setTimeout(r, 3000))\n  assert.equal(held.length, 10)\n})"),
+          nodeTest("test('holds 1.7 GB for a while', async () => {\n  const held = Array.from({ length: 17 }, () => Buffer.alloc(100 * 1024 * 1024, 1))\n  await new Promise((r) => setTimeout(r, 3000))\n  assert.equal(held.length, 17)\n})"),
         ]),
       ),
     },
-    says: /ran out of memory on 2 CPUs, so they ran again on 1/,
+    says: /ran out of memory on 3 CPUs, so they ran again on 1/,
   },
   {
-    // A minimum above the CPUs it sees makes Vitest 2 run nothing and exit 0, so the broken pair is
-    // the proof here: it can only fail if the tests ran.
+    // A minimum above the CPUs it sees makes Vitest 2 run nothing.
     name: 'a Vitest 2 suite that asks for more workers than the cap',
     limits: { memoryMb: 2048, cpus: 4 },
     files: vitest2('{ poolOptions: { forks: { minForks: 8 }, threads: { minThreads: 8 } } }'),
