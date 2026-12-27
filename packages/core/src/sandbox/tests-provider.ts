@@ -21,6 +21,9 @@ import {
 import { browserDockerfile, fromImage, planTests, type SandboxRuntime } from './runtime.js'
 import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
+import { planFromCi } from './ci/image.js'
+import type { CiJobPlan, CiTestsEvidence } from './ci/plan.js'
+import { runTestsWithCi, startCi } from './ci/tests.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
 // container (#1777). Dependencies install while the image builds, which is the only step with
@@ -70,6 +73,8 @@ export interface SandboxTestsEvidence {
   base?: { outcome: SandboxTestsOutcome; exitCode: number | null }
   // What ran under the run's scope (neat#2217): the workspaces a blast-radius run tested and the ones it left out, or why it ran full.
   scope?: { kind: 'full'; why?: string } | { kind: 'workspaces'; workspaces: string[]; of: number; skipped: SkippedWorkspace[]; skippedLeftOut?: number }
+  // The repo's own CI job for its tests, and whether this answer is from its commands (ADR-326).
+  ci?: CiTestsEvidence
 }
 
 export interface SandboxTestsOptions {
@@ -168,7 +173,7 @@ const NEEDS_DATABASE = "the tests need a database, and the sandbox's test run do
 const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran', 'no-test-command', 'no-runtime-plan', 'build-failed', 'repo-timeout', 'capacity'])
 
 export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateConditionProvider {
-  const exec = options.exec ?? spawnExec
+  const docker = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
 
   // Every unknown carries its reason from the closed list (no-regression-gate.md section 5), so a
@@ -192,14 +197,15 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       // One checkout's tests, to a result. Head always; base only when head's fail (below).
       // Under blast-radius, the workspaces the change reaches, read from head and used on both sides.
       const scope = await planScope(ctx, options.scope ?? 'full')
-      const side = async (dir: string, onBase = false): Promise<GateProviderResult> => {
+      // With `ci`, that job's commands instead of today's, through an `exec` that keeps its time.
+      const side = async (dir: string, onBase = false, ci: CiJobPlan | null = null, exec: Exec = docker): Promise<GateProviderResult> => {
         const blank = { runtime: null, exitCode: null, buildMs: null, runMs: null }
         if (!(await dockerAvailable(exec))) {
           return result('unknown', 'Docker is not available, so the tests could not run', { ...blank, outcome: 'no-docker' })
         }
-        const planned = await planTests(dir, { installScripts: options.installScripts })
+        const planned = ci ? await planFromCi(dir, ci) : await planTests(dir, { installScripts: options.installScripts })
         if (!planned.ok) {
-          return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: planned.noTests ? 'no-test-command' : 'no-plan' })
+          return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: 'noTests' in planned ? 'no-test-command' : 'no-plan' })
         }
         const { plan } = planned
         const id = randomBytes(6).toString('hex')
@@ -334,7 +340,17 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           release()
         }
       }
-      const out = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
+      const today = async () => compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
+      // The seam for the repo's own CI (ADR-326): a run narrowed to workspaces, or one without
+      // install scripts, keeps today's rules.
+      const out =
+        scope.kind === 'workspaces' || options.installScripts === false
+          ? await today()
+          : await runTestsWithCi(await startCi(ctx), {
+              ci: (which, job, within) => side(which === 'head' ? ctx.headDir : ctx.baseDir, which === 'base', job, within(docker)),
+              today,
+              compare: compareWithBase,
+            })
       // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
       // without stage labels).
       return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }

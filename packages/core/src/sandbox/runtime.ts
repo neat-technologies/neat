@@ -54,6 +54,9 @@ export interface PlanOptions {
   // Deniz 2026-11-30): packages that compile on install need them, and they only ever run in
   // the build container, which has no host mounts and no host environment and is thrown away.
   installScripts?: boolean
+  // The runtime to plan for, when the caller knows which one the tests need (ci/image.ts). A
+  // checkout that holds both is read as Node otherwise.
+  runtime?: SandboxRuntime
 }
 
 const DEFAULT_NODE_MAJOR = 20
@@ -424,8 +427,8 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
  */
 export async function planImage(dir: string, opts: PlanOptions = {}): Promise<SandboxImagePlanResult> {
   return (
-    (await planNode(dir, opts)) ??
-    (await planPython(dir)) ?? { ok: false, reason: 'no supported runtime was found (Node and Python are supported)' }
+    (opts.runtime === 'python' ? null : await planNode(dir, opts)) ??
+    (opts.runtime === 'node' ? null : await planPython(dir)) ?? { ok: false, reason: 'no supported runtime was found (Node and Python are supported)' }
   )
 }
 
