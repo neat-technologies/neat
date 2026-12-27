@@ -8376,3 +8376,39 @@ The verdict already has a way to show a condition without letting it decide: a n
 - Merge on pass can merge a pull request whose blast radius went over the default, since that verdict passed.
 - A connector write still requires every condition to be `pass` (ADR-295 decision 2), so an advisory blast radius that failed still refuses a gated write.
 - An older daemon ignores `gate` in a `POST /pr-verdict` body and fails over the default as before. An older control plane refuses a callback condition carrying `advisory`, and the worker's resend sends that condition as `agent`, which it already never fails a run on.
+
+## ADR-326: The tests check reads the repo's own CI, from base, before its own rules
+
+### Status
+
+Proposed. The scope (install, build and test, with declared services read and not started) and the safety rules came with the request for neat#2459. The choices in decisions 3 to 6 are the builder's, for Deniz to settle.
+
+### Contracts
+
+`sandbox-qa.md` sections 3, 5 and 6.
+
+### Context
+
+The sandbox works out how to test a repo from its root: `package.json`'s `test` script, or Python files it recognises. Most repos also have it written down, in the CI files that test every pull request.
+
+Measured on 2026-12-27 on 30 public app repositories, each pinned by commit, none used while writing the reader. 28 name a test command in CI. 18 have a `test` script in the root `package.json`. 11 have a job with tests in it that declares services.
+
+Taking the first test job found isn't safe. In large repositories the unit tests sit behind a reusable workflow, a local action, or a matrix worked out while CI runs, and what is left to read is a check on the docs or the repo's scripts. A pass from that job would say nothing about the change. On the 30, the reader as first run picked a right test command in 14 and used none in 15, and in one (redash) it picked the frontend's unit tests without noticing the backend's, which run in Docker. The four misses that run showed are fixed, so a later figure on the same 30 isn't an independent one: 16 right, 14 not used, none wrong.
+
+The numbers are the reader's alone, read against the files by eye. Which of those commands pass in the sandbox isn't measured.
+
+### Decision
+
+1. **Read CI from base.** A pull request can edit its own CI file, so the commands, for both sides, are base's. A difference on head is said, never followed.
+2. **Literal or nothing.** A secret, an expression with no literal value, a third-party action, a deploy step or a `pull_request_target` workflow is unreadable. Nothing is guessed and nothing from a workflow runs outside the sandbox.
+3. **One job, and only a fair one.** When the repo's main unit tests look unread, CI isn't used. CI goes before NEAT's own rules only when one job is the whole of the unit tests and starts no services. Otherwise it is for repos those rules find no test command for.
+4. **Base decides whether CI's commands work here.** If base doesn't pass them in the sandbox, NEAT's own rules run and give the answer they gave before.
+5. **Ten minutes for CI's turn.** So a repo that is slow by CI's commands still leaves the run most of its 30 minutes.
+6. **Services are reported, not started.** neat#2343 runs tests beside a repo's compose services on an internal network, by name. A CI service can become one of the services that boot takes. What is missing is the address: a job on the runner reaches its services on `localhost`, so the tests' container would have to share their network namespace or have the port forwarded.
+
+### Consequences
+
+- A repo with tests only its CI names can get a tests verdict with no NEAT config.
+- A repo whose rules give a verdict today still gets it, unless CI's turn uses time those rules then need: a run can now build and test up to four times.
+- A pass by CI's commands can cover less than all of CI. The coverage note says what was left.
+- The `tests` detail names the repo's CI file and job.
