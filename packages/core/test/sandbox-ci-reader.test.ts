@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { chooseCiJob } from '../src/sandbox/ci/read.js'
-import { readGithubActions } from '../src/sandbox/ci/github-actions.js'
+import { filterMatches, readGithubActions } from '../src/sandbox/ci/github-actions.js'
 import { evaluate, resolveText } from '../src/sandbox/ci/expressions.js'
-import { CI_FILE_MAX_BYTES, parseCiYaml } from '../src/sandbox/ci/yaml.js'
+import { CI_FILE_MAX_BYTES, CI_FILE_MAX_ENTRIES, parseCiYaml } from '../src/sandbox/ci/yaml.js'
 import type { CiRead } from '../src/sandbox/ci/plan.js'
 
 // Reading a repo's own CI (sandbox-qa.md section 3, ADR-326): text in, a typed plan out, and a
@@ -46,7 +46,7 @@ describe('GitHub Actions, what is read', () => {
       ['test', '.', 'npm test'],
     ])
     expect(r.jobs[0]!.steps[2]!.env).toEqual({ TZ: 'UTC', API_URL: 'http://localhost' })
-    expect(chooseCiJob(r)).toMatchObject({ first: true, touched: true })
+    expect(chooseCiJob(r)).toMatchObject({ touched: true })
   })
 
   it('a pnpm monorepo with a filtered test job', () => {
@@ -68,8 +68,8 @@ jobs:
     expect(r.jobs[0]!.packageManager).toEqual({ name: 'pnpm', version: '9' })
     const packages = new Map([['@acme/web', 'apps/web']])
     // All of a change inside the package: its job is that change's tests. Otherwise it covers a part.
-    expect(chooseCiJob(r, ['apps/web/a.ts'], packages)).toMatchObject({ first: true, touched: true })
-    expect(chooseCiJob(r, ['apps/api/a.ts'], packages)).toMatchObject({ first: false, touched: false })
+    expect(chooseCiJob(r, ['apps/web/a.ts'], packages)).toMatchObject({ touched: true })
+    expect(chooseCiJob(r, ['apps/api/a.ts'], packages)).toMatchObject({ touched: false })
   })
 
   it('a job with a working directory, and a cd inside a step', () => {
@@ -109,7 +109,7 @@ jobs:
     expect(r.jobs[0]!.runtimes[0]!.version).toBe('22')
   })
 
-  it('a split suite is a part of the tests, never the first choice', () => {
+  it('a split suite is a part of the tests', () => {
     const r = read({
       'ci.yml': job(`    strategy: { matrix: { shard: [1, 2] } }
     steps:
@@ -118,7 +118,6 @@ jobs:
     })
     expect(steps(r)).toEqual([['test', '.', 'npx vitest run --shard=1/2']])
     expect(r.jobs[0]!.matrix).toMatchObject({ of: 2, same: false })
-    expect(chooseCiJob(r)!.first).toBe(false)
   })
 
   it('a matrix worked out while CI runs is unreadable', () => {
@@ -157,8 +156,6 @@ jobs:
     })
     expect(r.jobs[0]!.services).toMatchObject([{ name: 'db', image: 'postgres:16-alpine', env: { POSTGRES_PASSWORD: 'postgres' }, ports: ['5432:5432'] }])
     expect(JSON.stringify(r.jobs[0]!.services[0]!.health)).toContain('pg_isready')
-    // Its tests likely need the database, which nothing starts here.
-    expect(chooseCiJob(r)!.first).toBe(false)
   })
 
   it('path filters', () => {
@@ -278,7 +275,7 @@ jobs:
 
   it("a browser suite that wasn't read says nothing about the unit tests", () => {
     const r = why("    steps:\n      - run: npm test\n      - run: npm run test:e2e\n        if: vars.E2E == 'true'\n")
-    expect(chooseCiJob(r)).toMatchObject({ first: true })
+    expect(chooseCiJob(r)).toMatchObject({ folder: '.' })
   })
 
   it('a suite named only to leave it out', () => {
@@ -307,6 +304,67 @@ describe('hostile YAML', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
   })
   it('a file nested thousands deep', () => refused(`on: push\njobs: ${'['.repeat(5000)}${']'.repeat(5000)}\n`))
+  describe('is done with quickly, whatever a pull request puts in it', () => {
+    const quick = (what: () => unknown): void => {
+      const t = Date.now()
+      what()
+      expect(Date.now() - t).toBeLessThan(3000)
+    }
+    const fill = (s: (i: number) => string, max = CI_FILE_MAX_BYTES - 100): string => {
+      let out = ''
+      for (let i = 0; out.length < max; i++) out += s(i)
+      return out.slice(0, max)
+    }
+    const yml = (text: string) => quick(() => read({ 'ci.yml': text }))
+    it.each([
+      ['dashes, as text', `on: push\nk: |\n  ${'- '.repeat(5000)}x\n`],
+      ['dashes, as lists', `on: push\nk:\n  ${'- '.repeat(5000)}x\n`],
+      ['dashes with no spaces', `on: push\nk: ${'-'.repeat(200_000)}\n`],
+      ['dashes and tabs', `on: push\nk: |\n  ${'-\t '.repeat(60_000)}\n`],
+      ['question marks', `${'? '.repeat(100_000)}x\n`],
+      ['brackets', `a: ${'['.repeat(200_000)}\n`],
+      ['brackets with something between', `a: ${'[a: '.repeat(60_000)}\n`],
+      ['nesting by indentation', Array.from({ length: 690 }, (_, i) => `${' '.repeat(i)}a:`).join('\n')],
+      ['quotes', `a: "${'\\n'.repeat(120_000)}"\n`],
+    ])('%s', (_name, text) => yml(text))
+    it('huge aliases', () => {
+      yml(`a: &a "${'x'.repeat(200_000)}"\nb: [${Array(99).fill('*a').join(', ')}]\n`)
+      yml(fill((i) => (i === 0 ? 'a: &a x\n' : `b${i}: *a\n`)))
+      let bomb = 'a0: &a0 [x, x, x]\n'
+      for (let i = 1; i < 12; i++) bomb += `a${i}: &a${i} [${Array(9).fill(`*a${i - 1}`).join(', ')}]\n`
+      yml(bomb.split('\n').slice(0, 11).join('\n'))
+    })
+    it('as many keys, items or commas as fit', () => {
+      yml(fill((i) => `k${i}: 1\n`))
+      yml(`a:\n${fill(() => ' - x\n')}`)
+      yml(`a: [${fill(() => 'x,')}]\n`)
+      const most = Array.from({ length: CI_FILE_MAX_ENTRIES - 10 }, (_, i) => `k${i}: 1`).join('\n')
+      quick(() => expect(parseCiYaml(most)).not.toBeNull())
+    })
+    it.each(['${{', '${{ a }}', '${{ secrets.A }}', 'run ', 'npm i ', '|| echo ', '(', '[main', 'not ', '&& npm test ', '$A ', '# ', "'", '\\', '- ', 'cd a\n', 'npm test\n'])('a script of %j', (s) => {
+      for (const n of [7_000, 200_000]) yml(job(`    steps:\n      - run: ${JSON.stringify(s.repeat(Math.floor(n / s.length)))}\n`))
+      yml(job(`    steps:\n      - run: ${JSON.stringify(`npm test || echo ${s.repeat(300)}${' '.repeat(4000)}\nx`)}\n`))
+    })
+    it('one script and one set of values, by alias, in every step of every entry of a matrix', () => {
+      const run = JSON.stringify('npm test && '.repeat(600) + 'npm test')
+      const env = Array.from({ length: 2000 }, (_, i) => `      A${i}: \${{ secrets.A${i} }}`).join('\n')
+      const step = `      - { run: *r, env: *e }\n`
+      const text = `on: push\nx: &r ${run}\njobs:\n  test:\n    runs-on: ubuntu-latest\n    env: &e\n${env}\n    strategy: { matrix: { a: [${Array.from({ length: 64 }, (_, i) => i).join(', ')}] } }\n    steps:\n`
+      quick(() => expect(read({ 'ci.yml': text + step.repeat(45) })).toMatchObject({ jobs: [], unread: [{ tests: true }] }))
+      yml(text.replace('env: &e', 'env: &e {}\n    unused:') + `      - run: *r\n`.repeat(90))
+    })
+    it('long names, and filters full of stars', () => {
+      yml(`on: push\njobs:\n  ${'_unit'.repeat(40_000)}:\n    steps: []\n`)
+      yml(job(`    name: ${'_unit'.repeat(40_000)}\n    steps:\n      - { name: ${'_unit'.repeat(10_000)}, run: npm test }\n`))
+      quick(() => filterMatches(['*a'.repeat(140), '**/a/'.repeat(50) + 'b', '{a,b}'.repeat(50)], 'a/'.repeat(500)))
+      quick(() => filterMatches(['*a*a*b', '**/a/**/a/**/b'], 'a'.repeat(250) + '/a'.repeat(300)))
+    })
+  })
+  it('more lines and commas than the parser is given', () => refused(`on: push\n${'# x\n'.repeat(CI_FILE_MAX_ENTRIES)}jobs: {}\n`))
+  it("a row of dashes in a script isn't nesting", () => {
+    const r = read({ 'ci.yml': job(`    steps:\n      - run: |\n          ${'-'.repeat(80)} || true\n          npm test\n`) })
+    expect(r.unread.some((u) => u.why === 'bad-yaml')).toBe(false)
+  })
   it('a file over the size limit', () => refused(`on: push\n# ${'x'.repeat(CI_FILE_MAX_BYTES)}\n`))
   it('a key given twice', () => refused('on: push\non: pull_request\njobs: {}\n'))
   it('a file that is not a map', () => {

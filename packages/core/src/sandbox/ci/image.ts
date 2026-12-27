@@ -129,6 +129,7 @@ export async function planFromCi(dir: string, job: CiJobPlan): Promise<CiImageRe
   const wanted = job.steps.filter((s) => s.kind !== 'test')
   const setup = wanted.filter((s) => !other.test(s.script))
   const scripts = [...setup, ...tests].map((s) => s.script).join('\n')
+  const installsGlobally = [...setup, ...tests].some((s) => s.script.split('\n').some((l) => /\bnpm\s+(?:i|install|add)\s+(?:\S+\s+)*(?:-g|--global)\b|\bnpm\s+(?:-g|--global)\b/.test(l)))
   const before: string[] = []
   if (runtime === 'node') {
     const corepack = head.indexOf('RUN corepack enable')
@@ -140,7 +141,7 @@ export async function planFromCi(dir: string, job: CiJobPlan): Promise<CiImageRe
     }
     const pm = job.packageManager
     if (pm?.version && TOOL_VERSION.test(pm.version)) before.push(`RUN corepack prepare ${pm.name}@${pm.version} --activate`)
-    if (before.length > 0 || /\bnpm\s+(?:i|install|add)\s+(?:\S+\s+)*(?:-g|--global)\b|\bnpm\s+(?:-g|--global)\b/.test(scripts)) {
+    if (before.length > 0 || installsGlobally) {
       before.unshift(`ENV NPM_CONFIG_PREFIX=${NPM_GLOBAL} PATH=${NPM_GLOBAL}/bin:$PATH`)
     }
   } else {

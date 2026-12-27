@@ -50,7 +50,7 @@ export interface CiServiceHealth {
   retries?: number
 }
 
-/** A container CI starts beside the job. Parsed and reported, never started (ADR-326 decision 7). */
+/** A container CI starts beside the job. Parsed and reported, never started (ADR-326 decision 6). */
 export interface CiService {
   name: string
   image: string
@@ -108,6 +108,8 @@ export type CiUnreadWhy =
   | 'version'
   | 'service'
   | 'needs-service'
+  | 'slower-suite'
+  | 'too-much'
 
 export const CI_UNREAD_TEXT: Readonly<Record<CiUnreadWhy, string>> = {
   'file-too-large': 'the file is over the size limit',
@@ -140,6 +142,8 @@ export const CI_UNREAD_TEXT: Readonly<Record<CiUnreadWhy, string>> = {
   'other-runtime': "its runtime isn't one NEAT reads",
   version: "its runtime version isn't one NEAT can name",
   'needs-service': "it needs something CI starts beside it, which NEAT doesn't start yet",
+  'slower-suite': 'it is a slower suite than the one NEAT runs',
+  'too-much': 'there is more in it than NEAT reads',
   service: "its service isn't written out in full",
 }
 

@@ -454,11 +454,18 @@ export function limitedTo(script: string): { dir: string } | { name: string } | 
   return null
 }
 
+/** Whether a test runner is told which files or folders to run: `pytest tests/unit`, `vitest run src/a`. */
+export function namesPaths(script: string): boolean {
+  const w = wordsOf(script)
+  const at = w.findIndex((x) => x.replace(/^.*\//, '') in RUNNERS)
+  return at >= 0 && w.slice(at + 1).some((x, i, all) => !x.startsWith('-') && !(all[i - 1] ?? '').startsWith('-') && /[/\\]|\.(?:py|[cm]?[jt]sx?)$/.test(x) && !/^\.?\/?$/.test(x))
+}
+
 /** A test chosen by comparing with git history: the sandbox's copy has no `.git` (section 1). */
 export const usesGitHistory = (script: string): boolean => GIT_HISTORY.test(script)
 
 /** The end of a command that throws its failure away. */
-export const ignoresFailure = (script: string): boolean => /\|\|\s*(?:true|:|exit\s+0|echo\b.*)\s*$/.test(script)
+export const ignoresFailure = (script: string): boolean => /\|\|\s*(?:(?:true|:|exit\s+0)\s*|echo\b.*)$/.test(script.trim())
 
 /** GitHub's runner sets these; the sandbox doesn't. */
 export const usesRunnerVariable = (script: string): boolean => /\$\{?(?:GITHUB|RUNNER|ACTIONS)_[A-Z_]+/.test(script)

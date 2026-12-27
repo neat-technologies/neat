@@ -22,10 +22,31 @@ const RELEASE_BRANCH = /^(?:releases?|hotfix|stable|v?\d|v\*|gh-)/i
 const MAX_ENTRIES = 64
 const MAX_STEPS = 100
 const MAX_SCRIPT = 8 * 1024
+/** A job's, a step's or a runner's name, and any other one-line value. */
+const MAX_LABEL = 1024
+const MAX_JOB_ID = 200
+const MAX_AXES = 20
+const MAX_INCLUDES = 256
+const MAX_MATRIX = 32 * 1024
+/**
+ * What the reader does for one checkout, in characters of script looked at, with a flat charge
+ * for each step and each value in scope. YAML aliases and a matrix make a small file say a lot,
+ * and this runs outside the sandbox.
+ */
+const MAX_WORK = 4_000_000
+const STEP_WORK = 200
+const VALUE_WORK = 20
+
+interface Work {
+  left: number
+}
+/** Takes from what is left. False once it is gone. */
+const spend = (work: Work, n: number): boolean => (work.left -= n) >= 0
 
 export function readGithubActions(files: CiFiles, opts: ReadOptions = {}): CiRead {
   const jobs: Array<CiJobPlan & { order: number; penalty: number }> = []
   const unread: CiUnread[] = []
+  const work: Work = { left: MAX_WORK }
   if (files.truncated) unread.push({ file: GITHUB_WORKFLOWS_DIR, why: 'too-many-files' })
   for (const { path: file, text, why } of files.workflows) {
     if (text === null) {
@@ -47,7 +68,11 @@ export function readGithubActions(files: CiFiles, opts: ReadOptions = {}): CiRea
     if (!trigger || !isRec(wanted)) continue
     for (const [job, raw] of Object.entries(wanted)) {
       if (!isRec(raw)) continue
-      const read = readJob({ file, job, raw, workflow: doc, trigger, files })
+      if (job.length > MAX_JOB_ID) {
+        unread.push({ file, why: 'too-much', tests: true })
+        continue
+      }
+      const read = readJob({ file, job, raw, workflow: doc, trigger, files, work })
       if ('why' in read) unread.push({ file, job, why: read.why, ...(read.why !== 'deploy-step' && namesMainTests(job, raw) ? { tests: true as const } : {}) })
       else {
         unread.push(...read.lost)
@@ -94,11 +119,17 @@ function readTrigger(on: unknown, defaultBranch: string | undefined): Trigger | 
   return null
 }
 
+const MAX_PATTERNS = 200
+const MAX_PATH = 1024
+/** A matcher tries every way to split a name among a pattern's stars, so a pattern with many is left out. Real ones have two or three. */
+const slowPattern = (p: string): boolean => /[{}()]/.test(p) || p.split('/').some((s) => (s.match(/\*+/g)?.length ?? 0) > 3) || p.split('/').filter((s) => s === '**').length > 3
+
 /** GitHub's filter patterns, in order, a leading `!` taking back an earlier match. */
 export function filterMatches(patterns: readonly string[], value: string): boolean {
   let on = false
-  for (const p of patterns) {
-    if (p.length > 300) continue
+  if (value.length > MAX_PATH) return false
+  for (const p of patterns.slice(0, MAX_PATTERNS)) {
+    if (p.length > 300 || slowPattern(p)) continue
     const not = p.startsWith('!')
     if (minimatch(value, not ? p.slice(1) : p, { dot: true, nonegate: true, nocomment: true, noext: true })) on = !not
   }
@@ -120,6 +151,7 @@ interface JobInput {
   workflow: Rec
   trigger: Trigger
   files: CiFiles
+  work: Work
 }
 
 const DEPLOY_JOB = /(?:^|[^a-z])(?:deploy\w*|publish\w*|release|releases)(?:[^a-z]|$)/i
@@ -127,10 +159,11 @@ const DEPLOY_JOB = /(?:^|[^a-z])(?:deploy\w*|publish\w*|release|releases)(?:[^a-
 function readJob(input: JobInput): { why: CiUnreadWhy } | { plan: CiJobPlan | null; lost: CiUnread[] } {
   const { raw, job } = input
   if (own(raw, 'uses') !== undefined) return { why: 'reusable-workflow' }
-  const title = `${job} ${scalarText(own(raw, 'name')) ?? ''}`
+  const title = `${job} ${label(own(raw, 'name'))}`
   if (DEPLOY_JOB.test(title)) return { why: 'deploy-step' }
   const entries = matrixEntries(own(raw, 'strategy'))
   if (!entries) return { why: 'dynamic-matrix' }
+  if (entries === 'too-much') return { why: entries }
   let best: { plan: CiJobPlan | null; lost: CiUnread[] } | null = null
   let refused: CiUnreadWhy | null = null
   const tests = new Set<string>()
@@ -152,11 +185,13 @@ function readJob(input: JobInput): { why: CiUnreadWhy } | { plan: CiJobPlan | nu
 export const testsOf = (plan: CiJobPlan): string[] => plan.steps.filter((s) => s.kind === 'test').map((s) => `${s.cwd}\n${s.script}`)
 
 /** Every entry of a literal matrix, the axes' first values first. One empty entry with no matrix. */
-function matrixEntries(strategy: unknown): Rec[] | null {
+function matrixEntries(strategy: unknown): Rec[] | 'too-much' | null {
   if (!isRec(strategy)) return strategy === undefined || strategy === null ? [{}] : null
   const matrix = own(strategy, 'matrix')
   if (matrix === undefined || matrix === null) return [{}]
   if (!isRec(matrix)) return null
+  const listed = [own(matrix, 'include'), own(matrix, 'exclude')]
+  if (Object.keys(matrix).length > MAX_AXES || listed.some((l) => Array.isArray(l) && l.length > MAX_INCLUDES) || JSON.stringify(matrix).length > MAX_MATRIX) return 'too-much'
   let entries: Rec[] = [{}]
   let axes = 0
   for (const [axis, values] of Object.entries(matrix)) {
@@ -240,11 +275,13 @@ interface JobState {
 }
 
 function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy } | { plan: CiJobPlan | null; lost: CiUnread[] } {
-  const { raw, workflow, file, job, trigger, files } = input
+  const { raw, workflow, file, job, trigger, files, work } = input
   const base = { matrix: entry, jobTotal: of, eventName: trigger.event }
   const none: EnvRead = { env: {}, dropped: new Map() }
   const wfEnv = readEnv(own(workflow, 'env'), none, base)
   const jobEnv = readEnv(own(raw, 'env'), wfEnv, base)
+  const inScope = Object.values(jobEnv.env).reduce((n, v) => n + VALUE_WORK + v.length, VALUE_WORK * jobEnv.dropped.size)
+  if (!spend(work, STEP_WORK + inScope)) return { why: 'too-much' }
   const scope = (e: EnvRead): Scope => ({ ...base, env: e.env, dropped: e.dropped })
 
   const runs = condition(own(raw, 'if'), scope(wfEnv))
@@ -273,7 +310,14 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
     const lose = (why: CiUnreadWhy, tests = false): void => void st.unread.push({ file, job, step: at, why, at, tests })
     const uses = scalarText(own(step, 'uses'))
     const run = scalarText(own(step, 'run'))
+    const stepValues = own(step, 'env')
+    if (!spend(work, STEP_WORK + Math.min(run?.length ?? 0, MAX_SCRIPT) + inScope + (isRec(stepValues) ? Object.values(stepValues).reduce<number>((n, v) => n + VALUE_WORK + (scalarText(v)?.length ?? 0), 0) : 0))) return { why: 'too-much' }
     const name = resolvedOr(own(step, 'name'), scope(jobEnv))
+    // Past the limit nobody looks inside it, so it may hold the tests.
+    if (run !== null && run.length > MAX_SCRIPT) {
+      lose('script', true)
+      continue
+    }
     // A browser suite that can't be read says nothing about the unit tests beside it.
     const looksLikeTests = run !== null && splitUnits(run.replace(/\$\{\{[\s\S]*?\}\}/g, 'x')).some((u) => {
       const k = classify(u.script)
@@ -341,7 +385,7 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
   if (tests.length === 0 && lost.length === 0 && namesMainTests(job, raw)) {
     const why = st.unread.find((u) => {
       const step = steps[u.at - 1]
-      return RUNS_TESTS.test(isRec(step) ? (scalarText(own(step, 'run')) ?? '') : '')
+      return RUNS_TESTS.test(isRec(step) ? (scalarText(own(step, 'run')) ?? '').slice(0, MAX_SCRIPT) : '')
     })
     if (why) lost.push(seen({ ...why, tests: true }))
   }
@@ -352,7 +396,7 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
   const services = readServices(own(raw, 'services'), scope(jobEnv))
   const started = (at: number): boolean => services.list.length > 0 || services.lost || st.unread.some((u) => u.at < at && (u.why === 'needs-docker' || u.why === 'local-action' || u.why === 'background-process'))
   const kept = tests.filter((t) => t.suite === suite || (t.suite !== 'e2e' && !(suiteGroup(suite) === 0 && t.suite === 'integration' && started(t.at))))
-  for (const t of tests) if (!kept.includes(t) && t.suite === 'integration') st.unread.push({ file, job, step: t.at, why: 'needs-service', at: 0, tests: false })
+  for (const t of tests) if (!kept.includes(t)) st.unread.push({ file, job, step: t.at, why: t.suite === 'integration' ? 'needs-service' : 'slower-suite', at: 0, tests: false })
   const last = kept[kept.length - 1]!.at
   const keep = st.steps.filter((s) => (s.kind === 'test' ? kept.includes(s) : s.at <= last))
   const unread = st.unread.filter((u) => u.at <= last || u.tests).map(seen)
@@ -379,8 +423,11 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
   }
 }
 
+/** A one-line value, cut to a name's length. */
+const label = (v: unknown): string => (scalarText(v) ?? '').slice(0, MAX_LABEL)
+
 const resolvedOr = (v: unknown, scope: Scope): string => {
-  const text = scalarText(v) ?? ''
+  const text = label(v)
   const r = resolveText(text, scope)
   return r.ok ? r.text : text.replace(/\$\{\{[\s\S]*?\}\}/g, ' ')
 }
@@ -470,8 +517,9 @@ function stopper(script: string, env: EnvRead, tests: boolean): CiUnreadWhy | nu
   const blocked = blocker(script)
   if (blocked) return blocked
   if (usesRunnerVariable(script)) return 'runner-variable'
-  for (const [name, secret] of env.dropped) {
-    if (new RegExp(`\\$\\{?${name}\\b`).test(script)) return secret ? 'secret' : 'expression'
+  if (env.dropped.size > 0) {
+    const used = [...script.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map((m) => env.dropped.get(m[1]!)).filter((secret) => secret !== undefined)
+    if (used.length > 0) return used.includes(true) ? 'secret' : 'expression'
   }
   if (tests && usesGitHistory(script)) return 'git-history'
   if (tests && ignoresFailure(script)) return 'ignored-failure'
@@ -646,7 +694,7 @@ const RUNS_TESTS = /\b(?:run|exec)\b[^\n]*\s(?:tests?|test:(?:ci|unit|all|covera
 
 /** Whether a job nobody could read is, by its names, the repo's own unit tests. */
 function namesMainTests(job: string, raw: unknown): boolean {
-  const name = isRec(raw) ? (scalarText(own(raw, 'name')) ?? '') : ''
+  const name = isRec(raw) ? label(own(raw, 'name')) : ''
   const words = `${job} ${name}`
   return MAIN_TESTS.test(words) && !BESIDE.test(words) && !BESIDE_ALONE.test(words) && suiteGroup(suiteOf(words) ?? 'plain') === 0
 }

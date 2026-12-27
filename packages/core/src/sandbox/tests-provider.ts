@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import {
   DEFAULT_LIMITS,
   buildImage,
@@ -23,7 +23,8 @@ import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, t
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { planFromCi } from './ci/image.js'
 import type { CiJobPlan, CiTestsEvidence } from './ci/plan.js'
-import { runTestsWithCi, startCi } from './ci/tests.js'
+import { ranTests } from './ci/ran.js'
+import { runTestsWithCi } from './ci/tests.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
 // container (#1777). Dependencies install while the image builds, which is the only step with
@@ -83,6 +84,8 @@ export interface SandboxTestsOptions {
   installScripts?: boolean
   /** The run's scope (NEAT_GATE_SCOPE, sandbox-qa.md section 5): blast-radius narrows a workspace monorepo's tests. Full when absent. */
   scope?: GateScope
+  /** When the run's time is up (epoch ms, NEAT_GATE_DEADLINE): CI's turn leaves the later checks their share of it. */
+  deadline?: number
 }
 
 // pytest and unittest (Python 3.12 on) both exit 5 when they collected nothing.
@@ -311,6 +314,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               outcome: 'out-of-memory',
             })
           }
+          if (run.code === 0 && ci && !ranTests(ci.steps.filter((s) => s.kind === 'test'), output)) {
+            return emptyPass('tests', 'the commands ran no tests', { note: 'tests run', covered: 0, empty: 'nothing-to-check' }, { evidence: { ...ran, outcome: 'no-tests-ran' } satisfies SandboxTestsEvidence })
+          }
           if (run.code === 0) {
             return result('judged', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`, {
               ...(scoped ? { scope: scoped } : {}),
@@ -340,16 +346,18 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           release()
         }
       }
+      // NEAT's own rules, whole. Their pass or fail is the answer (ADR-326).
       const today = async () => compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
-      // The seam for the repo's own CI (ADR-326): a run narrowed to workspaces, or one without
-      // install scripts, keeps today's rules.
+      // The seam for the repo's own CI (ADR-326), tried when those rules had nothing to run. A run
+      // narrowed to workspaces, or one without install scripts, never reads it.
       const out =
         scope.kind === 'workspaces' || options.installScripts === false
           ? await today()
-          : await runTestsWithCi(await startCi(ctx), {
+          : await runTestsWithCi(ctx, {
               ci: (which, job, within) => side(which === 'head' ? ctx.headDir : ctx.baseDir, which === 'base', job, within(docker)),
               today,
               compare: compareWithBase,
+              deadline: options.deadline,
             })
       // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
       // without stage labels).

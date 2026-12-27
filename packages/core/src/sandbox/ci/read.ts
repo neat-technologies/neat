@@ -1,15 +1,16 @@
 import { promises as fs, readFileSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { GITHUB_WORKFLOWS_DIR, insideCheckout, isPart, pathsReach, readGithubActions, suiteGroup, testsOf, type ReadOptions } from './github-actions.js'
+import { GITHUB_WORKFLOWS_DIR, insideCheckout, isPart, pathsReach, readGithubActions, suiteGroup, type ReadOptions } from './github-actions.js'
 import type { CiFiles, CiJobPlan, CiRead } from './plan.js'
 import { limitedTo } from './shell.js'
-import { CI_FILE_MAX_BYTES } from './yaml.js'
+import { CI_FILE_MAX_BYTES, yamlEntries } from './yaml.js'
 
 // Reading a checkout's CI (sandbox-qa.md section 3, ADR-326): the files off disk, through the
 // reader for whichever CI wrote them. A second CI system is one more entry in SYSTEMS.
 
 const MAX_FILES = 250
 const MAX_TOTAL_BYTES = 4 * 1024 * 1024
+const MAX_TOTAL_ENTRIES = 60_000
 
 interface System {
   /** The folder its files sit in, and which of them are its own. */
@@ -40,12 +41,13 @@ export async function readCi(dir: string, opts: ReadOptions = {}): Promise<CiRea
     const names = (await fs.readdir(path.join(dir, system.dir)).catch(() => [] as string[])).filter((n) => system.file.test(n)).sort()
     if (names.length === 0) continue
     let bytes = 0
+    let entries = 0
     let taken = 0
     const workflows: CiFiles['workflows'] = []
     for (const name of names.slice(0, MAX_FILES)) {
       const rel = `${system.dir}/${name}`
       const got = readInside(dir, rel)
-      if ('text' in got && (bytes += got.text.length) > MAX_TOTAL_BYTES) break
+      if ('text' in got && ((bytes += got.text.length) > MAX_TOTAL_BYTES || (entries += yamlEntries(got.text)) > MAX_TOTAL_ENTRIES)) break
       taken++
       workflows.push('text' in got ? { path: rel, text: got.text } : { path: rel, text: null, why: got.why })
     }
@@ -80,9 +82,9 @@ const under = (dir: string | null, file: string): boolean => dir === '.' || (dir
 
 export interface CiChoice {
   job: CiJobPlan
-  /** Follow it before today's rules. Otherwise it is only for a repo those have no test command for. */
-  first: boolean
-  /** Whether the change touches the folder its tests are limited to. */
+  /** The folder its tests are limited to, '.' for the whole repo, null when nothing says where it is. */
+  folder: string | null
+  /** Whether the change touches that folder. */
   touched: boolean
 }
 
@@ -108,10 +110,5 @@ export function chooseCiJob(read: CiRead, changedPaths: readonly string[] = [], 
   const whole = folder === '.' || (changedPaths.length > 0 && changedPaths.every((p) => under(folder, p)))
   // A job limited to one folder that holds the whole change is that change's tests, whatever else went unread.
   if (lost && !(whole && folder !== '.')) return null
-  // Before today's rules only when the job is all of the repo's unit tests, or all of the change's:
-  // one of several test jobs, or one part of a split suite, covers less than they do.
-  const others = peers.some((j) => j !== job && JSON.stringify(testsOf(j)) !== JSON.stringify(testsOf(job)))
-  // Nor when CI starts services beside it: its tests likely need them, and nothing starts them here.
-  const first = suiteGroup(job.suite) === 0 && job.services.length === 0 && whole && (job === placed || !others) && (job.matrix?.same ?? true)
-  return { job, first, touched: folder === '.' || touches(job) }
+  return { job, folder, touched: folder === '.' || touches(job) }
 }
