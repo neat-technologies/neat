@@ -18,6 +18,7 @@ import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs, withS
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
+import { markWrittenFromTree } from './sandbox/context.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { gateScopeFromEnv } from './sandbox/test-scope.js'
 import { readTraffic } from './sandbox/traffic.js'
@@ -486,6 +487,7 @@ async function runRefForm(a: {
     let tooLarge: string | null = null
     const copy = async (sha: string, dir: string): Promise<void> => {
       try {
+        markWrittenFromTree(dir)
         const r = await materializeRef(repoRoot, sha, subdir, dir, full)
         linksLeftOut.push(...r.linksLeftOut)
       } catch (e) {

@@ -7,7 +7,7 @@ import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { NodeType } from '@neat.is/types'
 import { clearIgnoreCache } from '../src/extract/gitignore.js'
-import { BuildContextError, copyBuildContext } from '../src/sandbox/context.js'
+import { BuildContextError, copyBuildContext, envLeftOutNote, markWrittenFromTree } from '../src/sandbox/context.js'
 import { imageRunsAsRoot, labelStages, labelStagesIfSafe, removeBuild, STAGES_NOT_LABELLED, UNPRIVILEGED_USER, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
@@ -86,6 +86,18 @@ describe('the filtered copy a build reads', () => {
     expect(await copied(path.join(out, 'ctx'))).toEqual(['.gitignore', 'pkg/.gitignore', 'pkg/index.js'])
   })
 
+  it('copies no env file from a directory git does not know, unless the gate wrote it from a commit', async () => {
+    for (const rel of ['.env', '.env.example', 'tests/api/.env']) await write(rel)
+    expect(await copyBuildContext(dir, path.join(out, 'plain'))).toEqual({ envLeftOut: [] })
+    expect(await copied(path.join(out, 'plain'))).toEqual([])
+    markWrittenFromTree(dir)
+    expect(await copyBuildContext(dir, path.join(out, 'tree'))).toEqual({ envLeftOut: ['.env'] })
+    expect(await copied(path.join(out, 'tree'))).toEqual(['.env.example', 'tests/api/.env'])
+    // A copy of a directory inside it still knows it sits under tests.
+    await copyBuildContext(path.join(dir, 'tests', 'api'), path.join(out, 'sub'))
+    expect(await copied(path.join(out, 'sub'))).toEqual(['.env'])
+  })
+
   it('copies a symbolic link as a link, never the file it points at', async () => {
     const outside = path.join(out, 'host-secret')
     await fs.writeFile(outside, 'secret')
@@ -125,6 +137,20 @@ describe('the filtered copy a build reads', () => {
       for (const rel of ['server.js', 'deploy.pem', 'certs/server.pem']) await write(rel)
       await copyBuildContext(dir, path.join(out, 'ctx'))
       expect(await copied(path.join(out, 'ctx'))).toEqual(['server.js'])
+    })
+
+    it('copies the committed example and fixture env files, and names the other committed ones', async () => {
+      git('init', '-q')
+      const kept = ['.env.example', '.env.test', 'app/.env.local.template', 'test/fixtures/.env', 'testdata/a/.env.production']
+      const left = ['.env', '.env.latest', 'app/.env.production']
+      for (const rel of [...kept, ...left]) await write(rel)
+      git('add', '-A', '-f')
+      await write('.env.sample', 'untracked')
+      await write('.env.local', 'untracked')
+      const report = await copyBuildContext(dir, path.join(out, 'ctx'))
+      expect(await copied(path.join(out, 'ctx'))).toEqual([...kept].sort())
+      expect(report.envLeftOut).toEqual(left)
+      expect(envLeftOutNote(report)).toBe('3 committed env files left out of the sandbox: .env, .env.latest, app/.env.production')
     })
 
     it('still copies an untracked file git does not ignore', async () => {

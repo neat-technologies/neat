@@ -1,6 +1,6 @@
 import type { GateCoverageNote, GateTestRunner, GateUnknownReason } from '@neat.is/types'
 import { holdResources } from './cleanup.js'
-import { BuildContextError, copyBuildContext } from './context.js'
+import { BuildContextError, copyBuildContext, envLeftOutNote } from './context.js'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -15,10 +15,13 @@ import {
   removeBuild,
   runInSandbox,
   spawnExec,
+  testRunSize,
+  testWorkers,
+  workerEnv,
   type Exec,
   type SandboxLimits,
 } from './docker.js'
-import { browserDockerfile, fromImage, planTests, type SandboxRuntime } from './runtime.js'
+import { browserDockerfile, fromImage, planTests, toolsLayerFailed, type SandboxRuntime } from './runtime.js'
 import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 
@@ -38,6 +41,8 @@ export type SandboxTestsOutcome =
   | 'no-plan'
   | 'no-test-command'
   | 'build-failed'
+  // NEAT's own tools layer didn't build (runtime.ts).
+  | 'tools-failed'
   | 'context-failed'
   | 'build-timed-out'
   | 'timed-out'
@@ -82,6 +87,8 @@ export interface SandboxTestsOptions {
 
 // pytest and unittest (Python 3.12 on) both exit 5 when they collected nothing.
 const PYTHON_NO_TESTS_EXIT = 5
+// `docker run`'s own exit code for a container it couldn't start.
+const DOCKER_REFUSED = 125
 
 /** The reason each unknown outcome carries (no-regression-gate.md section 5). */
 export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnknownReason>> = {
@@ -92,9 +99,11 @@ export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnkno
   'build-failed': 'build-failed',
   // Only NEAT's own git listing of its checkout throws here (context.ts): NEAT's side (neat-c7's review).
   'context-failed': 'sandbox-unavailable',
+  'tools-failed': 'sandbox-unavailable',
   'build-timed-out': 'repo-timeout',
   'timed-out': 'repo-timeout',
-  'out-of-memory': 'capacity',
+  // The cap is NEAT's (neat#2457).
+  'out-of-memory': 'sandbox-unavailable',
   'failing-on-base': 'failing-on-base',
   'needs-database': 'tests-need-database',
   'browser-unavailable': 'sandbox-unavailable',
@@ -165,11 +174,10 @@ const RUNNER_COMMAND: Record<GateTestRunner, string> = {
 }
 const NEEDS_DATABASE = "the tests need a database, and the sandbox's test run doesn't provide one"
 // Base's own reasons that are the repo's: head's fail with one of these on base reads base-unrun.
-const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran', 'no-test-command', 'no-runtime-plan', 'build-failed', 'repo-timeout', 'capacity'])
+const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran', 'no-test-command', 'no-runtime-plan', 'build-failed', 'repo-timeout'])
 
 export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
-  const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
 
   // Every unknown carries its reason from the closed list (no-regression-gate.md section 5), so a
   // host can show whose it is (neat#2214).
@@ -189,6 +197,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
     section: 'sandbox',
     async run(ctx) {
       const notes = new Set<string>()
+      let sized: SandboxLimits | undefined
       // One checkout's tests, to a result. Head always; base only when head's fail (below).
       // Under blast-radius, the workspaces the change reaches, read from head and used on both sides.
       const scope = await planScope(ctx, options.scope ?? 'full')
@@ -197,6 +206,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         if (!(await dockerAvailable(exec))) {
           return result('unknown', 'Docker is not available, so the tests could not run', { ...blank, outcome: 'no-docker' })
         }
+        const limits = (sized ??= { ...DEFAULT_LIMITS, ...(await testRunSize(exec)), ...options.limits })
         const planned = await planTests(dir, { installScripts: options.installScripts })
         if (!planned.ok) {
           return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: planned.noTests ? 'no-test-command' : 'no-plan' })
@@ -247,7 +257,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           await fs.writeFile(dockerfile, labelled.dockerfile)
           const contextDir = path.join(scratch, 'context')
           try {
-            await copyBuildContext(dir, contextDir)
+            const left = envLeftOutNote(await copyBuildContext(dir, contextDir))
+            if (left) notes.add(left)
           } catch (err) {
             if (!(err instanceof BuildContextError)) throw err
             return result('unknown', `the tests could not run: ${err.message}`, {
@@ -267,6 +278,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               outcome: 'build-timed-out',
             })
           }
+          if (build.code !== 0 && toolsLayerFailed(build)) {
+            return result('unknown', "NEAT's own build tools could not be installed in the sandbox image, so the tests could not run", { ...built, outcome: 'tools-failed' })
+          }
           if (build.code !== 0) {
             return result('unknown', 'the sandbox image did not build, so the tests could not run', {
               ...built,
@@ -275,6 +289,10 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           }
 
           let command = plan.testCommand
+          if (plan.testWorkspaces && scope.kind === 'full') {
+            const over = plan.testWorkspaces.length - SKIPPED_NAMED
+            notes.add(`the root has no test script, so each workspace's own ran: ${plan.testWorkspaces.slice(0, SKIPPED_NAMED).join(', ')}${over > 0 ? ` and ${over} more` : ''}`)
+          }
           let scoped: SandboxTestsEvidence['scope'] = scope.kind === 'full' ? { kind: 'full', ...(options.scope === 'blast-radius' ? { why: scope.why } : {}) } : undefined
           if (scope.kind === 'workspaces' && plan.runtime === 'node') {
             // Base runs the same set, less any workspace it doesn't have.
@@ -288,7 +306,20 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             scoped = { kind: 'workspaces', workspaces: set.test, of: set.total, skipped: set.skipped.slice(0, SKIPPED_KEPT), ...(over > 0 ? { skippedLeftOut: over } : {}) }
           }
           // The tail too: the runner's closing summary is what says which failures are the database's.
-          const run = await runInSandbox(exec, { image: tag, name: tag, command, limits, keepTail: true })
+          const attempt = (workers: number, pinCpus?: number) =>
+            runInSandbox(exec, { image: tag, name: tag, command, limits, env: workerEnv(workers), ...(pinCpus ? { pinCpus } : {}), keepTail: true })
+          const workers = testWorkers(limits)
+          let run = await attempt(workers)
+          // Killed at the cap: once more with half the workers, on as many CPUs, since some runners
+          // only count those. Docker refusing the smaller run (125) leaves the first one's answer.
+          const fewer = Math.floor(workers / 2)
+          if (run.outOfMemory && fewer >= 1) {
+            const again = await attempt(fewer, fewer)
+            if (again.code !== DOCKER_REFUSED) {
+              run = again
+              notes.add(`the tests ran out of memory with ${workers} test workers, so they ran again with ${fewer}`)
+            }
+          }
           const output = `${run.stdout}\n${run.stderr}`
           const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
           const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs }
@@ -300,7 +331,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             })
           }
           if (run.outOfMemory) {
-            return result('unknown', `the tests were killed at the ${limits.memoryMb} MB memory cap`, {
+            return result('unknown', `the tests were killed at the ${limits.memoryMb} MB NEAT's sandbox gives them`, {
               ...ran,
               outcome: 'out-of-memory',
             })

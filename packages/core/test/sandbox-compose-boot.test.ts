@@ -326,6 +326,39 @@ describe('bootCompose with a fake exec', () => {
     expect((await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })).services[0]!.state).toBe('service-exited')
   })
 
+  it("tells NEAT's causes apart: an exit over the user it forced, and no answer on the port it guessed (neat#2457)", async () => {
+    const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+    dirs.push(checkout)
+    await fs.mkdir(path.join(checkout, 'web'))
+    await fs.writeFile(path.join(checkout, 'web', 'package.json'), JSON.stringify({ name: 'web', scripts: { start: 'node x' } }))
+    let user = '\n'
+    let running = 'false'
+    let logs = 'chown: /data: Operation not permitted'
+    const exec: Exec = async (_cmd, args) => {
+      if (args[0] === 'image' && args.includes('{{.Config.User}}')) return ok({ stdout: user })
+      if (args[0] === 'image') return ok({ stdout: 'null|{"80/tcp":{}}\n' })
+      if (args[0] === 'run' && args[1] === '--rm') return ok({ code: 1 })
+      if (args[0] === 'inspect') return ok({ stdout: `${running}\n` })
+      if (args[0] === 'logs') return ok({ stderr: logs })
+      return ok()
+    }
+    const state = async (services: Parameters<typeof svcs>[0]) => {
+      const plan = planComposeBoot({ services: svcs(services) })
+      if (!plan.ok) throw new Error('plan')
+      return (await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })).services[0]!.state
+    }
+    expect(await state({ a: { image: 'a' } })).toBe('user-refused')
+    // The image's own user, so NEAT forced none; and a forced one that said nothing of a permission.
+    user = '1000\n'
+    expect(await state({ a: { image: 'a' } })).toBe('service-exited')
+    user = '\n'
+    logs = 'missing config'
+    expect(await state({ a: { image: 'a' } })).toBe('service-exited')
+    running = 'true'
+    expect(await state({ web: { build: './web' } })).toBe('port-guessed')
+    expect(await state({ web: { build: './web', expose: ['4000'] } })).toBe('repo-timeout')
+  })
+
   it('keeps two services whose names differ only in case apart', async () => {
     const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
     dirs.push(checkout)

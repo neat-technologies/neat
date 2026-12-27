@@ -1,0 +1,187 @@
+import { afterAll, describe, expect, it } from 'vitest'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { makeGraph } from '../src/graph.js'
+import type { GateContext } from '../src/gate-providers.js'
+import { bootFailureReason, withSandboxedApp } from '../src/sandbox/app.js'
+import { DEFAULT_LIMITS, spawnExec, type SandboxLimits } from '../src/sandbox/docker.js'
+import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
+
+// Small repos whose tests pass in an ordinary CI and once couldn't in the sandbox (neat#2457), each
+// run for real as two pairs: a change that touches nothing its tests look at must pass, and one that
+// breaks a test must fail. Opt in with NEAT_DOCKER_E2E=1; it needs network for the builds.
+
+process.env.DOCKER_CONFIG ??= path.join(os.userInfo().homedir, '.docker')
+const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
+const run = process.env.NEAT_DOCKER_E2E === '1' && dockerUp
+const dirs: string[] = []
+afterAll(async () => {
+  for (const d of dirs) await fs.rm(d, { recursive: true, force: true })
+})
+
+type Files = Record<string, string>
+const json = (v: unknown): string => JSON.stringify(v)
+
+/** A committed checkout holding `files`. */
+async function checkout(files: Files): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ci-e2e-'))
+  dirs.push(dir)
+  for (const [rel, body] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true })
+    await fs.writeFile(path.join(dir, rel), body)
+  }
+  const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=e2e', '-c', 'user.email=e2e@example.test', ...args], { stdio: 'ignore' })
+  git('init', '-q')
+  git('add', '-A', '-f')
+  git('commit', '-qm', 'files')
+  return dir
+}
+
+async function judge(base: Files, change: Files, limits?: Partial<SandboxLimits>) {
+  const ctx: GateContext = {
+    baseDir: await checkout(base),
+    headDir: await checkout({ ...base, ...change }),
+    baseGraph: makeGraph(),
+    headGraph: makeGraph(),
+    changedPaths: Object.keys(change),
+  }
+  const r = await sandboxTestsProvider({ ...(limits ? { limits } : {}) }).run(ctx)
+  console.log(`  ${r.status}${r.reason ? ` (${r.reason})` : ''}: ${r.detail}`)
+  return r
+}
+
+const nodeTest = (body: string): string => `const test = require('node:test')\nconst assert = require('node:assert')\n${body}\n`
+const LIB = "exports.add = (a, b) => a + b\n"
+const LIB_TEST = nodeTest("test('adds', () => assert.equal(require('./lib').add(1, 2), 3))")
+const NOOP: Files = { 'NOTES.txt': 'nothing the tests read\n' }
+const BROKEN: Files = { 'lib.js': 'exports.add = (a, b) => a - b\n' }
+
+const FIXTURES: Array<{ name: string; files: Files; broken?: Files; limits?: Partial<SandboxLimits>; says?: RegExp }> = [
+  {
+    name: 'a suite that reads committed example and fixture env files',
+    files: {
+      'package.json': json({ name: 'env-files', scripts: { test: 'node --test' } }),
+      '.env': 'REAL=1\n',
+      '.env.example': 'PORT=\n',
+      'test/fixtures/.env': 'NAME=fixture\n',
+      'lib.js': LIB,
+      'lib.test.js': LIB_TEST,
+      'env.test.js': nodeTest(
+        "const fs = require('node:fs')\ntest('reads them', () => {\n  assert.match(fs.readFileSync('.env.example', 'utf8'), /PORT/)\n  assert.match(fs.readFileSync('test/fixtures/.env', 'utf8'), /fixture/)\n})",
+      ),
+    },
+    says: /1 committed env file left out of the sandbox: \.env$/,
+  },
+  {
+    name: 'a suite that calls git, with a native module compiled on install',
+    files: {
+      'package.json': json({ name: 'native', engines: { node: '22.x' }, scripts: { test: 'node --test' } }),
+      'binding.gyp': json({ targets: [{ target_name: 'seven', sources: ['seven.c'] }] }),
+      'seven.c':
+        '#include <node_api.h>\nstatic napi_value init(napi_env env, napi_value exports) {\n  napi_value n;\n  napi_create_int32(env, 7, &n);\n  napi_set_named_property(env, exports, "seven", n);\n  return exports;\n}\nNAPI_MODULE(NODE_GYP_MODULE_NAME, init)\n',
+      'lib.js': LIB,
+      'lib.test.js': LIB_TEST,
+      'tools.test.js': nodeTest(
+        "test('native', () => assert.equal(require('./build/Release/seven.node').seven, 7))\ntest('git', () => assert.match(require('node:child_process').execFileSync('git', ['--version'], { encoding: 'utf8' }), /git version/))",
+      ),
+    },
+  },
+  {
+    name: 'a Python suite that calls git',
+    files: {
+      'requirements.txt': 'pytest==8.3.4\n',
+      'lib.py': 'def add(a, b):\n    return a + b\n',
+      'tests/test_lib.py': "import subprocess\nimport sys\nsys.path.insert(0, '.')\nfrom lib import add\n\ndef test_add():\n    assert add(1, 2) == 3\n\ndef test_git():\n    assert b'git version' in subprocess.check_output(['git', '--version'])\n",
+    },
+    broken: { 'lib.py': 'def add(a, b):\n    return a - b\n' },
+  },
+  {
+    // No lockfile and no Node version either: pnpm from `packageManager`, on the current LTS, which
+    // ships no corepack.
+    name: 'a pnpm workspace whose root has no test script',
+    files: {
+      'package.json': json({ name: 'root', private: true, packageManager: 'pnpm@10.28.0' }),
+      'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+      'packages/lib/package.json': json({ name: '@shop/lib', version: '1.0.0', main: 'dist/lib.js', scripts: { build: "node -e \"fs.cpSync('lib.js','dist/lib.js')\"" } }),
+      'packages/lib/lib.js': LIB,
+      'packages/api/package.json': json({ name: '@shop/api', version: '1.0.0', scripts: { test: 'node --test' }, dependencies: { '@shop/lib': 'workspace:*' } }),
+      'packages/api/api.test.js': nodeTest("test('adds', () => assert.equal(require('@shop/lib').add(1, 2), 3))"),
+    },
+    broken: { 'packages/lib/lib.js': BROKEN['lib.js']! },
+    says: /the root has no test script, so each workspace's own ran: @shop\/api/,
+  },
+  {
+    name: 'a suite that needs more than 2 GB',
+    files: {
+      'package.json': json({ name: 'large', scripts: { test: 'node --test' } }),
+      'lib.js': LIB,
+      'lib.test.js': LIB_TEST,
+      'large.test.js': nodeTest("test('fills 2.5 GB', () => {\n  const held = Array.from({ length: 25 }, () => Buffer.alloc(100 * 1024 * 1024, 1))\n  assert.equal(held.length, 25)\n})"),
+    },
+  },
+  {
+    // `node --test` runs one file per CPU and reads no variable, so only the repeat on fewer CPUs fits.
+    name: 'a suite whose files fit one at a time and not all at once',
+    limits: { memoryMb: 2048, cpus: 4 },
+    files: {
+      'package.json': json({ name: 'parallel', scripts: { test: 'node --test' } }),
+      'lib.js': LIB,
+      'lib.test.js': LIB_TEST,
+      ...Object.fromEntries(
+        [1, 2, 3, 4, 5, 6].map((n) => [
+          `big${n}.test.js`,
+          nodeTest("test('holds 1 GB for a while', async () => {\n  const held = Array.from({ length: 10 }, () => Buffer.alloc(100 * 1024 * 1024, 1))\n  await new Promise((r) => setTimeout(r, 3000))\n  assert.equal(held.length, 10)\n})"),
+        ]),
+      ),
+    },
+    says: /ran out of memory with 2 test workers, so they ran again with 1/,
+  },
+  {
+    name: 'a suite that needs the Node version Volta names',
+    files: {
+      'package.json': json({ name: 'volta', volta: { node: '22.12.0' }, scripts: { test: 'node --test' } }),
+      'lib.js': LIB,
+      'lib.test.js': LIB_TEST,
+      'node.test.js': nodeTest("test('Node 22', () => assert.match(process.version, /^v22\\./))"),
+    },
+  },
+]
+
+describe.skipIf(!run)('a repo whose tests pass in CI, in the real sandbox', () => {
+  for (const f of FIXTURES) {
+    it(`${f.name}: the no-op pair passes`, async () => {
+      const r = await judge(f.files, NOOP, f.limits)
+      expect(r.status, r.detail).toBe('pass')
+      if (f.says) expect(r.detail).toMatch(f.says)
+    }, 900_000)
+    it(`${f.name}: the broken-test pair fails`, async () => {
+      const r = await judge(f.files, f.broken ?? BROKEN, f.limits)
+      expect(r.status, r.detail).toBe('fail')
+    }, 900_000)
+  }
+})
+
+describe.skipIf(!run)('whose side a boot that failed is, in the real sandbox', () => {
+  const reasonFor = async (files: Files) => {
+    const r = await withSandboxedApp(await checkout({ '.neat/qa.json': json({ app: { ready: { timeoutSeconds: 8 } } }), ...files }), { exec: spawnExec, limits: DEFAULT_LIMITS }, async () => 'up')
+    if (r.ok) return 'ready'
+    console.log(`  ${bootFailureReason(r.failure)}: ${r.detail}`)
+    return bootFailureReason(r.failure)
+  }
+  const image = (js: string): Files => ({ Dockerfile: 'FROM node:22-slim\nRUN mkdir /data\nCOPY app.js /app.js\nEXPOSE 3000\nCMD ["node", "/app.js"]\n', 'app.js': js })
+
+  it("is NEAT's when the user it forced can't write what the image's own user can", async () => {
+    expect(await reasonFor(image("require('node:fs').writeFileSync('/data/db', 'x')\nrequire('node:http').createServer((q, s) => s.end('ok')).listen(3000)\n"))).toBe('sandbox-unavailable')
+  }, 300_000)
+
+  it("stays the repo's when the app exits for a reason of its own", async () => {
+    expect(await reasonFor(image("throw new Error('no config')\n"))).toBe('service-exited')
+  }, 300_000)
+
+  it("is NEAT's when the app listens on a port nothing declared", async () => {
+    const files = { 'package.json': json({ name: 'port', engines: { node: '22.x' }, scripts: { start: 'node app.js' } }), 'app.js': "require('node:http').createServer((q, s) => s.end('ok')).listen(8080)\n" }
+    expect(await reasonFor(files)).toBe('sandbox-unavailable')
+  }, 300_000)
+})

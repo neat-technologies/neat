@@ -8,6 +8,7 @@ import {
   buildImage,
   createInternalNetwork,
   dockerAvailable,
+  exitedOverForcedUser,
   imageRunsAsRoot,
   UNPRIVILEGED_USER,
   removeContainer,
@@ -21,9 +22,9 @@ import {
 import { holdResources, type SandboxResources } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
 import { monorepoGlobs } from './test-scope.js'
-import { BuildContextError, copyBuildContext } from './context.js'
+import { BuildContextError, copyBuildContext, envLeftOutNote } from './context.js'
 import { readQaConfig } from './qa-config.js'
-import { planImage, withBuildStep, type PlanOptions } from './runtime.js'
+import { planImage, toolsLayerFailed, withBuildStep, type PlanOptions } from './runtime.js'
 
 // Boots a checkout's app in the sandbox and calls it (#1777). The app runs on a Docker network
 // with no route out and nothing published to the host, so it cannot reach anything and nothing
@@ -91,6 +92,8 @@ export type BootFailure =
   | 'start-failed'
   // The app's container started and exited before it answered: the repo's app (neat#2214).
   | 'app-exited'
+  // It exited because the sandbox forced it to an unprivileged user (exitedOverForcedUser): NEAT's.
+  | 'user-refused'
   // The sandbox's own network, or a container beside the app, couldn't be started: NEAT's.
   | 'sandbox-failed'
   | 'not-ready'
@@ -100,10 +103,11 @@ export type BootFailure =
 /**
  * The gate's reason for a boot that failed, where one fits (no-regression-gate.md section 5):
  * no Docker, a sandbox network or sidecar that couldn't start, a container Docker couldn't start
- * and a build context NEAT couldn't copy are NEAT's `sandbox-unavailable`. The rest are the repo's:
- * a failed or timed-out build, an app that never answered on its declared port (`repo-timeout`), a
- * missing plan or start command, a malformed .neat/qa.json, or no port when NEAT's guess got no
- * answer (`no-runtime-plan`), and an app that exits before it answers (`service-exited`,
+ * and a build context NEAT couldn't copy are NEAT's `sandbox-unavailable`, and so are NEAT's own
+ * tools layer failing to build, no answer on the port NEAT guessed, and an exit over the user NEAT
+ * forced (neat#2457). The rest are the repo's: a failed or timed-out build, an app that never
+ * answered on its declared port (`repo-timeout`), a missing plan or start command or a malformed
+ * .neat/qa.json (`no-runtime-plan`), and an app that exits before it answers (`service-exited`,
  * neat#2214). Every failure has one.
  */
 export function bootFailureReason(failure: BootFailure): GateUnknownReason {
@@ -112,6 +116,8 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason {
     case 'no-docker':
     case 'sandbox-failed':
     case 'start-failed':
+    case 'user-refused':
+    case 'port-guessed':
       return 'sandbox-unavailable'
     case 'build-failed':
       return 'build-failed'
@@ -124,7 +130,6 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason {
     case 'no-plan':
     case 'no-start-command':
     case 'bad-qa-config':
-    case 'port-guessed':
       return 'no-runtime-plan'
     case 'app-exited':
       return 'service-exited'
@@ -394,7 +399,8 @@ export async function withSandboxedApp<T>(
     // Dockerfile sits outside that copy, the repo's own included.
     const contextDir = path.join(scratch, 'context')
     try {
-      await copyBuildContext(dir, contextDir)
+      const left = envLeftOutNote(await copyBuildContext(dir, contextDir))
+      if (left) notes.push(left)
     } catch (err) {
       if (err instanceof BuildContextError) return fail('context-failed', err.message)
       throw err
@@ -412,6 +418,7 @@ export async function withSandboxedApp<T>(
     }
     const build = await buildImage(exec, { contextDir, dockerfile, tag: image, id, timeoutMs: limits.buildTimeoutMs })
     if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
+    if (build.code !== 0 && !useRepoDockerfile && toolsLayerFailed(build)) return fail('sandbox-failed', "NEAT's own build tools could not be installed in the sandbox image")
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
 
     if (!(await createInternalNetwork(exec, network))) return fail('sandbox-failed', 'the sandbox network could not be created')
@@ -446,7 +453,10 @@ export async function withSandboxedApp<T>(
     const imageBy = useRepoDockerfile ? "the repo's own Dockerfile" : buildFirst && planned.ok && planned.plan.buildCommand ? "NEAT's planned image, built with the package's build script" : "NEAT's planned image"
     // 126 and 127 are Docker saying the image's command can't be run or isn't there: the repo's
     // image, so the repo's side (service-exited). Any other refusal is the sandbox's.
+    const overUser = async (said?: string): Promise<boolean> => user !== undefined && (await exitedOverForcedUser(exec, appName, said))
+    const refused = `the app was refused something its image's own user is allowed, because the sandbox runs it as an unprivileged user (${startedBy})`
     if (start.code === 126 || start.code === 127) {
+      if (await overUser(start.stderr)) return fail('user-refused', refused)
       return fail('app-exited', `the app's command could not be run in its image (docker exit ${start.code}; ${startedBy}, in ${imageBy})`)
     }
     if (start.code !== 0) return fail('start-failed', `the app container did not start (${startedBy})`)
@@ -456,6 +466,7 @@ export async function withSandboxedApp<T>(
       const running = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', appName], { timeoutMs: 10_000 })
       const [state, exitCode] = running.stdout.trim().split(/\s+/)
       if (state !== 'true') {
+        if (await overUser()) return fail('user-refused', refused)
         const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
         return fail('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
       }

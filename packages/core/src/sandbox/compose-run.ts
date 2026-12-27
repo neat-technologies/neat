@@ -29,6 +29,8 @@ export const SERVICE_STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUn
   'layer-failed': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
+  'user-refused': 'sandbox-unavailable',
+  'port-guessed': 'sandbox-unavailable',
 }
 
 /** Where one request can go: a sender, or why the target can't be judged. */
