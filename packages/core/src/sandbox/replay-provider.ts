@@ -1,4 +1,4 @@
-import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import { providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { GateUnknownReason } from '@neat.is/types'
 import { bootFailureReason, type AppRequest, type BootFailure } from './app.js'
 import { sendToSide } from './compose-run.js'
@@ -52,12 +52,12 @@ export function sandboxReplayProvider(options: SandboxReplayOptions = {}): GateC
   // Every unknown carries a reason (no-regression-gate.md section 5, ADR-315): its outcome's, unless a
   // more precise one is spread over it.
   const result = (
-    status: GateProviderResult['status'],
+    status: ProviderStatus,
     detail: string,
     evidence: SandboxReplayEvidence,
   ): GateProviderResult => ({
     name: 'replay',
-    status,
+    ...providerStatus(status),
     detail,
     evidence,
     ...(status === 'unknown' ? { reason: replayUnknownReason(evidence) } : {}),
@@ -127,7 +127,7 @@ export function sandboxReplayProvider(options: SandboxReplayOptions = {}): GateC
           .filter((r) => r.baseStatus !== r.headStatus)
         const noun = requests.length === 1 ? 'request' : 'requests'
         if (changed.length === 0) {
-          return result('pass', `replayed ${requests.length} recorded ${noun} in the sandbox, head answered each as base did`, {
+          return result('judged', `replayed ${requests.length} recorded ${noun} in the sandbox, head answered each as base did`, {
             replayed: requests.length,
             changed: [],
             outcome: 'passed',

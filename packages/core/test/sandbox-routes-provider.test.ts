@@ -198,6 +198,7 @@ describe('the sandboxed routes provider', () => {
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([]))
     expect(r.status).toBe('pass')
     expect(r.detail).toBe('none extracted, not applicable')
+    expect(r.coverage).toEqual({ note: 'none extracted, not applicable', empty: 'nothing-to-check' })
     expect(docker.calls).toEqual([])
   })
 

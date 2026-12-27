@@ -1,6 +1,6 @@
 import type { GateUnknownReason } from '@neat.is/types'
 import { NodeType, isPageRoute, type RouteNode } from '@neat.is/types'
-import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
@@ -160,11 +160,11 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
   const result = (
-    status: GateProviderResult['status'],
+    status: ProviderStatus,
     detail: string,
     evidence: SandboxRoutesEvidence,
     reason?: GateUnknownReason,
-  ): GateProviderResult => ({ name: 'routes', status, detail, evidence, ...(status === 'unknown' && reason ? { reason } : {}) })
+  ): GateProviderResult => ({ name: 'routes', ...providerStatus(status), detail, evidence, ...(status === 'unknown' && reason ? { reason } : {}) })
 
   return {
     name: 'routes',
@@ -182,7 +182,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           // Nothing to call is not a failure: a library has no server. The contract has no
           // "not applicable" status yet, so this is a pass that says so in its detail.
           const why = plan.skipped.length > 0 ? `${plan.skipped.length} skipped as destructive GETs, none left to call` : 'none extracted, not applicable'
-          return result('pass', why, { ...none, outcome: 'no-routes' })
+          return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'no-routes' } })
         }
         const appOptions = { exec, limits, installScripts: options.installScripts }
         const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
@@ -236,7 +236,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const noun = calls.length === 1 ? 'route' : 'routes'
         const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
         if (onHead.length === 0) {
-          return result('pass', `called ${calls.length} ${noun} in the sandbox, none errored`, {
+          return result('judged', `called ${calls.length} ${noun} in the sandbox, none errored`, {
             ...counts,
             errored: [],
             alreadyErroring: 0,
@@ -276,7 +276,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const alreadyErroring = compared.length - errored.length
         const evidence = { ...counts, errored: errored.slice(0, ERRORED_CAP), alreadyErroring }
         if (errored.length === 0) {
-          return result('pass', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
+          return result('judged', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
             ...evidence,
             outcome: 'passed',
           })

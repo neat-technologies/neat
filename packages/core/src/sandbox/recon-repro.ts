@@ -6,7 +6,7 @@ import {
   type ReconFindingCode,
   type ReconReproOutcome,
 } from '@neat.is/types'
-import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import { canonicalJson } from '../spec-diff.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
@@ -98,7 +98,8 @@ export function reconAgentProvider(options: Pick<ReconReproOptions, 'pass'> = {}
       }
       const { findings } = parsed.data
       if (findings.length === 0) {
-        return { name: 'recon-agent', status: 'pass', detail: 'the QA agent reported no findings' }
+        // The agent explored and found nothing: it judged the app (recon-agents.md).
+        return { name: 'recon-agent', status: 'pass', judged: true, detail: 'the QA agent reported no findings' }
       }
       return {
         name: 'recon-agent',
@@ -118,13 +119,13 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
   const result = (
-    status: GateProviderResult['status'],
+    status: ProviderStatus,
     detail: string,
     evidence: ReconReproEvidence,
     reason?: GateUnknownReason,
   ): GateProviderResult => ({
     name: 'recon-repro',
-    status,
+    ...providerStatus(status),
     detail,
     // Only an unknown carries a reason, from the one list (no-regression-gate.md section 5).
     ...(status === 'unknown' && reason ? { reason } : {}),
@@ -145,7 +146,9 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
         }
         const findings = parsed.data.findings
         if (findings.length === 0) {
-          return result('pass', 'the QA agent reported no findings, so there was nothing to replay', { outcome: 'no-findings', findings: [] })
+          return emptyPass('recon-repro', 'the QA agent reported no findings, so there was nothing to replay', { note: 'no findings to replay', covered: 0, total: 0, empty: 'nothing-to-check' }, {
+            evidence: { outcome: 'no-findings', findings: [] },
+          })
         }
 
         // A finding with a destructive GET under base's deny list is refused whole: none of its steps
@@ -223,7 +226,7 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
         if (refused.size > 0) {
           return result('unknown', `no finding regressed on replay${suffix}`, evidence, 'finding-refused')
         }
-        return result('pass', `replayed ${plural(findings.length, 'finding')} in the sandbox, none regressed${suffix}`, evidence)
+        return result('judged', `replayed ${plural(findings.length, 'finding')} in the sandbox, none regressed${suffix}`, evidence)
       })()
       return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
