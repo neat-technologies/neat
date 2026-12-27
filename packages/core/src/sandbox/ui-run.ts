@@ -17,12 +17,14 @@ import {
   type UiFlowRecording,
 } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
+import { gateDeadlineFromEnv } from '../gate-progress.js'
 import { bootFailureReason, DRIVER_IMAGE, withSandboxedApp, type AppResponse, type BootedApp } from './app.js'
 import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { copyBuildContext } from './context.js'
 import { parseFlowStepName, planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { fillPathTemplate, routePlan } from './routes-provider.js'
+import { declaredPages, openPages, pageBudgetMs, pageCapLeft, pagePlatform, pagesForBase, pagesNotWalked, withDeclaredPages, type DeclaredPage, type PageOutcome } from './ui-app-pages.js'
 import { parseUiDriverOutput, uiDriverPath } from './ui-driver.js'
 import { planUiPages } from './ui-pages.js'
 import { isDestructiveGet } from './destructive-get.js'
@@ -147,6 +149,12 @@ export interface UiVisitPlan {
   pages: PlannedPage[]
   loadTimeoutMs: number
   idleTimeoutMs: number
+  /**
+   * Set only for declared pages, which are reported and never judged (recon-ui.md section 3): no
+   * screenshot, where each page ended up, no navigation to a denied word, and no page started past
+   * the budget.
+   */
+  report?: { budgetMs: number; deny: string[] }
 }
 
 export interface UiCompareEntry {
@@ -209,6 +217,8 @@ interface SideRun {
   broken?: Array<{ template: string; status: number | null }>
   /** Base: the head-broken templates base served as a page, visited on base only. */
   brokeOnHeadOnly?: Array<{ template: string; status: number | null }>
+  /** The declared pages and what became of each on this side (recon-ui.md section 3). Never judged. */
+  declared?: { pages: DeclaredPage[]; outcomes: Map<string, PageOutcome> }
 }
 
 /** The pages for one side, from its route answers and the selected accepted flow steps. */
@@ -319,6 +329,49 @@ async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions,
   return { pages, total: plan.total, broken }
 }
 
+/**
+ * Open a side's declared pages, after its judged ones and in a browser run of their own (recon-ui.md
+ * section 3). Head works the list out; base opens what head opened or broke on.
+ */
+async function openDeclared(app: BootedApp, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, judged: readonly PlannedPage[], head?: SideRun): Promise<SideRun['declared']> {
+  const platform = pagePlatform(plan.platforms)
+  if (platform === null) return undefined
+  const flowPaths = judged.filter((p) => p.page.kind === 'flow').map((p) => p.path)
+  const pages = head
+    ? pagesForBase(head.declared?.pages ?? [], head.declared?.outcomes ?? new Map())
+    : pagesNotWalked(declaredPages(ctx.headGraph, ctx.changedPaths), flowPaths)
+  if (pages.length === 0) return undefined
+  const outcomes = await openPages(
+    {
+      origin: app.url,
+      send: (requests) => app.send(requests),
+      browse: async ({ pages: open, budgetMs, deny }) => {
+        const side = await driver.visit(
+          app,
+          {
+            mode: 'visit',
+            baseUrl: app.url,
+            platform,
+            engines: enginesFor(platform, 'blast-radius'),
+            pages: open.map((p) => ({ page: { kind: 'route', template: p.template }, path: p.path })),
+            loadTimeoutMs: 15_000,
+            idleTimeoutMs: 3_000,
+            report: { budgetMs, deny },
+          },
+          '',
+        )
+        if (!('runs' in side)) return null
+        return new Map(
+          side.runs.flatMap((r) => r.pages).flatMap((p) => (p.page.kind === 'route' ? [[p.page.template, p.outcome === 'broke' ? 'broke' : (p.landed ?? 'opened')] as const] : [])),
+        )
+      },
+    },
+    pages,
+    { cap: pageCapLeft(judged.length), budgetMs: () => pageBudgetMs(gateDeadlineFromEnv()), denyWords: options.denyWords ?? [] },
+  )
+  return { pages, outcomes }
+}
+
 async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, flowSteps: QaStep[], pagesFrom?: SideRun): Promise<SideRun> {
   const exec = options.exec ?? spawnExec
   const limits = options.limits ?? DEFAULT_LIMITS
@@ -370,6 +423,8 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
     const runs: UiSideResult['runs'] = [...electronRuns]
     for (const platform of plan.platforms) {
       if (platform === 'electron') continue
+      // No page to open, no browser started (recon-ui.md section 6).
+      if ((pagesByPlatform[platform] ?? []).length === 0) continue
       const result = await driver.visit(
         app,
         {
@@ -386,7 +441,9 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
       if (!('runs' in result)) return { side: result, shotsDir, planned, pagesByPlatform }
       runs.push(...result.runs)
     }
-    return { side: { runs }, shotsDir, planned, pagesByPlatform, ...(broken ? { broken } : {}), ...(brokeOnHeadOnly ? { brokeOnHeadOnly } : {}) }
+    const judged = plan.platforms.flatMap((p) => (p === 'electron' ? [] : [pagesByPlatform[p] ?? []])).reduce((a, b) => (b.length > a.length ? b : a), [])
+    const declared = await openDeclared(app, ctx, options, plan, driver, judged, pagesFrom).catch(() => undefined)
+    return { side: { runs }, shotsDir, planned, pagesByPlatform, ...(declared ? { declared } : {}), ...(broken ? { broken } : {}), ...(brokeOnHeadOnly ? { brokeOnHeadOnly } : {}) }
   })
   if (!ran.ok) {
     await removeShotsDir(shotsDir)
@@ -502,7 +559,8 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
         for (const platform of plan.platforms) if (platform !== 'electron') head.planned[platform] = (head.planned[platform] ?? 0) + only.length
       }
       if ('runs' in base.side && head.shotsDir && base.shotsDir) {
-        const compared = await driver.compare(compareEntries(head.side, base.side), base.shotsDir, head.shotsDir)
+        const entries = compareEntries(head.side, base.side)
+        const compared = entries.length === 0 ? [] : await driver.compare(entries, base.shotsDir, head.shotsDir)
         if (compared === null) compareFailed = true
         else comparisons = compared
       }
@@ -524,6 +582,8 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
     provenEngines: options.provenEngines ?? UI_PROVEN_ENGINES,
   })
   if (!out) return null
+  // The declared pages are said in ui's result and never change its status (recon-ui.md section 6).
+  out.ui.result = withDeclaredPages(out.ui.result, head.declared?.pages ?? [], head.declared?.outcomes ?? null, base?.declared?.outcomes ?? null)
   if (compareFailed && out.visual.result.reason !== 'visual-unproven') {
     return { ui: out.ui.result, visual: { name: 'visual', status: 'unknown', reason: 'sandbox-unavailable', detail: "the screenshot comparison couldn't run", ...(out.visual.result.coverage ? { coverage: out.visual.result.coverage } : {}), required: out.visual.required } }
   }
@@ -660,7 +720,7 @@ export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string 
   }
   return {
     async visit(app, plan, shotsDir) {
-      const stdout = await runDriver(app.network, plan, [], shotsDir)
+      const stdout = await runDriver(app.network, plan, [], plan.report ? null : shotsDir)
       const parsed = stdout === null ? null : parseUiDriverOutput(stdout)
       if (!parsed || parsed.kind !== 'visit') return { reason: 'sandbox-unavailable', detail: 'the UI driver did not answer' }
       return parsed.side
