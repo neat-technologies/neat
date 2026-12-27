@@ -5,14 +5,16 @@ import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { ReconSuitePreset } from '@neat.is/types'
+import type { GateConditionProvider } from '../src/gate-providers.js'
 import {
-  gateBaseNamedFromEnv,
+  gateSuiteFromBase,
   parseReconSuite,
   readReconSuite,
   resolveReconSuite,
   suiteDenyWords,
   suiteFlowRefs,
   suiteFromUnnamedBase,
+  withholdUnnamedSkips,
   RECON_SUITE_PATH,
   type ReconSuiteRead,
 } from '../src/sandbox/recon-suite.js'
@@ -336,22 +338,36 @@ describe('suiteFlowRefs', () => {
 })
 
 describe('a relaxation only from a known base (recon-suite.md section 5, neat#2477)', () => {
-  it('reads base as though it had no file, keeping only testData', () => {
-    const read = parseReconSuite('version: 1\nchecks: { routes: warn }\nflows: { deny: [orders], skip: ["step:a"] }\ntestData: { accounts: [admin] }\n')
-    expect(read.ok).toBe(true)
+  it('drops a warn and an auto-merge class, and keeps every other key', () => {
+    const read = parseReconSuite(
+      'version: 1\nbudgets: { minutes: 10 }\nplatforms: [web]\nchecks: { routes: warn, visual: block }\nflows: { deny: [orders], skip: ["step:a"] }\ntestData: { accounts: [admin] }\nautoMerge: { classes: [advisory-bump] }\n',
+    )
     const unnamed = suiteFromUnnamedBase(read)
-    expect(unnamed).toMatchObject({ ok: true, present: false, suite: { testData: { accounts: ['admin'] } } })
-    expect(unnamed.ok && unnamed.suite.checks).toBeUndefined()
-    expect(unnamed.ok && unnamed.suite.flows).toBeUndefined()
-    expect(suiteDenyWords(read)).toContain('orders')
-    expect(suiteDenyWords(unnamed)).not.toContain('orders')
+    const { suite } = resolveReconSuite({ preset: { budgets: { minutes: 30, fixAttempts: 2 }, personas: [], platforms: [] }, base: unnamed, head: { ok: true, suite: {}, present: false } })
+    expect(suite.checks).toEqual({ visual: 'block' })
+    expect(suite.autoMerge.classes).toEqual([])
+    expect(suite.budgets.minutes).toBe(10)
+    expect(suite.platforms).toContain('web')
+    expect(suite.testData.accounts).toEqual(['admin'])
+    expect(suite.flows).toMatchObject({ deny: ['orders'], skip: ['step:a'] })
     const bad = parseReconSuite('version: 1\nchecks: { tests: warn }\n')
     expect(suiteFromUnnamedBase(bad)).toBe(bad)
   })
 
-  it('takes the base as named unless NEAT_GATE_BASE says parent', () => {
-    expect(gateBaseNamedFromEnv({})).toBe(true)
-    expect(gateBaseNamedFromEnv({ NEAT_GATE_BASE: 'named' })).toBe(true)
-    expect(gateBaseNamedFromEnv({ NEAT_GATE_BASE: 'parent' })).toBe(false)
+  it('a pass that may rest on a deny word or a skip is unknown, and a fail stays a fail', async () => {
+    const pass: GateConditionProvider = { name: 'routes', required: true, run: async () => ({ name: 'routes', status: 'pass', judged: true, detail: 'ok' }) }
+    const fail: GateConditionProvider = { name: 'steps', required: true, run: async () => ({ name: 'steps', status: 'fail', detail: 'no' }) }
+    const run = async (yml: string) =>
+      Promise.all(withholdUnnamedSkips([pass, fail], parseReconSuite(yml)).map(async (p) => (await p.run({} as never)).status))
+    expect(await run('version: 1\nflows: { deny: [orders] }\n')).toEqual(['unknown', 'fail'])
+    expect(await run('version: 1\nflows: { skip: ["step:a"] }\n')).toEqual(['unknown', 'fail'])
+    expect(await run('version: 1\nplatforms: [web]\n')).toEqual(['pass', 'fail'])
+  })
+
+  it('relaxes from base only when NEAT_GATE_SUITE_FROM is unset or base', () => {
+    expect(gateSuiteFromBase({})).toBe(true)
+    expect(gateSuiteFromBase({ NEAT_GATE_SUITE_FROM: 'base' })).toBe(true)
+    expect(gateSuiteFromBase({ NEAT_GATE_SUITE_FROM: 'none' })).toBe(false)
+    expect(gateSuiteFromBase({ NEAT_GATE_SUITE_FROM: 'other' })).toBe(false)
   })
 })

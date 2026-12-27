@@ -539,13 +539,19 @@ describe('recon worker (recon-worker.md)', () => {
       expect(Number(env.NEAT_GATE_DEADLINE)).toBe(T0 + 30 * 60_000 - CALLBACK_RESERVE_MS - GATE_STOP_MARGIN_MS)
     })
 
-    it('tells the gate whether its base was named, so a relaxation comes only from a known base (neat#2477)', async () => {
-      const named: Array<{ env?: NodeJS.ProcessEnv }> = []
-      await runReconWorker(dispatch(), 't', { ...base, fetch: fakeCp().doFetch, exec: gateWithLines([], named) })
-      expect(named[0]!.env!.NEAT_GATE_BASE).toBe('named')
-      const parent: Array<{ env?: NodeJS.ProcessEnv }> = []
-      await runReconWorker(dispatch({ baseCommit: undefined }), 't', { ...base, fetch: fakeCp().doFetch, exec: gateWithLines([], parent) })
-      expect(parent[0]!.env!.NEAT_GATE_BASE).toBe('parent')
+    it('lets the gate relax from base only with a named base and no suiteFrom (neat#2477)', async () => {
+      const envFor = async (over: Record<string, unknown>) => {
+        const seen: Array<{ env?: NodeJS.ProcessEnv }> = []
+        await runReconWorker(dispatch(over as never), 't', { ...base, fetch: fakeCp().doFetch, exec: gateWithLines([], seen) })
+        return seen[0]!.env!.NEAT_GATE_SUITE_FROM
+      }
+      expect(await envFor({})).toBe('base')
+      expect(await envFor({ baseCommit: undefined })).toBe('none')
+      expect(await envFor({ suiteFrom: 'none' })).toBe('none')
+      // A value this worker doesn't know still parses, and relaxes nothing.
+      expect(await envFor({ suiteFrom: 'something-new' })).toBe('none')
+      const { ReconDispatchSchema } = await import('../src/recon-worker.js')
+      expect(ReconDispatchSchema.parse({ ...dispatch(), suiteFrom: 'something-new' }).suiteFrom).toBe('something-new')
     })
 
     it('sends a progress callback on each change of stage, with counts only when both are sound', async () => {
