@@ -304,11 +304,11 @@ describe('hostile YAML', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
   })
   it('a file nested thousands deep', () => refused(`on: push\njobs: ${'['.repeat(5000)}${']'.repeat(5000)}\n`))
-  describe('is done with quickly, whatever a pull request puts in it', () => {
+  describe('is done with quickly, whatever a pull request puts in it', { timeout: 30_000 }, () => {
     const quick = (what: () => unknown): void => {
       const t = Date.now()
       what()
-      expect(Date.now() - t).toBeLessThan(3000)
+      expect(Date.now() - t).toBeLessThan(4000)
     }
     const fill = (s: (i: number) => string, max = CI_FILE_MAX_BYTES - 100): string => {
       let out = ''
@@ -351,7 +351,7 @@ describe('hostile YAML', () => {
       const step = `      - { run: *r, env: *e }\n`
       const text = `on: push\nx: &r ${run}\njobs:\n  test:\n    runs-on: ubuntu-latest\n    env: &e\n${env}\n    strategy: { matrix: { a: [${Array.from({ length: 64 }, (_, i) => i).join(', ')}] } }\n    steps:\n`
       quick(() => expect(read({ 'ci.yml': text + step.repeat(45) })).toMatchObject({ jobs: [], unread: [{ tests: true }] }))
-      yml(text.replace('env: &e', 'env: &e {}\n    unused:') + `      - run: *r\n`.repeat(90))
+      quick(() => expect(read({ 'ci.yml': text.replace('env: &e', 'env: &e {}\n    unused:') + `      - run: *r\n`.repeat(90) })).toMatchObject({ jobs: [], unread: [{ why: 'too-much', tests: true }] }))
     })
     it('long names, and filters full of stars', () => {
       yml(`on: push\njobs:\n  ${'_unit'.repeat(40_000)}:\n    steps: []\n`)

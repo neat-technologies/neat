@@ -33,7 +33,7 @@ const MAX_MATRIX = 32 * 1024
  * for each step and each value in scope. YAML aliases and a matrix make a small file say a lot,
  * and this runs outside the sandbox.
  */
-const MAX_WORK = 4_000_000
+const MAX_WORK = 2_000_000
 const STEP_WORK = 200
 const VALUE_WORK = 20
 
@@ -170,6 +170,8 @@ function readJob(input: JobInput): { why: CiUnreadWhy } | { plan: CiJobPlan | nu
   for (const entry of entries) {
     const read = readEntry(input, entry, entries.length)
     if ('why' in read) {
+      // Entries nobody looked at could test something else.
+      if (read.why === 'too-much') return read
       refused ??= read.why
       continue
     }
