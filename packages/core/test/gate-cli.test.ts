@@ -591,6 +591,21 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
     expect(names.slice(-2)).toEqual(['recon-agent', 'recon-repro'])
   })
 
+  it('runs the replay after the proof checks too, so it never takes their time', async () => {
+    const base = await side('order-base')
+    const head = await side('order-head')
+    await fs.writeFile(path.join(head, 'policy.json'), JSON.stringify({ version: 1, policies: [] }))
+    const file = path.join(head, 'pass.json')
+    await fs.writeFile(file, JSON.stringify({ findings: [] }))
+    let names: string[] = []
+    const gate = (async (input: { providers?: Array<{ name: string }> }) => {
+      names = (input.providers ?? []).map((p) => p.name)
+      throw new Error('order only')
+    }) as unknown as typeof gateFromCheckouts
+    await runGateCommand(['--base', base, '--head', head, '--sandbox', '--findings', file], { out: () => undefined, err: () => undefined, gate })
+    expect(names.slice(-3)).toEqual(['proven-policies', 'recon-agent', 'recon-repro'])
+  })
+
   it('with no file every one of them blocks', async () => {
     const none = await side('none')
     expect(await required(none, none)).toMatchObject({ tests: true, routes: true, steps: true, cases: true, 'n8n-workflows': true, 'recon-errors': true })

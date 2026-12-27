@@ -7,6 +7,7 @@ import { makeGraph } from '../src/graph.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import {
   judgeFinding,
+  REPRO_STOP_MARGIN_MS,
   reconAgentProvider,
   reconFindingId,
   reconReproProvider,
@@ -278,7 +279,7 @@ describe('a replay set of up to 100 findings, and the deadline (recon-findings.m
       return r
     }
     // 1 s of sending before the stop margin: base gets 500 ms (5 batches), head the rest.
-    const r = await reconReproProvider({ pass: many(100), exec, deadline: 60_000 + 1_000, now: () => t }).run(ctx())
+    const r = await reconReproProvider({ pass: many(100), exec, deadline: REPRO_STOP_MARGIN_MS + 1_000, now: () => t }).run(ctx())
     const ev = evidence(r)
     expect(ev.findings).toHaveLength(50)
     expect(ev.notReplayed).toHaveLength(50)
@@ -296,7 +297,7 @@ describe('a replay set of up to 100 findings, and the deadline (recon-findings.m
       if (args[0] === 'run' && !args.includes('--detach') && out.stdout.startsWith('[') && out.stdout.trim() !== '[200]') t += 100
       return out
     }
-    const cut = await reconReproProvider({ pass: many(100), exec: cleanExec, deadline: 60_000 + 1_000, now: () => t }).run(ctx())
+    const cut = await reconReproProvider({ pass: many(100), exec: cleanExec, deadline: REPRO_STOP_MARGIN_MS + 1_000, now: () => t }).run(ctx())
     expect(cut).toMatchObject({ status: 'unknown', reason: 'budget' })
     expect(evidence(cut).notReplayed).toHaveLength(50)
   })

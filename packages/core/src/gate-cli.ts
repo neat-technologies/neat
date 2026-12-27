@@ -355,8 +355,10 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   // (formal-proofs.md section 7).
   const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => {
     const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass, deadline) : gateProviders.list()
+    // The agent findings' replay runs after the proof checks too, so it can't take their time (recon-findings.md section 3).
+    const replay = checks.filter((p) => p.name === 'recon-agent' || p.name === 'recon-repro')
     return [
-      ...checks,
+      ...checks.filter((p) => !replay.includes(p)),
       ...(await formalGateProviders({
         headDir,
         sandbox: { openapiViolated: checks.some((p) => p.name === 'openapi') },
@@ -364,6 +366,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
         ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
         ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
       })),
+      ...replay,
     ]
   }
   // Only the ceilings the caller set: an unset one is measured at its default and only warns (ADR-325).

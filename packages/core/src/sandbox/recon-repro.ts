@@ -38,8 +38,10 @@ export interface ReconReproOptions {
   now?: () => number
 }
 
-/** Kept back from the gate's deadline for tearing the replay's sandbox down and filing the condition. */
-export const REPRO_STOP_MARGIN_MS = 60_000
+/** The longest one batch can take: ten requests at the driver's 10 s each (`sandbox/app.ts`). */
+const BATCH_MAX_MS = 100_000
+/** Kept back from the gate's deadline: a batch already sent, then the sandbox's teardown and filing the condition. */
+export const REPRO_STOP_MARGIN_MS = BATCH_MAX_MS + 60_000
 
 /** A finding's stable id: `finding:` plus 12 hex of the sha256 of its code and steps. */
 export function reconFindingId(finding: Pick<ReconFinding, 'code' | 'steps'>): string {
