@@ -417,6 +417,7 @@ describe('the reason on each unknown (neat#2214)', () => {
       'browser-unavailable': 'sandbox-unavailable',
       quarantined: 'quarantined',
       'no-time-to-rerun': 'budget',
+      'rerun-unstarted': 'sandbox-unavailable',
     })
   })
 

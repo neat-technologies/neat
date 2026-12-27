@@ -1,14 +1,14 @@
 import type { GateUnknownReason } from '@neat.is/types'
 import type { GateProviderResult } from '../gate-providers.js'
 import type { SandboxRunResult } from './docker.js'
-import { failedInBoth, failedTests, namedFailures, type FailedTests } from './failed-tests.js'
+import { failedInBoth, namedFailures, type FailedTests } from './failed-tests.js'
 
 // A failing check's one re-run (sandbox-qa.md section 5, Flakes; D5, ADR-311; neat#2465), for the
 // tests check. Failing again is a `fail`. Passing is `unknown`, `quarantined`. A re-run that doesn't
 // fit what is left of the run is `unknown`, `budget`. Nothing but a `fail` gets here.
 
 export interface TestsRerun {
-  outcome: 'failed' | 'passed' | 'timed-out' | 'out-of-memory' | 'cut-short' | 'not-started'
+  outcome: 'failed' | 'passed' | 'timed-out' | 'out-of-memory' | 'cut-short' | 'not-started' | 'docker-refused'
   exitCode: number | null
   runMs: number | null
   failedTests?: FailedTests
@@ -23,12 +23,15 @@ export interface KeptRun {
 /** Kept back from the re-run, so its container and image are gone and the verdict is out in time. */
 export const RERUN_RESERVE_MS = 20_000
 
-type UnknownOutcome = 'quarantined' | 'no-time-to-rerun' | 'timed-out' | 'out-of-memory'
+// `docker run`'s own exit code for a container it couldn't start.
+const DOCKER_REFUSED = 125
+
+type UnknownOutcome = 'quarantined' | 'rerun-unstarted' | 'no-time-to-rerun' | 'timed-out' | 'out-of-memory'
 
 export async function rerunFailed(
   first: GateProviderResult,
   kept: KeptRun | undefined,
-  opts: { leftMs: number; runTimeoutMs: number; reasons: Partial<Record<UnknownOutcome, GateUnknownReason>> },
+  opts: { leftMs: number; runTimeoutMs: number; reasons: Partial<Record<UnknownOutcome, GateUnknownReason>>; namesOf: (output: string) => FailedTests | undefined },
 ): Promise<GateProviderResult> {
   if (first.status !== 'fail' || !kept) return first
   const before = first.evidence as { runMs: number | null; failedTests?: FailedTests }
@@ -54,10 +57,13 @@ export async function rerunFailed(
   }
   if (run.outOfMemory) return unknown('out-of-memory', 'a second run was killed at the memory cap, so it neither failed again nor passed', { ...ran, outcome: 'out-of-memory' })
   if (run.timedOut || run.code === null) return unknown('timed-out', 'a second run did not finish, so it neither failed again nor passed', { ...ran, outcome: 'timed-out' })
+  if (run.code === DOCKER_REFUSED) {
+    return unknown('rerun-unstarted', "Docker couldn't start a second run, so NEAT can't say whether they fail every time", { ...ran, outcome: 'docker-refused' })
+  }
   if (run.code === 0) {
     return unknown('quarantined', "run a second time on the same image, they passed, so this failure can't be put on the change", { ...ran, outcome: 'passed' })
   }
-  const again = failedTests(`${run.stdout}\n${run.stderr}`)
+  const again = opts.namesOf(`${run.stdout}\n${run.stderr}`)
   const both = namedFailures(failedInBoth(before.failedTests, again))
   const which = both ? `. Failed both times: ${both}` : names ? `. Failed the first time: ${names}` : ''
   return {

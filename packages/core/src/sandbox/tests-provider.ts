@@ -21,7 +21,7 @@ import {
 import { browserDockerfile, fromImage, planTests, type SandboxRuntime } from './runtime.js'
 import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
-import { failedTests, type FailedTests } from './failed-tests.js'
+import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
 import { rerunFailed, type KeptRun, type TestsRerun } from './tests-rerun.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
@@ -58,6 +58,8 @@ export type SandboxTestsOutcome =
   | 'quarantined'
   // Head's tests failed and base's passed, with no time left to run head's again.
   | 'no-time-to-rerun'
+  // Head's tests failed and base's passed, and Docker couldn't start head's again.
+  | 'rerun-unstarted'
 
 // What is stored with the gate run. Identifiers and numbers only, never test output beyond the
 // failed tests' names: a verdict is posted on public pull requests, and output can quote source
@@ -91,6 +93,8 @@ export interface SandboxTestsOptions {
   scope?: GateScope
   /** When the run's time is up (epoch ms, NEAT_GATE_DEADLINE): a failing run is repeated only when it fits. */
   deadline?: number
+  /** Whether the failed tests are named. NAME_FAILED_TESTS unless a test sets it. */
+  nameFailedTests?: boolean
 }
 
 // pytest and unittest (Python 3.12 on) both exit 5 when they collected nothing.
@@ -113,6 +117,7 @@ export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnkno
   'browser-unavailable': 'sandbox-unavailable',
   quarantined: 'quarantined',
   'no-time-to-rerun': 'budget',
+  'rerun-unstarted': 'sandbox-unavailable',
 }
 
 const seconds = (ms: number): string => `${Math.max(1, Math.round(ms / 1000))}s`
@@ -185,6 +190,7 @@ const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran
 export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
+  const namesOf = (options.nameFailedTests ?? NAME_FAILED_TESTS) ? failedTests : () => undefined
 
   // Every unknown carries its reason from the closed list (no-regression-gate.md section 5), so a
   // host can show whose it is (neat#2214).
@@ -346,7 +352,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             return { ...r, ...(plan.testRunner ? { testRunner: plan.testRunner } : {}), ...(ran.needs ? { testNeeds: ran.needs } : {}) }
           }
           if (!onBase) kept.head = { again: (runTimeoutMs) => runInSandbox(exec, { image: tag, name: tag, command, limits: { ...limits, runTimeoutMs }, keepTail: true }), remove }
-          const failed = failedTests(output)
+          const failed = namesOf(output)
           return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})`, {
             ...(scoped ? { scope: scoped } : {}),
             ...ran,
@@ -360,7 +366,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       try {
         const compared = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
         const leftMs = options.deadline === undefined ? Infinity : options.deadline - Date.now()
-        const out = await rerunFailed(compared, kept.head, { leftMs, runTimeoutMs: limits.runTimeoutMs, reasons: TESTS_UNKNOWN_REASON })
+        const out = await rerunFailed(compared, kept.head, { leftMs, runTimeoutMs: limits.runTimeoutMs, reasons: TESTS_UNKNOWN_REASON, namesOf })
         // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
         // without stage labels).
         return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }

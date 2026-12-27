@@ -49,7 +49,7 @@ function docker(runs: ExecResult[], over: { oom?: number[] } = {}) {
 }
 
 async function check(d: ReturnType<typeof docker>, options: SandboxTestsOptions = {}) {
-  const r = await sandboxTestsProvider({ exec: d.exec, ...options }).run(ctx())
+  const r = await sandboxTestsProvider({ exec: d.exec, nameFailedTests: true, ...options }).run(ctx())
   expect([...d.images], 'every image is removed').toEqual([])
   return { ...r, ev: r.evidence as SandboxTestsEvidence }
 }
@@ -60,7 +60,7 @@ describe("a failing tests check's one re-run", () => {
     const r = await check(d)
     expect(r.status).toBe('fail')
     expect(r.reason).toBeUndefined()
-    expect(r.detail).toBe('tests failed in the sandbox (node, exit 1); they pass on base, and fail again on a second run (exit 1). Failed both times: adds')
+    expect(r.detail).toBe('tests failed in the sandbox (node, exit 1); they pass on base, and fail again on a second run (exit 1). Failed both times: `adds`')
     expect(r.ev).toMatchObject({ outcome: 'failed', failedTests: { names: ['adds'] }, base: { outcome: 'passed' }, rerun: { outcome: 'failed', exitCode: 1, failedTests: { names: ['adds'] } } })
     expect(d.ran[2]!.image).toBe(d.ran[0]!.image)
     expect(d.ran[1]!.image).not.toBe(d.ran[0]!.image)
@@ -70,7 +70,7 @@ describe("a failing tests check's one re-run", () => {
   it('is unknown, quarantined, when they pass, and says they failed and then passed', async () => {
     const r = await check(docker([FAIL, ok(), ok()]))
     expect(r).toMatchObject({ status: 'unknown', reason: 'quarantined' })
-    expect(r.detail).toBe("tests failed in the sandbox (node, exit 1); they pass on base; run a second time on the same image, they passed, so this failure can't be put on the change. Failed the first time: adds")
+    expect(r.detail).toBe("tests failed in the sandbox (node, exit 1); they pass on base; run a second time on the same image, they passed, so this failure can't be put on the change. Failed the first time: `adds`")
     expect(r.ev).toMatchObject({ outcome: 'quarantined', exitCode: 1, rerun: { outcome: 'passed', exitCode: 0 } })
   })
 
@@ -108,6 +108,21 @@ describe("a failing tests check's one re-run", () => {
     expect(big.ev.rerun?.outcome).toBe('out-of-memory')
   })
 
+  it("is unknown on NEAT's side, never failed again, when Docker can't start the re-run", async () => {
+    const r = await check(docker([FAIL, ok(), ok({ code: 125 })]))
+    expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect(r.detail).toContain("Docker couldn't start a second run")
+    expect(r.ev).toMatchObject({ outcome: 'rerun-unstarted', rerun: { outcome: 'docker-refused', exitCode: 125 } })
+  })
+
+  it('names nothing, anywhere, with names turned off, and decides the same', async () => {
+    for (const [again, status] of [[FAIL, 'fail'], [ok(), 'unknown']] as const) {
+      const r = await check(docker([FAIL, ok(), again]), { nameFailedTests: false })
+      expect(r.status).toBe(status)
+      expect(JSON.stringify(r)).not.toMatch(/adds|failedTests/)
+    }
+  })
+
   it("re-runs only a fail: never a first run that timed out, ran out of memory or passed", async () => {
     for (const [d, status] of [[docker([TIMEOUT]), 'unknown'], [docker([ok({ code: 137 })], { oom: [1] }), 'unknown'], [docker([ok()]), 'pass']] as const) {
       const r = await check(d)
@@ -133,7 +148,7 @@ describe("a failing tests check's one re-run", () => {
     const r = await check(docker([cut, ok(), ok()]))
     expect(r.reason).toBe('quarantined')
     expect(r.ev.failedTests).toEqual({ names: ['adds', 'last'], cut: true })
-    expect(r.detail).toMatch(/Failed the first time: adds, last \(the output was cut, so there may be others\)$/)
+    expect(r.detail).toMatch(/Failed the first time: `adds`, `last` \(the output was cut, so there may be others\)$/)
   })
 
   it('says nothing about names when the output gives none, and different ones when the runs share none', async () => {
@@ -142,7 +157,7 @@ describe("a failing tests check's one re-run", () => {
     expect(silent.ev).not.toHaveProperty('failedTests')
     const other = await check(docker([FAIL, ok(), ok({ code: 1, stdout: 'not ok 1 - other\n' })]))
     expect(other.status).toBe('fail')
-    expect(other.detail).toMatch(/Failed the first time: adds$/)
+    expect(other.detail).toMatch(/Failed the first time: `adds`$/)
     expect(other.ev.rerun?.failedTests?.names).toEqual(['other'])
   })
 

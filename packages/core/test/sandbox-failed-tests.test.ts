@@ -83,8 +83,21 @@ describe('what a name may carry', () => {
 
   it('takes out of the detail anything that could be a link, a mention or markup', () => {
     const line = namedFailures(failedTests('not ok 1 - @org/team [x](https://evil.example) www.evil.example | <img src=x> `y` closes #12 **b**\n'))
-    expect(line).not.toMatch(/[@#[\]|<`*!]|:\/\/|www\./)
-    expect(line).toBe('org/team x (https evil.example) evil.example img src=x> y closes 12 b')
+    expect(line.slice(1, -1)).not.toMatch(/[@#[\]|<`*!]|:\/\/|www\./)
+    expect(line).toBe('`org/team x (https evil.example) evil.example img src=x> y closes 12 b`')
+  })
+
+  it('puts each name in a code span, where GitHub links and formats nothing', () => {
+    const line = namedFailures(failedTests('not ok 1 - _www.evil.example/login\nnot ok 2 - see GH-12\nnot ok 3 - __init__ `works`\n'))
+    expect(line).toBe('`_www.evil.example/login`, `see GH-12`, `__init__ works`')
+  })
+
+  it.each([
+    ['deep TAP suites over many tests', `${Array.from({ length: 16 }, (_, i) => `${' '.repeat(i)}# Subtest: ${' > a'.repeat(900)}\n`).join('')}${Array.from({ length: 2500 }, (_, i) => `${' '.repeat(16)}not ok ${i} - x${i}\n`).join('')}`],
+  ])('reads %s quickly', (_, text) => {
+    const started = Date.now()
+    failedTests(text)
+    expect(Date.now() - started).toBeLessThan(2000)
   })
 
   it('reads a long hostile output quickly', () => {

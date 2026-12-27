@@ -13,12 +13,23 @@ export interface FailedTests {
   cut?: true
 }
 
+/**
+ * Whether failed tests are named at all, in the detail and in the evidence (sandbox-qa.md section
+ * 2). The one switch: false, and nothing reads a name or carries one.
+ */
+export const NAME_FAILED_TESTS: boolean = true
+
 const NAMES_KEPT = 20
 const NAME_CHARS = 200
 const NAMED_IN_DETAIL = 3
 const DETAIL_NAME_CHARS = 80
 // Past this a line holds no name worth reading.
 const LINE_CHARS = 4000
+// The names are the change author's to write and are read on the gate's own thread, where a slow
+// read holds off the run's deadline: bound how long a name, how many are scrubbed and how deep.
+const READ_NAME_CHARS = 1000
+const NAMES_SCRUBBED = 100
+const SUITE_LEVELS = 20
 const CUT_LINE = '[... output cut ...]'
 
 const ANSI = new RegExp(String.raw`\u001b\[[0-9;?]*[A-Za-z]`, 'g')
@@ -31,13 +42,18 @@ const JS_FILE = /\.[cm]?[jt]sx?\b/
 /** The failed tests a run's output names, or undefined when it names none. */
 export function failedTests(output: string): FailedTests | undefined {
   const { lines, cut } = linesOf(output)
-  const found = new Set([...tapFailures(lines), ...specFailures(lines), ...jsFailures(lines), ...mochaFailures(lines), ...pytestFailures(lines)])
+  const read = [...tapFailures(lines), ...specFailures(lines), ...jsFailures(lines), ...mochaFailures(lines), ...pytestFailures(lines)]
+  const found = new Set(read.filter((n) => n.length <= READ_NAME_CHARS))
   // A suite fails because a test in it did: the test is the one to name.
   const suites = new Set<string>()
-  for (const name of found) for (let at = name.indexOf(' > '); at !== -1; at = name.indexOf(' > ', at + 3)) suites.add(name.slice(0, at))
-  const names = [...new Set([...found].filter((n) => !suites.has(n)).map(clean))].filter((n) => n !== '')
+  for (const name of found) {
+    for (let at = name.indexOf(' > '), level = 0; at !== -1 && level < SUITE_LEVELS; at = name.indexOf(' > ', at + 3), level++) suites.add(name.slice(0, at))
+  }
+  const tests = [...found].filter((n) => !suites.has(n))
+  const names = [...new Set(tests.slice(0, NAMES_SCRUBBED).map(clean))].filter((n) => n !== '')
   if (names.length === 0) return undefined
-  return { names: names.slice(0, NAMES_KEPT), ...(names.length > NAMES_KEPT ? { leftOut: names.length - NAMES_KEPT } : {}), ...(cut ? { cut: true as const } : {}) }
+  const leftOut = Math.max(0, names.length - NAMES_KEPT) + Math.max(0, tests.length - NAMES_SCRUBBED)
+  return { names: names.slice(0, NAMES_KEPT), ...(leftOut > 0 ? { leftOut } : {}), ...(cut ? { cut: true as const } : {}) }
 }
 
 /** `a > b, c and 4 more`, fit for a public pull request, or '' with nothing to name. */
@@ -74,9 +90,12 @@ function clean(name: string): string {
 
 // The detail lands in a Markdown table on a pull request, and a test's name is the change
 // author's to write: no link, mention, issue reference, HTML or table cell can come out of one.
+// The code span is what stops `_www.host`, `GH-12`, a commit's sha and `__name__`, which GitHub
+// links or formats from characters an ordinary test name needs.
 function plainText(name: string): string {
   const plain = name.replace(/:\/\/|\bwww\./gi, ' ').replace(/[^\p{L}\p{N} .,:;/_>()'"=+%-]/gu, ' ').replace(/\s+/g, ' ').trim()
-  return plain.length > DETAIL_NAME_CHARS ? `${plain.slice(0, DETAIL_NAME_CHARS).trimEnd()}...` : plain
+  if (plain === '') return ''
+  return `\`${plain.length > DETAIL_NAME_CHARS ? `${plain.slice(0, DETAIL_NAME_CHARS).trimEnd()}...` : plain}\``
 }
 
 // TAP nests a subtest under `# Subtest: <name>`, four spaces deeper each time.
@@ -91,7 +110,11 @@ function tapFailures(lines: string[]): string[] {
     if (indent === undefined) continue
     while (open.length > 0 && open[open.length - 1]!.indent >= indent) open.pop()
     if (sub) open.push({ indent, name: unescape(sub[2]!) })
-    else if (!/(?<!\\)# (?:TODO|SKIP)\b/i.test(failed![2]!)) out.push([...open.map((o) => o.name), unescape(failed![2]!)].join(' > '))
+    else if (!/(?<!\\)# (?:TODO|SKIP)\b/i.test(failed![2]!)) {
+      // Its suites' names repeat on every failure under them, so one too long is never built.
+      const long = open.reduce((n, o) => n + o.name.length + 3, failed![2]!.length) > READ_NAME_CHARS
+      if (!long) out.push([...open.map((o) => o.name), unescape(failed![2]!)].join(' > '))
+    }
   }
   return out
 }

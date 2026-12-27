@@ -41,7 +41,7 @@ async function gate(base: string, head: string, exec: Exec = spawnExec) {
     return exec(cmd, args, opts)
   }
   const ctx = { baseDir: await checkout(base), headDir: await checkout(head), changedPaths: [] } as unknown as GateContext
-  const r = await sandboxTestsProvider({ exec: watched }).run(ctx)
+  const r = await sandboxTestsProvider({ exec: watched, nameFailedTests: true }).run(ctx)
   for (const tag of tags) expect(spawnSync('docker', ['image', 'inspect', tag], { stdio: 'ignore' }).status, `${tag} is removed`).not.toBe(0)
   return { ...r, ev: r.evidence as SandboxTestsEvidence, ran }
 }
@@ -50,7 +50,7 @@ describe.skipIf(!run)('the tests check re-runs a failure once, in real Docker', 
   it('fails a change whose test fails both times on head and passes on base', async () => {
     const r = await gate(STEADY, BROKEN)
     expect(r.status, r.detail).toBe('fail')
-    expect(r.detail).toMatch(/fail again on a second run \(exit 1\)\. Failed both times: settles in time$/)
+    expect(r.detail).toMatch(/fail again on a second run \(exit 1\)\. Failed both times: `settles in time`$/)
     expect(r.ev.rerun).toMatchObject({ outcome: 'failed', exitCode: 1 })
     expect(r.ran).toEqual(['build', 'run', 'build', 'run', 'run'])
   }, 900_000)
