@@ -362,7 +362,7 @@ async function openDeclared(app: BootedApp, ctx: GateContext, options: UiRunOpti
         )
         if (!('runs' in side)) return null
         return new Map(
-          side.runs.flatMap((r) => r.pages).flatMap((p) => (p.page.kind === 'route' ? [[p.page.template, p.outcome === 'broke' ? 'broke' : (p.landed ?? 'opened')] as const] : [])),
+          side.runs.flatMap((r) => r.pages).flatMap((p) => (p.page.kind === 'route' ? [[p.page.template, p.outcome === 'broke' ? 'broke' : p.statusClass === '4xx' ? 'client-error' : (p.landed ?? 'opened')] as const] : [])),
         )
       },
     },

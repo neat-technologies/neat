@@ -82,13 +82,37 @@ export function deniedUrl(url, words) {
   return words.some((w) => new RegExp(`(^|[^a-z0-9])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(path.toLowerCase()))
 }
 
-/** Stop a declared page's navigations and script requests to a denied path. Stylesheets, scripts and images pass. */
+/** Stop a declared page's own navigations to a denied path at once. Everything else is `guardProxy`'s. */
 export async function guardRequests(context, deny) {
-  const watched = new Set(['document', 'fetch', 'xhr', 'eventsource'])
   await context.route('**/*', (route) => {
     const request = route.request()
-    return watched.has(request.resourceType()) && deniedUrl(request.url(), deny) ? route.abort() : route.continue()
+    return request.resourceType() === 'document' && deniedUrl(request.url(), deny) ? route.abort() : route.continue()
   })
+}
+
+/**
+ * A proxy inside the driver's container that every request of a declared page's browser goes through.
+ * One to a denied path is answered 204 and never sent: a redirect's next hop, a beacon, a prefetch and
+ * an image included, none of which Playwright's `route` sees. 204 leaves a navigation where it was and
+ * throws nothing in the page, so NEAT's own guard never makes a page read as broken.
+ */
+export async function guardProxy(deny, http) {
+  const server = http.createServer((req, res) => {
+    if (deniedUrl(req.url, deny)) return void res.writeHead(204).end()
+    const up = http.request(req.url, { method: req.method, headers: req.headers }, (from) => {
+      res.writeHead(from.statusCode, from.headers)
+      from.pipe(res)
+    })
+    // No answer upstream is no answer here, as it is without the proxy.
+    up.on('error', () => res.destroy())
+    res.on('close', () => up.destroy())
+    req.pipe(up)
+  })
+  // TLS and web sockets: the sandbox network has no route out, and a path in a tunnel can't be read.
+  server.on('connect', (_req, socket) => socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'))
+  server.on('clientError', (_err, socket) => socket.destroy())
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { url: `http://127.0.0.1:${server.address().port}`, close: () => (server.closeAllConnections(), server.close()) }
 }
 
 /**
@@ -430,8 +454,10 @@ async function main() {
   } else {
     const pw = await import('playwright')
     const runs = []
+    const guard = plan.report ? await guardProxy(plan.report.deny, await import('node:http')) : null
     for (const e of plan.engines) {
-      const browser = await pw[e.engine].launch()
+      // `<-loopback>`: the browser's own loopback goes through the guard too.
+      const browser = await pw[e.engine].launch(guard ? { proxy: { server: guard.url, bypass: '<-loopback>' } } : {})
       try {
         const deviceDescriptor = e.device ? pw.devices[e.device] : undefined
         runs.push(await visitAll(browser, plan, { ...e, deviceDescriptor }, outDir, path.join))
@@ -439,6 +465,7 @@ async function main() {
         await browser.close()
       }
     }
+    guard?.close()
     out = { runs }
   }
   process.stdout.write(JSON.stringify(out) + '\n')

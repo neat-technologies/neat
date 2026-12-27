@@ -125,7 +125,7 @@ export interface PageOpener {
   origin: string
   send(requests: AppRequest[]): Promise<AppResponse[] | null>
   /** Each page's outcome by template; a page left out was out of time. Null when the browser gave no answer. */
-  browse(plan: PageBrowserPlan): Promise<Map<string, 'opened' | 'broke' | 'sign-in' | 'redirect'> | null>
+  browse(plan: PageBrowserPlan): Promise<Map<string, 'opened' | 'broke' | 'sign-in' | 'redirect' | 'client-error'> | null>
 }
 
 /**
@@ -273,10 +273,12 @@ export function withDeclaredPages(
   const prefix = judgedNote === '' ? '' : `${judgedNote}; `
   const note = sentence(pages, head, base, NOTE_MAX - prefix.length)
   const full = sentence(pages, head, base, Number.POSITIVE_INFINITY).text
-  const coverage: GateCoverageNote = {
+  const coverage: GateCoverageNote & { empty?: never } = {
     note: prefix + note.text,
     covered: (ui.coverage?.covered ?? 0) + note.opened,
     total: judged + pages.length,
   }
-  return { ...ui, detail: judged === 0 && ui.status === 'pass' ? full : `${ui.detail}; ${full}`, coverage }
+  const detail = judged === 0 && ui.status === 'pass' ? full : `${ui.detail}; ${full}`
+  // A pass on an app with pages is never `empty`: they were asked for (no-regression-gate.md section 5).
+  return ui.status === 'pass' ? { ...ui, detail, coverage, judged: true } : { ...ui, detail, coverage }
 }

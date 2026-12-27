@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { promises as fs } from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { NodeType, type GraphNode, type UiSideResult } from '@neat.is/types'
@@ -136,11 +137,31 @@ describe('the driver and core read a path the same way', () => {
       expect(driver.deniedUrl(`http://app:3000${p}`, ['logout', 'reset', 'delete', 'wipe']), p).toBe(isDestructiveGet(p, ['wipe']))
     }
   })
-  it('stops navigations and script requests to a denied path, and lets assets through', async () => {
+  it('stops a navigation to a denied path, and leaves the rest to the proxy', async () => {
     let handler: (r: unknown) => unknown = () => undefined
     await driver.guardRequests({ route: async (_glob: string, h: typeof handler) => { handler = h } }, ['reset'])
     const verdict = (url: string, type: string) => handler({ request: () => ({ url: () => url, resourceType: () => type }), abort: () => 'abort', continue: () => 'continue' })
-    expect([verdict('http://a/reset', 'document'), verdict('http://a/reset', 'fetch'), verdict('http://a/reset.css', 'stylesheet'), verdict('http://a/x', 'document')]).toEqual(['abort', 'abort', 'continue', 'continue'])
+    expect([verdict('http://a/reset', 'document'), verdict('http://a/reset', 'fetch'), verdict('http://a/reset.css', 'stylesheet'), verdict('http://a/x', 'document')]).toEqual(['abort', 'continue', 'continue', 'continue'])
+  })
+
+  it('never sends a denied request through the proxy, a redirect hop included, and passes the rest', async () => {
+    const hits: string[] = []
+    const app = http.createServer((q, r) => {
+      hits.push(q.url!)
+      if (q.url === '/go') return void r.writeHead(302, { location: '/reset' }).end()
+      r.setHeader('set-cookie', ['a=1', 'b=2'])
+      r.end('ok')
+    })
+    await new Promise<void>((r) => app.listen(0, '127.0.0.1', r))
+    const origin = `http://127.0.0.1:${(app.address() as { port: number }).port}`
+    const guard = await driver.guardProxy(['reset'], http)
+    const via = (p: string) => new Promise<http.IncomingMessage>((res) => http.get({ host: '127.0.0.1', port: new URL(guard.url).port, path: origin + p }, (m) => { m.resume(); res(m) }))
+    expect((await via('/ok')).headers['set-cookie']).toEqual(['a=1', 'b=2'])
+    expect((await via('/go')).statusCode).toBe(302)
+    for (const p of ['/reset', '/ReSet?x=1', '/re%73et', '/re%2573et']) expect((await via(p)).statusCode).toBe(204)
+    expect(hits).toEqual(['/ok', '/go'])
+    guard.close()
+    app.close()
   })
 })
 
@@ -153,6 +174,7 @@ describe('what ui says', () => {
   it('counts what was opened and what was not, with the reason', () => {
     expect(withDeclaredPages(none, pages, outcomes(head), null)).toEqual({
       ...none,
+      judged: true,
       detail: '5 pages found: 3 opened, 1 needs a value for :id, 1 redirects to sign-in',
       coverage: { note: '5 pages found: 3 opened, 1 needs a value for :id, 1 redirects to sign-in', covered: 3, total: 5 },
     })
