@@ -168,6 +168,21 @@ export interface AppOptions extends PlanOptions {
 // Requests go to the request container a few at a time, so one call's arguments stay small.
 const BATCH = 10
 
+/**
+ * Send requests in order until `stopAt` (epoch ms by `now`): no batch starts after it. The answers sent so far, which
+ * may be fewer than the requests, or null when a batch could not be sent.
+ */
+export async function sendUntil(app: BootedApp, requests: AppRequest[], stopAt: number, now: () => number = Date.now): Promise<AppResponse[] | null> {
+  const responses: AppResponse[] = []
+  for (let i = 0; i < requests.length; i += BATCH) {
+    if (now() >= stopAt) break
+    const batch = await app.send(requests.slice(i, i + BATCH))
+    if (batch === null) return null
+    responses.push(...batch)
+  }
+  return responses
+}
+
 /** Send a long list of requests in order. null when any part of it could not be sent. */
 export async function sendAll(app: BootedApp, requests: AppRequest[]): Promise<AppResponse[] | null> {
   const responses: AppResponse[] = []

@@ -156,7 +156,7 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * a checkout has recorded traffic. The openapi check is only there when the head's policy.json
  * has an `openapi` rule covering `violated`.
  */
-export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown): Promise<GateConditionProvider[]> {
+export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
   // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
   const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv(), deadline: gateDeadlineFromEnv() })]
   const base = await readQaConfig(baseDir)
@@ -187,11 +187,6 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   providers.push(n8nWorkflowsProvider())
   const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
   if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
-  // A Recon QA agent pass's findings (recon-findings.md): the agent's call is advisory, and the
-  // replay with no model is what can block. Both are left out when no pass was handed over.
-  if (agentPass !== undefined) {
-    providers.push(reconAgentProvider({ pass: agentPass }), reconReproProvider({ pass: agentPass, denyWords }))
-  }
   // Recon's graph oracles (recon-oracles.md): both sides booted beside their own neat-sink, the
   // same traffic sent, and the run's spans read into a scratch graph per side. In the run only
   // when there is traffic to send.
@@ -211,6 +206,11 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
     // Recorded UI flows, replayed on base and head with no model (ADR-320, recon-ui-flows.md).
     sandboxUiReplayProvider({ checks: resolved.suite.checks }),
   )
+  // A Recon QA agent pass's findings (recon-findings.md), run last so a long replay can't take the other checks'
+  // time: it stops itself before the gate's deadline. The agent's call is advisory; the replay is what can block.
+  if (agentPass !== undefined) {
+    providers.push(reconAgentProvider({ pass: agentPass }), reconReproProvider({ pass: agentPass, denyWords, ...(deadline !== undefined ? { deadline } : {}) }))
+  }
   const taken = new Set(providers.map((p) => p.name))
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...withSuiteChecks(providers, resolved.suite.checks)]
 }
@@ -354,9 +354,11 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   // `violated` check as held by it; without it a `block` rule covering `violated` fails closed
   // (formal-proofs.md section 7).
   const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => {
-    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass) : gateProviders.list()
+    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass, deadline) : gateProviders.list()
+    // The agent findings' replay runs after the proof checks too, so it can't take their time (recon-findings.md section 3).
+    const replay = checks.filter((p) => p.name === 'recon-agent' || p.name === 'recon-repro')
     return [
-      ...checks,
+      ...checks.filter((p) => !replay.includes(p)),
       ...(await formalGateProviders({
         headDir,
         sandbox: { openapiViolated: checks.some((p) => p.name === 'openapi') },
@@ -364,6 +366,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
         ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
         ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
       })),
+      ...replay,
     ]
   }
   // Only the ceilings the caller set: an unset one is measured at its default and only warns (ADR-325).
