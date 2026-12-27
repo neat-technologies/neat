@@ -728,6 +728,9 @@ describe('Supabase connector — full pull/map/fuse via runConnectorPoll (docs/c
     )
 
     expect(result).toEqual({ signalCount: 2, edgesCreated: 1, edgesUpdated: 1, unresolved: 0 })
+    expect(connector.pollWarning?.()).toBe(
+      'database statements not read: permission denied; grant pg_read_all_stats to the configured Postgres role',
+    )
     expect(summaries).toHaveLength(1)
     expect(summaries[0]).toContain('pg_read_all_stats')
     expect(summaries[0]).toContain('continuing with Management API log surface')
