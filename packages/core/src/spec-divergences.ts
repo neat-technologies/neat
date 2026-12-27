@@ -18,7 +18,7 @@ import type {
   RouteNode,
   ServiceNode,
 } from '@neat.is/types'
-import { EdgeType, NodeType, Provenance, serviceId } from '@neat.is/types'
+import { EdgeType, NodeType, Provenance, isPageRoute, serviceId } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { normalizePathTemplate } from './identity/route.js'
 import { routeMatchesTemplate } from './ingest/route.js'
@@ -170,7 +170,8 @@ export function serviceRoutesOf(
  * neither (an observed-first route gone STALE) is not judged.
  */
 export function isJudgedRoute(r: ServiceRoute): boolean {
-  return r.observed.length > 0 || r.extracted
+  // A declared page answers a browser: no OpenAPI operation describes it (divergence-query.md §5k).
+  return !isPageRoute(r.node) && (r.observed.length > 0 || r.extracted)
 }
 
 /** Whether an operation matches a route of `service` (decision 2): the function every OpenAPI check, the gate's included, matches by. */
@@ -228,7 +229,7 @@ export function specFindings(graph: NeatGraph, coverage: readonly SpecCoverage[]
     const covers = [...specs.values()].sort((a, b) => a.spec.file.localeCompare(b.spec.file))
     const serviceRoutes = serviceRoutesOf(graph, service, routes)
     const allOps = covers.flatMap((c) => c.spec.operations.map((op) => ({ op, cover: c })))
-    const reached = serviceRoutes.some((r) => r.extracted)
+    const reached = serviceRoutes.some((r) => r.extracted && !isPageRoute(r.node))
 
     // spec-unimplemented: an operation no RouteNode, EXTRACTED or OBSERVED, matches.
     for (const cover of covers) {

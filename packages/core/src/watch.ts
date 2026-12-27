@@ -228,6 +228,10 @@ export function classifyChange(relPath: string, specFiles?: ReadonlySet<string>)
   // manifests and tool configs never are.
   if (isFlagFileCandidate) phases.add('n8n')
 
+  // An .mdx file can be a Next.js page (static-extraction.md, "Next.js pages"). It is no source
+  // file to any other phase.
+  if (base.endsWith('.mdx')) phases.add('routes')
+
   if (/\.ya?ml$/.test(base) && !isComposeFileName(base)) {
     // Generic yaml — could be an ORM file, k8s manifest, or random config.
     // Cheap to run databases + configs; if it was infra, the dir-name check

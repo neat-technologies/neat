@@ -1,4 +1,4 @@
-import type { ErrorEvent } from '@neat.is/types'
+import { isPageRoute, type ErrorEvent } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { handleSpan, readErrorEvents, type IngestContext } from '../ingest.js'
 import { parseOtlpRequest, type OtlpTracesRequest, type ParsedSpan } from '../otel.js'
@@ -123,7 +123,7 @@ export async function buildScratchGraph(input: {
   const known = new Set<string>()
   input.extracted.forEachNode((_id, a) => {
     const n = a as { type?: string; service?: unknown; name?: unknown }
-    if (n.type === 'RouteNode' && typeof n.service === 'string') routed.add(n.service)
+    if (n.type === 'RouteNode' && !isPageRoute(n) && typeof n.service === 'string') routed.add(n.service)
     if (n.type === 'ServiceNode' && typeof n.name === 'string') known.add(n.name)
   })
   return {
