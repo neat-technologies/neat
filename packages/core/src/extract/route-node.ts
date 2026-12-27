@@ -22,6 +22,16 @@ export function upsertRouteNode(graph: NeatGraph, node: RouteNode): boolean {
       discoveredVia: 'merged',
     })
   }
+  // Whether the path is a page or an API route follows the latest declaration too (neat#2452): a
+  // page replaced by a `route.*` handler at the same path drops the marker, and its location moves.
+  if ((existing.page === true) !== (node.page === true)) {
+    graph.mergeNodeAttributes(node.id, {
+      ...(node.path !== undefined ? { path: node.path } : {}),
+      ...(node.line !== undefined ? { line: node.line } : {}),
+    })
+    if (node.page) graph.mergeNodeAttributes(node.id, { page: true })
+    else graph.removeNodeAttribute(node.id, 'page' as never)
+  }
   // Whether the declared prefix is assumed from a settings default follows the
   // latest declaration, so a prefix that became a literal drops the marker.
   if (node.prefixSource) {

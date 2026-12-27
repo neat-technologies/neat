@@ -98,6 +98,8 @@ On main, an id is qualified with `@<env>` unless it already contains `@<env>:` (
 
 ## Per-type dispatch
 
+A rule or condition that names `RouteNode` means a route a client calls. A declared page (`RouteNode.page`, neat#2452) is not a `RouteNode` to it, as a subject or as a target, in the evaluators and in the proofs alike (`policyNodeType` in `@neat.is/types`), so a policy written for API routes holds the same nodes it held before pages were read.
+
 ```ts
 const policyEvaluators: Record<RuleType, Evaluator> = {
   structural,

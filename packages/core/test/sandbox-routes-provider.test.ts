@@ -389,3 +389,39 @@ describe('the QA file', () => {
     expect(r.evidence).toMatchObject({ pageTemplates: [], pageTemplateCount: 0 })
   })
 })
+
+describe('declared pages are left to the ui check (neat#2452)', () => {
+  const withPages = (routes: Array<[string, string]>, pages: string[]): NeatGraph => {
+    const g = graphOf(routes)
+    for (const p of pages) {
+      const id = `route:svc:GET ${p}`
+      g.addNode(id, { id, type: NodeType.RouteNode, name: p, service: 'svc', method: 'GET', pathTemplate: p, page: true } as never)
+    }
+    return g
+  }
+  let dir = ''
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-routes-pages-'))
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+    await fs.writeFile(path.join(dir, 'side'), 'head')
+  })
+  afterEach(async () => fs.rm(dir, { recursive: true, force: true }))
+
+  it('never calls a page, so a broken one cannot fail the check', async () => {
+    const g = withPages([['GET', '/api/ping']], ['/about', '/pricing'])
+    const docker = fakeDocker({ statusFor: (p) => (p === '/api/ping' ? 200 : 500) })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run({ baseDir: dir, headDir: dir, baseGraph: g, headGraph: g, changedPaths: [] } as GateContext)
+    // `GET /` is the readiness call every boot makes.
+    expect(docker.driven()).toEqual(['GET /', 'GET /api/ping'])
+    expect(r).toMatchObject({ status: 'pass', detail: 'called 1 route in the sandbox, none errored; 2 pages left to the ui check' })
+  })
+
+  it('boots nothing for an app that declares only pages, as before they were read', async () => {
+    const g = withPages([], ['/'])
+    const docker = fakeDocker()
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run({ baseDir: dir, headDir: dir, baseGraph: g, headGraph: g, changedPaths: [] } as GateContext)
+    expect(docker.calls).toEqual([])
+    expect(r).toMatchObject({ status: 'pass', evidence: { outcome: 'no-routes' }, detail: 'none extracted, not applicable; 1 page left to the ui check' })
+    expect(routesApplicable(g)).toBe(false)
+  })
+})
