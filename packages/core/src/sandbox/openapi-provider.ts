@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { GateCoverageEmpty, GateUnknownReason, Policy } from '@neat.is/types'
-import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import type { GateUnknownReason, Policy } from '@neat.is/types'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import { normalizePathTemplate } from '../identity/route.js'
 import { loadOpenApiSpec, normalizeSpecPath, type OpenApiOperation, type OpenApiSpec } from '../openapi.js'
 import { resolveOnViolation } from '../policy.js'
@@ -203,13 +203,13 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
           specErrors: 0,
           bootMs: null,
         }
-        const result = (status: GateProviderResult['status'], detail: string, evidence: SandboxOpenApiEvidence, extra: { reason?: GateUnknownReason; note?: string; empty?: GateCoverageEmpty } = {}): GateProviderResult => ({
+        const result = (status: ProviderStatus, detail: string, evidence: SandboxOpenApiEvidence, extra: { reason?: GateUnknownReason; note?: string } = {}): GateProviderResult => ({
           name: 'openapi',
-          status,
+          ...providerStatus(status),
           detail,
           evidence,
           ...(status === 'unknown' && extra.reason ? { reason: extra.reason } : {}),
-          ...(extra.note ? { coverage: { note: extra.note, covered: evidence.called, total: evidence.operations, ...(extra.empty ? { empty: extra.empty } : {}) } } : {}),
+          ...(extra.note ? { coverage: { note: extra.note, covered: evidence.called, total: evidence.operations } } : {}),
         })
 
         const head = await loadSpecs(ctx.headDir, files)
@@ -241,7 +241,8 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         const skipNote = skipped.length === 0 ? '' : `; ${skipped.length} skipped (${[...new Set(skipped.map((s) => s.reason === 'method' ? 'method not in routes.methods' : 'destructive GET'))].join(', ')})`
         if (planned.length === 0) {
           const why = base.operations === 0 ? 'no operations declared in the named specs' : `none of ${base.operations} operations can be called`
-          return result('pass', `${why}, not applicable`, { ...base, outcome: 'no-operations' }, { note: `called 0 of ${base.operations} operations${skipNote}`, empty: 'nothing-to-check' })
+          const evidence = { ...base, outcome: 'no-operations' as const }
+          return emptyPass('openapi', `${why}, not applicable`, { note: `called 0 of ${base.operations} operations${skipNote}`, covered: 0, total: base.operations, empty: 'nothing-to-check' }, { evidence })
         }
 
         const requests = planned.map((p) => buildOpenApiRequest(p.spec, p.op))
@@ -279,7 +280,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         const unjudgedNote = base.bodiesNotJudged === 0 ? '' : `; ${base.bodiesNotJudged} response bod${base.bodiesNotJudged === 1 ? 'y' : 'ies'} not judged`
         const note = `called ${planned.length} of ${base.operations} operations${skipNote}${unjudgedNote}`
         if (onHead.length === 0) {
-          return result('pass', `called ${planned.length} ${noun} in the sandbox, none violates its spec`, base, { note })
+          return result('judged', `called ${planned.length} ${noun} in the sandbox, none violates its spec`, base, { note })
         }
 
         // Something violates on head. Ask base the same requests and judge against base's spec,
@@ -333,10 +334,10 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         }
         const advisoryNote = evidence.advisory === 0 ? '' : `; ${evidence.advisory} more only log or alert rules cover`
         if (fresh.length === 0) {
-          return result('pass', `called ${planned.length} ${noun} in the sandbox, ${evidence.alreadyViolating} violate their spec on base and head alike, none newly`, evidence, { note })
+          return result('judged', `called ${planned.length} ${noun} in the sandbox, ${evidence.alreadyViolating} violate their spec on base and head alike, none newly`, evidence, { note })
         }
         if (failing.length === 0) {
-          return result('pass', `called ${planned.length} ${noun} in the sandbox, ${fresh.length} newly violate their spec, each covered only by log or alert rules`, evidence, { note })
+          return result('judged', `called ${planned.length} ${noun} in the sandbox, ${fresh.length} newly violate their spec, each covered only by log or alert rules`, evidence, { note })
         }
         return result('fail', `${failing.length} of ${planned.length} operations violate their spec on head and did not on base${advisoryNote}`, { ...evidence, outcome: 'failed' }, { note })
       })()

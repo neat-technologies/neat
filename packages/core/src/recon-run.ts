@@ -164,7 +164,6 @@ interface HostedRun {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined)
 
-/** K1's run as a Recon run view. A run still in flight is `in-flight`; a cancelled one `cancelled`. */
 /** A hosted condition's `coverage.empty`, kept only on a pass and only from the closed set. */
 function hostedEmpty(c: Record<string, unknown>): { empty?: GateCoverageEmpty } {
   if (c.status !== 'pass' || typeof c.coverage !== 'object' || c.coverage === null) return {}
@@ -172,6 +171,7 @@ function hostedEmpty(c: Record<string, unknown>): { empty?: GateCoverageEmpty } 
   return empty.success ? { empty: empty.data } : {}
 }
 
+/** K1's run as a Recon run view. A run still in flight is `in-flight`; a cancelled one `cancelled`. */
 export function viewOfHostedRun(run: HostedRun): ReconRunView {
   const status = run.status === 'queued' || run.status === 'running' || run.status === 'cancelled' ? run.status : 'completed'
   const conditions: ReconRunCondition[] = Array.isArray(run.conditions)

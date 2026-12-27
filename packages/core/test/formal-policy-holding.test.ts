@@ -192,6 +192,17 @@ describe('proven-policies holds grace-period policies with the evaluator', () =>
     expect((r.evidence as { heuristicHold: { newViolations: unknown[] } }).heuristicHold.newViolations).toEqual([])
   })
 
+  it('an empty policy.json is a pass that checked nothing, flagged, never a plain pass (neat-infra#757)', async () => {
+    // Lean accepts the empty rule list: the fake answers as Lean does when every theorem holds.
+    const proves = {
+      lean: async () => ({}) as never,
+      check: async () => ({ ok: true, output: "'ok' does not depend on any axioms", nonStandardAxioms: [], timedOut: false }),
+    }
+    const r = await run([], shop(), grown(), proves)
+    expect(r).toMatchObject({ status: 'pass', coverage: { note: 'policies proven', covered: 0, total: 0, empty: 'nothing-to-check' } })
+    expect(r.detail).toMatch(/0 encoded policies/)
+  })
+
   it('a non-block blast-radius policy is outside, not held', async () => {
     const r = await run([radius('error')], shop(), grown(), noLean)
     expect(r.status).toBe('unknown')

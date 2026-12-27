@@ -96,7 +96,7 @@ export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderR
   const newErrors = [...fresh.values()].sort((a, b) => errorKey(a as never).localeCompare(errorKey(b as never)))
   if (newErrors.length === 0) {
     const { line, observed } = saw(base, head)
-    return passOrIndistinct({ name, status: 'pass', detail: `no error the base run did not raise (${line})`, evidence: { observed } }, base, head)
+    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no error the base run did not raise (${line})`, evidence: { observed } }, base, head)
   }
   const nodes = [...new Set(newErrors.map((e) => e.affectedNode))]
   return {
@@ -121,7 +121,7 @@ export function reconDivergences(base: ScratchSide, head: ScratchSide): GateProv
   const evidence = { counted: counted.map(shape), listed: introduced.filter((d) => !isCountedDivergence(d)).map(shape) }
   if (counted.length === 0) {
     const { line, observed } = saw(base, head)
-    return passOrIndistinct({ name, status: 'pass', detail: `no counted divergence introduced (${evidence.listed.length} listed; ${line})`, evidence: { ...evidence, observed } }, base, head)
+    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no counted divergence introduced (${evidence.listed.length} listed; ${line})`, evidence: { ...evidence, observed } }, base, head)
   }
   return { name, status: 'fail', detail: `${counted.length} divergence${counted.length === 1 ? '' : 's'} introduced`, evidence }
 }
@@ -145,14 +145,14 @@ export function reconObservedBreaks(input: {
   const name = 'recon-observed-breaks'
   const unknown = noSpans(name, input.base, input.head)
   if (unknown) return unknown
-  const judged = (r: GateProviderResult) => passOrIndistinct(r, input.base, input.head)
-  if (!input.production) return judged({ name, status: 'pass', detail: NO_PRODUCTION, coverage: { note: NO_PRODUCTION, empty: 'no-production-graph' } })
+  const settle = (r: GateProviderResult) => passOrIndistinct(r, input.base, input.head)
+  if (!input.production) return settle({ name, status: 'pass', detail: NO_PRODUCTION, coverage: { note: NO_PRODUCTION, empty: 'no-production-graph' } })
   let env: string
   try {
     env = environmentFor(input.production)
   } catch {
     const note = 'several environments and none is production: production edges not checked'
-    return judged({ name, status: 'pass', detail: note, coverage: { note, empty: 'no-production-graph' } })
+    return settle({ name, status: 'pass', detail: note, coverage: { note, empty: 'no-production-graph' } })
   }
   const prod = input.production
   const breaks = new Map<string, { edge: string; type: string; service: string; target: string }>()
@@ -160,8 +160,9 @@ export function reconObservedBreaks(input: {
   if (edges.length === 0) {
     // A production graph with no runtime edge in production has nothing for this check to read.
     const note = 'no production edges in the production graph: production edges not checked'
-    return judged({ name, status: 'pass', detail: note, coverage: { note, empty: 'no-production-graph' } })
+    return settle({ name, status: 'pass', detail: note, coverage: { note, empty: 'no-production-graph' } })
   }
+  let exercisedCount = 0
   for (const e of edges) {
     // The same owning-service call recon-coverage.md section 2 reads, on the project graph.
     // A source no service owns is matched as itself.
@@ -177,10 +178,16 @@ export function reconObservedBreaks(input: {
     const stubbed = input.stubbedPeers?.has(e.target) ?? false
     // The error half needs base to have exercised the edge cleanly: "whose base twin had no
     // errors" (section 3), never an edge base didn't run.
+    if (b.hit || h.hit) exercisedCount++
     const broke = (!stubbed && b.hit && b.errors === 0 && h.hit && h.errors > 0) || (b.hit && !h.hit)
     if (broke) breaks.set(e.id, { edge: e.id, type: e.type, service, target: e.target })
   }
   const list = [...breaks.values()].sort((a, b) => a.edge.localeCompare(b.edge))
-  if (list.length === 0) return judged({ name, status: 'pass', detail: 'no production edge the run exercised broke' })
+  if (list.length === 0 && exercisedCount === 0) {
+    // Production has edges, but neither run exercised one: nothing here was judged.
+    const note = 'production edges exercised'
+    return settle({ name, status: 'pass', detail: 'neither run exercised a production edge', coverage: { note, covered: 0, total: edges.length, empty: 'nothing-to-check' } })
+  }
+  if (list.length === 0) return settle({ name, status: 'pass', judged: true, detail: 'no production edge the run exercised broke' })
   return { name, status: 'fail', detail: `${list.length} production edge${list.length === 1 ? '' : 's'} broke`, evidence: { breaks: list } }
 }

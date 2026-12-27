@@ -11,6 +11,7 @@ import {
   runGateProviders,
   type GateConditionProvider,
   type GateContext,
+  type GateProviderResult,
 } from '../src/gate-providers.js'
 import { buildGateVerdict, gateFromCheckouts, type GateCheckoutsDeps, type GateVerdictInput } from '../src/pr-verdict.js'
 import { makeGraph } from '../src/graph.js'
@@ -38,10 +39,10 @@ const emptyExtract: GateCheckoutsDeps['extract'] = async () => ({ extractionErro
 const provider = (
   name: string,
   required: boolean,
-  run: (ctx: GateContext) => Promise<GateCondition> | GateCondition,
+  run: (ctx: GateContext) => Promise<GateProviderResult> | GateProviderResult,
 ): GateConditionProvider => ({ name, required, run: async (ctx) => run(ctx) })
 
-const ok = (name: string): GateCondition => ({ name, status: 'pass', detail: 'ok' })
+const ok = (name: string): GateProviderResult => ({ name, status: 'pass', judged: true, detail: 'ok' })
 
 const ctx = (): GateContext => ({
   baseDir: '/b',
@@ -78,7 +79,7 @@ describe('runGateProviders', () => {
     const [u, p] = await runGateProviders(
       [
         provider('routes', true, () => ({ name: 'routes', status: 'unknown', detail: 'no plan', reason: 'no-runtime-plan' })),
-        provider('steps', true, () => ({ name: 'steps', status: 'pass', detail: 'ok', coverage: { note: 'none declared, not applicable' } })),
+        provider('steps', true, () => ({ name: 'steps', status: 'pass', judged: true, detail: 'ok', coverage: { note: 'none declared, not applicable' } })),
       ],
       ctx(),
     )
@@ -92,6 +93,18 @@ describe('runGateProviders', () => {
     expect(verdict.passed).toBe(true)
     expect(verdict.conditions.find((c) => c.name === 'steps')!.coverage).toEqual({ note: 'none declared, not applicable' })
     expect(buildGateVerdict(greenInput([{ condition: u!.condition, required: true }])).passed).toBe(false)
+  })
+
+  it('files a pass that says neither empty nor judged as unknown, NEAT side, and never strips judged onto the condition (neat-infra#757)', async () => {
+    const [bare, marked] = await runGateProviders(
+      [
+        provider('bare', true, () => ({ name: 'bare', status: 'pass', detail: 'looked at nothing' }) as never),
+        provider('marked', true, () => ok('marked')),
+      ],
+      ctx(),
+    )
+    expect(bare!.condition).toEqual({ name: 'bare', status: 'unknown', reason: 'sandbox-unavailable', detail: 'the bare check passed without saying whether it judged anything' })
+    expect(marked!.condition).toEqual({ name: 'marked', status: 'pass', detail: 'ok' })
   })
 
   it('keeps coverage.empty on a pass and drops it from any other status (neat-infra#757)', async () => {

@@ -126,7 +126,10 @@ export function renderRun(v: ReconRunView, headline?: string): ToolResponse {
   }
   // A pass that checked nothing is named, never counted as passed (neat-infra#757).
   const empty = v.conditions.filter((c) => c.status === 'pass' && c.empty)
-  for (const c of empty) lines.push(`  • nothing to check  ${c.name}${c.source === 'agent' ? ' (advisory)' : ''}: ${gateCoverageEmptyText(c.name, c.empty!)}`)
+  for (const c of empty) {
+    const words = gateCoverageEmptyText(c.name, c.empty!)
+    lines.push(`  • nothing to check  ${c.name}${c.source === 'agent' ? ' (advisory)' : ''}${words === 'nothing to check' ? '' : `: ${words}`}`)
+  }
   const passing = v.conditions.length - notPassing.length - empty.length
   if (passing > 0) lines.push(`  ${passing} condition(s) passed.`)
   if (v.blockers?.length) lines.push(`  Hosted Recon can't take a run right now: ${v.blockers.join('; ')}.`)

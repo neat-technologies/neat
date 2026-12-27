@@ -75,6 +75,10 @@ describe('renderRun', () => {
     expect(out).toContain('nothing to check  ui: no pages were opened')
     expect(out).toContain('nothing to check  recon-observed-breaks: production edges not checked: no production graph')
     expect(out).toContain('1 condition(s) passed.')
+    // A condition whose words are just "nothing to check" says it once.
+    const once = text(renderRun(view({ conditions: [{ name: 'openapi', status: 'pass', source: 'oracle', empty: 'nothing-to-check' }] })))
+    expect(once).toContain('nothing to check  openapi')
+    expect(once).not.toContain('openapi: nothing to check')
   })
 
   it('renders each directive from its fixed template, with its graph ids and locus', () => {

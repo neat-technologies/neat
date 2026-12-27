@@ -1,6 +1,5 @@
 import {
   UI_VISUAL_MAX_DIFF_RATIO,
-  type GateCoverageNote,
   type GateUnknownReason,
   type ReservedUiPlatform,
   type UiComparison,
@@ -8,7 +7,7 @@ import {
   type UiPlatform,
   type UiSideResult,
 } from '@neat.is/types'
-import type { GateProviderResult } from '../gate-providers.js'
+import { emptyPass, type GateProviderResult } from '../gate-providers.js'
 
 // The `ui` and `visual` conditions from a UI run's results (recon-ui.md section 6, Recon J4).
 // Pure. Booting, driving the browser and comparing screenshots happen in the driver image;
@@ -60,7 +59,7 @@ function outcomes(side: UiSideResult): Map<string, 'loaded' | 'broke'> {
 }
 
 /** `{ note, covered, total }`: pages visited on every engine a platform ran, of those planned. */
-function coverage(input: UiVerdictInput, head: UiSideResult | null): GateCoverageNote {
+function coverage(input: UiVerdictInput, head: UiSideResult | null): { note: string; covered: number; total: number } {
   const note = input.reserved.length > 0 ? `pages visited; ${input.reserved.join(', ')} not built yet` : 'pages visited'
   let total = 0
   let covered = 0
@@ -117,9 +116,9 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
     // nothing to visit, the way `routes` passes with no route to call.
     ui = cov.total! > 0
       ? unknown('ui', `no page was visited of ${cov.total} planned`)
-      : { name: 'ui', status: 'pass', detail: 'no pages to visit', coverage: { ...cov, empty: 'nothing-to-check' } }
+      : emptyPass('ui', 'no pages to visit', { ...cov, empty: 'nothing-to-check' })
   } else if (brokeOnHead.length === 0) {
-    ui = { name: 'ui', status: 'pass', detail: `${headOut.size} page visits, none broke on head`, coverage: cov }
+    ui = { name: 'ui', status: 'pass', judged: true, detail: `${headOut.size} page visits, none broke on head`, coverage: cov }
   } else if (input.base === undefined || isUnavailable(input.base)) {
     const why = isUnavailable(input.base) ? input.base.detail : 'base was not booted'
     ui = unknown('ui', `${brokeOnHead.length} page visits broke on head and base couldn't be checked: ${why}`, isUnavailable(input.base) ? input.base.reason : undefined)
@@ -133,7 +132,7 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
     } else if (unasked.length > 0) {
       ui = unknown('ui', `${unasked.length} page visits broke on head and weren't checked on base`)
     } else {
-      ui = { name: 'ui', status: 'pass', detail: `${headOut.size} page visits; ${both} broke on base and head alike`, coverage: cov }
+      ui = { name: 'ui', status: 'pass', judged: true, detail: `${headOut.size} page visits; ${both} broke on base and head alike`, coverage: cov }
     }
   }
 
@@ -151,7 +150,7 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
   } else if (comps.length === 0) {
     visual = cov.total! > 0
       ? unknown('visual', `no page was compared of ${cov.total} planned`)
-      : { name: 'visual', status: 'pass', detail: 'no pages to compare', coverage: cov.total === 0 ? { ...cov, empty: 'nothing-to-check' } : cov }
+      : emptyPass('visual', 'no pages to compare', { ...cov, empty: 'nothing-to-check' })
   } else {
     const over = comps.filter((c) => c.ratio !== null && c.ratio > UI_VISUAL_MAX_DIFF_RATIO)
     const missing = comps.filter((c) => c.ratio === null)
@@ -161,7 +160,7 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
     } else if (missing.length > 0) {
       visual = unknown('visual', `${missing.length} of ${comps.length} pages couldn't be captured on base or head`)
     } else {
-      visual = { name: 'visual', status: 'pass', detail: `${comps.length} pages within ${UI_VISUAL_MAX_DIFF_RATIO * 100}%`, coverage: cov }
+      visual = { name: 'visual', status: 'pass', judged: true, detail: `${comps.length} pages within ${UI_VISUAL_MAX_DIFF_RATIO * 100}%`, coverage: cov }
     }
   }
   // A pass on the proven engines says nothing about the others: their pages stay unproven.

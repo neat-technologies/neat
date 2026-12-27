@@ -1,5 +1,5 @@
 import type { GateUnknownReason } from '@neat.is/types'
-import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
@@ -107,12 +107,12 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
   // Every unknown carries a reason (no-regression-gate.md section 5, ADR-315): its outcome's, unless a
   // more precise one is spread over it.
   const result = (
-    status: GateProviderResult['status'],
+    status: ProviderStatus,
     detail: string,
     evidence: SandboxStepsEvidence,
   ): GateProviderResult => ({
     name: 'steps',
-    status,
+    ...providerStatus(status),
     detail,
     evidence,
     ...(status === 'unknown' ? { reason: stepsUnknownReason(evidence.outcome) } : {}),
@@ -164,19 +164,15 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           const bySuite = plan.denied.filter((d) => d.reason === 'suite-skip').length
           const why = bySuite === 0 ? 'as destructive GETs under the deny list' : bySuite === plan.denied.length ? "by the suite's flows.skip" : "by the deny list or the suite's flows.skip"
           const note = `${total} step${total === 1 ? '' : 's'} skipped ${why}, none left to run`
-          return {
-            ...result('pass', note, { ...none, outcome: 'all-denied', ...flowsRun }),
-            coverage: { note, covered: 0, total, empty: 'nothing-to-check' },
-          }
+          return emptyPass('steps', note, { note, covered: 0, total, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'all-denied', ...flowsRun } })
         }
         if (toRun.length === 0 && plan.skippedFlows.length > 0) {
           // Steps were declared, but every one belongs to a flow this change's selection left out.
           // Nothing to walk is not a failure (sandbox-qa.md section 5), so it passes and says so.
           const note = 'no accepted flow in this change\'s selection'
-          return {
-            ...result('pass', note, { ...none, outcome: 'no-selected-flows', ...flowsRun }),
-            coverage: { note, covered: 0, total: plan.skippedFlows.length, empty: 'nothing-to-check' },
-          }
+          return emptyPass('steps', note, { note, covered: 0, total: plan.skippedFlows.length, empty: 'nothing-to-check' }, {
+            evidence: { ...none, outcome: 'no-selected-flows', ...flowsRun },
+          })
         }
         const steps = toRun.map((s) => s.step)
         if (steps.length === 0) {
@@ -219,7 +215,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
               reason: first.reason ?? 'sandbox-unavailable',
             }
           }
-          return result('pass', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { ...evidence, outcome: 'passed' })
+          return result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { ...evidence, outcome: 'passed' })
         }
 
         const requests = steps.map(toRequest)
@@ -240,7 +236,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
         const failed = graded.filter((step) => step.status === 'fail')
         const noun = steps.length === 1 ? 'step' : 'steps'
         if (failed.length === 0) {
-          return result('pass', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed', ...flowsRun })
+          return result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed', ...flowsRun })
         }
         return result('fail', `${failed.length} of ${steps.length} QA ${noun} failed in the sandbox: ${failed[0]!.name}`, {
           steps: graded,

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { NodeType, type CaseTarget, type CasesEvidence, type GateUnknownReason, type QaCase } from '@neat.is/types'
-import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
+import type { GateConditionProvider, GateContext, GateProviderBody, GateProviderResult } from '../gate-providers.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import type { NeatGraph } from '../graph.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
@@ -274,7 +274,7 @@ function summarize(judged: readonly JudgedCase[], hosts: SandboxCasesEvidence['h
     const reason = unknown.find((r) => r.reason)?.reason ?? 'sandbox-unavailable'
     return { name: 'cases', status: 'unknown', detail, reason, coverage, evidence }
   }
-  return { name: 'cases', status: 'pass', detail, coverage, evidence }
+  return { name: 'cases', status: 'pass', judged: true, detail, coverage, evidence }
 }
 
 export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateConditionProvider {
@@ -322,7 +322,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
       const none = noEvidence
       const dir = which === 'base' ? ctx.baseDir : ctx.headDir
       const graph = which === 'base' ? ctx.baseGraph : ctx.headGraph
-      const stop = (result: Omit<GateProviderResult, 'name'>): SideRun => ({ ok: false, result: { name: 'cases', ...result } })
+      const stop = (result: GateProviderBody): SideRun => ({ ok: false, result: { name: 'cases', ...result } as GateProviderResult })
       const fixtures = await readStubFixtures(ctx.baseDir, ctx.headDir)
       if (!fixtures.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${fixtures.reason}`, evidence: none('bad-stubs') })
 

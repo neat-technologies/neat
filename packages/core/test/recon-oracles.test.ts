@@ -10,6 +10,7 @@ import { parseOtlpRequest } from '../src/otel.js'
 import type { NeatGraph } from '../src/graph.js'
 import { buildScratchGraph, readSinkBodies, RECON_ENV, type ScratchSide } from '../src/sandbox/recon-scratch.js'
 import { reconDivergences, reconErrors, reconObservedBreaks } from '../src/sandbox/recon-oracles.js'
+import { productionSet } from '../src/production-edges.js'
 
 // Recon's graph oracles (recon-oracles.md, neat#1982) on real @neat.is/otel-node spans: the
 // #1961 shop's captured OTLP (fixtures/otel-node-shop, neat#2008), Postgres up and down, and
@@ -210,6 +211,20 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     const head = await side(stat, await sinkText('failing', shop), shop)
     const breaks = reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base: quietBase, head })
     expect((breaks.evidence as { breaks: { target: string }[] } | undefined)?.breaks.map((b) => b.target) ?? []).not.toContain(DB)
+  })
+
+  it('with production edges neither run exercised the break oracle passes, flagged nothing-to-check (neat-infra#757)', async () => {
+    // A copy of one real production edge, moved onto two nodes neither run can reach.
+    const ghost = stat.copy() as NeatGraph
+    const real = productionSet(prod, 'production')[0]!
+    const src = `${real.source}-ghost`
+    const tgt = `${real.target}-ghost`
+    ghost.addNode(src, { ...prod.getNodeAttributes(real.source), id: src })
+    ghost.addNode(tgt, { ...prod.getNodeAttributes(real.target), id: tgt })
+    ghost.addEdgeWithKey(`${real.id}-ghost`, src, tgt, { ...real, id: `${real.id}-ghost`, source: src, target: tgt })
+    const head = await side(stat, await sinkText('healthy', shop), shop)
+    const r = reconObservedBreaks({ production: ghost, baseExtracted: stat, headExtracted: stat, base, head })
+    expect(r).toMatchObject({ status: 'pass', detail: 'neither run exercised a production edge', coverage: { note: 'production edges exercised', covered: 0, total: 1, empty: 'nothing-to-check' } })
   })
 
   it('no spans from a side is unknown with no-run-spans', async () => {
