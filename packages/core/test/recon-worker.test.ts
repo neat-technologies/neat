@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
 import type { GateRunRecord } from '@neat.is/types'
 import { advisoryConditionNames } from '../src/pr-verdict.js'
-import { CONDITIONS_DROPPED, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, uiFlowsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
+import { reconFindingId } from '../src/sandbox/recon-repro.js'
+import { CONDITIONS_DROPPED, FINDINGS_MAX_BYTES, findingOutcomesOf, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, uiFlowsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
 
 const HEAD = 'a'.repeat(40)
 const BASE = 'b'.repeat(40)
@@ -391,6 +394,12 @@ describe('recon worker (recon-worker.md)', () => {
     expect(coverageOf({ note: 'ok', covered: 3, total: 2 })).toBeUndefined()
     expect(coverageOf({ note: 'ok', covered: 1.5 })).toBeUndefined()
     expect(coverageOf({ note: 'ok', covered: 1, total: 2 })).toEqual({ note: 'ok', covered: 1, total: 2 })
+    // `empty` rides only on a pass, and only from the closed set (neat-infra#757).
+    expect(coverageOf({ note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' }, 'pass')).toEqual({ note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' })
+    expect(coverageOf({ note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' }, 'unknown')).toEqual({ note: 'pages visited', covered: 0, total: 0 })
+    expect(coverageOf({ note: 'x', empty: 'made-up' }, 'pass')).toEqual({ note: 'x' })
+    const sent = conditionsOf(record({ advisory: [], verdict: { conditions: [{ name: 'recon-observed-breaks', status: 'pass', detail: 'x', coverage: { note: 'no production graph: production edges not checked', empty: 'no-production-graph' } }], findings: [], passed: true } as never }))
+    expect(sent).toEqual([{ name: 'recon-observed-breaks', status: 'pass', source: 'oracle', coverage: { note: 'no production graph: production edges not checked', empty: 'no-production-graph' } }])
     const conds = conditionsOf(record({ advisory: [], verdict: { conditions: [{ name: 'cases', status: 'pass', detail: 'x', coverage: { note: 'a\u0007b' } }], findings: [], passed: true } as never }))
     expect(conds).toEqual([{ name: 'cases', status: 'pass', source: 'oracle' }])
   })
@@ -640,5 +649,177 @@ describe('recon worker (recon-worker.md)', () => {
       expect(terminal[0].conditions[0].reason).toBe('failing-on-base')
       expect(terminal[1].conditions).toEqual([{ name: 'tests', status: 'unknown', source: 'oracle' }])
     })
+  })
+})
+
+describe('an agent pass\'s findings on a hosted run (recon-worker.md rule 12, neat#2460)', () => {
+  const FINDINGS_URL = 'https://cp.test/internal/recon/runs/rcn_abc/findings'
+  const finding = (path: string) => ({ code: 'server-error' as const, nodes: ['service:api'], steps: [{ name: 'open', request: { method: 'GET', path } }] })
+  const pass = { findings: [finding('/orders'), finding('/cart')] }
+  const [orders, cart] = pass.findings.map((f) => reconFindingId(f))
+  const withRepro = (findings: Array<{ id: string; outcome: string }>): GateRunRecord =>
+    record({
+      verdict: {
+        conditions: [
+          { name: 'blast-radius', status: 'pass', detail: 'x' },
+          { name: 'recon-agent', status: 'fail', detail: 'x' },
+          { name: 'recon-repro', status: 'fail', detail: 'x' },
+        ],
+        findings: [],
+        passed: false,
+      },
+      advisory: ['recon-agent'],
+      sandbox: { 'recon-repro': { outcome: 'judged', findings: findings.map((f) => ({ ...f, code: 'server-error', failing: [] })) } },
+    })
+
+  /** A gate that reads the --findings file while the work directory still exists. */
+  function gateReadingFindings(out: GateRunRecord, seen: { args?: readonly string[]; cwd?: string; file?: unknown }): ExecFn {
+    return async (cmd, args, opts) => {
+      if (cmd === 'git') return { code: 0, stdout: '', timedOut: false }
+      seen.args = args
+      seen.cwd = opts.cwd
+      const at = args.indexOf('--findings')
+      if (at >= 0) seen.file = JSON.parse(await fs.readFile(args[at + 1]!, 'utf8'))
+      return { code: 1, stdout: JSON.stringify(out), timedOut: false }
+    }
+  }
+
+  it('fetches them with the run credential, hands them to the gate from outside the checkout, and posts each outcome', async () => {
+    const cp = fakeCp((c) => (c.url === FINDINGS_URL ? { status: 200, body: pass } : { status: 200, body: {} }))
+    const seen: { args?: readonly string[]; cwd?: string; file?: unknown } = {}
+    // The gate replayed both, and reports one id the worker never fetched, which is dropped.
+    const out = withRepro([{ id: orders!, outcome: 'regressed' }, { id: cart!, outcome: 'pre-existing' }, { id: 'finding:000000000000', outcome: 'regressed' }, { id: orders!, outcome: 'regressed' }])
+    const code = await runReconWorker(dispatch({ findings: { count: 2, url: FINDINGS_URL } }), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(out, seen) })
+    expect(code).toBe(0)
+    const get = cp.calls.find((c) => c.url === FINDINGS_URL)!
+    expect(get.headers).toMatchObject({ Authorization: 'Bearer rcw_secret' })
+    expect(seen.file).toEqual(pass)
+    const file = seen.args![seen.args!.indexOf('--findings') + 1]!
+    expect(path.relative(seen.cwd!, file).startsWith('..')).toBe(true)
+    const terminal = cp.callbacks().at(-1)
+    expect(terminal.findings).toEqual([{ id: orders, outcome: 'regressed' }, { id: cart, outcome: 'pre-existing' }])
+    // The control plane files recon-agent and recon-repro from the outcomes; the worker never sends them.
+    expect(terminal.conditions.map((c: { name: string }) => c.name)).toEqual(['blast-radius'])
+  })
+
+  it('replays nothing, and sends no findings, on a 404, a 410, a refusal or an answer outside the pass shape', async () => {
+    for (const answer of [{ status: 404 }, { status: 410 }, { status: 401 }, { status: 200, body: { findings: [{ code: 'made-up' }] } }]) {
+      const cp = fakeCp((c) => (c.url === FINDINGS_URL ? answer : { status: 200, body: {} }))
+      const seen: { args?: readonly string[] } = {}
+      const code = await runReconWorker(dispatch({ findings: { count: 1, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(record(), seen) })
+      expect(code).toBe(0)
+      expect(seen.args).not.toContain('--findings')
+      expect(cp.callbacks().at(-1)).not.toHaveProperty('findings')
+    }
+  })
+
+  it('takes a subject replay set of 100, and replays nothing of 101 (neat-infra#765 caps a subject at 100)', async () => {
+    const set = (n: number) => ({ findings: Array.from({ length: n }, (_, i) => finding(`/item/${i}`)) })
+    for (const [n, replays] of [[20, true], [21, true], [100, true], [101, false]] as const) {
+      const cp = fakeCp((c) => (c.url === FINDINGS_URL ? { status: 200, body: set(n) } : { status: 200, body: {} }))
+      const seen: { args?: readonly string[]; file?: unknown } = {}
+      expect(await runReconWorker(dispatch({ findings: { count: n, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(record(), seen) })).toBe(0)
+      if (replays) expect((seen.file as { findings: unknown[] }).findings, String(n)).toHaveLength(n)
+      else expect(seen.args, String(n)).not.toContain('--findings')
+      expect(cp.callbacks().at(-1)).not.toHaveProperty('findings')
+    }
+  })
+
+  it('asks for nothing when the dispatch carries no findings, and still parses one that does', async () => {
+    const cp = fakeCp()
+    const seen: { args?: readonly string[] } = {}
+    await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(record(), seen) })
+    expect(cp.calls.some((c) => c.url.endsWith('/findings'))).toBe(false)
+    expect(seen.args).not.toContain('--findings')
+    const { ReconDispatchSchema } = await import('../src/recon-worker.js')
+    expect(ReconDispatchSchema.parse({ ...dispatch(), findings: { count: 3, url: FINDINGS_URL } }).findings).toEqual({ count: 3, url: FINDINGS_URL })
+  })
+
+  it('resends the verdict without the outcomes when the control plane answers 400 to them', async () => {
+    const cp = fakeCp((c) => {
+      if (c.url === FINDINGS_URL) return { status: 200, body: pass }
+      if (c.url.endsWith('rcn_abc') && c.body.includes('"findings"')) return { status: 400, body: {} }
+      return { status: 200, body: {} }
+    })
+    const out = withRepro([{ id: orders!, outcome: 'not-reproduced' }])
+    const code = await runReconWorker(dispatch({ findings: { count: 2, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(out, {}) })
+    expect(code).toBe(0)
+    const terminals = cp.callbacks().filter((b) => b.completed)
+    expect(terminals[0].findings).toEqual([{ id: orders, outcome: 'not-reproduced' }])
+    expect(terminals.at(-1)).not.toHaveProperty('findings')
+    expect(terminals.at(-1).conditions).toEqual([{ name: 'blast-radius', status: 'pass', source: 'oracle' }])
+  })
+})
+
+describe('the findings fetch and callback, hardened (recon-worker.md rule 12)', () => {
+  const FINDINGS_URL = 'https://cp.test/internal/recon/runs/rcn_abc/findings'
+  const finding = (p: string) => ({ code: 'server-error' as const, nodes: [], steps: [{ name: 'open', request: { method: 'GET', path: p } }] })
+  const pass = { findings: [finding('/orders')] }
+  const id = reconFindingId(pass.findings[0]!)
+  const UI_FLOWS = {
+    flows: [{ name: 'add-todo', platform: 'web', steps: 3, start: '/', reach: ['POST /api/todos'], picked: 'selected', outcome: 'passed', base: { status: 'passed' }, head: { status: 'passed' }, anchors: [] }],
+    flowsLeftOut: 0, skipped: [], skippedLeftOut: 0, drafts: [], draftsLeftOut: 0,
+  }
+  const gate = (out: GateRunRecord, seen: { args?: readonly string[] } = {}): ExecFn => async (cmd, args) => {
+    if (cmd === 'git') return { code: 0, stdout: '', timedOut: false }
+    seen.args = args
+    return { code: 1, stdout: JSON.stringify(out), timedOut: false }
+  }
+  const replayed = (extra: Partial<GateRunRecord> = {}) =>
+    record({ sandbox: { 'recon-repro': { outcome: 'judged', findings: [{ id, code: 'server-error', outcome: 'regressed', failing: [] }] } }, ...extra })
+
+  it('drops the outcomes last: a control plane that refuses uiFlows still gets them', async () => {
+    const cp = fakeCp((c) => {
+      if (c.url === FINDINGS_URL) return { status: 200, body: pass }
+      if (c.url.endsWith('rcn_abc') && c.body.includes('"completed"') && c.body.includes('uiFlows')) return { status: 400, body: {} }
+      return { status: 200, body: {} }
+    })
+    const out = replayed({ sandbox: { 'ui-replay': UI_FLOWS, 'recon-repro': { outcome: 'judged', findings: [{ id, code: 'server-error', outcome: 'regressed', failing: [] }] } } as never })
+    expect(await runReconWorker(dispatch({ findings: { count: 1, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gate(out) })).toBe(0)
+    const terminals = cp.callbacks().filter((b) => b.completed)
+    expect(terminals[0].uiFlows).toBeDefined()
+    expect(terminals.at(-1).uiFlows).toBeUndefined()
+    expect(terminals.at(-1).findings).toEqual([{ id, outcome: 'regressed' }])
+  })
+
+  it('fetches only from the callback origin, never following a redirect, and with the credential nowhere else', async () => {
+    const cp = fakeCp(() => ({ status: 200, body: pass }))
+    const seen: { args?: readonly string[] } = {}
+    await runReconWorker(dispatch({ findings: { count: 1, url: 'https://elsewhere.test/findings' } }), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gate(record(), seen) })
+    expect(cp.calls.some((c) => c.url.startsWith('https://elsewhere.test'))).toBe(false)
+    expect(seen.args).not.toContain('--findings')
+    let init: RequestInit | undefined
+    const spy = (async (url: string, i: RequestInit) => {
+      if (url === FINDINGS_URL) init = i
+      return cp.doFetch(url, i)
+    }) as unknown as typeof fetch
+    await runReconWorker(dispatch({ findings: { count: 1, url: FINDINGS_URL } }), 't', { ...base, fetch: spy, exec: gate(record()) })
+    expect(init?.redirect).toBe('error')
+  })
+
+  it('replays nothing of an answer over the size cap', async () => {
+    const big = { findings: [{ ...finding('/x'), nodes: ['n'.repeat(400)] }] }
+    const huge = JSON.stringify(big).padEnd(FINDINGS_MAX_BYTES + 10, ' ')
+    const doFetch = (async (url: string, i: RequestInit) => (url === FINDINGS_URL ? new Response(huge, { status: 200 }) : fakeCp().doFetch(url, i))) as unknown as typeof fetch
+    const seen: { args?: readonly string[] } = {}
+    await runReconWorker(dispatch({ findings: { count: 1, url: FINDINGS_URL } }), 't', { ...base, fetch: doFetch, exec: gate(record(), seen) })
+    expect(seen.args).not.toContain('--findings')
+  })
+
+  it('still sends a terminal callback for a repository named findings.json', async () => {
+    const cp = fakeCp((c) => (c.url === FINDINGS_URL ? { status: 200, body: pass } : { status: 200, body: {} }))
+    const seen: { args?: readonly string[] } = {}
+    const code = await runReconWorker(dispatch({ repo: { owner: 'acme', name: 'findings.json' }, findings: { count: 1, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gate(replayed(), seen) })
+    expect(code).toBe(0)
+    expect(seen.args).toContain('--findings')
+    expect(cp.callbacks().at(-1)).toMatchObject({ completed: true, findings: [{ id, outcome: 'regressed' }] })
+  })
+})
+
+describe('findingOutcomesOf (recon-worker.md rule 12)', () => {
+  it('keeps fetched ids once, with an outcome from the closed set, and nothing from a run without the replay', () => {
+    const r = record({ sandbox: { 'recon-repro': { findings: [{ id: 'finding:aaaaaaaaaaaa', outcome: 'refused' }, { id: 'finding:bbbbbbbbbbbb', outcome: 'flaky' }] } } })
+    expect(findingOutcomesOf(r, new Set(['finding:aaaaaaaaaaaa', 'finding:bbbbbbbbbbbb']))).toEqual([{ id: 'finding:aaaaaaaaaaaa', outcome: 'refused' }])
+    expect(findingOutcomesOf(record(), new Set(['finding:aaaaaaaaaaaa']))).toEqual([])
   })
 })

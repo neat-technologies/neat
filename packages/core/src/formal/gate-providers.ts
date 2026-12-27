@@ -1,8 +1,8 @@
 import fsSync, { promises as fs } from 'node:fs'
 import path from 'node:path'
 import git from 'isomorphic-git'
-import type { GateStatus, Policy, PolicyViolation } from '@neat.is/types'
-import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import type { Policy, PolicyViolation } from '@neat.is/types'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderBody } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { normalizeSpecPath } from '../openapi.js'
 import { evaluateAllPolicies, loadPolicySources, loadPolicySpecs, type PolicySources } from '../policy.js'
@@ -14,18 +14,19 @@ import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedCondi
 // unproven is `unknown`. A required unknown fails the verdict, so an unproven claim
 // fails closed. Evidence lands in the stored run's `proofs` section.
 
-function statusOf(r: ProofResult): GateStatus {
-  return r.status === 'proven' ? 'pass' : r.status === 'refuted' ? 'fail' : 'unknown'
+// A proven claim judged something: the provider says which pass it is (gate-providers.ts).
+function statusOf(r: ProofResult): ReturnType<typeof providerStatus> {
+  return providerStatus(r.status === 'proven' ? 'judged' : r.status === 'refuted' ? 'fail' : 'unknown')
 }
 
-function toCondition(r: ProofResult): Omit<GateProviderResult, 'name'> {
+function toCondition(r: ProofResult): GateProviderBody {
   // The detail is posted on public pull requests: node ids and counts, never source.
   // A missing toolchain says so, so it reads apart from a claim Lean rejected.
   // The prover never ran: unknown with a NEAT-side reason (no-regression-gate.md section 5).
   if (r.leanUnavailable !== undefined) {
     return { status: 'unknown', reason: 'prover-unavailable', detail: `Lean toolchain unavailable: ${r.leanUnavailable}`, evidence: r }
   }
-  return { status: statusOf(r), detail: r.claim, evidence: r }
+  return { ...statusOf(r), detail: r.claim, evidence: r }
 }
 
 /**
@@ -121,6 +122,11 @@ export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHo
       const policies = sources.policies
       const specs = policies.some((p) => p.rule.type === 'openapi') ? await readGateSpecs(ctx.baseDir, sources) : undefined
       const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies, sandbox, ...(specs ? { specs } : {}) }, prove)
+      // Proven over nothing: no policy encoded and none held heuristically, so the proof checked
+      // nothing (an empty policy.json, or rules held by another check). Flagged, never a plain pass.
+      if (r.status === 'proven' && r.encoded.length === 0 && r.heuristic.length === 0) {
+        return emptyPass('proven-policies', r.claim, { note: 'policies proven', covered: 0, total: 0, empty: 'nothing-to-check' }, { evidence: r })
+      }
       const condition = toCondition(r)
       if (r.heuristic.length === 0) return { name: 'proven-policies', ...condition }
       const hold = holdHeuristically(ctx.baseGraph, ctx.headGraph, policies)

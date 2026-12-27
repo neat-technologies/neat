@@ -21,6 +21,7 @@ import { noteUnresolvedRoutePrefix, recordExtractionError } from './errors.js'
 import { pyStaticStringText, pythonMountPrefixes, type MountedPrefix } from './python-mounts.js'
 import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shared.js'
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
+import { nextSegment, readNextPages } from './next-pages.js'
 import { upsertRouteNode } from './route-node.js'
 import { canonicalizeTemplate } from '../identity/route.js'
 import { GRAMMAR_BY_EXT } from './symbols.js'
@@ -952,18 +953,6 @@ export function isNextPagesApiFile(relFile: string): boolean {
   const base = segs[segs.length - 1] ?? ''
   if (/^_(app|document|middleware)\./.test(base)) return false
   return JS_ROUTE_EXTENSIONS.has(path.extname(base))
-}
-
-// Convert one Next path segment to its template form: route groups `(group)`
-// drop out, `[...slug]` / `[[...slug]]` catch-alls and `[id]` dynamics become
-// `:name`, everything else stays literal.
-function nextSegment(seg: string): string | null {
-  if (seg.startsWith('(') && seg.endsWith(')')) return null // route group — not in the URL
-  const catchAll = seg.match(/^\[\[?\.\.\.(.+?)\]?\]$/)
-  if (catchAll) return ':' + catchAll[1]
-  const dynamic = seg.match(/^\[(.+?)\]$/)
-  if (dynamic) return ':' + dynamic[1]
-  return seg
 }
 
 // Derive the URL path-template from an app-router `route.*` file's directory:
@@ -2862,6 +2851,10 @@ export async function addRoutes(
   let nodesAdded = 0
   let edgesAdded = 0
 
+  // Next.js pages are added after every route, so a `route.*` handler at the same path keeps it.
+  const nextServices: DiscoveredService[] = []
+  const handlers = new Set<string>()
+
   for (const service of services) {
     const deps = {
       ...(service.pkg.dependencies ?? {}),
@@ -2942,6 +2935,7 @@ export async function addRoutes(
     )
       continue
 
+    if (hasNext) nextServices.push(service)
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
     // Cross-file Express mount-prefix composition (ADR-160). Resolved once per
     // service after the file list is loaded; the per-file scan below prepends the
@@ -3080,6 +3074,7 @@ export async function addRoutes(
             : {}),
         }
         if (upsertRouteNode(graph, node)) nodesAdded++
+        handlers.add(rid)
         // `service ──CONTAINS──▶ route` — the service owns its routes the same
         // way it owns its files (file-awareness.md §2). Structural ownership,
         // evidence pinned to the defining file:line.
@@ -3103,6 +3098,41 @@ export async function addRoutes(
           edgesAdded++
         }
       }
+    }
+  }
+
+  // The pages a Next.js app declares, as GET routes marked `page` (static-extraction.md, neat#2452).
+  for (const service of nextServices) {
+    for (const page of await readNextPages(service.dir, service.excludeDirs)) {
+      const rid = routeId(service.pkg.name, 'GET', page.pathTemplate)
+      if (handlers.has(rid)) continue
+      const node: RouteNode = {
+        id: rid,
+        type: NodeType.RouteNode,
+        name: `GET ${page.pathTemplate}`,
+        service: service.pkg.name,
+        method: 'GET',
+        pathTemplate: page.pathTemplate,
+        path: page.file,
+        line: page.line,
+        framework: 'next',
+        page: true,
+        discoveredVia: 'static',
+      }
+      if (upsertRouteNode(graph, node)) nodesAdded++
+      const containsId = extractedEdgeId(service.node.id, rid, EdgeType.CONTAINS)
+      declared(graph, 'edge', containsId)
+      if (graph.hasEdge(containsId)) continue
+      graph.addEdgeWithKey(containsId, service.node.id, rid, {
+        id: containsId,
+        source: service.node.id,
+        target: rid,
+        type: EdgeType.CONTAINS,
+        provenance: Provenance.EXTRACTED,
+        confidence: confidenceForExtracted('structural'),
+        evidence: { file: page.file, line: page.line, snippet: page.snippet },
+      })
+      edgesAdded++
     }
   }
 

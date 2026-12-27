@@ -197,7 +197,10 @@ export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'> 
   const withNotes = (r: GateProviderResult): GateProviderResult => (notes.length > 0 ? { ...r, detail: `${r.detail}; ${notes.join('; ')}` } : r)
   const pickedOf = (p: UiReplayPlan): Picked => (p.expectationChanged ? 'expectation-changed' : selected ? 'selected' : 'all')
   const withEvidence = (r: GateProviderResult, judged: readonly UiReplayOutcome[]): GateProviderResult => ({ ...r, evidence: uiReplayEvidence(judged, pickedOf, skipped, drafts) })
-  if (plans.length === 0) return withEvidence(withNotes({ name: 'ui-replay', status: 'pass', detail: 'no recorded flow is in the change radius' }), [])
+  if (plans.length === 0) {
+    const coverage = { note: 'recorded flows replayed', covered: 0, total: 0, empty: 'nothing-to-check' as const }
+    return withEvidence(withNotes({ name: 'ui-replay', status: 'pass', detail: 'no recorded flow is in the change radius', coverage }), [])
+  }
 
   // A platform with no runner yet is NEAT's gap, never booted and never a pass (ADR-320 decision 6).
   const built = (p: UiReplayPlan) => UI_REPLAY_BUILT_PLATFORMS.has(p.base.platform) && UI_REPLAY_BUILT_PLATFORMS.has(p.head.platform)

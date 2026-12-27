@@ -19,6 +19,7 @@ import {
   EdgeType,
   NodeType,
   GateConditionSchema,
+  gateCoverageFor,
   GateUnknownReasonSchema,
   GATE_UNKNOWN_REASON_SIDE,
 } from '../src/index.js'
@@ -353,6 +354,23 @@ describe('GateConditionSchema reason and coverage (no-regression-gate.md section
     expect(c({ note: 'x', covered: 41, total: 40 })).toBe(false)
     expect(c({ note: 'x', covered: -1 })).toBe(false)
     expect(c('a bare string')).toBe(false)
+  })
+
+  it('takes coverage.empty on a pass only, from the closed set (neat-infra#757)', () => {
+    const c = (status: string, empty: unknown) => GateConditionSchema.safeParse({ name: 'ui', status, detail: 'x', coverage: { note: 'pages visited', covered: 0, total: 0, empty } }).success
+    expect(c('pass', 'nothing-to-check')).toBe(true)
+    expect(c('pass', 'no-production-graph')).toBe(true)
+    expect(c('pass', true)).toBe(false)
+    expect(c('pass', 'made-up')).toBe(false)
+    expect(c('fail', 'nothing-to-check')).toBe(false)
+    expect(c('unknown', 'nothing-to-check')).toBe(false)
+  })
+
+  it('gateCoverageFor drops empty from any status but pass', () => {
+    const cov = { note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' as const }
+    expect(gateCoverageFor('pass', cov)).toEqual(cov)
+    expect(gateCoverageFor('unknown', cov)).toEqual({ note: 'pages visited', covered: 0, total: 0 })
+    expect(gateCoverageFor('fail', { note: 'x' })).toEqual({ note: 'x' })
   })
 
   it('gives every reason a side', () => {

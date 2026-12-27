@@ -1,6 +1,6 @@
 import type { GateUnknownReason } from '@neat.is/types'
-import { NodeType, type RouteNode } from '@neat.is/types'
-import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import { NodeType, isPageRoute, type RouteNode } from '@neat.is/types'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
@@ -118,19 +118,25 @@ export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_M
 /**
  * The calls to make, and the routes left out because their template is on the
  * destructive-GET list (`isDestructiveGet`, core's words plus `denyWords`). A skipped route
- * is never called, whatever its method.
+ * is never called, whatever its method. `pages` counts the declared pages, which are never called
+ * here: the `ui` check opens and reports them (recon-ui.md section 3, neat#2452).
  */
 export function routePlan(
   graph: NeatGraph,
   methods: readonly string[] = SAFE_METHODS,
   denyWords: readonly string[] = [],
-): { calls: RouteCall[]; skipped: SkippedRoute[] } {
+): { calls: RouteCall[]; skipped: SkippedRoute[]; pages: number } {
   const allowed = new Set(methods.map((m) => m.toUpperCase()))
   const seen = new Set<string>()
   const calls: RouteCall[] = []
   const skipped: SkippedRoute[] = []
+  let pages = 0
   graph.forEachNode((_id, attrs) => {
     if (attrs.type !== NodeType.RouteNode) return
+    if (isPageRoute(attrs)) {
+      pages++
+      return
+    }
     const route = attrs as RouteNode
     const method = route.method.toUpperCase()
     if (!allowed.has(method)) return
@@ -147,18 +153,18 @@ export function routePlan(
   })
   calls.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
   skipped.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
-  return { calls, skipped }
+  return { calls, skipped, pages }
 }
 
 export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
   const result = (
-    status: GateProviderResult['status'],
+    status: ProviderStatus,
     detail: string,
     evidence: SandboxRoutesEvidence,
     reason?: GateUnknownReason,
-  ): GateProviderResult => ({ name: 'routes', status, detail, evidence, ...(status === 'unknown' && reason ? { reason } : {}) })
+  ): GateProviderResult => ({ name: 'routes', ...providerStatus(status), detail, evidence, ...(status === 'unknown' && reason ? { reason } : {}) })
 
   return {
     name: 'routes',
@@ -169,13 +175,14 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       const out = await (async (): Promise<GateProviderResult> => {
         const plan = routePlan(ctx.headGraph, options.methods, options.denyWords)
         const calls = plan.calls
+        if (plan.pages > 0) notes.add(`${plan.pages} ${plan.pages === 1 ? 'page' : 'pages'} left to the ui check`)
         const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length }
         const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null, ...skips }
         if (calls.length === 0) {
           // Nothing to call is not a failure: a library has no server. The contract has no
           // "not applicable" status yet, so this is a pass that says so in its detail.
           const why = plan.skipped.length > 0 ? `${plan.skipped.length} skipped as destructive GETs, none left to call` : 'none extracted, not applicable'
-          return result('pass', why, { ...none, outcome: 'no-routes' })
+          return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'no-routes' } })
         }
         const appOptions = { exec, limits, installScripts: options.installScripts }
         const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
@@ -229,7 +236,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const noun = calls.length === 1 ? 'route' : 'routes'
         const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
         if (onHead.length === 0) {
-          return result('pass', `called ${calls.length} ${noun} in the sandbox, none errored`, {
+          return result('judged', `called ${calls.length} ${noun} in the sandbox, none errored`, {
             ...counts,
             errored: [],
             alreadyErroring: 0,
@@ -269,7 +276,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const alreadyErroring = compared.length - errored.length
         const evidence = { ...counts, errored: errored.slice(0, ERRORED_CAP), alreadyErroring }
         if (errored.length === 0) {
-          return result('pass', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
+          return result('judged', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
             ...evidence,
             outcome: 'passed',
           })
@@ -279,8 +286,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           outcome: 'failed',
         })
       })()
-      // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
-      // without stage labels).
+      // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
+      // couldn't (a Dockerfile built without stage labels).
       return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
   }

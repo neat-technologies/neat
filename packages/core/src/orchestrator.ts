@@ -33,7 +33,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import readline from 'node:readline'
-import { NodeType, type GraphNode } from '@neat.is/types'
+import { NodeType, isPageRoute, type GraphNode } from '@neat.is/types'
 import { DEFAULT_PROJECT, getGraph, resetGraph } from './graph.js'
 import { extractFromDirectory } from './extract.js'
 import { discoverServices } from './extract/services.js'
@@ -1474,7 +1474,7 @@ export function shellQuote(text: string): string {
  */
 export function exampleQuestion(nodes: readonly GraphNode[]): string {
   const routes = nodes
-    .filter((n) => n.type === NodeType.RouteNode)
+    .filter((n) => n.type === NodeType.RouteNode && !isPageRoute(n))
     .map((n) => n as GraphNode & { method?: string; pathTemplate?: string })
     .filter((n) => typeof n.method === 'string' && typeof n.pathTemplate === 'string' && n.pathTemplate !== '/')
     .sort((a, b) => a.id.localeCompare(b.id))
