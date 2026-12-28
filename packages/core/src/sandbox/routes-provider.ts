@@ -374,7 +374,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const why = plan.others.length > 0 ? uncalledWhy(plan.others) : 'none extracted, not applicable'
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'no-routes' } })
         }
-        const appOptions = { exec, limits, installScripts: options.installScripts }
+        const appOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
         // Declared routes, then handlers that serve every method, then the new ones among those. Each group is
         // asked in full, its slash redirects included, before the next can take the app down.
         const ask = async (app: BootedApp, list: readonly RouteCall[], stopAt?: number): Promise<AppResponse[] | null> => {
