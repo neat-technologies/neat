@@ -27,7 +27,7 @@ export const ReconWorkerDispatchSchema = z.object({
   blastRadius: BlastRadiusCeilingSchema.optional(),
   /** An agent pass's findings the attempt holds, fetched from `url` with the run's credential (recon-worker.md rule 12). */
   findings: z.object({ count: z.number().int().nonnegative(), url: z.string().url() }).optional(),
-  // Present with any value, the run takes no relaxation from base's files (neat-infra 776, recon-worker.md rule 5). A
+  // Present with any value, the run takes no relaxation from base's files (recon-worker.md rule 5). A
   // string, not an enum, so a value this worker doesn't know still parses and fails closed.
   suiteFrom: z.string().min(1).max(64).optional(),
 })
