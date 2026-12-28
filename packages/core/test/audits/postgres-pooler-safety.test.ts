@@ -8,12 +8,14 @@ import { describe, expect, it } from 'vitest'
 const PACKAGES = join(__dirname, '../../..')
 const READER = 'core/src/connectors/postgres-read.ts'
 
-const POSTGRES_DRIVER = /(?:from\s*|import\(\s*|require\(\s*)['"](?:pg|pg-pool|pg-native|pg-cursor|postgres|@neondatabase\/serverless|@vercel\/postgres)['"]/
+const POSTGRES_DRIVER =
+  /(?:from\s*|import\s*\(?\s*|require\(\s*)['"](?:pg|pg-pool|pg-native|pg-cursor|pg-promise|postgres|@neondatabase\/serverless|@vercel\/postgres|drizzle-orm\/[\w-]*(?:postgres|neon)[\w-]*)(?:\/[^'"]*)?['"]/
 
 // NEAT_, OTEL_ and NODE_ names are environment variables in a message to the user, not database settings.
 // What lasts for the whole session: a setting, a lock, a subscription, a temporary table, a prepared statement or a cursor.
 const SESSION_WIDE: RegExp[] = [
-  /['"`;]\s*SET\s+(?!LOCAL\b|TRANSACTION\b|(?:NEAT|OTEL|NODE)_)(?:SESSION\s+)?\w+(?:\.\w+)?\s*(?:=|\bTO\b|\bAS\b)/i,
+  /['"`;]\s*SET\s+(?!LOCAL\b|TRANSACTION\b|(?:NEAT|OTEL|NODE)_)(?:SESSION\s+)?(?:\w+(?:\.\w+)?|"[^"]+"|\$\{[^}]*\})\s*(?:=|\bTO\b|\bAS\b)/i,
+  /['"`;]\s*SET\s+(?:SESSION\s+)?['"`]\s*\+/i,
   /['"`;]\s*SET\s+(?:SESSION\s+CHARACTERISTICS|ROLE|SESSION\s+AUTHORIZATION|TIME\s+ZONE)\b/i,
   /\bset_config\s*\((?![^)]*,\s*true\s*\))/i,
   /\bpg_(?:try_)?advisory_lock(?:_shared)?\s*\(/i,
@@ -21,6 +23,9 @@ const SESSION_WIDE: RegExp[] = [
   /\bCREATE\s+(?:LOCAL\s+|GLOBAL\s+)?TEMP(?:ORARY)?\s/i,
   /['"`;]\s*PREPARE\s+\w+\s*(?:\([^)]*\)\s*)?AS\b/i,
   /\bCURSOR\s+WITH\s+HOLD\b/i,
+  // Settings a client sends as it connects, which last as long as the session.
+  /\b(?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout)['"]?\s*:/,
+  /\boptions['"]?\s*:\s*['"`]\s*-/,
 ]
 
 const withoutComments = (src: string): string => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
@@ -38,6 +43,15 @@ describe('a Postgres read leaves nothing behind on a pooled connection', () => {
     expect(files.length).toBeGreaterThan(100)
     expect(files.filter((f) => POSTGRES_DRIVER.test(withoutComments(f.src))).map((f) => f.file)).toEqual([READER])
   })
+
+  it.each([
+    `import pg from 'pg'`,
+    `import 'pg'`,
+    `import Client from 'pg/lib/client.js'`,
+    `await import("pg-pool")`,
+    `require('postgres')`,
+    `import { drizzle } from 'drizzle-orm/node-postgres'`,
+  ])('knows %s opens one', (src) => expect(src).toMatch(POSTGRES_DRIVER))
 
   it('no statement in core or mcp outlives its transaction', () => {
     expect(files.flatMap((f) => offences(f.src).map((m) => `${f.file}: ${m}`))).toEqual([])
@@ -62,6 +76,12 @@ describe('a Postgres read leaves nothing behind on a pooled connection', () => {
     `query('CREATE TEMP TABLE t (i int)')`,
     `query('PREPARE q AS select 1')`,
     `query('BEGIN; SET statement_timeout = 5')`,
+    `query('SET "statement_timeout" = 5')`,
+    'query(`SET ${name} = 5`)',
+    'query(`SET ${name} TO ${value}`)',
+    `query('SET ' + name + ' = 5')`,
+    `new Client({ connectionString, statement_timeout: 5000 })`,
+    `new Client({ connectionString, options: '-c default_transaction_read_only=on' })`,
   ])('catches %s', (src) => expect(offences(src)).not.toEqual([]))
 
   it.each([

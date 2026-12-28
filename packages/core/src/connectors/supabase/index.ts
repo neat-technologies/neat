@@ -16,6 +16,7 @@
 import type { NeatGraph } from '../../graph.js'
 import type { ResolveConnectorTarget } from '../index.js'
 import { DbJunctionTimeoutError } from '../junction.js'
+import { PostgresReadRefusedError } from '../postgres-read.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import { boundedSupabaseLogWindow, fetchSupabaseEdgeLogs } from './client.js'
 import { diffPgStatStatementsToSignals, mapEdgeLogRowsToSignals, type StatementBaseline } from './map.js'
@@ -78,6 +79,8 @@ function postgresFailureReason(err: unknown): string {
       return 'Postgres credential rejected'
     case '3D000':
       return 'database not found'
+    case '25P03':
+      return 'NEAT paused for too long during the read, so the database closed it'
     case '57014':
       return 'the database took too long to answer'
     case 'SELF_SIGNED_CERT_IN_CHAIN':
@@ -85,7 +88,7 @@ function postgresFailureReason(err: unknown): string {
     case 'UNABLE_TO_VERIFY_LEAF_SIGNATURE':
       return 'the database\'s TLS certificate is not from an authority this machine trusts'
     default: {
-      if (err instanceof DbJunctionTimeoutError) return err.message
+      if (err instanceof DbJunctionTimeoutError || err instanceof PostgresReadRefusedError) return err.message
       const name = err instanceof Error && err.name ? err.name : 'Error'
       return code ? `${name} ${code}` : name
     }

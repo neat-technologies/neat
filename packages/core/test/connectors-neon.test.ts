@@ -53,12 +53,11 @@ describe('Neon pg_stat_statements client', () => {
     expect(rows).toHaveLength(1)
     // A session setting would stay on a pooled connection for the app that gets it next (#2509).
     expect(calls.map((c) => c.text)).toEqual([
-      'BEGIN READ ONLY',
-      'SET LOCAL statement_timeout = 8000',
+      'BEGIN READ ONLY; SET LOCAL statement_timeout = 8000; SET LOCAL idle_in_transaction_session_timeout = 10000',
       NEON_STATEMENTS_QUERY,
       'COMMIT',
     ])
-    expect(calls[2]?.values).toEqual([25])
+    expect(calls[1]?.values).toEqual([25])
     expect(ended).toBe(true)
   })
 
