@@ -67,7 +67,7 @@ describe.skipIf(!run)('recorded UI flows in a real browser (neat#2335)', () => {
     expect(unrelated).toMatchObject({ status: 'pass', detail: expect.stringContaining(NO_FLOW_REACHED), coverage: { covered: 0, total: 2 } })
 
     const harmless = await runUiReplay(await context({ 'settings.js': APP['settings.js']!.replace('<title>Settings</title>', '<title>Your settings</title>') }), { scope: 'blast-radius' })
-    expect(harmless).toMatchObject({ status: 'pass', evidence: { picked: [{ flow: 'settings', why: 'route handler in the change radius' }], notSelected: ['help'] } })
+    expect(harmless).toMatchObject({ status: 'pass', evidence: { flows: [{ name: 'settings', picked: 'selected', outcome: 'passed' }], skipped: ['help'] } })
 
     const broken = await runUiReplay(await context({ 'settings.js': APP['settings.js']!.replaceAll('Settings saved', 'Something went wrong') }), { scope: 'blast-radius' })
     expect(broken).toMatchObject({ status: 'fail', detail: expect.stringContaining('settings: passed on base, anchor 0 (present) failed on head') })
