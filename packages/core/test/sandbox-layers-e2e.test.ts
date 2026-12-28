@@ -15,7 +15,7 @@ import { readSink, startSink } from '../src/sandbox/sink.js'
 // Chromium the unprivileged user can launch offline. The attach layer, FROM a planned image of a
 // pnpm workspace, must load otel-node from outside the app's tree and still trace the app's own
 // libraries: an HTTP server span and a pg span reach the sink. Opt in with NEAT_DOCKER_E2E=1; it
-// needs network for the builds. Nightly and the release checks run it. NEAT_E2E_OTEL_NODE_TGZ (below)
+// needs network for the builds. docker-tests.yml and the release checks run it. NEAT_E2E_OTEL_NODE_TGZ (below)
 // runs the attach layers with a local otel-node build instead of the published pin.
 
 process.env.DOCKER_CONFIG ??= path.join(os.userInfo().homedir, '.docker')
