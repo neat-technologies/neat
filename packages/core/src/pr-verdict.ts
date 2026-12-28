@@ -128,6 +128,33 @@ export interface PrVerdictResult {
   durationMs: number
 }
 
+/** Why a verdict's clone failed (action-hosted-seam.md, neat#2486). `timeout` and `aborted` are NEAT's side and retryable. */
+export type CloneFailure = 'timeout' | 'aborted' | 'not-found' | 'no-access' | 'bad-ref' | 'other'
+
+const TIMED_OUT = /request timed out|clone timed out after|\bETIMEDOUT\b|\bESOCKETTIMEDOUT\b/i
+const CONNECTION = /\baborted\b|\bECONNRESET\b|socket hang up|\bEPIPE\b|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bENETUNREACH\b|\bEHOSTUNREACH\b|premature close/i
+const MISSING = /not our ref|not available locally|no such|unknown revision|could not find/i
+
+/** Classify a clone error by its kind, then its HTTP status, then its text. Anything unrecognised is `other`. */
+export function cloneFailureOf(err: unknown): CloneFailure {
+  const e = err as { code?: unknown; name?: unknown; message?: unknown; data?: { statusCode?: unknown } } | null
+  const code = typeof e?.code === 'string' ? e.code : typeof e?.name === 'string' ? e.name : ''
+  const message = typeof e?.message === 'string' ? e.message : String(err ?? '')
+  if (code === 'HttpError') {
+    const status = Number(e?.data?.statusCode)
+    if (status === 401 || status === 403) return 'no-access'
+    if (status === 404) return 'not-found'
+    if (status === 429 || status >= 500) return 'aborted'
+    return 'other'
+  }
+  if (code === 'CommitNotFetchedError' || code === 'NotFoundError') return 'not-found'
+  if (code === 'InvalidRefNameError' || code === 'InvalidOidError' || code === 'InvalidFilepathError') return 'bad-ref'
+  if (TIMED_OUT.test(message) || TIMED_OUT.test(code)) return 'timeout'
+  if (CONNECTION.test(message) || CONNECTION.test(code)) return 'aborted'
+  if (MISSING.test(message)) return 'not-found'
+  return 'other'
+}
+
 /** A verdict that could not be produced, carrying the HTTP status the route answers with. */
 export class PrVerdictError extends Error {
   constructor(
@@ -136,6 +163,8 @@ export class PrVerdictError extends Error {
     readonly stage?: PrVerdictStage,
     /** For a 400: the schema's issues, returned as `details`. */
     readonly details?: unknown,
+    /** For a failed clone: why, beside the unchanged text (neat#2486). */
+    readonly cloneFailure?: CloneFailure,
   ) {
     super(message)
     this.name = 'PrVerdictError'
@@ -320,7 +349,8 @@ async function computePrVerdict(
     } catch (err) {
       if (err instanceof PrVerdictError) throw err
       const why = scrubCloneToken((err as Error).message ?? String(err)).slice(0, 300)
-      throw new PrVerdictError(`${name} failed: ${why}`, 422, name)
+      const cloning = name === 'clone-base' || name === 'clone-head'
+      throw new PrVerdictError(`${name} failed: ${why}`, 422, name, undefined, cloning ? cloneFailureOf(err) : undefined)
     } finally {
       if (timer) clearTimeout(timer)
     }

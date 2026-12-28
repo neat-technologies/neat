@@ -154,12 +154,9 @@ const defaultCloneRepo: CloneRepo = async (cloneUrl, ref, destDir) => {
 export type CloneCommit = (cloneUrl: string, sha: string, destDir: string) => Promise<void>
 
 export const defaultCloneCommit: CloneCommit = async (cloneUrl, sha, destDir) => {
-  const [{ default: git }, httpMod, fs] = await Promise.all([
-    import('isomorphic-git'),
-    import('isomorphic-git/http/node'),
-    import('node:fs'),
-  ])
-  const http = (httpMod as { default?: unknown }).default ?? httpMod
+  const [{ default: git }, { cloneHttp }, fs] = await Promise.all([import('isomorphic-git'), import('./clone-http.js'), import('node:fs')])
+  // A transport that fails a short answer as `aborted`, never as a missing commit (neat#2486).
+  const http = cloneHttp()
   const parsed = new URL(cloneUrl)
   const password = parsed.password || parsed.username
   const username = parsed.password ? parsed.username : 'x-access-token'
@@ -183,7 +180,10 @@ export const defaultCloneCommit: CloneCommit = async (cloneUrl, sha, destDir) =>
       ...(password ? { onAuth: () => ({ username, password }) } : {}),
     })
     await git.checkout({ fs, dir: destDir, ref: sha, force: true })
-  })()
+  })().catch((err: unknown) => {
+    // A response cut short can surface later as a commit that isn't there; the transport's own error is the cause.
+    throw http.failure() ?? err
+  })
   // Same ceiling as a branch clone: a stalled fetch must not hold the caller open. isomorphic-git can't be
   // cancelled, so the abandoned fetch runs on until it fails or finishes, writing into a directory the
   // caller removes.

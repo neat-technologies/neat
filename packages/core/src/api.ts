@@ -1983,6 +1983,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         project: proj.name,
         ...(err.stage ? { stage: err.stage } : {}),
         ...(err.details !== undefined ? { details: err.details } : {}),
+        // Why a clone failed, beside the unchanged text, so a caller can retry without matching words (neat#2486).
+        ...(err.cloneFailure ? { cloneFailure: err.cloneFailure } : {}),
       })
     }
   })
