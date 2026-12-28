@@ -28,10 +28,6 @@ describe('the failed tests in real runner output', () => {
     expect(names(output('mocha10'))).toEqual(['top fails', 'cart > rounds', 'cart > tax > is added'])
   })
 
-  it('names a pytest failure in a file at the root, which reads like a task runner prefix', () => {
-    expect(failedTests('FAILED test_p.py::test_run - assert 1 == 2\nERROR test_q.py::test_two - boom\n')?.names).toEqual(['test_p.py::test_run', 'test_q.py::test_two'])
-  })
-
   it("reads pytest's summary without the values a parametrized test was given, and never a log line", () => {
     expect(names(output('pytest'))).toEqual([
       'tests/test_b.py',

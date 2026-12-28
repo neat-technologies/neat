@@ -189,16 +189,13 @@ function workspaceRun(pm: PackageManagerName, name: string, script: 'build' | 't
   return `npm run ${script} -w ${name}`
 }
 
-/** Said after each workspace whose tests failed, so a reader of the output knows how many did. */
-export const WORKSPACE_FAILED = 'neat: the tests of this workspace failed'
-
 /**
  * The scoped test command: build the dependencies (stopping at the first that fails), then every
  * tested workspace's tests, each run whatever the one before did, exiting non-zero when any failed.
  */
 export function scopedTestCommand(pm: PackageManagerName, scope: { test: readonly string[]; build: readonly string[] }): string[] {
   const builds = scope.build.map((n) => `${workspaceRun(pm, n, 'build')} || exit 1`)
-  const tests = scope.test.map((n) => `${workspaceRun(pm, n, 'test')} || { status=1; echo '${WORKSPACE_FAILED}'; }`)
+  const tests = scope.test.map((n) => `${workspaceRun(pm, n, 'test')} || status=1`)
   return ['sh', '-c', ['status=0', ...builds, ...tests, 'exit $status'].join('\n')]
 }
 

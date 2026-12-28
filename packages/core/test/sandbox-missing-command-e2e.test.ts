@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { GateContext } from '../src/gate-providers.js'
 import { spawnExec, type Exec } from '../src/sandbox/docker.js'
-import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
+import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
 
 // A change whose tests call a command the sandbox image doesn't have, in real Docker through the
 // real provider (neat#2483). Opt in with NEAT_DOCKER_E2E=1.
@@ -38,13 +38,14 @@ async function gate(base: Files, change: Files) {
   const ctx = { baseDir: await checkout(base), headDir: await checkout({ ...base, ...change }), changedPaths: Object.keys(change) } as unknown as GateContext
   const r = await sandboxTestsProvider({ exec }).run(ctx)
   console.log(`  ${r.status}: ${r.detail}`)
-  return { ...r, ev: r.evidence as SandboxTestsEvidence, runs }
+  return { ...r, runs }
 }
 
 const NODE: Files = {
   'package.json': JSON.stringify({ name: 'made-up', version: '1.0.0', scripts: { test: 'node --test' } }),
   'a.test.js': "require('node:test')('passes', () => {})\n",
 }
+const NOTE = "NEAT's sandbox has no `jq`, which may be why"
 const calls = (tool: string): string => `require('node:test')('calls a tool', () => { require('node:child_process').execFileSync('${tool}', ['--version']) })\n`
 const PYTHON: Files = { 'requirements.txt': 'pytest==8.4.2\n', 'tests/test_a.py': 'def test_passes():\n    pass\n' }
 const WORKSPACES: Files = {
@@ -57,33 +58,30 @@ const WORKSPACES: Files = {
   ),
 }
 
-describe.skipIf(!run)('a command only the sandbox lacks, in real Docker', () => {
+describe.skipIf(!run)('a change whose tests call a command only the sandbox lacks, in real Docker', () => {
   it.each([
     ['Node', NODE, { 'b.test.js': calls('jq') }],
     ['Python', PYTHON, { 'tests/test_b.py': "import subprocess\n\ndef test_tool():\n    subprocess.run(['jq', '--version'], check=True)\n" }],
     ['a workspace monorepo', WORKSPACES, { 'packages/b/y.test.js': calls('jq') }],
-  ])('%s: a new test calling jq is unknown, names it, and is not run again', async (_what, base, change) => {
+  ])('%s: stays a fail, run again, that names the command', async (_what, base, change) => {
     const r = await gate(base, change)
-    expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable', evidence: { outcome: 'command-missing', missingCommands: ['jq'] } })
-    expect(r.detail).toContain('`jq`')
-    expect(r.runs).toBe(2)
-  }, 900_000)
-
-  it('stays a fail for a misspelled command, and names it', async () => {
-    const r = await gate(NODE, { 'b.test.js': calls('jqq') })
     expect(r.status, r.detail).toBe('fail')
-    expect(r.detail).toContain('`jqq`')
+    expect(r.detail).toContain(NOTE)
+    expect(r.coverage?.note).toContain(NOTE)
     expect(r.runs).toBe(3)
   }, 900_000)
 
-  it('stays a fail with a real failure beside the missing command', async () => {
-    const r = await gate(NODE, { 'b.test.js': calls('jq'), 'c.test.js': "require('node:test')('breaks', () => { throw new Error('broken by the change') })\n" })
+  it.each([
+    ['a misspelled command', { 'b.test.js': calls('jqq') }],
+    ['a command the image has', { 'b.test.js': "require('node:test')('breaks', () => { throw new Error('spawnSync git ENOENT') })\n" }],
+  ])('says nothing of %s', async (_what, change) => {
+    const r = await gate(NODE, change)
     expect(r.status, r.detail).toBe('fail')
-    expect(r.detail).toContain('`jq`')
+    expect(r.detail).not.toContain('which may be why')
   }, 900_000)
 
-  it('stays a fail with a real failure in another workspace', async () => {
-    const r = await gate(WORKSPACES, { 'packages/a/x.test.js': "require('node:test')('passes', () => { throw new Error('broken') })\n", 'packages/b/y.test.js': calls('jq') })
-    expect(r.status, r.detail).toBe('fail')
+  it('passes a change whose tests call no such command', async () => {
+    const r = await gate(NODE, { 'b.test.js': calls('git') })
+    expect(r.status, r.detail).toBe('pass')
   }, 900_000)
 })

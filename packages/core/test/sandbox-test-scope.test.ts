@@ -10,10 +10,7 @@ import {
   scopedTestCommand,
   scopeWorkspaces,
   type Workspace,
-  WORKSPACE_FAILED,
 } from '../src/sandbox/test-scope.js'
-
-const FAILED = `{ status=1; echo '${WORKSPACE_FAILED}'; }`
 
 // neat#2217 (ruled by the orchestrator, 2026-12-16): a blast-radius run tests only the
 // workspaces a change reaches, plus their dependents, capped; anything else runs full.
@@ -69,8 +66,8 @@ describe('which workspaces a blast-radius run tests', () => {
 
   it('builds each script through the package manager, runs every test, and fails when any did', () => {
     const scope = { kind: 'workspaces' as const, test: ['@x/mcp', 'neat.is'], build: ['@x/types'], total: 4 }
-    expect(scopedTestCommand('npm', scope)).toEqual(['sh', '-c', `status=0\nnpm run build -w @x/types || exit 1\nnpm run test -w @x/mcp || ${FAILED}\nnpm run test -w neat.is || ${FAILED}\nexit $status`])
-    expect(scopedTestCommand('pnpm', scope)[2]).toContain(`pnpm --filter @x/mcp run test || ${FAILED}`)
+    expect(scopedTestCommand('npm', scope)).toEqual(['sh', '-c', 'status=0\nnpm run build -w @x/types || exit 1\nnpm run test -w @x/mcp || status=1\nnpm run test -w neat.is || status=1\nexit $status'])
+    expect(scopedTestCommand('pnpm', scope)[2]).toContain('pnpm --filter @x/mcp run test || status=1')
     expect(scopedTestCommand('yarn', scope)[2]).toContain('yarn workspace @x/types run build || exit 1')
   })
 

@@ -22,10 +22,10 @@ import {
   type SandboxLimits,
 } from './docker.js'
 import { browserDockerfile, fromImage, planTests, toolsLayerFailed, type SandboxRuntime } from './runtime.js'
-import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, WORKSPACE_FAILED, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
+import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
-import { declaredDependency, missingCommands, onCiMachine, type MissingCommands } from './missing-command.js'
+import { commandsNotFound, missingCommandNote } from './missing-command.js'
 import { rerunFailed, type KeptRun, type TestsRerun } from './tests-rerun.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
@@ -66,8 +66,6 @@ export type SandboxTestsOutcome =
   | 'no-time-to-rerun'
   // Head's tests failed and base's passed, and Docker couldn't start head's again.
   | 'rerun-unstarted'
-  // Head's tests failed and base's passed, only for a command NEAT's image doesn't have (missing-command.ts).
-  | 'command-missing'
 
 // What is stored with the gate run. Identifiers and numbers only, never test output beyond the
 // failed tests' names: a verdict is posted on public pull requests, and output can quote source
@@ -85,8 +83,6 @@ export interface SandboxTestsEvidence {
   runMs: number | null
   // The tests head's output names as failed, when it names any (failed-tests.ts).
   failedTests?: FailedTests
-  // The commands head's failures say weren't found and the image lacks: names only.
-  missingCommands?: string[]
   // Head's second run, only when the check was about to be a fail.
   rerun?: TestsRerun
   // Base's run, only when head's tests failed and base was run to compare (neat#2214).
@@ -111,7 +107,7 @@ export interface SandboxTestsOptions {
 const PYTHON_NO_TESTS_EXIT = 5
 // `docker run`'s own exit code for a container it couldn't start.
 const DOCKER_REFUSED = 125
-const PROBE_TIMEOUT_MS = 30_000
+const PROBE_TIMEOUT_MS = 5_000
 // The longest coverage note the control plane takes (recon-worker.md rule 6).
 const COVERAGE_NOTE_CHARS = 200
 
@@ -135,7 +131,6 @@ export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnkno
   quarantined: 'quarantined',
   'no-time-to-rerun': 'budget',
   'rerun-unstarted': 'sandbox-unavailable',
-  'command-missing': 'sandbox-unavailable',
 }
 
 const seconds = (ms: number): string => `${Math.max(1, Math.round(ms / 1000))}s`
@@ -230,8 +225,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       let sized: SandboxLimits | undefined
       // Head's image outlives a failed run until base has answered and the re-run is done.
       const kept: { head?: KeptRun } = {}
-      // The commands head's failures say weren't found, and how to ask its image for one.
-      const missing: { head?: MissingInImage } = {}
+      // The commands each side's run says weren't found, and how to ask head's image for one.
+      const notFound = { head: [] as string[], base: [] as string[] }
+      let lacks: ((name: string) => Promise<boolean>) | undefined
       // One checkout's tests, to a result. Head always; base only when head's fail (below).
       // Under blast-radius, the workspaces the change reaches, read from head and used on both sides.
       const scope = await planScope(ctx, options.scope ?? 'full')
@@ -363,6 +359,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             run = await attempt(workers)
           }
           const output = `${run.stdout}\n${run.stderr}`
+          notFound[onBase ? 'base' : 'head'] = commandsNotFound(output)
           const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
           const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs }
           if (run.timedOut) {
@@ -397,15 +394,12 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           // The second run gets the CPUs and worker counts the first ended on.
           if (!onBase) kept.head = { again: (runTimeoutMs) => attempt(workers, runTimeoutMs), remove }
           if (!onBase) {
-            const own = command === plan.testCommand && !plan.testWorkspaces
-            const found = missingCommands(output, run.code, own ? undefined : output.split('\n').filter((l) => l === WORKSPACE_FAILED).length)
-            // Asked in a fresh container of head's image: Node says ENOENT for a missing working directory too.
-            const lacks = async (name: string): Promise<boolean> => {
+            // In a fresh container: Node says ENOENT for a missing working directory too.
+            lacks = async (name) => {
               const command = ['sh', '-c', 'command -v -- "$1" >/dev/null 2>&1 && echo found || echo lacking', 'sh', name]
               const asked = await runInSandbox(exec, { image: tag, name: tag, command, limits: { ...limits, runTimeoutMs: PROBE_TIMEOUT_MS } })
               return asked.code === 0 && asked.stdout.trim() === 'lacking'
             }
-            if (found) missing.head = { ...found, lacks }
           }
           const failed = namesOf(output)
           return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})`, {
@@ -419,9 +413,15 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         }
       }
       try {
-        const compared = await blameMissingCommand(await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true)), missing.head, ctx.headDir, notes)
+        const compared = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
         const leftMs = options.deadline === undefined ? Infinity : options.deadline - Date.now()
-        const out = await rerunFailed(compared, kept.head, { leftMs, runTimeoutMs: (sized ?? { ...DEFAULT_LIMITS, ...options.limits }).runTimeoutMs, reasons: TESTS_UNKNOWN_REASON, namesOf })
+        const judged = await rerunFailed(compared, kept.head, { leftMs, runTimeoutMs: (sized ?? { ...DEFAULT_LIMITS, ...options.limits }).runTimeoutMs, reasons: TESTS_UNKNOWN_REASON, namesOf })
+        const packages = async (dir: string): Promise<string[]> => [dir, ...((await readWorkspaces(dir)) ?? []).map((w) => path.join(dir, w.dir))]
+        const missing =
+          judged.status === 'fail' && lacks && notFound.head.length > 0
+            ? await missingCommandNote({ notFound: notFound.head, onBase: notFound.base, headDir: ctx.headDir, baseDir: ctx.baseDir, packageDirs: [...(await packages(ctx.headDir)), ...(await packages(ctx.baseDir))], lacks })
+            : null
+        const out = missing ? withNote(judged, missing) : judged
         // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
         // without stage labels).
         return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
@@ -432,39 +432,11 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
   }
 }
 
-type MissingInImage = MissingCommands & { lacks(name: string): Promise<boolean> }
-
-/**
- * A fail whose failures are only commands NEAT's image doesn't have is NEAT's (sandbox-qa.md section
- * 5, A missing command): `unknown`, and never re-run. Any other stays a fail that names them.
- */
-async function blameMissingCommand(compared: GateProviderResult, missing: MissingInImage | undefined, headDir: string, notes: Set<string>): Promise<GateProviderResult> {
-  if (compared.status !== 'fail' || !missing) return compared
-  const lacked: string[] = []
-  for (const name of missing.names) if (await missing.lacks(name)) lacked.push(name)
-  if (lacked.length === 0) return compared
-  const evidence: SandboxTestsEvidence = { ...(compared.evidence as SandboxTestsEvidence), missingCommands: lacked }
-  const calls = `the tests call ${lacked.map((n) => `\`${n}\``).join(', ')}, which NEAT's sandbox image doesn't have`
-  let neats = missing.explains && lacked.length === missing.names.length
-  if (neats) {
-    const dirs = [headDir, ...((await readWorkspaces(headDir)) ?? []).map((w) => path.join(headDir, w.dir))]
-    for (const name of lacked) neats &&= (await onCiMachine(name, headDir)) && !(await declaredDependency(name, dirs))
-  }
-  if (!neats) {
-    notes.add(calls)
-    return { ...compared, evidence }
-  }
-  // A hosted run keeps the note and not the detail (recon-worker.md rule 6).
-  const { note, ...measure } = compared.coverage ?? { note: '' }
-  const both = note === '' ? calls : `${calls}; ${note}`
-  return {
-    name: compared.name,
-    status: 'unknown',
-    reason: 'sandbox-unavailable',
-    detail: `NEAT can't check these tests yet: ${calls} (exit ${evidence.exitCode ?? '?'}); they pass on base`,
-    evidence: { ...evidence, outcome: 'command-missing' },
-    coverage: { note: (both.length <= COVERAGE_NOTE_CHARS ? both : calls).slice(0, COVERAGE_NOTE_CHARS), ...measure },
-  }
+/** A fail with one more thing to say, in the detail and in the coverage note, which is all a hosted run keeps. */
+function withNote(fail: GateProviderResult, note: string): GateProviderResult {
+  const { note: before, ...measure } = fail.coverage ?? { note: '' }
+  const both = before === '' ? note : `${note}; ${before}`
+  return { ...fail, detail: `${fail.detail}; ${note}`, coverage: { note: both.length <= COVERAGE_NOTE_CHARS ? both : note, ...measure } } as GateProviderResult
 }
 
 /** Under blast-radius on a workspace monorepo, the workspaces to test; otherwise full, with why. */

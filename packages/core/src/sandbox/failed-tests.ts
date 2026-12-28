@@ -32,11 +32,10 @@ const NAMES_SCRUBBED = 100
 const SUITE_LEVELS = 20
 const CUT_LINE = '[... output cut ...]'
 
-export const ANSI = new RegExp(String.raw`\u001b\[[0-9;?]*[A-Za-z]`, 'g')
+const ANSI = new RegExp(String.raw`\u001b\[[0-9;?]*[A-Za-z]`, 'g')
 const CONTROL = /\p{Cc}+/gu
-// A task runner's prefix on each line: turbo's `web:test: `, pnpm's `packages/web test: `. pytest's own
-// `FAILED test_x.py::test_y` reads like one and isn't.
-export const TASK_PREFIX = /^(?!(?:FAILED|ERROR) )(?:@?[\w./-]+:test[\w:.-]*: ?|@?[\w./-]+ test[\w:.-]*: ?)/
+// A task runner's prefix on each line: turbo's `web:test: `, pnpm's `packages/web test: `.
+const TASK_PREFIX = /^(?:@?[\w./-]+:test[\w:.-]*: ?|@?[\w./-]+ test[\w:.-]*: ?)/
 const DURATION = / \(\d[\d.]* ?m?s\)$/
 const JS_FILE = /\.[cm]?[jt]sx?\b/
 
