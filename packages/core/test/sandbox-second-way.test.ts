@@ -23,6 +23,8 @@ interface Behaviour {
   database?: boolean
   broken?: boolean
   migrationsFail?: boolean
+  /** A command its tests call and the image doesn't have. */
+  absent?: string
   /** What the app prints when it stops for want of a setting. */
   says?: string
 }
@@ -85,12 +87,13 @@ function docker() {
       log.push('migrations')
       return ok({ code: image.side.migrationsFail ? 1 : 0 })
     }
+    if (command.includes('command -v')) return ok({ stdout: `${image.side.absent ?? ''}\n` })
     const app = args.includes('--detach')
     const missing = (image.side.needs ?? []).filter((n) => !image.env[n])
     const works = !image.side.broken && missing.length === 0 && (!image.side.database || db)
     log.push(`${app ? 'app' : 'tests'}${Object.keys(image.env).length > 0 ? ' with settings' : ''}${db ? ' on a database' : ''}: ${works}`)
     if (app && !works) exited.set(after('--name'), missing.length > 0 && !image.side.broken ? (image.side.says ?? `Error: ${missing[0]} is required\n`) : 'TypeError: x is not a function\n')
-    return ok({ code: app || works ? 0 : 1 })
+    return ok({ code: app || works ? 0 : 1, stderr: !app && image.side.absent ? `sh: 1: ${image.side.absent}: not found\n` : '' })
   }
   return { exec, log, images }
 }
@@ -126,6 +129,16 @@ describe('the tests check with a repo’s example settings (neat#2485)', () => {
     expect(r.detail).toMatch(/they pass on base, and fail again on a second run/)
     // Head's first run and its second each had a database of their own.
     expect(r.log.filter((l) => l === 'database')).toHaveLength(3)
+  })
+
+  it('names a command the sandbox lacks only when base, run with the same settings, found it', async () => {
+    const base = { needs: ['APP_MODE'], example: 'APP_MODE=test\n' }
+    const onlyHead = await gate('tests', base, { ...base, broken: true, absent: 'jq' })
+    expect(onlyHead.status).toBe('fail')
+    expect(onlyHead.detail).toContain('`jq`')
+    const both = await gate('tests', { ...base, absent: 'jq' }, { ...base, broken: true, absent: 'jq' })
+    expect(both.status).toBe('fail')
+    expect(both.detail).not.toContain('jq')
   })
 
   it('fails migrations that work on base and not on head', async () => {

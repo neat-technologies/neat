@@ -33,7 +33,7 @@ export function exampleSettingsWay(options: SecondWayOptions = {}): (p: GateCond
   }
 }
 
-const newRun = (ctx: GateContext, forDir: (dir: string) => Settings | null, more: Pick<SettingsRun, 'alone' | 'base'> = {}): SettingsRun => settingsRun({ forDir, baseDir: ctx.baseDir, database: emptyDatabase, ...more })
+const newRun = (ctx: GateContext, forDir: (dir: string) => Settings | null, more: Pick<SettingsRun, 'alone' | 'base' | 'baseNotFound'> = {}): SettingsRun => settingsRun({ forDir, baseDir: ctx.baseDir, database: emptyDatabase, ...more })
 const checkWith = (p: GateConditionProvider, ctx: GateContext, run: SettingsRun): Promise<GateProviderResult> => withSettingsRun(run, () => p.run(ctx))
 
 async function testsAgain(p: GateConditionProvider, ctx: GateContext, first: GateProviderResult): Promise<GateProviderResult | null> {
@@ -46,7 +46,7 @@ async function testsAgain(p: GateConditionProvider, ctx: GateContext, first: Gat
   const onBase = newRun(ctx, () => settings, { alone: true })
   const base = await checkWith(p, { ...ctx, headDir: ctx.baseDir }, onBase)
   if (base.status !== 'pass') return tried(first, settings, onBase, ctx.baseDir)
-  const run = newRun(ctx, () => settings, { base })
+  const run = newRun(ctx, () => settings, { base, baseNotFound: onBase.notFound })
   const result = await checkWith(p, ctx, run)
   if (result.status === 'pass') return noted(result, { settings, run })
   if (result.status === 'unknown') return tried(first, settings, run, ctx.headDir)

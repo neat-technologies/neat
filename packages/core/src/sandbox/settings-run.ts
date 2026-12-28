@@ -65,6 +65,9 @@ export interface SettingsRun {
   alone?: boolean
   /** The tests check: base's result with these settings, already known. */
   base?: GateProviderResult
+  /** The commands that run of base's said weren't found, and the ones this run's did when it is alone. */
+  baseNotFound?: string[]
+  notFound?: string[]
   /** What ran before the tests or the app, and the side whose step failed. */
   ran: Set<PreparedStep>
   failed: Map<string, PreparedStep>
@@ -74,7 +77,7 @@ export interface SettingsRun {
   exited: Map<string, { output: string; whole: boolean }>
 }
 
-export const settingsRun = (o: Pick<SettingsRun, 'forDir' | 'baseDir' | 'database' | 'alone' | 'base'>): SettingsRun => ({ ...o, ran: new Set(), failed: new Map(), schemaLeftOut: false, exited: new Map() })
+export const settingsRun = (o: Pick<SettingsRun, 'forDir' | 'baseDir' | 'database' | 'alone' | 'base' | 'baseNotFound'>): SettingsRun => ({ ...o, ran: new Set(), failed: new Map(), schemaLeftOut: false, exited: new Map() })
 
 const store = new AsyncLocalStorage<SettingsRun>()
 export const withSettingsRun = <T>(run: SettingsRun, work: () => Promise<T>): Promise<T> => store.run(run, work)
