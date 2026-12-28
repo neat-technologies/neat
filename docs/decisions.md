@@ -8398,7 +8398,7 @@ Eight public repos were run by hand, offline, to see what each one needs:
 | Repo | What gets it running |
 |---|---|
 | hagopj13/node-express-boilerplate | `.env.example` and an empty MongoDB |
-| JamieLivingstone/node-clean-architecture | `.env.example`, an empty Postgres and its migrations, and the test files its `.dockerignore` drops |
+| JamieLivingstone/node-clean-architecture | `.env.example`, an empty Postgres and its migrations, and the test files its `.dockerignore` drops (not part of this decision: neat#2542) |
 | fastify/demo | `.env.example` with a value for a blank secret, an empty MySQL, its migrations and its seed |
 | brocoders/nestjs-boilerplate | its example file copied to `.env`, an empty Postgres, its migrations and its seed |
 | boxyhq/saas-starter-kit | `.env.example`, an empty Postgres and `prisma db push` |
