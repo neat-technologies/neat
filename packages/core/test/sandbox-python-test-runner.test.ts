@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { failedPlannedStep } from '../src/sandbox/docker.js'
 import { planImage, planTests } from '../src/sandbox/runtime.js'
+import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
+import { makeGraph } from '../src/graph.js'
 
 // Which runner a Python checkout's tests get (sandbox-qa.md section 3, "Tests"). Generic layouts only.
 let dir: string
@@ -114,6 +116,19 @@ describe('tests.py, uv and a failed build', () => {
     expect(dockerfile).toContain('RUN uv sync --frozen --all-packages --group test --extra dev\n')
     expect(dockerfile).toContain('PATH=/app/.venv/bin:/home/sandbox/.local/bin:$PATH')
     expect(dockerfile).not.toContain('-e .')
+    await put('requirements-dev.txt', 'pytest\n')
+    expect((await plan()).dockerfile).toContain('--extra dev\nRUN uv pip install -r requirements-dev.txt || true\n')
+  })
+
+  it("never passes a Django run that found no tests, which exits 0", async () => {
+    await put('requirements.txt', 'django\n')
+    await put('manage.py', '')
+    await put('shop/tests.py', 'from django.test import TestCase\n\n# Create your tests here.\n')
+    const judge = (stderr: string) =>
+      sandboxTestsProvider({ exec: async (_c, args) => ({ code: 0, timedOut: false, durationMs: 5, stdout: '', stderr: args[0] === 'run' ? stderr : '' }) })
+        .run({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
+    expect(await judge('\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n')).toMatchObject({ status: 'unknown', reason: 'no-tests-ran', testRunner: 'unittest' })
+    expect((await judge('\nRan 3 tests in 0.010s\n\nOK\n')).status).toBe('pass')
   })
 
   it("names NEAT's own build command that failed, and nothing else the build said", () => {

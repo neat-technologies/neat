@@ -429,7 +429,8 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
   if (layout.pytestByFiles) mentionsPytest = true
 
   const pip = 'pip install --no-cache-dir'
-  // A uv project installs from its own lockfile, with its test groups, as its CI does.
+  // A uv project installs from its own lockfile, with its test groups, as its CI does, then what its
+  // dev and test requirements files add. One of those that won't install leaves the lockfile's set.
   const uv = pyproject !== null && (await exists(path.join(dir, 'uv.lock')))
   const dockerfile = [
     `FROM python:${version}-slim`,
@@ -440,7 +441,7 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
     'USER sandbox',
     'COPY --chown=sandbox:sandbox . .',
     ...(uv
-      ? [`RUN ${pip} uv==${UV_VERSION}`, `RUN uv sync --frozen${uvSyncFlags(pyproject ?? '')}`]
+      ? [`RUN ${pip} uv==${UV_VERSION}`, `RUN uv sync --frozen${uvSyncFlags(pyproject ?? '')}`, ...requirements.filter((name) => name !== 'requirements.txt').map((name) => `RUN uv pip install -r ${name} || true`)]
       : [...requirements.map((name) => `RUN ${pip} -r ${name}`), ...(installable ? [`RUN ${pip} -e .`] : [])]),
     ...(mentionsPytest ? [`RUN python -c "import pytest" || ${uv ? 'uv pip install' : pip} pytest`] : []),
     '',

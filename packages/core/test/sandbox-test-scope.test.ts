@@ -111,6 +111,10 @@ describe("reading a checkout's workspaces", () => {
     expect(scope).toMatchObject({ kind: 'workspaces', test: ['b'], rootBuild: true })
     expect(scope.kind === 'workspaces' && scopedTestCommand('npm', scope)[2]).toBe('status=0\nnpm run build || exit 1\nnpm run test -w b || status=1\nexit $status')
     expect(scopeWorkspaces(compiled, ['packages/c/x.ts'])).not.toHaveProperty('rootBuild')
+    // A source entry named without its extension is there.
+    await write('packages/b/package.json', { name: 'b', main: './src/index', scripts: { test: 'vitest' } })
+    await write('packages/b/src/index.ts', '')
+    expect((await readWorkspaces(dir))!.some((w) => w.builtByRoot)).toBe(false)
     await write('package.json', { name: 'single', scripts: { test: 'jest' } })
     expect(await readWorkspaces(dir)).toBeNull()
   })

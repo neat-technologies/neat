@@ -81,7 +81,7 @@ async function entryMissing(dir: string, pkg: Record<string, unknown>): Promise<
   if (typeof entry !== 'string' || entry.includes('*')) return false
   const file = path.resolve(dir, entry)
   if (!file.startsWith(`${path.resolve(dir)}${path.sep}`)) return false
-  for (const f of [file, `${file}.js`, path.join(file, 'index.js')]) {
+  for (const f of [file, ...['.js', '.cjs', '.mjs', '.json', '.ts', '.tsx'].flatMap((x) => [`${file}${x}`, path.join(file, `index${x}`)])]) {
     if (await fs.access(f).then(() => true, () => false)) return false
   }
   return true

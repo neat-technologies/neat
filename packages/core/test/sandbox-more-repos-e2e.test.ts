@@ -141,6 +141,12 @@ describe.skipIf(!run)('repo shapes the tests sandbox runs, in real Docker', () =
     }, 900_000)
   }
 
+  it("doesn't pass a Django project whose tests.py is startapp's empty stub", async () => {
+    const django = FIXTURES.find((f) => f.name.startsWith('a Django'))!
+    const r = await judge({ ...django.files, 'src/shop/tests.py': 'from django.test import TestCase\n\n# Create your tests here.\n' }, django.broken)
+    expect(r).toMatchObject({ status: 'unknown', reason: 'no-tests-ran' })
+  }, 900_000)
+
   it("names NEAT's own command when the install fails", async () => {
     const r = await judge({ 'package.json': pkg({ name: 'x', engines: { node: '22.x' }, scripts: { test: 'node --test' }, dependencies: { 'no-such-package-neat-e2e': 'file:./missing' } }), 'package-lock.json': '{}' }, { 'NOTES.txt': 'x\n' })
     expect(r).toMatchObject({ status: 'unknown', reason: 'build-failed' })
