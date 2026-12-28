@@ -473,7 +473,7 @@ export async function withSandboxedApp<T>(
       if (err instanceof BuildContextError) return fail('context-failed', err.message)
       throw err
     }
-    if (settings) await writeSettings(contextDir, settings, false)
+    if (settings) await writeSettings(contextDir, settings)
     // The build has no database, so what a build script does to one is the migrations' to do.
     if (way && settings?.database && buildFirst && (await leaveSchemaOut(contextDir))) way.schemaLeftOut = true
     const dockerfile = path.join(scratch, 'Dockerfile')
@@ -558,7 +558,7 @@ export async function withSandboxedApp<T>(
         const [state, exitCode] = running.stdout.trim().split(/\s+/)
         if (state !== 'true') {
           if (await overUser()) return refusal('user-refused', refused)
-          if (way) way.exited.set(dir, await printed(exec, appName))
+          if (way) way.exited.set(dir, { ...(await printed(exec, appName)), code: /^\d+$/.test(exitCode ?? '') ? Number(exitCode) : null })
           const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
           return refusal('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
         }

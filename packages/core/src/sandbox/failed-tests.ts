@@ -40,8 +40,8 @@ const TASK_PREFIX = /^(?!(?:FAILED|ERROR) )(?:@?[\w./-]+:test[\w:.-]*: ?|@?[\w./
 const DURATION = / \(\d[\d.]* ?m?s\)$/
 const JS_FILE = /\.[cm]?[jt]sx?\b/
 
-/** The failed tests a run's output names, or undefined when it names none. */
-export function failedTests(output: string): FailedTests | undefined {
+/** The failed tests a run's output names, or undefined when it names none. `hide` rewrites each name before anything keeps it. */
+export function failedTests(output: string, hide: (name: string) => string = (n) => n): FailedTests | undefined {
   const { lines, cut } = linesOf(output)
   const read = [...tapFailures(lines), ...specFailures(lines), ...jsFailures(lines), ...mochaFailures(lines), ...pytestFailures(lines)]
   const found = new Set(read.filter((n) => n.length <= READ_NAME_CHARS))
@@ -51,7 +51,7 @@ export function failedTests(output: string): FailedTests | undefined {
     for (let at = name.indexOf(' > '), level = 0; at !== -1 && level < SUITE_LEVELS; at = name.indexOf(' > ', at + 3), level++) suites.add(name.slice(0, at))
   }
   const tests = [...found].filter((n) => !suites.has(n))
-  const names = [...new Set(tests.slice(0, NAMES_SCRUBBED).map(clean))].filter((n) => n !== '')
+  const names = [...new Set(tests.slice(0, NAMES_SCRUBBED).map((n) => clean(hide(n))))].filter((n) => n !== '')
   if (names.length === 0) return undefined
   const leftOut = Math.max(0, names.length - NAMES_KEPT) + Math.max(0, tests.length - NAMES_SCRUBBED)
   return { names: names.slice(0, NAMES_KEPT), ...(leftOut > 0 ? { leftOut } : {}), ...(cut ? { cut: true as const } : {}) }

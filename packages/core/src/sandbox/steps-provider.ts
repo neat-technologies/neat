@@ -5,6 +5,7 @@ import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './dock
 import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
 import { planQaSteps, type DeniedStep } from './flow-steps.js'
 import { composeFileOf, withComposeTopology } from './compose-run.js'
+import { currentSettingsRun } from './settings-run.js'
 
 // The gate's `steps` condition (#1777): run the QA steps a repo or its agent declared against
 // the head checkout's app in the sandbox, and report pass or fail for each one.
@@ -45,12 +46,16 @@ export interface StepResult {
   httpStatus: number | null
   // Why the step failed. Absent on a pass.
   reason?: string
+  // What the same step did on base, on a failed step of a run that asked base (section 11).
+  onBase?: 'pass' | 'fail'
 }
 
 export interface SandboxStepsEvidence {
-  outcome: 'passed' | 'failed' | 'no-steps' | 'no-selected-flows' | 'all-denied' | 'bad-steps' | 'calls-failed' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-steps' | 'no-selected-flows' | 'all-denied' | 'bad-steps' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | BootFailure
   steps: StepResult[]
   bootMs: number | null
+  // Why base could not be booted, when that is the outcome.
+  baseFailure?: BootFailure
   // The accepted flows this run walked, and those selection left out. Absent with none accepted.
   flows?: { ran: string[]; skipped: string[] }
   // Flows and steps base's deny list or `flows.skip` left out at run time (recon-flows.md section 5). Absent with none.
@@ -238,12 +243,24 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
         if (failed.length === 0) {
           return result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed', ...flowsRun })
         }
-        return result('fail', `${failed.length} of ${steps.length} QA ${noun} failed in the sandbox: ${failed[0]!.name}`, {
-          steps: graded,
-          bootMs,
-          outcome: 'failed',
-          ...flowsRun,
-        })
+        const fails = `${failed.length} of ${steps.length} QA ${noun} failed in the sandbox: ${failed[0]!.name}`
+        const evidence = { steps: graded, bootMs, ...flowsRun }
+        // With example settings and an empty database, base is asked the same steps: one that needs a row
+        // fails there too, and says nothing about the change (section 11).
+        const way = currentSettingsRun()
+        if (!way || way.alone) return result('fail', fails, { ...evidence, outcome: 'failed' })
+        const asked = await withSandboxedApp(ctx.baseDir, { exec, limits, installScripts: options.installScripts }, (app) => sendAll(app, requests))
+        for (const n of asked.notes) notes.add(n)
+        if (!asked.ok) {
+          return { ...result('unknown', `${fails}, and base could not be booted to compare`, { ...evidence, outcome: 'base-not-bootable', baseFailure: asked.failure }), reason: bootFailureReason(asked.failure) } as GateProviderResult
+        }
+        const answers = asked.value
+        if (answers === null) return result('unknown', `${fails}, and the steps could not be run on base`, { ...evidence, outcome: 'base-calls-failed' })
+        const compared = graded.map((s, i): StepResult => (s.status === 'pass' ? s : { ...s, onBase: gradeStep(toRun[i]!.step, answers[i] ?? { status: null, contains: null }).status }))
+        const newly = compared.filter((s) => s.onBase === 'pass')
+        way.onBase = newly.length > 0 ? 'passed' : 'failed'
+        const both = failed.length - newly.length
+        return result('fail', newly.length === 0 ? fails : `${newly.length} of ${steps.length} QA ${noun} failed in the sandbox and passed on base: ${newly[0]!.name}${both > 0 ? `; ${both} more ${both === 1 ? 'fails' : 'fail'} on base too` : ''}`, { ...evidence, steps: compared, outcome: 'failed' })
       })()
       // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
       // without stage labels).
@@ -257,6 +274,7 @@ export function stepsUnknownReason(outcome: SandboxStepsEvidence['outcome']): Ga
   switch (outcome) {
     // The steps runner and its driver are NEAT's.
     case 'calls-failed':
+    case 'base-calls-failed':
       return 'sandbox-unavailable'
     // What the repo declared couldn't be run as declared.
     case 'bad-steps':
@@ -265,6 +283,7 @@ export function stepsUnknownReason(outcome: SandboxStepsEvidence['outcome']): Ga
     case 'all-denied':
     case 'passed':
     case 'failed':
+    case 'base-not-bootable':
       return 'no-runtime-plan'
     default:
       return bootFailureReason(outcome)

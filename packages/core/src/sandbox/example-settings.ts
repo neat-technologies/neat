@@ -19,8 +19,9 @@ const FILE_BYTES = 256 * 1024
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 const own = (o: object, k: string): boolean => Object.hasOwn(o, k)
 
-// `.env.example`, `.env.local.sample`, `env-example`, `env-example-relational`, `example.env`.
-const EXAMPLE_NAME = /^(?:\.env(?:\.[\w-]+)*[.-](?:example|sample|template|dist)|\.?env[.-](?:example|sample|template|dist)(?:[.-][\w-]+)*|(?:example|sample|template)\.env)$/i
+// `.env.example`, `.env.local.sample`, `env-example`, `env-example-relational`, `example.env`. One that ends in
+// `local` is a person's own.
+const EXAMPLE_NAME = /^(?:\.env(?:\.[\w-]+)*[.-](?:example|sample|template|dist)|\.?env[.-](?:example|sample|template|dist)(?:[.-](?!local$)\w+)*|(?:example|sample|template)\.env)$/i
 
 async function readFileCapped(dir: string, rel: string): Promise<string | null> {
   const st = await fs.lstat(path.join(dir, rel)).catch(() => null)
@@ -42,6 +43,28 @@ export function parseEnvFile(text: string): Values {
     for (let depth = 0; depth < 3 && out[name]!.includes('${'); depth++) out[name] = out[name]!.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (all, ref: string) => (own(out, ref) && ref !== name ? out[ref]! : all))
   }
   return out
+}
+
+// Values that say nothing about the setting they came from.
+const PLAIN_VALUE = /^(?:true|false|yes|no|on|off|null|none|\d{1,2})$/i
+// From this length a value is looked for inside longer words too.
+const LONG_VALUE = 8
+
+/** `text` with every value of the settings in it replaced by its setting's name. */
+export function hideValues(settings: Settings): (text: string) => string {
+  const names = new Map<string, string>()
+  for (const [name, value] of Object.entries({ ...parseEnvFile(settings.file ?? ''), ...settings.env })) {
+    const v = value.trim()
+    if (v !== '' && !PLAIN_VALUE.test(v)) names.set(v, name)
+  }
+  if (names.size === 0) return (text) => text
+  // The longest first, so a value that holds another is replaced whole.
+  const values = [...names.keys()].sort((a, b) => b.length - a.length).map((v) => {
+    const literal = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return v.length >= LONG_VALUE ? literal : `(?<![\\p{L}\\p{N}])${literal}(?![\\p{L}\\p{N}])`
+  })
+  const any = new RegExp(values.join('|'), 'gu')
+  return (text) => text.replace(any, (v) => `(${names.get(v)!})`)
 }
 
 /** A value that stands for one somebody has to fill in. */

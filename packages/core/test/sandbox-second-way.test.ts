@@ -12,7 +12,9 @@ import { inOrder } from '../src/sandbox/app.js'
 import { readPlainFile, writeInCopy } from '../src/sandbox/context.js'
 import { planMigrations } from '../src/sandbox/empty-database.js'
 import { exampleSettingsWay, stoppedByKeyAlone } from '../src/sandbox/second-way.js'
-import { withoutSchemaCommands } from '../src/sandbox/settings-run.js'
+import { currentSettingsRun, withoutSchemaCommands } from '../src/sandbox/settings-run.js'
+import { sandboxOpenApiProvider } from '../src/sandbox/openapi-provider.js'
+import { sandboxStepsProvider } from '../src/sandbox/steps-provider.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
 
 const dirs: string[] = []
@@ -32,6 +34,10 @@ interface Behaviour {
   absent?: string
   /** What the app prints when it stops for want of a setting. */
   says?: string
+  /** What its app answers at `/x`. */
+  answers?: number
+  /** How its first runs of the tests, or starts of the app, end whatever else is set; then as the rest says. */
+  turns?: Array<'works' | 'broken' | 'refused' | 'killed'>
 }
 interface Side extends Behaviour {
   example?: string
@@ -47,7 +53,10 @@ async function checkout(side: Side): Promise<string> {
     ...(side.example === undefined ? {} : { '.env.example': side.example }),
     ...side.files,
   }
-  for (const [name, text] of Object.entries(files)) await fs.writeFile(path.join(dir, name), text)
+  for (const [name, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true })
+    await fs.writeFile(path.join(dir, name), text)
+  }
   for (const args of [['init', '-q'], ['add', '-A', '-f'], ['-c', 'user.email=t@neat.local', '-c', 'user.name=t', 'commit', '-qm', 'x']]) expect(spawnSync('git', args, { cwd: dir }).status).toBe(0)
   return dir
 }
@@ -57,7 +66,9 @@ const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, stdout: '
 /** A Docker that builds a side by reading its context, and runs what `behaviour.json` says it does. */
 function docker() {
   const images = new Map<string, { side: Side; env: Record<string, string>; build: string }>()
-  const exited = new Map<string, { err: string; out?: string }>()
+  const exited = new Map<string, { err: string; out?: string; code?: number }>()
+  const turned = new Map<string, number>()
+  let answering: Side = {}
   const log: string[] = []
   const exec: Exec = async (_cmd, args) => {
     const after = (flag: string): string => args[args.indexOf(flag) + 1]!
@@ -78,7 +89,7 @@ function docker() {
     if (args[0] === 'inspect') {
       const name = args[args.length - 1]!
       if (args.join(' ').includes('OOMKilled')) return ok({ stdout: 'false\n' })
-      return ok({ stdout: exited.has(name) ? 'false 1\n' : 'true 0\n' })
+      return ok({ stdout: exited.has(name) ? `false ${exited.get(name)!.code ?? 1}\n` : 'true 0\n' })
     }
     if (args[0] === 'image') return ok({ stdout: 'null|{"5432/tcp":{}}\n' })
     if (args[0] !== 'run') return ok()
@@ -89,7 +100,7 @@ function docker() {
     if (!image) {
       if (args.some((a) => a.startsWith('postgres:'))) log.push('database')
       const requests = args[args.length - 1]!
-      return ok({ stdout: requests.startsWith('[') ? JSON.stringify((JSON.parse(requests) as unknown[]).map(() => ({ status: 200 }))) : '' })
+      return ok({ stdout: requests.startsWith('[') ? JSON.stringify((JSON.parse(requests) as Array<{ path: string }>).map((q) => ({ status: q.path === '/x' ? (answering.answers ?? 200) : 200 }))) : '' })
     }
     const db = after('--network').startsWith('container:')
     if (command.includes('seed')) log.push(`seed ${command}`)
@@ -101,8 +112,15 @@ function docker() {
     if (command.includes('command -v')) return ok({ stdout: `${image.side.absent ?? ''}\n` })
     const app = args.includes('--detach')
     const missing = (image.side.needs ?? []).filter((n) => !image.env[n])
-    const works = !image.side.broken && missing.length === 0 && (!image.side.database || db)
+    const key = JSON.stringify(image.side)
+    const nth = turned.get(key) ?? 0
+    turned.set(key, nth + 1)
+    const turn = image.side.turns?.[nth]
+    if (turn === 'refused') return log.push(`${app ? 'app' : 'tests'}: refused`), ok({ code: 125 })
+    const works = turn ? turn === 'works' : !image.side.broken && missing.length === 0 && (!image.side.database || db)
+    if (app) answering = image.side
     log.push(`${app ? 'app' : 'tests'}${Object.keys(image.env).length > 0 ? ' with settings' : ''}${db ? ' on a database' : ''}: ${works}`)
+    if (turn === 'killed') return app ? (exited.set(after('--name'), { err: '', code: 137 }), ok()) : ok({ code: 137 })
     if (app && !works) exited.set(after('--name'), missing.length > 0 && !image.side.broken ? { err: image.side.says ?? `Error: ${missing[0]} is required\n`, out: image.side.then } : { err: 'TypeError: x is not a function\n' })
     return ok({ code: app || works ? 0 : 1, stderr: !app && image.side.absent ? `sh: 1: ${image.side.absent}: not found\n` : '' })
   }
@@ -115,13 +133,24 @@ const routes = (): GateContext['headGraph'] => {
   return g as unknown as GateContext['headGraph']
 }
 type Wrap = (exec: Exec) => Exec
-async function gate(check: 'tests' | 'routes', base: Side, head: Side, changedPaths: string[] = [], o: { wrap?: Wrap; prepare?: (ctx: GateContext) => Promise<void> } = {}) {
+type Check = 'tests' | 'routes' | 'openapi' | 'steps'
+const provide = (check: Check, exec: Exec): GateConditionProvider =>
+  ({
+    tests: () => sandboxTestsProvider({ exec }),
+    routes: () => sandboxRoutesProvider({ exec }),
+    openapi: () => sandboxOpenApiProvider({ exec, policies: [{ id: 'spec', name: 'spec', severity: 'error', onViolation: 'block', rule: { type: 'openapi', spec: 'openapi.yaml' } }] }),
+    steps: () => sandboxStepsProvider({ exec }),
+  })[check]()
+const ASKED = {
+  'openapi.yaml': "openapi: 3.0.3\ninfo: { title: x, version: '1' }\npaths:\n  /x:\n    get:\n      responses: { '200': { description: ok } }\n",
+  '.neat/qa.json': JSON.stringify({ steps: [{ name: 'reads x', request: { method: 'GET', path: '/x' }, expect: { status: 200 } }] }),
+}
+async function gate(check: Check, base: Side, head: Side, changedPaths: string[] = [], o: { wrap?: Wrap; prepare?: (ctx: GateContext) => Promise<void>; provider?: (exec: Exec) => GateConditionProvider } = {}) {
   const { exec: plain, log, images } = docker()
   const exec = o.wrap ? o.wrap(plain) : plain
   const ctx = { baseDir: await checkout(base), headDir: await checkout(head), baseGraph: routes(), headGraph: routes(), changedPaths } as unknown as GateContext
   await o.prepare?.(ctx)
-  const provider = check === 'tests' ? sandboxTestsProvider({ exec }) : sandboxRoutesProvider({ exec })
-  const { evaluated } = await evaluateGateProviders([provider], ctx, { again: exampleSettingsWay({ exec }) })
+  const { evaluated } = await evaluateGateProviders([o.provider?.(exec) ?? provide(check, exec)], ctx, { again: exampleSettingsWay({ exec }) })
   return { ...evaluated[0]!.condition, log, images }
 }
 
@@ -421,7 +450,7 @@ describe('what the review of the second way found (neat#2496)', () => {
     const side: Side = { example: EXAMPLE, needs: ['MODE'], database: true }
     const r = await gate('routes', side, { ...side, broken: true })
     expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
-    expect(r.coverage?.note).toBe("base's app starts with .env.example and an empty Postgres, and this change's does not")
+    expect(r.coverage?.note).toBe("base's app starts with .env.example and an empty Postgres, and this change's does not; after the repo's own migrations; NEAT made up `AUTH_SECRET`")
     expect(r.detail).toContain("base's app starts with them, and this change's does not")
   })
 
@@ -444,7 +473,9 @@ describe('what the review of the second way found (neat#2496)', () => {
     }
     const r = await gate('tests', { example: 'A=1\n' }, { example: 'A=1\nLOG_LEVEL=info\n', broken: true }, [], { wrap: later })
     expect(n).toBe(5)
-    expect(r.status, r.detail).toBe('fail')
+    expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'quarantined' })
+    expect(r.detail).toContain('the setting made no difference')
+    expect(r.detail).not.toContain('still did not work')
   })
 
   it('does not fail a change that renames or removes the seed script', async () => {
@@ -463,6 +494,178 @@ describe('what the review of the second way found (neat#2496)', () => {
     const r = await gate('tests', side, side, [], { wrap: (exec) => async (c, a, o) => (a[0] === 'exec' && a.includes('createdb') ? (made.push(a.at(-1)!), ok()) : exec(c, a, o)) })
     expect(r.status, r.detail).toBe('pass')
     expect(made).toEqual(['other', 'other'])
+  })
+})
+
+// The rules every check's second way is held to, in one place in the code (`upheld`), and here for each check.
+const CHECKS: Check[] = ['tests', 'routes', 'openapi', 'steps']
+describe.each(CHECKS)('what holds for every check’s second way: %s', (check) => {
+  const RAN = 'ran with .env.example and an empty Postgres'
+  const needy: Side = { example: EXAMPLE, needs: ['MODE'], database: true, files: ASKED }
+  const plain: Side = { example: 'A=1\n', files: ASKED }
+  const adds = (more: Side): Side => ({ ...plain, example: 'A=1\nNEW_MODE=fast\n', ...more })
+  // Head's runs before the setting is tried: the tests run twice before they fail.
+  const failed: NonNullable<Side['turns']> = check === 'tests' ? ['broken', 'broken'] : ['broken']
+  const broken = check === 'tests' ? { broken: true } : { answers: 500 }
+
+  it('never fails a change that does nothing when the same thing fails on base', async () => {
+    for (const more of [broken, { answers: 404 }]) {
+      const r = await gate(check, { ...needy, ...more }, { ...needy, ...more })
+      expect(r.status, r.detail).not.toBe('fail')
+    }
+  })
+
+  it('passes a change that does nothing, and fails one that breaks what base passed, both saying what they ran with', async () => {
+    const same = await gate(check, needy, needy)
+    expect(same.status, same.detail).toBe('pass')
+    const broke = await gate(check, needy, { ...needy, ...broken })
+    expect(broke.status, broke.detail).toBe('fail')
+    for (const r of [same, broke]) {
+      expect(r.coverage?.note).toContain(RAN)
+      expect(r.detail).toContain(RAN)
+    }
+  })
+
+  it('files no fail from a check that says nothing about base', async () => {
+    // Under settings this one fails head and never looks at base.
+    const silent = (exec: Exec): GateConditionProvider => {
+      const real = provide(check, exec)
+      return {
+        ...real,
+        run: async (ctx) => {
+          const r = await real.run(ctx)
+          if (check === 'tests' && currentSettingsRun() && r.status === 'fail') delete currentSettingsRun()!.onBase
+          return currentSettingsRun() && r.status !== 'unknown' && ctx.headDir !== ctx.baseDir ? ({ name: check, status: 'fail', detail: 'it fails', evidence: {} } as GateProviderResult) : r
+        },
+      }
+    }
+    const r = await gate(check, needy, { ...needy, ...(check === 'tests' ? { broken: true } : {}) }, [], { provider: silent })
+    expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'base-unrun' })
+    expect(r.coverage?.note).toContain(RAN)
+  })
+
+  it('passes on a setting the change adds after two passes with it and a failure without it', async () => {
+    const r = await gate(check, plain, adds({ needs: ['NEW_MODE'] }))
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toContain('needs `NEW_MODE` set before you deploy; ran with .env.example')
+    expect(r.log.slice(-3).map((l) => l.replace(/^\w+/, ''))).toEqual([' with settings: true', ' with settings: true', ': false'])
+  })
+
+  it('does not credit the setting for a head that only failed at first', async () => {
+    const r = await gate(check, plain, adds({ turns: failed }))
+    expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'quarantined' })
+    expect(r.detail).toContain('the setting made no difference')
+    expect(r.coverage?.note ?? '').not.toContain('before you deploy')
+  })
+
+  it.each(['refused', 'killed'] as const)('takes a last run that was %s for no answer', async (end) => {
+    const r = await gate(check, plain, adds({ turns: [...failed, 'works', 'works', end, end] }))
+    expect(r.status, r.detail).toBe('unknown')
+    expect(r.detail).toContain('a last run without it gave no answer')
+    expect(r.coverage?.note ?? '').not.toContain('before you deploy')
+  })
+
+  it('keeps the first answer when a second run with the setting does not pass', async () => {
+    const r = await gate(check, plain, adds({ turns: [...failed, 'works', 'broken'] }))
+    expect(r.status, r.detail).toBe(check === 'tests' ? 'fail' : 'unknown')
+    expect(r.detail).toContain('it passed once and not a second time')
+  })
+
+  it('says both the setting and what base needed when a change adds one and still breaks', async () => {
+    const r = await gate(check, needy, { ...needy, example: `${EXAMPLE}NEW_MODE=fast\n`, needs: ['MODE', 'NEW_MODE'], ...broken })
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.coverage?.note).toContain(RAN)
+    expect(r.coverage!.note.length).toBeLessThanOrEqual(200)
+    expect(r.detail).toContain('NEW_MODE')
+  })
+
+  it('says both the outside key and what base needed when a change adds one and still breaks', async () => {
+    const r = await gate(check, needy, { ...needy, example: `${EXAMPLE}MAIL_API_KEY=\n`, broken: true })
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.coverage?.note).toContain('`MAIL_API_KEY`')
+    expect(r.coverage?.note).toContain(RAN)
+  })
+
+  it('never says a value', async () => {
+    const secret: Side = { example: 'TOKEN=s3cretvalue\nSHORT=zq9\n', needs: ['TOKEN'], files: ASKED }
+    const names: Wrap = (exec) => async (c, a, o) => {
+      const r = await exec(c, a, o)
+      return a[0] === 'run' && r.code === 1 ? { ...r, stdout: 'TAP version 13\nnot ok 1 - connects with s3cretvalue and zq9\n# tests 1\n# fail 1\n' } : r
+    }
+    const { images: _images, log: _log, ...r } = await gate(check, secret, { ...secret, ...broken }, [], { wrap: names })
+    expect(r.status, r.detail).toBe('fail')
+    expect(JSON.stringify(r)).not.toMatch(/s3cretvalue|zq9/)
+    if (check === 'tests') expect(r.detail).toContain('connects with (TOKEN) and (SHORT)')
+  })
+})
+
+describe('the second way’s smaller rules (neat#2496)', () => {
+  it('has none for steps on a compose topology', async () => {
+    const side: Side = { example: 'MODE=dev\n', needs: ['MODE'], files: { ...ASKED, 'compose.yaml': 'services:\n  app:\n    build: .\n' } }
+    const { exec, log } = docker()
+    const ctx = { baseDir: await checkout(side), headDir: await checkout(side), baseGraph: routes(), headGraph: routes(), changedPaths: [] } as unknown as GateContext
+    const first: GateProviderResult = { name: 'steps', status: 'unknown', reason: 'service-exited', detail: 'a service exited' }
+    expect(await exampleSettingsWay({ exec })(provide('steps', exec), ctx, first)).toBeNull()
+    expect(log).toEqual([])
+  })
+
+  it('does not fail a route only head has', async () => {
+    const side: Side = { example: 'MODE=dev\n', needs: ['MODE'], files: ASKED }
+    const r = await gate('routes', side, { ...side, answers: 500 }, [], { prepare: async (ctx) => void (ctx.baseGraph = new MultiDirectedGraph() as unknown as GateContext['baseGraph']) })
+    expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'base-unrun' })
+  })
+
+  it('never fails a change for a workspace it deletes', async () => {
+    const mk = async (dir: string, names: string[]) => {
+      await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'root', workspaces: ['packages/*'], scripts: { test: 'npm test --workspaces' } }))
+      for (const w of names) {
+        await fs.mkdir(path.join(dir, 'packages', w), { recursive: true })
+        await fs.writeFile(path.join(dir, 'packages', w, 'package.json'), JSON.stringify({ name: w, version: '1.0.0', scripts: { test: 'node --test' } }))
+      }
+      spawnSync('git', ['add', '-A', '-f'], { cwd: dir })
+    }
+    for (const scope of ['full', 'blast-radius'] as const) {
+      const alone: string[] = []
+      // Only the deleted workspace's tests pass: `web` fails on both sides.
+      const wrap: Wrap = (exec) => async (c, a, o) => {
+        const s = a.join(' ')
+        if (a[0] !== 'run' || !a.includes('--memory') || a.includes('--detach')) return exec(c, a, o)
+        const onlyOld = s.includes('-w old') && !s.includes('-w web')
+        if (onlyOld) alone.push(s)
+        return ok({ code: onlyOld ? 0 : 1 })
+      }
+      const r = await gate('tests', { example: 'MODE=dev\n' }, { example: 'MODE=dev\n' }, ['packages/old/package.json'], {
+        wrap,
+        provider: (exec) => sandboxTestsProvider({ exec, scope }),
+        prepare: async (ctx) => {
+          await mk(ctx.baseDir, ['web', 'old'])
+          await mk(ctx.headDir, ['web'])
+        },
+      })
+      expect(r.status, `${scope}: ${r.detail}`).toBe('unknown')
+      expect(alone).toEqual([])
+    }
+  })
+
+  it('does not read an example file that ends in local', async () => {
+    const side: Side = { needs: ['MODE'], files: { '.env.example.local': 'MODE=mine\n', 'env-example-dev-local': 'MODE=mine\n' } }
+    const r = await gate('tests', side, side)
+    expect(r.status).toBe('unknown')
+    expect(r.detail).not.toContain('also tried')
+  })
+
+  it('puts test files the .dockerignore drops back in the first run too', async () => {
+    const seen: string[] = []
+    const side: Side = { files: { '.dockerignore': 'tests\n' } }
+    const wrap: Wrap = (exec) => async (c, a, o) => {
+      if (a[0] === 'build') seen.push(await fs.readFile(path.join(a.at(-1)!, '.dockerignore'), 'utf8'))
+      return exec(c, a, o)
+    }
+    expect((await gate('tests', side, side, [], { wrap })).status).toBe('pass')
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toContain('!**/tests/**')
+    await gate('routes', side, side, [], { wrap })
+    expect(seen[1]).toBe('tests\n')
   })
 })
 

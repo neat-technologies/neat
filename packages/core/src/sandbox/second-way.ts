@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { withSandboxedApp } from './app.js'
+import { composeFileOf } from './compose-run.js'
 import { readPlainFile } from './context.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { emptyDatabase } from './empty-database.js'
@@ -24,94 +25,180 @@ export interface SecondWayOptions {
 const APP_CHECKS: ReadonlySet<string> = new Set(['routes', 'openapi', 'steps'])
 /** The repo's own reasons an app didn't come up. */
 const NOT_BOOTED: ReadonlySet<GateUnknownReason> = new Set(['service-exited', 'build-failed', 'repo-timeout'])
+/** The ways an app stops on its own, as a check's outcome says it. */
+const STOPPED: ReadonlySet<unknown> = new Set(['app-exited', 'build-failed', 'migrations-failed'])
+/** Docker refused the container, or something killed it: nothing the run itself did. */
+const NOT_THE_RUNS: ReadonlySet<number> = new Set([125, 137])
 // The longest coverage note the control plane takes (recon-worker.md rule 6).
 const NOTE_CHARS = 200
 
 /** Head's app started and called, and something came up only then: not a head that doesn't start. */
 const startedOnce = (r: GateProviderResult): boolean => ((r.evidence as Partial<SandboxRoutesEvidence> | undefined)?.unconfirmed ?? []).length > 0
+const notBooted = (r: GateProviderResult): boolean => r.status === 'unknown' && r.reason !== undefined && NOT_BOOTED.has(r.reason) && !startedOnce(r)
+
+interface Used {
+  settings: Settings
+  run: SettingsRun
+}
+
+/** What the second way found for a check, before `upheld` holds it to the rules every check has. */
+interface Answer {
+  result: GateProviderResult
+  /** What the runs behind `result` were given. Absent when it is an answer from without settings. */
+  used?: Used
+  /** Said first in the note, in the characters it gets. */
+  lead?: (chars: number) => string
+  /** Said in place of "ran with ...". */
+  ran?: string
+  /** A pass that came only once the settings the change adds were there. */
+  added?: { names: AddedSettings; base: Settings | null; before: Answer; without: GateProviderResult }
+}
 
 export function exampleSettingsWay(options: SecondWayOptions = {}): (p: GateConditionProvider, ctx: GateContext, first: GateProviderResult) => Promise<GateProviderResult | null> {
   return async (p, ctx, first) => {
-    if (p.name === 'tests') return testsAgain(p, ctx, first)
-    if (APP_CHECKS.has(p.name) && first.status === 'unknown' && first.reason !== undefined && NOT_BOOTED.has(first.reason) && !startedOnce(first)) return appAgain(p, ctx, first, options)
-    return null
+    const found = p.name === 'tests' ? await testsAgain(p, ctx, first) : APP_CHECKS.has(p.name) && notBooted(first) ? await appAgain(p, ctx, first, options) : null
+    return found && upheld(p, ctx, first, found)
   }
 }
 
-const newRun = (ctx: GateContext, forDir: (dir: string) => Settings | null, more: Pick<SettingsRun, 'alone' | 'base' | 'baseNotFound'> = {}): SettingsRun => settingsRun({ forDir, baseDir: ctx.baseDir, database: emptyDatabase, ...more })
+/**
+ * The one place every second-way answer goes through, whatever the check (sandbox-qa.md section 11). A
+ * fail needs base to have passed the same thing the same way. A pass on a setting the change adds needs
+ * a second one, and then a real failure without the setting. And an answer says what it ran with.
+ */
+async function upheld(p: GateConditionProvider, ctx: GateContext, first: GateProviderResult, found: Answer): Promise<GateProviderResult> {
+  const { result, used, added } = found
+  // A fail the check gave with no settings is today's answer, not one reached here.
+  if (result.status === 'fail' && first.status !== 'fail' && used?.run.onBase !== 'passed') {
+    const failedToo = used?.run.onBase === 'failed'
+    return said({ ...found, result: unknown(result, failedToo ? 'failing-on-base' : 'base-unrun', failedToo ? "it fails on base too with the same settings, so NEAT can't say whether this change broke it" : "base has nothing that passed with the same settings to hold it against, so NEAT can't say whether this change broke it") })
+  }
+  if (result.status !== 'pass' || !added) return said(found)
+
+  const once = async (forDir: SettingsRun['forDir']): Promise<{ r: GateProviderResult; did: Did }> => {
+    const run = newRun(ctx, forDir, { alone: true })
+    const r = await checkWith(p, ctx, run)
+    return { r, did: didOf(r, run, ctx.headDir) }
+  }
+  const again = await once(used!.run.forDir)
+  if (again.did !== 'works') return said(stillFailing(added.before, added.names, 'it passed once and not a second time'))
+  const without = await once((dir) => (dir === ctx.headDir ? added.base : used!.run.forDir(dir)))
+  // An app has to stop the way it did before: anything else is another problem.
+  if (without.did === 'broken' && (without.r.status === 'fail' || outcomeOf(without.r) === outcomeOf(added.without))) return said(found)
+  const passed = `with ${code(added.names.added)}, which this change adds to its example settings, it passed twice`
+  const { result: before, ...rest } = added.before
+  if (without.did === 'works') return said({ ...rest, result: unknown(before, 'quarantined', `${passed}, and without it once more it passed too, so the setting made no difference and NEAT can't say what did`) })
+  const why = without.r.status === 'unknown' ? without.r.reason : undefined
+  return said({ ...rest, result: unknown(before, why ?? 'sandbox-unavailable', `${passed}, and a last run without it gave no answer, so NEAT can't say whether the setting is what it needed`) })
+}
+
+type Did = 'works' | 'broken' | 'no answer'
+const CAME: Record<Did, string> = { works: 'it passed', broken: 'it still did not work', 'no answer': 'that run gave no answer' }
+const outcomeOf = (r: GateProviderResult): unknown => (r.evidence as { outcome?: unknown } | undefined)?.outcome
+
+/** What one run of a check showed of `dir`. Broken is only a failure of its own: refused, killed and timed out are no answer. */
+function didOf(r: GateProviderResult, run: SettingsRun, dir: string): Did {
+  if (r.status === 'pass') return 'works'
+  const { exitCode } = (r.evidence ?? {}) as { exitCode?: number | null }
+  if (r.status === 'fail') return typeof exitCode === 'number' && NOT_THE_RUNS.has(exitCode) ? 'no answer' : 'broken'
+  const killed = NOT_THE_RUNS.has(run.exited.get(dir)?.code ?? 0)
+  return APP_CHECKS.has(r.name) && STOPPED.has(outcomeOf(r)) && !startedOnce(r) && !killed ? 'broken' : 'no answer'
+}
+
+/** `r`, left without an answer, and why. */
+function unknown(r: GateProviderResult, reason: GateUnknownReason, why: string): GateProviderResult {
+  const { reason: _reason, judged: _judged, testNeeds: _needs, testRunner: _runner, ...rest } = r
+  return { ...rest, status: 'unknown', reason, detail: `${r.detail}; ${why}` } as GateProviderResult
+}
+
+const newRun = (ctx: GateContext, forDir: (dir: string) => Settings | null, more: Pick<SettingsRun, 'alone' | 'scopeFrom' | 'onBase' | 'base' | 'baseNotFound'> = {}): SettingsRun => settingsRun({ forDir, baseDir: ctx.baseDir, database: emptyDatabase, ...more })
 const checkWith = (p: GateConditionProvider, ctx: GateContext, run: SettingsRun): Promise<GateProviderResult> => withSettingsRun(run, () => p.run(ctx))
 
-async function testsAgain(p: GateConditionProvider, ctx: GateContext, first: GateProviderResult): Promise<GateProviderResult | null> {
+async function testsAgain(p: GateConditionProvider, ctx: GateContext, first: GateProviderResult): Promise<Answer | null> {
   const e = first.evidence as SandboxTestsEvidence | undefined
   // Base's tests pass with no settings: only what the change adds is left to try.
-  if (first.status === 'fail' || e?.outcome === 'needs-database') return testsWithAdded(p, ctx, first, null)
+  if (first.status === 'fail' || e?.outcome === 'needs-database') return testsWithAdded(p, ctx, { result: first }, null)
   if (e?.outcome !== 'failing-on-base' && !(e?.outcome === 'base-unrun' && first.status === 'unknown' && first.reason === 'base-unrun')) return null
   const settings = await readSettings(ctx.baseDir)
   if (!settings) return null
-  const onBase = newRun(ctx, () => settings, { alone: true })
+  // The scope is head's on both sides: base alone would plan one from its own workspaces.
+  const onBase = newRun(ctx, () => settings, { alone: true, scopeFrom: ctx.headDir })
   const base = await checkWith(p, { ...ctx, headDir: ctx.baseDir }, onBase)
-  if (base.status !== 'pass') return tried(first, settings, onBase, ctx.baseDir)
-  const run = newRun(ctx, () => settings, { base, baseNotFound: onBase.notFound })
+  if (base.status !== 'pass') return tried(first, settings, onBase, ctx.baseDir, didOf(base, onBase, ctx.baseDir) === 'broken' ? "base's tests still fail" : "base's tests gave no answer")
+  const run = newRun(ctx, () => settings, { base, onBase: 'passed', baseNotFound: onBase.notFound })
   const result = await checkWith(p, ctx, run)
-  if (result.status === 'pass') return noted(result, { settings, run })
   if (result.status === 'unknown') return tried(first, settings, run, ctx.headDir, "base's tests pass with them, and this change's gave no answer")
-  return testsWithAdded(p, ctx, noted(result, { settings, run }), settings)
+  const found = { result, used: { settings, run } }
+  return result.status === 'pass' ? found : testsWithAdded(p, ctx, found, settings)
 }
 
 /** Head once more with the settings the change adds to its example, when base works and head doesn't. */
-async function testsWithAdded(p: GateConditionProvider, ctx: GateContext, first: GateProviderResult, base: Settings | null): Promise<GateProviderResult | null> {
-  const kept = base === null ? null : first
-  const added = await readAddedSettings(ctx.baseDir, ctx.headDir, base !== null)
-  if (!added) return unnamed(first, await newlyRead(ctx), kept)
-  const run = newRun(ctx, (dir) => (dir === ctx.headDir ? added.settings : base), { alone: true })
+async function testsWithAdded(p: GateConditionProvider, ctx: GateContext, before: Answer, base: Settings | null): Promise<Answer> {
+  const names = await readAddedSettings(ctx.baseDir, ctx.headDir, base !== null)
+  if (!names) return unnamed(before, await newlyRead(ctx))
+  const run = newRun(ctx, (dir) => (dir === ctx.headDir ? names.settings : base), { alone: true })
   const result = await checkWith(p, ctx, run)
-  // Head failed before these were added, so a pass could be a flaky break's: it passes twice in a row
-  // with them, and still not without them, or the failure stands.
-  const alone = async (forDir: (dir: string) => Settings | null): Promise<boolean> => (await checkWith(p, ctx, newRun(ctx, forDir, { alone: true }))).status === 'pass'
-  if (result.status === 'pass' && (await alone(run.forDir)) && !(await alone(() => base))) {
-    return noted(result, { settings: added.settings, run, set: added.added })
-  }
-  return stillFailing(first, added)
+  if (result.status !== 'pass') return stillFailing(before, names, CAME[didOf(result, run, ctx.headDir)])
+  return setFirst({ result, used: { settings: names.settings, run }, added: { names, base, before, without: before.result } })
 }
 
-async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateProviderResult, options: SecondWayOptions): Promise<GateProviderResult | null> {
+const setFirst = (a: Answer): Answer => ({ ...a, lead: (chars) => fitted(a.added!.names.added, (list) => `needs ${list} set before you deploy`, chars) })
+
+async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateProviderResult, options: SecondWayOptions): Promise<Answer | null> {
+  // Steps on a compose topology get none of these settings.
+  if (p.name === 'steps' && ((await composeFileOf(ctx.headDir)) ?? (await composeFileOf(ctx.baseDir)))) return null
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
   const boots = async (run: SettingsRun): Promise<boolean> => (await withSettingsRun(run, () => withSandboxedApp(ctx.baseDir, { exec, limits }, async () => true))).ok
   let base: Settings | null = null
-  let head: GateProviderResult = first
+  let before: Answer = { result: first }
+  // Head's app stopping, as the check said it with what base works with.
+  let without = first
   if (!(await boots(newRun(ctx, () => null)))) {
     base = await readSettings(ctx.baseDir)
     if (!base) return null
     const settings = base
     const onBase = newRun(ctx, () => settings)
-    if (!(await boots(onBase))) return tried(first, settings, onBase, ctx.baseDir)
+    if (!(await boots(onBase))) return tried(first, settings, onBase, ctx.baseDir, "base's app still does not start")
     const run = newRun(ctx, () => settings)
-    head = await checkWith(p, ctx, run)
-    if (head.status !== 'unknown' || startedOnce(head)) return noted(head, { settings, run })
+    const used = { settings, run }
+    const head = await checkWith(p, ctx, run)
+    if (head.status !== 'unknown' || startedOnce(head)) return { result: head, used }
     const step = run.failed.get(ctx.headDir)
-    if (step) return failed(first, `the repo's own ${step} ${step === 'seed' ? 'fails' : 'fail'} on an empty database with this change, and ${step === 'seed' ? 'works' : 'work'} on base`, { settings, run })
-    if (head.reason === undefined || !NOT_BOOTED.has(head.reason)) return tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's gave no answer")
+    if (step) {
+      // Base's app started, so its own ran to the end.
+      run.onBase = 'passed'
+      return { result: failed(first, `the repo's own ${step} ${step === 'seed' ? 'fails' : 'fail'} on an empty database with this change, and ${step === 'seed' ? 'works' : 'work'} on base`), used }
+    }
+    if (!notBooted(head)) return tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's gave no answer")
     // Said on whatever answer follows: base started and this change didn't.
-    const ranWith = `${settings.exampleFile ?? "the repo's committed settings"}${settings.database ? ' and an empty Postgres' : ''}`
-    first = withNote(tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's does not"), `base's app starts with ${ranWith}, and this change's does not`)
+    before = { ...tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's does not"), used, ran: `base's app starts with ${given(settings)}, and this change's does not` }
+    without = head
   }
 
   // Base's app starts and head's doesn't.
-  const added = await readAddedSettings(ctx.baseDir, ctx.headDir, base !== null)
-  if (!added) return unnamed(first, await newlyRead(ctx), base === null ? null : first)
-  const run = newRun(ctx, (dir) => (dir === ctx.headDir ? added.settings : base))
+  const names = await readAddedSettings(ctx.baseDir, ctx.headDir, base !== null)
+  if (!names) return unnamed(before, await newlyRead(ctx))
+  const run = newRun(ctx, (dir) => (dir === ctx.headDir ? names.settings : base))
+  const used = { settings: names.settings, run }
   const result = await checkWith(p, ctx, run)
-  if (result.status === 'pass') return noted(result, { settings: added.settings, run, set: added.added })
-  if (result.status === 'fail') return { ...result, detail: `${result.detail}; ran with ${code(added.added)}, which this change adds to its example settings` }
-  if (added.noValue.length === 0 || startedOnce(result) || result.reason === undefined || !NOT_BOOTED.has(result.reason)) return stillFailing(first, added)
+  if (result.status === 'pass') return setFirst({ result, used, added: { names, base, before, without } })
+  if (result.status === 'fail') return { result, used, lead: (chars) => fitted(names.added, (list) => `with ${list}, which this change adds to its example settings`, chars) }
+  const did = didOf(result, run, ctx.headDir)
+  if (names.noValue.length === 0 || !notBooted(result)) return stillFailing(before, names, CAME[did])
   const exited = run.exited.get(ctx.headDir)
-  if (exited?.whole && stoppedByKeyAlone(exited.lines, added.noValue)) {
-    return withNote({ ...first, reason: 'service-exited', detail: `${first.detail}; it needs ${code(added.noValue)}, which this change adds, and ${NOT_MADE_UP}` } as GateProviderResult, fitted(added.noValue, (list) => `needs ${list} to start: ${NOT_MADE_UP}`))
+  if (exited?.whole && stoppedByKeyAlone(exited.lines, names.noValue)) {
+    const result = { ...before.result, reason: 'service-exited', detail: `${before.result.detail}; it needs ${code(names.noValue)}, which this change adds, and ${NOT_MADE_UP}` } as GateProviderResult
+    return { ...before, result, lead: (chars) => fitted(names.noValue, (list) => `needs ${list} to start: ${NOT_MADE_UP}`, chars) }
   }
   // Judged as any other failure: against base, which has to start again right after head failed twice.
-  if (!(await boots(newRun(ctx, () => base)))) return stillFailing(first, added)
-  return failed(first, `the app starts on base and not with this change; it adds ${code(added.noValue)}, and ${NOT_MADE_UP}, so that may be why`, null, needsKey(added.noValue))
+  if (did !== 'broken' || !(await boots(newRun(ctx, () => base)))) return stillFailing(before, names, CAME[did])
+  run.onBase = 'passed'
+  return {
+    result: failed(before.result, `the app starts on base and not with this change; it adds ${code(names.noValue)}, and ${NOT_MADE_UP}, so that may be why`),
+    used,
+    lead: needsKey(names.noValue),
+  }
 }
 
 // A line that says something went wrong, in the words runtimes and validators use.
@@ -203,76 +290,76 @@ function code(names: readonly string[], most = SAID): string {
   return said.length < 2 ? said.join('') : `${said.slice(0, -1).join(', ')} and ${said[said.length - 1]}`
 }
 
-/** A note about `names` that fits, naming as many as it can and counting the rest. */
-function fitted(names: readonly string[], write: (list: string) => string): string {
+/** A note about `names` that fits in `chars`, naming as many as it can and counting the rest. */
+function fitted(names: readonly string[], write: (list: string) => string, chars: number): string {
   for (let most = SAID; most > 0; most--) {
     const note = write(code(names, most))
-    if (note.length <= NOTE_CHARS) return note
+    if (note.length <= chars) return note
   }
-  return write(`${names.length} settings`)
+  return write(names.length === 1 ? 'a new setting' : `${names.length} settings`)
 }
 const NOT_MADE_UP = "NEAT doesn't make up keys for outside services"
-const needsKey = (names: readonly string[]): string => fitted(names, (list) => `needs ${list}, which NEAT doesn't make up, and that may be why`)
+const needsKey = (names: readonly string[]) => (chars: number): string => fitted(names, (list) => `needs ${list}, which NEAT doesn't make up, and that may be why`, chars)
+
+const FILE_CHARS = 60
+/** Which example file and which database, short enough that a note always has room for it. */
+function given(s: Settings): string {
+  const file = s.exampleFile === null ? "the repo's committed settings" : s.exampleFile.length <= FILE_CHARS ? s.exampleFile : 'its example file'
+  return `${file}${s.database ? ' and an empty Postgres' : ''}`
+}
 
 const left = (s: Settings): string[] => (s.dropped.length > 0 ? [`left out ${code(s.dropped)}, which ${s.dropped.length === 1 ? 'leads' : 'lead'} to a database outside the run`] : [])
 
-/** What a run with settings says of itself: what must be set before deploying, then what it ran with. Names and paths only. */
-function said(o: { settings: Settings; run: SettingsRun; set?: readonly string[] }): string[] {
-  const { settings, run } = o
-  return [
-    ...(o.set ? [fitted(o.set, (list) => `needs ${list} set before you deploy`)] : []),
-    `ran with ${settings.exampleFile ?? "the repo's committed settings"}${settings.database ? ' and an empty Postgres' : ''}`,
-    ...(run.ran.size > 0 ? [`after the repo's own ${[...run.ran].join(' and ')}`] : []),
-    ...left(settings),
-    ...(settings.madeUp.length > 0 ? [`NEAT made up ${code(settings.madeUp)}`] : []),
-  ]
-}
-
-function noted<R extends GateProviderResult>(result: R, o: { settings: Settings; run: SettingsRun; set?: readonly string[] }): GateProviderResult {
-  const parts = said(o)
-  const whole = parts.join('; ')
-  const detail = `${result.detail}; ${whole}${o.run.schemaLeftOut ? "; the build script's schema commands were left out, since a build has no database" : ''}`
-  let note = parts[0]!
-  for (const part of parts.slice(1)) if (note.length + part.length + 2 <= NOTE_CHARS) note += `; ${part}`
-  return withNote({ ...result, detail }, note)
-}
-
-/** A result with `note` first in its coverage note, which is all a hosted run keeps. */
-function withNote(result: GateProviderResult, note: string): GateProviderResult {
+/** An answer with what its runs were given, in the detail and in the note: what to do first, then what it ran with. Names and paths only. */
+function said({ result, used, lead, ran }: Answer): GateProviderResult {
+  const main = ran ?? (used ? `ran with ${given(used.settings)}` : undefined)
+  const first = lead?.(NOTE_CHARS - (main === undefined ? 0 : main.length + 2))
+  if (first === undefined && main === undefined) return result
+  const rest = used
+    ? [
+        ...(used.run.ran.size > 0 ? [`after the repo's own ${[...used.run.ran].join(' and ')}`] : []),
+        ...left(used.settings),
+        ...(used.settings.madeUp.length > 0 ? [`NEAT made up ${code(used.settings.madeUp)}`] : []),
+      ]
+    : []
+  const schema = used?.run.schemaLeftOut ? ["the build script's schema commands were left out, since a build has no database"] : []
+  const parts = [first, main].filter((s): s is string => s !== undefined)
+  // `ran` is in the result's own detail already.
+  const detail = [result.detail, ...(ran === undefined ? parts : parts.slice(0, -1)), ...rest, ...schema].join('; ')
+  let note = parts.join('; ')
+  for (const part of rest) if (note.length + part.length + 2 <= NOTE_CHARS) note += `; ${part}`
+  // The check's own note last: this is what a hosted run keeps.
   const { note: before, ...measure }: GateCoverageNote = result.coverage ?? { note: '' }
   const both = before === '' ? note : `${note}; ${before}`
-  return { ...result, coverage: { ...measure, note: both.length <= NOTE_CHARS ? both : note } } as GateProviderResult
+  return { ...result, detail, coverage: { ...measure, note: both.length <= NOTE_CHARS ? both : note } } as GateProviderResult
 }
 
 /** The first answer, with what the second way tried and what may still be missing. */
-function tried(first: GateProviderResult, settings: Settings, run: SettingsRun, dir: string, came = 'it still did not work'): GateProviderResult {
+function tried(first: GateProviderResult, settings: Settings, run: SettingsRun, dir: string, came: string): Answer {
   const step = run.failed.get(dir)
   const missing = [
     ...(settings.otherDatabases.length > 0 ? [`the repo needs ${settings.otherDatabases.join(' and ')}, which NEAT doesn't provide`] : []),
     ...left(settings),
     ...(settings.left.length > 0 ? [`its example has no value for ${code(settings.left)}`] : []),
   ]
-  const what = `NEAT also tried ${settings.exampleFile ?? "the repo's committed settings"}${settings.database ? ' and an empty Postgres' : ''}, and ${step ? `the repo's own ${step} failed` : came}`
-  return { ...first, detail: [`${first.detail}; ${what}`, ...missing].join('; ') }
+  const what = `NEAT also tried ${given(settings)}, and ${step ? `the repo's own ${step} failed` : came}`
+  return { result: { ...first, detail: [`${first.detail}; ${what}`, ...missing].join('; ') } }
 }
 
 /** Head's own answer stands: the settings the change adds were tried and didn't settle it. */
-function stillFailing(first: GateProviderResult, added: AddedSettings): GateProviderResult {
-  const detail = `${first.detail}; NEAT also tried it with ${code(added.added)}, which this change adds to its example settings, and it still did not work`
-  if (added.noValue.length === 0) return { ...first, detail }
-  const note = needsKey(added.noValue)
-  return withNote({ ...first, detail: `${detail}; ${note}` }, note)
+function stillFailing(before: Answer, names: AddedSettings, came: string): Answer {
+  const detail = `${before.result.detail}; NEAT also tried it with ${code(names.added)}, which this change adds to its example settings, and ${came}`
+  return { ...before, result: { ...before.result, detail }, ...(names.noValue.length > 0 ? { lead: needsKey(names.noValue) } : {}) }
 }
 
-function failed(first: GateProviderResult, why: string, o: { settings: Settings; run: SettingsRun } | null, note?: string): GateProviderResult {
+function failed(first: GateProviderResult, why: string): GateProviderResult {
   const { reason: _reason, coverage: _coverage, judged: _judged, ...rest } = first
-  const out = { ...rest, status: 'fail', detail: `${why}; before that: ${first.detail}` } as GateProviderResult
-  return o ? noted(out, o) : note ? withNote(out, note) : out
+  return { ...rest, status: 'fail', detail: `${why}; before that: ${first.detail}` } as GateProviderResult
 }
 
 /** With no setting added to the example: head's answer, naming what its code newly reads. */
-function unnamed(first: GateProviderResult, names: string[], kept: GateProviderResult | null): GateProviderResult | null {
-  return names.length === 0 ? kept : { ...first, detail: `${first.detail}; this change's code reads ${code(names)} from the environment, which its example settings don't name` }
+function unnamed(before: Answer, names: string[]): Answer {
+  return names.length === 0 ? before : { ...before, result: { ...before.result, detail: `${before.result.detail}; this change's code reads ${code(names)} from the environment, which its example settings don't name` } }
 }
 
 const READS = /process\.env\.([A-Z][A-Z0-9_]*)|process\.env\[['"]([A-Z][A-Z0-9_]*)['"]\]|os\.environ(?:\.get\(|\[)['"]([A-Z][A-Z0-9_]*)['"]|os\.getenv\(['"]([A-Z][A-Z0-9_]*)['"]/g

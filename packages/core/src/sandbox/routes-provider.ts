@@ -6,6 +6,7 @@ import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse,
 import { isDestructiveGet } from './destructive-get.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
+import { currentSettingsRun } from './settings-run.js'
 import { RERUN_RESERVE_MS } from './tests-rerun.js'
 
 // The gate's `routes` condition (#1777): boot the head checkout's app in the sandbox and call
@@ -371,6 +372,12 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }
         if (errored.length === 0) {
           return result('unknown', `${named(first)} gave an error${first.length === 1 ? '' : ' each'}, and answered when asked again after a fresh start, so NEAT can't say whether this change broke ${first.length === 1 ? 'it' : 'them'}. An app that goes down after answering an earlier call looks like this too`, { ...evidence, outcome: 'quarantined' }, 'quarantined')
+        }
+        // With example settings, a route only head has is nothing base passed (section 11).
+        const way = currentSettingsRun()
+        if (way) {
+          const had = new Set(routeCalls(ctx.baseGraph, options.methods, options.denyWords).map((c) => `${c.method} ${c.path}`))
+          way.onBase = errored.some((r) => had.has(`${r.method} ${fillPathTemplate(r.pathTemplate)}`)) ? 'passed' : 'absent'
         }
         // The failing routes by name. The others are only counted here, so nobody looks there first.
         const others = unconfirmed.length === 0 ? '' : `. ${unconfirmed.length} ${unconfirmed.length === 1 ? 'other' : 'others'} gave an error once and answered when asked again, so ${unconfirmed.length === 1 ? "it doesn't count as a failure" : "they don't count as failures"}`

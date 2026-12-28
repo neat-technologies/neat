@@ -28,7 +28,8 @@ import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, t
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
 import { commandsNotFound, missingCommandNote } from './missing-command.js'
-import { currentSettingsRun, withSettingsEnv, writeSettings, type EmptyDatabase } from './settings-run.js'
+import { hideValues } from './example-settings.js'
+import { currentSettingsRun, keepTestFiles, withSettingsEnv, writeSettings, type EmptyDatabase } from './settings-run.js'
 import { rerunFailed, RERUN_RESERVE_MS, type KeptRun, type TestsRerun } from './tests-rerun.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
@@ -220,7 +221,7 @@ const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran
 
 export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
-  const namesOf = (options.nameFailedTests ?? NAME_FAILED_TESTS) ? failedTests : () => undefined
+  const named = options.nameFailedTests ?? NAME_FAILED_TESTS
 
   // Every unknown carries its reason from the closed list (no-regression-gate.md section 5), so a
   // host can show whose it is (neat#2214).
@@ -250,7 +251,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       let probe: { lacks(names: string[], timeoutMs: number): Promise<ReadonlySet<string>>; stop(): Promise<void> } | undefined
       // One checkout's tests, to a result. Head always; base only when head's fail (below).
       // Under blast-radius, the workspaces the change reaches, read from head and used on both sides.
-      const scope = await planScope(ctx, options.scope ?? 'full')
+      const scope = await planScope({ headDir: way?.scopeFrom ?? ctx.headDir, changedPaths: ctx.changedPaths }, options.scope ?? 'full')
+      const headSettings = way?.forDir(ctx.headDir)
+      const namesOf = (output: string) => (named ? failedTests(output, headSettings ? hideValues(headSettings) : undefined) : undefined)
       const side = async (dir: string, onBase = false): Promise<GateProviderResult> => {
         const blank = { runtime: null, exitCode: null, buildMs: null, runMs: null }
         if (!(await dockerAvailable(exec))) {
@@ -331,7 +334,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               outcome: 'context-failed',
             })
           }
-          if (settings) await writeSettings(contextDir, settings, true)
+          await keepTestFiles(contextDir)
+          if (settings) await writeSettings(contextDir, settings)
 
           const build = await buildImage(exec, { contextDir, dockerfile, tag, id, timeoutMs: limits.buildTimeoutMs })
           const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs + browserMs, runMs: null }
@@ -360,7 +364,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           let scoped: SandboxTestsEvidence['scope'] = scope.kind === 'full' ? { kind: 'full', ...(options.scope === 'blast-radius' ? { why: scope.why } : {}) } : undefined
           if (scope.kind === 'workspaces' && plan.runtime === 'node') {
             // Base runs the same set, less any workspace it doesn't have.
-            const present = onBase ? new Set((await readWorkspaces(dir))?.map((w) => w.name) ?? []) : null
+            const present = dir === ctx.baseDir ? new Set((await readWorkspaces(dir))?.map((w) => w.name) ?? []) : null
             const set = present ? { ...scope, test: scope.test.filter((n) => present.has(n)), build: scope.build.filter((n) => present.has(n)) } : scope
             if (set.test.length === 0) {
               return result('unknown', 'none of the workspaces this change reaches is on base', { ...blank, runtime: plan.runtime, outcome: 'no-test-command' })

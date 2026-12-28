@@ -70,8 +70,15 @@ export interface SettingsRun {
   baseDir: string
   /** Starts a side's empty database and runs the repo's migrations and seed on it (empty-database.ts). */
   database(o: EmptyDatabaseOptions): Promise<EmptyDatabase>
-  /** The tests check: only head's side, with no comparison and no second run. */
+  /** Only head's side, with no comparison and no second run (tests, steps). */
   alone?: boolean
+  /** The tests check: the checkout the scope is planned from, when it isn't the one being run. */
+  scopeFrom?: string
+  /**
+   * What base did with what head failed, given the same. A check that fails says it, and a fail
+   * without `passed` is never filed as one (second-way.ts).
+   */
+  onBase?: 'passed' | 'failed' | 'absent'
   /** The tests check: base's result with these settings, already known. */
   base?: GateProviderResult
   /** The commands that run of base's said weren't found, and the ones this run's did when it is alone. */
@@ -82,11 +89,11 @@ export interface SettingsRun {
   failed: Map<string, PreparedStep>
   /** The build script ran without the part that needs a database. */
   schemaLeftOut: boolean
-  /** Every side whose app exited before it answered, with what it printed. Never leaves the run. */
-  exited: Map<string, { lines: PrintedLine[]; whole: boolean }>
+  /** Every side whose app exited before it answered, with what it printed and its exit code. Never leaves the run. */
+  exited: Map<string, { lines: PrintedLine[]; whole: boolean; code: number | null }>
 }
 
-export const settingsRun = (o: Pick<SettingsRun, 'forDir' | 'baseDir' | 'database' | 'alone' | 'base' | 'baseNotFound'>): SettingsRun => ({ ...o, ran: new Set(), failed: new Map(), schemaLeftOut: false, exited: new Map() })
+export const settingsRun = (o: Pick<SettingsRun, 'forDir' | 'baseDir' | 'database' | 'alone' | 'scopeFrom' | 'onBase' | 'base' | 'baseNotFound'>): SettingsRun => ({ ...o, ran: new Set(), failed: new Map(), schemaLeftOut: false, exited: new Map() })
 
 const store = new AsyncLocalStorage<SettingsRun>()
 export const withSettingsRun = <T>(run: SettingsRun, work: () => Promise<T>): Promise<T> => store.run(run, work)
@@ -102,11 +109,18 @@ export function withSettingsEnv(dockerfile: string, env: Record<string, string>)
 const TEST_FILES = ['test', 'tests', 'e2e', '__tests__'].flatMap((d) => [`**/${d}`, `**/${d}/**`]).concat(['**/*.test.*', '**/*.spec.*', '**/test_*.py', '**/*_test.*', '**/conftest.py', '**/vitest.config.*', '**/vite.config.*', '**/jest.config.*', '**/.mocharc*', '**/pytest.ini', '**/tsconfig*.json'])
 
 /** Write the settings' `.env` into the image's copy of the checkout, and keep the repo's `.dockerignore` from dropping it. */
-export async function writeSettings(contextDir: string, settings: Settings, tests: boolean): Promise<void> {
-  if (settings.file !== null) await writeInCopy(contextDir, '.env', settings.file)
+export async function writeSettings(contextDir: string, settings: Settings): Promise<void> {
+  if (settings.file === null) return
+  await writeInCopy(contextDir, '.env', settings.file)
+  await putBack(contextDir, ['.env'])
+}
+
+/** Keep the repo's `.dockerignore` from dropping its test files, with settings or without. */
+export const keepTestFiles = (contextDir: string): Promise<void> => putBack(contextDir, TEST_FILES)
+
+async function putBack(contextDir: string, back: readonly string[]): Promise<void> {
   const text = await readPlainFile(contextDir, '.dockerignore')
   if (text === null) return
-  const back = [...(settings.file === null ? [] : ['.env']), ...(tests ? TEST_FILES : [])]
   await writeInCopy(contextDir, '.dockerignore', `${text.replace(/\n*$/, '\n')}${back.map((p) => `!${p}\n`).join('')}`)
 }
 
