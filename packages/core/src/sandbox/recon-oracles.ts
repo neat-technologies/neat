@@ -166,7 +166,9 @@ export function reconErrors(base: ScratchSide, head: ScratchSide, second: Second
       ...(found.size > 0 ? [`${found.size} on a route that worked on base ${found.size === 1 ? 'is' : 'are'} not counted: ${why ?? 'not seen again on a second run'}`] : []),
       ...(perService > 0 ? [`${perService} that base has too could not be compared by route, so counted per service`] : []),
     ]
-    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no error the base run did not raise${notes.map((n) => `; ${n}`).join('')} (${line})`, evidence: { observed } }, base, head)
+    // In the coverage note too: a hosted run doesn't send the detail (recon-worker.md rule 6).
+    const coverage = notes.length > 0 ? { coverage: { note: `errors: ${notes.join('; ')}` } } : {}
+    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no error the base run did not raise${notes.map((n) => `; ${n}`).join('')} (${line})`, evidence: { observed }, ...coverage }, base, head)
   }
   const nodes = [...new Set(newErrors.map((e) => e.affectedNode))]
   return {

@@ -115,10 +115,12 @@ describe('an old error on one route and a new one on another', () => {
 })
 
 describe('what keeps the answer it had by key alone', () => {
-  it('the same errors on both sides', async () => {
+  it('the same errors on both sides, with nothing to note', async () => {
     const [base, head] = [await side('both'), await side('both')]
     expect(needsSecondAttempt(base, head)).toBe(false)
-    expect(twice(base, head)).toMatchObject({ status: 'pass', detail: expect.not.stringContaining('per service') })
+    const r = twice(base, head)
+    expect(r).toMatchObject({ status: 'pass', detail: expect.not.stringContaining('per service') })
+    expect(r.coverage).toBeUndefined()
   })
 
   it('an error the head fixed', async () => {
@@ -148,7 +150,7 @@ describe('what keeps the answer it had by key alone', () => {
   it('a route base never served', async () => {
     const without = (b: Body) => b.resourceSpans.forEach((r) => r.scopeSpans.forEach((x) => (x.spans = x.spans.filter((s) => !s.name.includes('/orders')))))
     const r = twice(await side('old', without), await side('both'))
-    expect(r).toMatchObject({ status: 'pass', detail: expect.stringContaining('1 that base has too could not be compared by route, so counted per service') })
+    expect(r).toMatchObject({ status: 'pass', detail: expect.stringContaining('1 that base has too could not be compared by route, so counted per service'), coverage: { note: 'errors: 1 that base has too could not be compared by route, so counted per service' } })
   })
 
   it('a route base cut off before it answered', async () => {
@@ -267,7 +269,22 @@ describe('the run makes the second attempt', () => {
     expect(await run(['old', 'old'])).toMatchObject({ r: { status: 'pass' }, sides: 2 })
   })
   it('is not started when it would not end in time', async () => {
-    expect(await run(['old', 'both'], Date.now() + 1000)).toMatchObject({ r: { status: 'pass', detail: expect.stringContaining('no time was left for a second run') }, sides: 2 })
+    expect(await run(['old', 'both'], Date.now() + 1000)).toMatchObject({ r: { status: 'pass', detail: expect.stringContaining('no time was left for a second run'), coverage: { note: 'errors: 1 on a route that worked on base is not counted: no time was left for a second run' } }, sides: 2 })
+  })
+  it('notes a side it could not attach to beside that', async () => {
+    // A repo's own Dockerfile is never attached to.
+    const image = path.join(app, 'Dockerfile')
+    const start = path.join(app, 'package.json')
+    const pkg = await fs.readFile(start, 'utf8')
+    await fs.writeFile(image, 'FROM node:20\nCMD ["node", "server.js"]\n')
+    await fs.writeFile(start, JSON.stringify({ ...JSON.parse(pkg), scripts: {} }))
+    try {
+      const { r } = await run(['old', 'both'], Date.now() + 1000)
+      expect(r.coverage?.note).toMatch(/no time was left for a second run; unattached, so its calls are missing/)
+    } finally {
+      await fs.rm(image)
+      await fs.writeFile(start, pkg)
+    }
   })
   it('keeps the first answer when it cannot be made', async () => {
     expect((await run(['old', 'both', 'old'])).r).toMatchObject({ status: 'pass', detail: expect.stringContaining('a second run could not be made') })

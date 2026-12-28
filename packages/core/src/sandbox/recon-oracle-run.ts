@@ -373,8 +373,9 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
     const second = needsSecondAttempt(base.side, head.side) ? await secondAttempt(ctx, traffic, options, work, Date.now() - started) : undefined
     const unattached = [...new Set([base.unattached, head.unattached].filter((s): s is string => s !== null))]
     const note = unattached.length > 0 ? { note: `unattached, so its calls are missing from the run graph: ${unattached.join(', ')}` } : null
-    // Only a result with no coverage note gets this one, so it never meets an empty pass's note.
-    const withNote = (r: GateProviderResult): GateProviderResult => (note && !r.coverage ? ({ ...r, coverage: note } as GateProviderResult) : r)
+    // Beside a note on what recon-errors compared, never beside an empty pass's note.
+    const withNote = (r: GateProviderResult): GateProviderResult =>
+      note && !r.coverage?.empty ? ({ ...r, coverage: r.coverage ? { ...r.coverage, note: `${r.coverage.note}; ${note.note}` } : note } as GateProviderResult) : r
     return {
       'recon-errors': withNote(reconErrors(base.side, head.side, second)),
       'recon-divergences': withNote(reconDivergences(base.side, head.side)),
