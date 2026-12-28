@@ -162,7 +162,7 @@ export function attachDockerfile(image: string): string {
 }
 
 /** One request of the run's traffic, with the compose service a QA step names (sandbox-qa.md section 5). */
-export type TrafficRequest = AppRequest & { service?: string }
+export type TrafficRequest = AppRequest & { service?: string; everyMethod?: true }
 
 /** The requests a run sends, the same on both sides. */
 export async function oracleTraffic(ctx: GateContext, options: ReconOracleOptions): Promise<TrafficRequest[] | { malformed: string }> {
@@ -337,6 +337,9 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
 const ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const
 type OracleName = (typeof ORACLES)[number]
 
+/** Why the three were left out of a run whose only routes serve every method. */
+export const NO_TRAFFIC = "Recon's checks had no traffic to look at: the only routes NEAT could call serve every method, and nobody declared a GET for them. The routes check called them."
+
 /** Both sides booted, the traffic sent, and the three oracles judged (recon-connectors waits on the stub). */
 export async function runReconOracles(ctx: GateContext, options: ReconOracleOptions = {}): Promise<Record<OracleName, GateProviderResult>> {
   const all = (r: Omit<GateProviderResult, 'name'>) =>
@@ -374,7 +377,7 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
 
 /**
  * The three oracle providers, sharing one run per gate context. Required, in the `sandbox`
- * section, and in the run only when there is traffic to send (recon-oracles.md section 3).
+ * section, and in the run only when there is declared traffic to send (recon-oracles.md section 3).
  */
 export function reconOracleProviders(options: ReconOracleOptions = {}): GateConditionProvider[] {
   const runs = new WeakMap<GateContext, ReturnType<typeof runReconOracles>>()
@@ -388,13 +391,20 @@ export function reconOracleProviders(options: ReconOracleOptions = {}): GateCond
   }
   const applies = async (ctx: GateContext): Promise<boolean> => {
     const t = await oracleTraffic(ctx, options)
-    return !Array.isArray(t) || t.length > 0
+    if (!Array.isArray(t) || t.some((r) => !r.everyMethod)) return true
+    // Handlers that serve every method don't bring these checks in on their own. Base's declared GETs
+    // do, so a change can't drop the checks by turning its routes into such handlers.
+    return t.length > 0 && routeCalls(ctx.baseGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? []).some((c) => !c.everyMethod)
   }
+  const note = async (ctx: GateContext): Promise<string | null> =>
+    routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? []).length > 0 && !(await applies(ctx)) ? NO_TRAFFIC : null
   return ORACLES.map((name) => ({
     name,
     required: true,
     section: 'sandbox' as const,
     applies,
+    // One note for the three.
+    ...(name === ORACLES[0] ? { note } : {}),
     run: async (ctx: GateContext) => (await shared(ctx))[name],
   }))
 }

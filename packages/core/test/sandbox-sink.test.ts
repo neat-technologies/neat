@@ -6,7 +6,7 @@ import path from 'node:path'
 import { makeGraph } from '../src/graph.js'
 import type { Exec } from '../src/sandbox/docker.js'
 import { readSink, sinkRunArgs, SINK_ALIAS, SINK_SCRIPT } from '../src/sandbox/sink.js'
-import { attachDockerfile, oracleTraffic, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
+import { attachDockerfile, NO_TRAFFIC, oracleTraffic, reconOracleProviders, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
 import { readSinkBodies } from '../src/sandbox/recon-scratch.js'
 
 // neat-sink (recon-oracles.md section 2): the real script, run with the local Node, and the
@@ -219,5 +219,35 @@ describe('the traffic', () => {
     }
     const ctx = { baseDir: dir, headDir: dir, baseGraph: graph('ALL /api/orders'), headGraph: graph('ALL /api/orders', 'ALL /api/hook', 'GET /new'), changedPaths: [] }
     expect(await oracleTraffic(ctx, {})).toMatchObject([{ method: 'GET', path: '/api/orders' }, { method: 'GET', path: '/new' }])
+  })
+
+  it('joins a run for a declared GET or a step, never for handlers that serve every method alone (neat#2527)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-oracle-applies-'))
+    dirs.push(dir)
+    const graph = (routes: string[]) => {
+      const g = makeGraph()
+      for (const r of routes) {
+        const [method, pathTemplate] = r.split(' ')
+        g.addNode(r, { id: r, type: 'RouteNode', name: r, service: 'web', method, pathTemplate } as never)
+      }
+      return g
+    }
+    const joins = async (base: string[], head: string[]) => {
+      const ctx = { baseDir: dir, headDir: dir, baseGraph: graph(base), headGraph: graph(head), changedPaths: [] }
+      const providers = reconOracleProviders()
+      const applies = await Promise.all(providers.map((p) => p.applies!(ctx)))
+      expect(new Set(applies).size).toBe(1)
+      return { applies: applies[0], notes: (await Promise.all(providers.map((p) => p.note?.(ctx) ?? null))).filter((n) => n !== null) }
+    }
+    expect(await joins(['ALL /a'], ['ALL /a'])).toEqual({ applies: false, notes: [NO_TRAFFIC] })
+    // A new one is in no traffic at all, and the run says the same.
+    expect(await joins([], ['ALL /a'])).toEqual({ applies: false, notes: [NO_TRAFFIC] })
+    expect(await joins([], ['POST /a'])).toEqual({ applies: false, notes: [] })
+    expect(await joins(['ALL /a', 'GET /b'], ['ALL /a', 'GET /b'])).toEqual({ applies: true, notes: [] })
+    // The change turns base's GET into such a handler.
+    expect(await joins(['GET /a'], ['ALL /a'])).toEqual({ applies: true, notes: [] })
+    await fs.mkdir(path.join(dir, '.neat'))
+    await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'home', request: { path: '/' } }] }))
+    expect(await joins(['ALL /a'], ['ALL /a'])).toEqual({ applies: true, notes: [] })
   })
 })
