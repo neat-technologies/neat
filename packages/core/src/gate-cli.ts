@@ -238,6 +238,14 @@ function sayStartWaits(p: GateConditionProvider): GateConditionProvider {
       const r = await p.run(ctx)
       return r.coverage?.empty ? r : withNote(r, APP_START_AFTER_MERGE)
     },
+    ...(p.last
+      ? {
+          last: async (ctx, answer, leftMs) => {
+            const r = await p.last!(ctx, answer, leftMs)
+            return r && !r.coverage?.empty ? withNote(r, APP_START_AFTER_MERGE) : r
+          },
+        }
+      : {}),
   }
 }
 

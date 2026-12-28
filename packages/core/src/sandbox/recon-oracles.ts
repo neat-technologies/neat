@@ -1,13 +1,13 @@
 import { incidentKindOf } from '@neat.is/types'
 import { computeDivergences, newDivergences } from '../divergences.js'
 import type { NeatGraph } from '../graph.js'
-import type { GateProviderResult } from '../gate-providers.js'
+import { withNote, type GateProviderResult } from '../gate-providers.js'
 import { isCountedDivergence } from '../pr-verdict.js'
 import { exercised } from '../recon-coverage.js'
 import { productionSet } from '../production-edges.js'
 import { environmentFor } from '../runtime-env.js'
 import { owningService } from '../traffic-source.js'
-import type { ObservedKinds, ScratchSide } from './recon-scratch.js'
+import { spanKey, type ObservedKinds, type ScratchSide } from './recon-scratch.js'
 
 // Recon's graph oracles (recon-oracles.md section 3, neat#1982), pure over the two scratch
 // graphs, the two extracted graphs and the production graph. Each returns a gate condition
@@ -78,33 +78,113 @@ function saw(base: ScratchSide, head: ScratchSide): { line: string; observed: { 
 const errorKey = (e: ScratchSide['incidents'][number]): string =>
   `${e.affectedNode}\u0000${incidentKindOf(e)}\u0000${e.dependencyNode ?? ''}`
 
+interface NewError {
+  affectedNode: string
+  kind: string
+  dependencyNode?: string
+  route?: string
+}
+
+/** What head raised and no base run did, by key. `onRoute` holds those base raised too, but never on that route. */
+interface NewErrors {
+  fresh: Map<string, NewError>
+  onRoute: Map<string, NewError>
+}
+
+function newErrors(bases: readonly ScratchSide[], head: ScratchSide): NewErrors {
+  const seen = new Set<string>()
+  const served = new Set<string>()
+  const routed = (side: ScratchSide, e: ScratchSide['incidents'][number]) => side.routeOf.get(spanKey(e))
+  const onRouteKey = (e: ScratchSide['incidents'][number], route: string): string => `${errorKey(e)}\u0000${route}`
+  for (const base of bases) {
+    for (const route of base.served) served.add(route)
+    for (const e of base.incidents) {
+      seen.add(errorKey(e))
+      const route = routed(base, e)
+      // On no known route, it may have been on any of them.
+      seen.add(onRouteKey(e, route?.key ?? '*'))
+    }
+  }
+  const out: NewErrors = { fresh: new Map(), onRoute: new Map() }
+  for (const e of head.incidents) {
+    const route = routed(head, e)
+    const item: NewError = {
+      affectedNode: e.affectedNode,
+      kind: incidentKindOf(e),
+      ...(e.dependencyNode ? { dependencyNode: e.dependencyNode } : {}),
+      ...(route ? { route: route.name } : {}),
+    }
+    if (!seen.has(errorKey(e))) {
+      if (!out.fresh.has(errorKey(e))) out.fresh.set(errorKey(e), item)
+      continue
+    }
+    // Only a route base served says that base didn't raise it there: a new or renamed one may reach an old error.
+    if (!route || !served.has(route.key) || seen.has(onRouteKey(e, '*'))) continue
+    const key = onRouteKey(e, route.key)
+    if (!seen.has(key) && !out.onRoute.has(key)) out.onRoute.set(key, item)
+  }
+  return out
+}
+
+const errorCount = (n: number): string => `${n} new error${n === 1 ? '' : 's'}`
+
+function errorList(items: readonly NewError[]): { newErrors: NewError[]; on: string } {
+  const text = (e: NewError) => [e.affectedNode, e.kind, e.dependencyNode ?? '', e.route ?? ''].join('\u0000')
+  const list = [...items].sort((a, b) => text(a).localeCompare(text(b)))
+  return { newErrors: list, on: [...new Set(list.map((e) => e.affectedNode))].join(', ') }
+}
+
+/** `GET /a, GET /b and 3 more`. */
+function routesNamed(items: Iterable<NewError>): string {
+  const names = [...new Set([...items].map((e) => e.route!))].sort()
+  return `${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}`
+}
+
+/** Whether a second run has anything to settle. */
+export function hasNewErrors(base: ScratchSide, head: ScratchSide): boolean {
+  const { fresh, onRoute } = newErrors([base], head)
+  return fresh.size + onRoute.size > 0
+}
+
 /**
  * recon-errors: errors the head run raised that the base run didn't, keyed by
  * (affectedNode, incident kind, dependencyNode). The message is never part of the key.
+ *
+ * An error base raised too, but on another route, is judged on its own route (neat#2543). It fails only
+ * when the second run confirms it (`settleErrors`); seen once, the pass says so.
  */
 export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderResult {
   const name = 'recon-errors'
   const unknown = noSpans(name, base, head)
   if (unknown) return unknown
-  const seen = new Set(base.incidents.map(errorKey))
-  const fresh = new Map<string, { affectedNode: string; kind: string; dependencyNode?: string }>()
-  for (const e of head.incidents) {
-    const key = errorKey(e)
-    if (seen.has(key) || fresh.has(key)) continue
-    fresh.set(key, { affectedNode: e.affectedNode, kind: incidentKindOf(e), ...(e.dependencyNode ? { dependencyNode: e.dependencyNode } : {}) })
+  const { fresh, onRoute } = newErrors([base], head)
+  if (fresh.size > 0) {
+    const { newErrors: list, on } = errorList([...fresh.values()])
+    return { name, status: 'fail', detail: `${errorCount(list.length)} on ${on}`, evidence: { newErrors: list, ...(onRoute.size > 0 ? { unconfirmed: errorList([...onRoute.values()]).newErrors } : {}) } }
   }
-  const newErrors = [...fresh.values()].sort((a, b) => errorKey(a as never).localeCompare(errorKey(b as never)))
-  if (newErrors.length === 0) {
-    const { line, observed } = saw(base, head)
-    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no error the base run did not raise (${line})`, evidence: { observed } }, base, head)
+  const { line, observed } = saw(base, head)
+  const pass: GateProviderResult = { name, status: 'pass', judged: true, detail: `no error the base run did not raise (${line})`, evidence: { observed } }
+  if (onRoute.size === 0) return passOrIndistinct(pass, base, head)
+  const seenOnce = `head raised an error on ${routesNamed(onRoute.values())} that base raised only elsewhere, seen once`
+  return passOrIndistinct(withNote({ ...pass, evidence: { observed, unconfirmed: errorList([...onRoute.values()]).newErrors } } as GateProviderResult, seenOnce), base, head)
+}
+
+/**
+ * The second run's say (sandbox-qa.md section 5, Flakes): an error is a fail when head raised it both times and
+ * base neither time. Never a pass where the first answer wasn't one.
+ */
+export function settleErrors(first: GateProviderResult, base: readonly [ScratchSide, ScratchSide], head: readonly [ScratchSide, ScratchSide]): GateProviderResult | null {
+  const before = newErrors(base, head[0])
+  const again = newErrors(base, head[1])
+  const both = (k: keyof NewErrors): NewError[] => [...before[k]].filter(([key]) => again[k].has(key)).map(([, e]) => e)
+  const confirmed = [...both('fresh'), ...both('onRoute')]
+  if (confirmed.length > 0) {
+    const { newErrors: list, on } = errorList(confirmed)
+    const routes = both('onRoute').length > 0 ? ` (${routesNamed(both('onRoute'))})` : ''
+    return { name: first.name, status: 'fail', detail: `${errorCount(list.length)} on ${on}${routes}, raised in both of head's runs and neither of base's`, evidence: { newErrors: list } }
   }
-  const nodes = [...new Set(newErrors.map((e) => e.affectedNode))]
-  return {
-    name,
-    status: 'fail',
-    detail: `${newErrors.length} new error${newErrors.length === 1 ? '' : 's'} on ${nodes.join(', ')}`,
-    evidence: { newErrors },
-  }
+  if (first.status !== 'fail') return null
+  return { name: first.name, status: 'unknown', reason: 'quarantined', detail: `${first.detail}; a second run of head and base did not confirm any`, evidence: { unconfirmed: (first.evidence as { newErrors: NewError[] }).newErrors } }
 }
 
 /** recon-divergences: divergences the head run introduces, counted as the built-in condition counts them. */
