@@ -8343,3 +8343,36 @@ Accepted. This is piece 3 of neat#2269, which the orchestrator set on 2026-12-22
 ### Consequences
 
 A PR replays only the UI flows its change can reach, and the run says which it skipped and why. A new page without a flow shows up as a draft in the run, not as a silent gap. Selection reaches UI flows when it reaches the gate (D4).
+
+## ADR-325: Blast radius over the default limit warns, and only a limit the repo sets blocks
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-24 (neat#2445): "over the default limit only warns, unless the customer has set their own limit." The orchestrator settled the two choices left open, the same day: `unknown` with `graph-uncovered` still blocks, and the check concludes `success` with the warning in its title, not `neutral`.
+
+### Contracts
+
+`no-regression-gate.md` sections 3, 3a, 4 and 5, `recon-worker.md` rules 1, 6 and 7, `rest-api.md` (`POST /pr-verdict`).
+
+### Context
+
+The gate's `blast-radius` condition counts changed files plus one hop of EXTRACTED dependents, and the services they belong to (ADR-291). When a repo sets no ceiling, the gate uses 50 files and 10 services, and over either one fails the verdict. In a repo with shared modules, an ordinary change goes over 50 files because of files that only import what changed, so the check goes red with every other condition passing. The default was a proposal, never a limit anyone chose for their repo.
+
+The verdict already has a way to show a condition without letting it decide: a non-required provider's condition is listed and never affects `passed`, and the stored run record names those conditions in `advisory` (no-regression-gate.md section 5).
+
+### Decision
+
+1. **Each ceiling is set or not set, on its own.** `neat gate --max-files` / `--max-services`, the action's `gate-max-files` / `gate-max-services`, and `gate.blastRadius` on `POST /pr-verdict` (and a Recon dispatch's `blastRadius`) carry only what the repo set. No caller fills in a default.
+2. **The count and the status don't change.** An unset ceiling is measured at its default. Over a ceiling is `fail`, with the same detail as before.
+3. **Whether it counts does.** Blast radius is listed in the verdict's `advisory`, and never affects `passed`, when it is not `unknown` and no ceiling it exceeds was set. With nothing set, it never blocks. With both set, it blocks as before. With one set, it blocks only on that one.
+4. **`unknown` still blocks.** A change that reaches files NEAT has no node for has a reach NEAT can't count (`graph-uncovered`). That is a coverage gap, not a size, and it fails closed as before.
+5. **The verdict carries `advisory`.** The list moves onto `NoRegressionGateVerdict` (the stored run record keeps its copy), so every reader of a verdict (the action, the hosted check, `neat gate`, the MCP tool) tells a warning from a block from the verdict alone. A reader that doesn't know the field gets the same `passed`.
+6. **Every surface says it.** It shows the count, the default, that it doesn't block, and how to set a limit. The action's check concludes `success` with the warning in its title. The hosted Recon worker marks the condition `advisory: true`, so the control plane never fails a run on it.
+
+### Consequences
+
+- A repo that never chose a limit stops getting red checks for size alone, and still sees the count on every pull request.
+- A repo that wants size to block sets a limit, and gets today's behaviour for the limits it set.
+- Merge on pass can merge a pull request whose blast radius went over the default, since that verdict passed.
+- A connector write still requires every condition to be `pass` (ADR-295 decision 2), so an advisory blast radius that failed still refuses a gated write.
+- An older daemon ignores `gate` in a `POST /pr-verdict` body and fails over the default as before. An older control plane refuses a callback condition carrying `advisory`, and the worker's resend sends that condition as `agent`, which it already never fails a run on.

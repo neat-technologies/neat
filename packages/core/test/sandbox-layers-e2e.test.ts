@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { buildImage, createInternalNetwork, removeBuild, removeContainer, removeNetwork, spawnExec } from '../src/sandbox/docker.js'
-import { OTEL_PREFIX, attachDockerfile, otlpEnv, ownPreloadOf } from '../src/sandbox/recon-oracle-run.js'
+import { OTEL_PREFIX, attachDockerfile, otlpEnv } from '../src/sandbox/recon-oracle-run.js'
 import { browserDockerfile, planImage, withBuildStep } from '../src/sandbox/runtime.js'
 import { POSTGRES_IMAGE } from '../src/sandbox/seeded-postgres.js'
 import { readSink, startSink } from '../src/sandbox/sink.js'
@@ -15,7 +15,7 @@ import { readSink, startSink } from '../src/sandbox/sink.js'
 // Chromium the unprivileged user can launch offline. The attach layer, FROM a planned image of a
 // pnpm workspace, must load otel-node from outside the app's tree and still trace the app's own
 // libraries: an HTTP server span and a pg span reach the sink. Opt in with NEAT_DOCKER_E2E=1; it
-// needs network for the builds. Nightly and the release checks run it. NEAT_E2E_OTEL_NODE_TGZ (below)
+// needs network for the builds. docker-tests.yml and the release checks run it. NEAT_E2E_OTEL_NODE_TGZ (below)
 // runs the attach layers with a local otel-node build instead of the published pin.
 
 process.env.DOCKER_CONFIG ??= path.join(os.userInfo().homedir, '.docker')
@@ -70,26 +70,28 @@ afterAll(async () => {
   for (const n of networks) await removeNetwork(exec, n)
   for (const t of [...tags].reverse()) await removeBuild(exec, t, id)
   for (const d of dirs) await fs.rm(d, { recursive: true, force: true })
-})
+  // Removing every image takes about 10 seconds, which is vitest's default limit for a hook.
+}, 120_000)
 
 describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () => {
-  it('gives the unprivileged user a Chromium that launches with no network', async () => {
+  // Node 26 with an older Playwright is the pair whose own install never ends (neat#2504).
+  it.each([['22', '1.63.0'], ['26', '1.58.2']])('gives the unprivileged user a Chromium that launches with no network, on Node %s with Playwright %s', async (node, version) => {
     const root = await scratch()
     const empty = path.join(root, 'empty')
     await fs.mkdir(empty)
-    const base = `neat-e2e-${id}-browsers`
-    const b = await build(browserDockerfile('node:22-slim', { browsers: ['chromium'], version: '1.63.0', why: null }), empty, base)
+    const base = `neat-e2e-${id}-browsers-${node}`
+    const b = await build(browserDockerfile(`node:${node}-slim`, { browsers: ['chromium'], version, why: null }), empty, base)
     expect(b.code, b.stderr).toBe(0)
     // What the tests image adds on top: the repo's own install, as node, of the same version.
     const app = path.join(root, 'app')
     await fs.mkdir(app)
-    const testsImage = `neat-e2e-${id}-tests`
-    const t = await build(`FROM ${base}\nRUN mkdir /app && chown node:node /app\nWORKDIR /app\nUSER node\nRUN npm install --no-audit --no-fund playwright-core@1.63.0\n`, app, testsImage)
+    const testsImage = `neat-e2e-${id}-tests-${node}`
+    const t = await build(`FROM ${base}\nRUN mkdir /app && chown node:node /app\nWORKDIR /app\nUSER node\nRUN npm install --no-audit --no-fund playwright-core@${version}\n`, app, testsImage)
     expect(t.code, t.stderr).toBe(0)
     const launched = await docker(['run', '--rm', '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', testsImage, 'node', '-e',
       "require('playwright-core').chromium.launch().then(async (b) => { const p = await b.newPage(); await p.setContent('<p>ok</p>'); console.log('launched', await p.textContent('p')); await b.close() })"], 180_000)
     expect(launched.stdout + launched.stderr).toContain('launched ok')
-    const owner = await docker(['run', '--rm', base, 'sh', '-c', 'test ! -e /opt/neat-playwright && echo tool-removed'])
+    const owner = await docker(['run', '--rm', base, 'sh', '-c', 'test ! -e /opt/neat-playwright && test ! -e /opt/neat-node && echo tool-removed'])
     expect(owner.stdout).toContain('tool-removed')
   }, 900_000)
 
@@ -230,6 +232,79 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     expect(routes).toContain('/orders/:id')
   }, 900_000)
 
+  // An app whose own otel-node is older than 0.13.12, loaded by its own --import beside the attach layer
+  // (neat#2448): it boots and answers, and its swallowed database error still reaches the sink as an
+  // errored pg span. What it loses is its framework spans: no route, the trade-off the oracles guard.
+  it("boots an ES-module app that loads its own 0.13.10 beside the attach layer, and still sees its database error (neat#2448)", async () => {
+    const root = await scratch()
+    const repo = path.join(root, 'old-own')
+    await fs.mkdir(repo)
+    await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'old-shop', private: true, type: 'module', scripts: { start: 'node --import @neat.is/otel-node/register server.js' }, dependencies: { express: '4.21.2', pg: '8.13.1', '@neat.is/otel-node': '0.13.10' } }))
+    await fs.writeFile(path.join(repo, 'server.js'), [
+      // A per-run line keeps the build context unique, so an earlier build that was cut off
+      // mid-install can't hand this run a cached layer with an empty node_modules (neat#2451).
+      `// run ${id}`,
+      "import express from 'express'",
+      "import pg from 'pg'",
+      'const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })',
+      'const app = express()',
+      "app.get('/orders/:id', async (req, res) => {",
+      '  try { await pool.query("select * from no_such_table") } catch (e) { /* swallowed */ }',
+      '  res.json({ id: req.params.id })',
+      '})',
+      'app.listen(Number(process.env.PORT))',
+      '',
+    ].join('\n'))
+    const lock = spawnSync('npm', ['install', '--package-lock-only', '--no-audit', '--no-fund'], { cwd: repo, stdio: 'pipe' })
+    expect(lock.status, String(lock.stderr)).toBe(0)
+    const planned = await planImage(repo)
+    if (!planned.ok) throw new Error(planned.reason)
+    const appImage = `neat-e2e-${id}-old-own`
+    expect((await build(planned.plan.dockerfile, repo, appImage)).code).toBe(0)
+    const layer = path.join(root, 'attach')
+    await fs.mkdir(layer)
+    const attached = `${appImage}-otel`
+    expect((await build(attachDockerfile(appImage), layer, attached)).code).toBe(0)
+
+    const network = `neat-e2e-oldnet-${id}`
+    expect(await createInternalNetwork(exec, network)).toBe(true)
+    networks.push(network)
+    const sink = await startSink(exec, network, `${id}o`)
+    containers.push(sink!)
+    const db = `neat-e2e-olddb-${id}`
+    containers.push(db)
+    expect((await docker(['run', '--detach', '--name', db, '--network', network, '--network-alias', 'db', '-e', 'POSTGRES_PASSWORD=neat', POSTGRES_IMAGE], 300_000)).code).toBe(0)
+    const appName = `neat-e2e-oldapp-${id}`
+    containers.push(appName)
+    const env = { ...otlpEnv('old-shop'), PORT: '3000', DATABASE_URL: 'postgres://postgres:neat@db:5432/postgres' }
+    const started = await docker(['run', '--detach', '--name', appName, '--network', network, '--network-alias', 'app', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), attached, 'npm', 'start'])
+    expect(started.code, started.stderr).toBe(0)
+    let answer = ''
+    for (let i = 0; i < 60 && !answer.includes('"id":"1"'); i++) {
+      answer = (await docker(['run', '--rm', '--network', network, 'node:22-slim', 'node', '-e', "fetch('http://app:3000/orders/1').then((r) => r.text()).then((t) => console.log(t)).catch((e) => console.log('ERR', e.message))"])).stdout
+      if (!answer.includes('"id":"1"')) await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+    const logs = await docker(['logs', appName])
+    expect(answer, logs.stdout + logs.stderr).toContain('"id":"1"')
+    expect(logs.stdout + logs.stderr).not.toContain('ERR_INVALID_RETURN_PROPERTY_VALUE')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    const read = await readSink(exec, sink!, root)
+    let failedQuery = false
+    let server = 0
+    const routes: string[] = []
+    for (const line of (read?.text ?? '').split('\n').filter(Boolean)) {
+      for (const rs of JSON.parse(line).resourceSpans ?? []) for (const ss of rs.scopeSpans ?? []) for (const sp of ss.spans ?? []) {
+        if (String(sp.name).startsWith('pg.query') && sp.status?.code === 2) failedQuery = true
+        if (sp.kind === 2) server++
+        for (const at of sp.attributes ?? []) if (at.key === 'http.route') routes.push(String(at.value?.stringValue))
+      }
+    }
+    expect(failedQuery, 'the swallowed database error is still an errored pg span').toBe(true)
+    expect(server).toBe(1)
+    // The measured trade-off: beside a copy this old, the framework spans are lost.
+    expect(routes).toEqual([])
+  }, 900_000)
+
   // The control that must fail: two copies WITHOUT the one-copy check (published 0.13.10, at two
   // paths, both on the older loader-hook library) loaded by --import crash an ES-module app at boot.
   // It proves this harness sees a crash as a crash: a run that only times out (124) does not count.
@@ -295,8 +370,6 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
       await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify(manifest))
       expect(spawnSync('npm', ['install', '--package-lock-only', '--no-audit', '--no-fund'], { cwd: repo, stdio: 'pipe' }).status).toBe(0)
 
-      const own = await ownPreloadOf(repo, c.explicit ? { command: [c.command] } : {})
-      expect(own.carries).toBe(true)
       const planned = await planImage(repo)
       if (!planned.ok) throw new Error(planned.reason)
       const image = `neat-e2e-${id}-init-${INIT_CASES.indexOf(c)}`
@@ -309,7 +382,9 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
       containers.push(sink!)
       const appName = `neat-e2e-initapp-${id}-${INIT_CASES.indexOf(c)}`
       containers.push(appName)
-      const env = { ...otlpEnv('shop', { ownPreload: true }), PORT: '3000' }
+      // The app's own preload alone first: only where to send the spans.
+      const { NODE_OPTIONS: _sandboxPreload, ...ownOnly } = otlpEnv('shop')
+      const env = { ...ownOnly, PORT: '3000' }
       const started = await docker(['run', '--detach', '--name', appName, '--network', network, '--network-alias', 'app', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), image, 'sh', '-c', c.command])
       expect(started.code, started.stderr).toBe(0)
       let answer = ''

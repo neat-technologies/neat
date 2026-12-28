@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -190,20 +191,62 @@ def redact_stack(stack: str, t: Any) -> str:
 
 MIN_REMEMBERED = 12
 
+# Past this length a message is found with `_contains_long`, on a Python whose
+# own `in` doesn't read the text once.
+_LONG_MESSAGE = 256
+_IN_READS_ONCE = sys.version_info >= (3, 10)
+
+
+def _contains_long(text: str, part: str) -> bool:
+    """`part in text`, reading `text` once (Knuth-Morris-Pratt)."""
+    if len(part) > len(text):
+        return False
+    # For each prefix of `part`, how much of it is also its own suffix.
+    back = [0] * len(part)
+    k = 0
+    for i in range(1, len(part)):
+        while k and part[i] != part[k]:
+            k = back[k - 1]
+        if part[i] == part[k]:
+            k += 1
+        back[i] = k
+    k = 0
+    for c in text:
+        while k and c != part[k]:
+            k = back[k - 1]
+        if c == part[k]:
+            k += 1
+            if k == len(part):
+                return True
+    return False
+
+
+def _contains(text: str, part: str) -> bool:
+    if _IN_READS_ONCE or len(part) <= _LONG_MESSAGE:
+        return part in text
+    return _contains_long(text, part)
+
 
 def _contains_any(text: str, known: Sequence[str]) -> bool:
-    return any(len(m) >= MIN_REMEMBERED and m in text for m in known)
+    return any(len(m) >= MIN_REMEMBERED and _contains(text, m) for m in known)
+
+
+# The most database error messages one status message is read against: as many
+# events as the SDK keeps on a span. Past it the status goes unread, so the time
+# stays in line with its length.
+_MAX_RELATED = 128
 
 
 def _related(status: str, messages: Iterable[str]) -> bool:
-    for m in messages:
-        if status == m:
-            return True
-        if len(m) >= MIN_REMEMBERED and m in status:
-            return True
-        if len(status) >= MIN_REMEMBERED and status in m:
-            return True
-    return False
+    distinct = set(messages)
+    if status in distinct:
+        return True
+    read = [m for m in distinct if MIN_REMEMBERED <= len(m) <= len(status)]
+    if len(read) > _MAX_RELATED or any(_contains(status, m) for m in read):
+        return True
+    if len(status) < MIN_REMEMBERED:
+        return False
+    return any(len(m) > len(status) and _contains(m, status) for m in distinct)
 
 
 def _redacted_attrs(a: Dict[str, Any]) -> Dict[str, Any]:

@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { parse as parseToml } from 'smol-toml'
-import { parse as parseYaml } from 'yaml'
+import { parseYaml } from '../../safe-parse.js'
 import type { DependencyNode, GraphEdge, GraphNode, ServiceNode, UnknownVersion } from '@neat.is/types'
 import {
   EdgeType,
@@ -21,7 +21,8 @@ import { recordExtractionError } from '../errors.js'
 import { resolveGoMod } from './go-mod.js'
 import { resolveNpmLock, type ServiceManifest } from './npm-lock.js'
 import { resolvePnpmLock } from './pnpm-lock.js'
-import { resolveYarnLock } from './yarn-lock.js'
+import { parseYarnLock, resolveYarnLock } from './yarn-lock.js'
+import { LockfileReader } from './lockfile-reader.js'
 import {
   resolvePoetryLock,
   resolveRequirementsPins,
@@ -82,7 +83,7 @@ function exactPins(deps: Record<string, string> | undefined, ecosystem: Resolved
     }))
 }
 
-async function npmInventory(svc: DiscoveredService, scanPath: string): Promise<ServiceInventory | null> {
+async function npmInventory(svc: DiscoveredService, scanPath: string, locks: LockfileReader): Promise<ServiceInventory | null> {
   // The npm manifest always comes from package.json on disk, never from
   // `svc.pkg`: for a Go- or Python-primary service `svc.pkg` carries that other
   // ecosystem's modules (discoverGoService fills `pkg.dependencies` with Go
@@ -104,10 +105,10 @@ async function npmInventory(svc: DiscoveredService, scanPath: string): Promise<S
         const serviceKey = path.relative(path.dirname(lock.path), svc.dir).split(path.sep).join('/')
         const inv =
           lock.kind === 'package-lock.json'
-            ? resolveNpmLock(JSON.parse(raw), lock.path, serviceKey, manifest)
+            ? resolveNpmLock(locks.read(lock.path, raw, JSON.parse), lock.path, serviceKey, manifest)
             : lock.kind === 'pnpm-lock.yaml'
-              ? resolvePnpmLock(parseYaml(raw), lock.path, serviceKey)
-              : resolveYarnLock(raw, lock.path, manifest, { ownsLockfile: serviceKey === '' })
+              ? resolvePnpmLock(locks.read(lock.path, raw, parseYaml) as never, lock.path, serviceKey)
+              : resolveYarnLock(locks.read(lock.path, raw, parseYarnLock), lock.path, manifest, { ownsLockfile: serviceKey === '' })
         if (inv) return inv
       } catch (err) {
         recordExtractionError('dependencies', path.relative(scanPath, lock.path), err)
@@ -181,9 +182,9 @@ async function goInventory(svc: DiscoveredService, scanPath: string): Promise<Se
 // none are present. An inventory that resolved a real manifest is kept even when
 // it minted no nodes, so its resolution still stamps the service (a
 // declared-but-unresolved manifest keeps the service partial).
-async function inventoriesFor(svc: DiscoveredService, scanPath: string): Promise<ServiceInventory[]> {
+async function inventoriesFor(svc: DiscoveredService, scanPath: string, locks: LockfileReader): Promise<ServiceInventory[]> {
   const gathered = [
-    await npmInventory(svc, scanPath),
+    await npmInventory(svc, scanPath, locks),
     await pythonInventory(svc, scanPath),
     await goInventory(svc, scanPath),
   ]
@@ -213,6 +214,7 @@ export async function addDependencies(
   scanPath: string,
 ): Promise<DependencyPhaseResult> {
   const result: DependencyPhaseResult = { nodesAdded: 0, edgesAdded: 0, edgesRemoved: 0, nodesRemoved: 0 }
+  const locks = new LockfileReader()
 
   // An n8n export's versions belong to the service that owns it, or to the scan root's
   // node (null) when none does (§3, "n8n versions").
@@ -226,7 +228,7 @@ export async function addDependencies(
     if (!graph.hasNode(svcId)) continue
     let invs: ServiceInventory[]
     try {
-      invs = svc ? await inventoriesFor(svc, scanPath) : []
+      invs = svc ? await inventoriesFor(svc, scanPath, locks) : []
     } catch (err) {
       recordExtractionError('dependencies', svc ? path.relative(scanPath, svc.dir) || '.' : '.', err)
       continue

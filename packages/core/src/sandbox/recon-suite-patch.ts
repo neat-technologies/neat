@@ -4,10 +4,19 @@
 // document, so the user's comments, key order and every other key survive.
 
 import { createHash } from 'node:crypto'
-import YAML from 'yaml'
+import { type Document, isMap, isScalar, isSeq, parseYamlDocument } from '../safe-parse.js'
 import type { FlowProposal, QaCase, QaStep } from '@neat.is/types'
 
 export class SuitePatchError extends Error {}
+
+/** The recon.yml document, or the file's own malformed error when it is invalid or nested too deeply. */
+function reconDocument(text: string) {
+  try {
+    return parseYamlDocument(text, { uniqueKeys: true })
+  } catch {
+    throw new SuitePatchError('.neat/recon.yml is not valid YAML')
+  }
+}
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
 
@@ -75,39 +84,39 @@ export function patchSuiteFiles(input: {
   }
   const qaJson = `${JSON.stringify(next, null, 2)}\n`
 
-  const doc = YAML.parseDocument(input.reconYml ?? '', { uniqueKeys: true })
+  const doc = reconDocument(input.reconYml ?? '')
   if (doc.errors.length > 0) throw new SuitePatchError('.neat/recon.yml is not valid YAML')
   if (doc.contents === null) doc.contents = doc.createNode({}) as unknown as typeof doc.contents
-  if (!YAML.isMap(doc.contents)) throw new SuitePatchError('.neat/recon.yml is not a mapping')
+  if (!isMap(doc.contents)) throw new SuitePatchError('.neat/recon.yml is not a mapping')
   const current = doc.getIn(['flows', 'add'])
-  const have = YAML.isSeq(current) ? current.items.map((i) => (YAML.isScalar(i) ? String(i.value) : String(i))) : []
-  if (current !== undefined && !YAML.isSeq(current)) throw new SuitePatchError('.neat/recon.yml flows.add is not a list')
+  const have = isSeq(current) ? current.items.map((i) => (isScalar(i) ? String(i.value) : String(i))) : []
+  if (current !== undefined && !isSeq(current)) throw new SuitePatchError('.neat/recon.yml flows.add is not a list')
   const flows = doc.get('flows')
-  if (flows !== undefined && !YAML.isMap(flows)) throw new SuitePatchError('.neat/recon.yml flows is not a mapping')
+  if (flows !== undefined && !isMap(flows)) throw new SuitePatchError('.neat/recon.yml flows is not a mapping')
   for (const ref of input.refs) {
     if (have.includes(ref)) continue
-    if (YAML.isSeq(doc.getIn(['flows', 'add']))) doc.addIn(['flows', 'add'], ref)
+    if (isSeq(doc.getIn(['flows', 'add']))) doc.addIn(['flows', 'add'], ref)
     else doc.setIn(['flows', 'add'], doc.createNode([ref]))
     have.push(ref)
   }
   appendAll(doc, 'platforms', input.platforms ?? [])
   if (input.block && input.block.length > 0) {
     const checks = doc.get('checks')
-    if (checks !== undefined && !YAML.isMap(checks)) throw new SuitePatchError('.neat/recon.yml checks is not a mapping')
+    if (checks !== undefined && !isMap(checks)) throw new SuitePatchError('.neat/recon.yml checks is not a mapping')
     for (const name of input.block) doc.setIn(['checks', name], 'block')
   }
   return { reconYml: doc.toString(), qaJson }
 }
 
 /** Append each value not already in the top-level list `key`, creating the list when absent. */
-function appendAll(doc: YAML.Document, key: string, values: readonly string[]): void {
+function appendAll(doc: Document, key: string, values: readonly string[]): void {
   if (values.length === 0) return
   const current = doc.get(key)
-  if (current !== undefined && !YAML.isSeq(current)) throw new SuitePatchError(`.neat/recon.yml ${key} is not a list`)
-  const have = YAML.isSeq(current) ? current.items.map((i) => (YAML.isScalar(i) ? String(i.value) : String(i))) : []
+  if (current !== undefined && !isSeq(current)) throw new SuitePatchError(`.neat/recon.yml ${key} is not a list`)
+  const have = isSeq(current) ? current.items.map((i) => (isScalar(i) ? String(i.value) : String(i))) : []
   for (const v of values) {
     if (have.includes(v)) continue
-    if (YAML.isSeq(doc.get(key))) doc.addIn([key], v)
+    if (isSeq(doc.get(key))) doc.addIn([key], v)
     else doc.set(key, doc.createNode([v]))
     have.push(v)
   }
@@ -145,10 +154,10 @@ export function editReconSuiteText(
   parse: (text: string) => { ok: true } | { ok: false; reason: string },
 ): string {
   if (edits.length === 0) throw new SuitePatchError('no edits given')
-  const doc = YAML.parseDocument(reconYml ?? starter, { uniqueKeys: true })
+  const doc = reconDocument(reconYml ?? starter)
   if (doc.errors.length > 0) throw new SuitePatchError('.neat/recon.yml is not valid YAML')
   if (doc.contents === null) doc.contents = doc.createNode({}) as unknown as typeof doc.contents
-  if (!YAML.isMap(doc.contents)) throw new SuitePatchError('.neat/recon.yml is not a mapping')
+  if (!isMap(doc.contents)) throw new SuitePatchError('.neat/recon.yml is not a mapping')
   for (const edit of edits) {
     const isCheck = CHECK_PATH.test(edit.path)
     if (!EDITABLE_PATHS.has(edit.path) && !isCheck) {
@@ -161,7 +170,7 @@ export function editReconSuiteText(
     // `checks.<name>` keeps the condition name whole, dots and all.
     const keys = isCheck ? ['checks', edit.path.slice('checks.'.length)] : edit.path.split('.')
     const parent = keys.length > 1 ? doc.getIn(keys.slice(0, -1)) : doc.contents
-    if (parent !== undefined && parent !== null && !YAML.isMap(parent)) {
+    if (parent !== undefined && parent !== null && !isMap(parent)) {
       throw new SuitePatchError(`.neat/recon.yml ${keys.slice(0, -1).join('.')} is not a mapping`)
     }
     if (edit.value === undefined) {
@@ -169,7 +178,7 @@ export function editReconSuiteText(
       // A mapping the removal emptied goes too, so `checks:` is never left with nothing under it.
       if (keys.length > 1) {
         const left = doc.getIn(keys.slice(0, -1))
-        if (YAML.isMap(left) && left.items.length === 0) doc.deleteIn(keys.slice(0, -1))
+        if (isMap(left) && left.items.length === 0) doc.deleteIn(keys.slice(0, -1))
       }
     } else {
       doc.setIn(keys, doc.createNode(edit.value))

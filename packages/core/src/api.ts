@@ -136,6 +136,7 @@ import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './co
 import { listHostedConnectorStatus } from './connectors/hosted.js'
 import { runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
+import { otlpLimits } from './otlp-limits.js'
 import { buildRegistration } from './connectors/registry.js'
 
 // Incident-list bounding (#1083). The incident store is unbounded, so both
@@ -1971,7 +1972,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       const request = parsePrVerdictRequest(req.body)
       const epath = errorsPathFor(proj)
       const incidents = epath ? await readErrorEvents(epath) : []
-      const verdict = await ctx.prVerdict(request, { liveGraph: proj.graph, incidents, productionEnv: await readProductionEnv(proj.scanPath) })
+      // The project's own blast-radius ceilings, when the control plane sends them (ADR-325).
+      const gate = request.gate ? { blastRadius: request.gate.blastRadius } : undefined
+      const verdict = await ctx.prVerdict(request, { liveGraph: proj.graph, incidents, productionEnv: await readProductionEnv(proj.scanPath), ...(gate ? { gate } : {}) })
       return { project: proj.name, ...verdict }
     } catch (err) {
       if (!(err instanceof PrVerdictError)) throw err
@@ -1981,6 +1984,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         project: proj.name,
         ...(err.stage ? { stage: err.stage } : {}),
         ...(err.details !== undefined ? { details: err.details } : {}),
+        // Why a clone failed, beside the unchanged text, so a caller can retry without matching words (neat#2486).
+        ...(err.cloneFailure ? { cloneFailure: err.cloneFailure } : {}),
       })
     }
   })
@@ -2007,6 +2012,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       edgesAdded: result.edgesAdded,
       nodeCount: proj.graph.order,
       edgeCount: proj.graph.size,
+      // Files nested past the reading limit (safe-parse.ts), so missing from the graph. Absent when none.
+      ...(result.refusedFiles.length > 0 ? { refusedFiles: result.refusedFiles } : {}),
     }
   })
 
@@ -2970,6 +2977,8 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
       projects,
       // #1678: summed over every project this daemon hosts.
       incidentSink: incidentRetry.health(),
+      // Text cut, events dropped and spans refused at the OTLP parse (otel-ingest.md).
+      otlpLimits: otlpLimits.health(),
     }
   })
 

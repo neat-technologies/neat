@@ -11,7 +11,7 @@ import {
   type UiFlowRecording,
   type UiFlowSideResult,
 } from '@neat.is/types'
-import type { GateProviderResult } from '../gate-providers.js'
+import { emptyPass, type GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import type { SelectionFlow } from '../recon-selection.js'
 import { NodeType, type RouteNode } from '@neat.is/types'
@@ -191,6 +191,10 @@ export function flowVerdict(o: UiReplayOutcome): { outcome: 'passed' } | { outco
 
 /** `ui-replay`'s verdict over base and head (recon-ui-flows.md §4). */
 export function uiReplayVerdict(outcomes: readonly UiReplayOutcome[]): GateProviderResult {
+  if (outcomes.length === 0) {
+    // No flow replayed: nothing was checked, never a plain pass (neat-infra#757).
+    return emptyPass('ui-replay', 'no flow was replayed', { note: 'recorded flows replayed', covered: 0, total: 0, empty: 'nothing-to-check' })
+  }
   const regressed: string[] = []
   const unknowns: { name: string; reason: GateUnknownReason; why: string }[] = []
   for (const o of outcomes) {
@@ -217,7 +221,7 @@ export function uiReplayVerdict(outcomes: readonly UiReplayOutcome[]): GateProvi
       reason: first.reason,
     }
   }
-  return { name: 'ui-replay', status: 'pass', detail: `${outcomes.length} flows replayed with no regression` }
+  return { name: 'ui-replay', status: 'pass', judged: true, detail: `${outcomes.length} flows replayed with no regression` }
 }
 
 /**

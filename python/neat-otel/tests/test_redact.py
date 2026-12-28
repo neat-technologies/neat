@@ -5,7 +5,9 @@ The stack fixtures are the shapes captured from psycopg2 2.9.13 and SQLAlchemy
 the bound value replaced by synthetic ones."""
 
 import logging
+import random
 import sys
+import time
 import types
 
 import pytest
@@ -287,3 +289,48 @@ def test_memory_is_bounded():
     assert m.known(4) == ["z" * 20]
     m.ended(4, 10)
     assert m.known(4) == []
+
+
+def test_a_long_message_is_found_as_in_finds_it():
+    rnd = random.Random(1)
+    found = 0
+    for _ in range(20_000):
+        text = "".join(rnd.choice("ab") for _ in range(rnd.randint(0, 40)))
+        part = "".join(rnd.choice("ab") for _ in range(rnd.randint(1, 8)))
+        assert _redact._contains_long(text, part) == (part in text)
+        found += part in text
+    assert 1_000 < found < 19_000
+
+
+def test_the_time_to_find_a_long_message_stays_in_line_with_its_length():
+    for piece in ("a", "ab", "made up "):
+        for length in (8_000, 32_000, 128_000):
+            quarter = (piece * length)[: length // 4]
+            text = quarter * 4
+            took = []
+            for _ in range(3):
+                started = time.perf_counter()
+                _redact._contains_any(text, [quarter + "!" + quarter])
+                took.append(time.perf_counter() - started)
+            assert min(took) < 0.1 + length / 400_000
+
+
+def test_a_status_is_read_against_a_bounded_number_of_messages():
+    messages = [f"made up message {i}" for i in range(_redact._MAX_RELATED)]
+    status = "some other text, longer than any of them"
+    assert not _redact._related(status, messages)
+    assert _redact._related(status + messages[-1], messages)
+    # One more than is read: the status is treated as tied to them.
+    assert _redact._related(status, messages + ["made up message, one more"])
+
+
+def test_the_time_to_read_a_status_stays_in_line_with_its_length():
+    for length in (8_000, 32_000, 128_000):
+        messages = [f"made up message {i}" for i in range(length // 40)]
+        for status in ("made up message " * (length // 16), "a" * length):
+            took = []
+            for _ in range(3):
+                started = time.perf_counter()
+                _redact._related(status, messages)
+                took.append(time.perf_counter() - started)
+            assert min(took) < 0.1 + length / 400_000

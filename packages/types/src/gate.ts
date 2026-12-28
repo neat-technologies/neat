@@ -127,13 +127,29 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'shared-account': 'repo',
 }
 
+// Why a passing check checked nothing (no-regression-gate.md section 5, neat-infra#757), so a host
+// can say "nothing to check" without reading the note's text or a 0 of 0:
+// - `nothing-to-check`: there was nothing for the check to do (no page planned, no route, no step
+//   left to run, no case declared);
+// - `no-production-graph`: a production-evidence check had no production graph to read.
+export const GateCoverageEmptySchema = z.enum(['nothing-to-check', 'no-production-graph'])
+export type GateCoverageEmpty = z.infer<typeof GateCoverageEmptySchema>
+
+/** The plain words for a pass that checked nothing, the same as the hosted check's (neat-infra#757). */
+export function gateCoverageEmptyText(name: string, empty: GateCoverageEmpty): string {
+  if (empty === 'no-production-graph') return 'production edges not checked: no production graph'
+  return name === 'ui' ? 'no pages were opened' : 'nothing to check'
+}
+
 // What a check that ran could not cover. `note` is one line; `covered` of `total` is the
-// measure when the check has one (Recon D2: production edges a run exercised).
+// measure when the check has one (Recon D2: production edges a run exercised). `empty` only on
+// a pass that checked nothing.
 export const GateCoverageNoteSchema = z
   .object({
     note: z.string().min(1),
     covered: z.number().int().min(0).optional(),
     total: z.number().int().min(0).optional(),
+    empty: GateCoverageEmptySchema.optional(),
   })
   .refine((c) => c.covered === undefined || c.total === undefined || c.covered <= c.total, {
     message: 'covered cannot exceed total',
@@ -149,6 +165,29 @@ export type GateTestRunner = z.infer<typeof GateTestRunnerSchema>
 export const GateTestNeedsSchema = z.enum(['database'])
 export type GateTestNeeds = z.infer<typeof GateTestNeedsSchema>
 const TEST_NEEDS_REASONS: ReadonlySet<string> = new Set(['no-tests-ran', 'failing-on-base', 'base-unrun', 'tests-need-database'])
+
+/**
+ * A condition's `testRunner` and `testNeeds`, kept only beside the reasons the schema allows them
+ * with. The gate's condition rebuild and the Recon worker's callback both carry them through this
+ * (neat#2441), so neither can send a pair the control plane would drop.
+ */
+export function gateTestFields(c: { reason?: string; testRunner?: GateTestRunner; testNeeds?: GateTestNeeds }): { testRunner?: GateTestRunner; testNeeds?: GateTestNeeds } {
+  return {
+    ...(c.testRunner && c.reason === 'no-tests-ran' ? { testRunner: c.testRunner } : {}),
+    ...(c.testNeeds && c.reason !== undefined && TEST_NEEDS_REASONS.has(c.reason) ? { testNeeds: c.testNeeds } : {}),
+  }
+}
+
+/**
+ * A condition's coverage note with `empty` kept only on a pass. The gate's condition rebuild goes
+ * through this, and the Recon worker's `coverageOf` holds the same rule, so neither sends an `empty`
+ * the schema refuses.
+ */
+export function gateCoverageFor<C extends { empty?: GateCoverageEmpty }>(status: GateStatus, coverage: C): C {
+  if (coverage.empty === undefined || status === 'pass') return coverage
+  const { empty: _empty, ...rest } = coverage
+  return rest as C
+}
 
 export const GateConditionSchema = z
   .object({
@@ -172,6 +211,10 @@ export const GateConditionSchema = z
   .refine((c) => c.reason === undefined || c.status === 'unknown', {
     message: 'reason is only set on an unknown condition',
     path: ['reason'],
+  })
+  .refine((c) => c.coverage?.empty === undefined || c.status === 'pass', {
+    message: 'coverage.empty is only set on a pass',
+    path: ['coverage', 'empty'],
   })
   .refine((c) => c.testRunner === undefined || c.reason === 'no-tests-ran', {
     message: 'testRunner is only set beside no-tests-ran',
@@ -233,20 +276,29 @@ export const NoRegressionGateVerdictSchema = z.object({
   evidence: EvidenceLineSchema.optional(),
   // Why `evidence` is absent. Absence is never read as static-only.
   evidenceAbsent: EvidenceAbsentSchema.optional(),
+  // The conditions in `conditions` that never count toward `passed` (no-regression-gate.md
+  // sections 3a and 5): non-required provider conditions, and blast-radius when it exceeds no
+  // ceiling the caller set (ADR-325). Absent when every condition counts.
+  advisory: z.array(z.string().min(1)).optional(),
 }).refine((v) => v.evidence === undefined || v.evidenceAbsent === undefined, {
   message: 'a verdict carries evidence or evidenceAbsent, never both',
   path: ['evidenceAbsent'],
 })
 export type NoRegressionGateVerdict = z.infer<typeof NoRegressionGateVerdictSchema>
 
+// The blast-radius ceilings a repo set (ADR-325). Each is set or not set on its own; one that
+// isn't set is measured at its default and, exceeded, warns instead of blocking. At least one.
+export const BlastRadiusCeilingSchema = z
+  .object({ maxFiles: z.number().int().positive().optional(), maxServices: z.number().int().positive().optional() })
+  .refine((c) => c.maxFiles !== undefined || c.maxServices !== undefined, { message: 'set maxFiles, maxServices or both' })
+export type BlastRadiusCeiling = z.infer<typeof BlastRadiusCeilingSchema>
+
 // Inputs the gate cannot compute from the two graphs: the repo's test outcome (absent makes
-// the tests condition `unknown`) and the blast-radius ceiling. Supplied by the caller (the
-// action's workflow job, a host's check run).
+// the tests condition `unknown`) and the blast-radius ceilings the repo set. Supplied by the
+// caller (the action's workflow job, a host's check run).
 export const GateInputSchema = z.object({
   tests: z.enum(['pass', 'fail']).optional(),
-  blastRadius: z
-    .object({ maxFiles: z.number().int().positive(), maxServices: z.number().int().positive() })
-    .optional(),
+  blastRadius: BlastRadiusCeilingSchema.optional(),
 })
 export type GateInput = z.infer<typeof GateInputSchema>
 
@@ -304,3 +356,18 @@ export const GateRunRecordSchema = z.object({
   advisory: z.array(z.string().min(1)).optional(),
 })
 export type GateRunRecord = z.infer<typeof GateRunRecordSchema>
+
+// The conditions that count toward `passed`: every one the verdict doesn't list in `advisory`
+// (no-regression-gate.md sections 3a and 5). What a reader counts as blocking.
+export function blockingConditions<C extends { name: string }>(verdict: { conditions: readonly C[]; advisory?: readonly string[] }): C[] {
+  const advisory = new Set(verdict.advisory ?? [])
+  return verdict.conditions.filter((c) => !advisory.has(c.name))
+}
+
+// A blast radius over a default limit, which warns and doesn't block (ADR-325).
+export function blastRadiusWarns(verdict: { advisory?: readonly string[] }, c: { name: string; status: string }): boolean {
+  return c.name === 'blast-radius' && c.status === 'fail' && (verdict.advisory ?? []).includes(c.name)
+}
+
+// What every surface says beside a blast radius that warns (ADR-325).
+export const BLAST_RADIUS_WARNS_TEXT = "Over NEAT's default limit, which only warns. Set your own limit to make it block."
