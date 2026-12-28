@@ -11,6 +11,7 @@ import {
   dockerAvailable,
   exitedOverForcedUser,
   exitedOverNeatFiles,
+  FETCH_FAILURE,
   imageRunsAsRoot,
   UNPRIVILEGED_USER,
   removeContainer,
@@ -155,7 +156,23 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason {
 // Dockerfile built without stage labels.
 export type AppRunResult<T> =
   | { ok: true; value: T; notes: string[] }
-  | { ok: false; failure: BootFailure; detail: string; notes: string[] }
+  | AppNotStarted
+
+/** `vague` when the failure doesn't say where the app itself stopped, so it can't be compared with another. */
+export type AppNotStarted = { ok: false; failure: BootFailure; detail: string; notes: string[]; vague?: true }
+
+// Failures of the machine or of NEAT's part, or that don't say how far the app got.
+const VAGUE: ReadonlySet<BootFailure> = new Set(['no-docker', 'context-failed', 'sandbox-failed', 'start-failed', 'build-timed-out'])
+// Killed, as when memory runs out: it can hit either side at any step.
+const KILLED = /exited (?:with code )?137\b/
+
+/**
+ * Whether two sides stopped in the same way: the same kind of failure at the same step. `detail` is NEAT's own
+ * sentence, made of the kind, the step and the exit code, and never holds the build's or the app's output.
+ */
+export function stoppedAlike(a: AppNotStarted, b: AppNotStarted): boolean {
+  return !a.vague && !b.vague && a.failure === b.failure && a.detail === b.detail
+}
 
 /**
  * An optional seam before the app starts (sandbox-qa.md sections 8 and 9): given the app's built
@@ -187,6 +204,8 @@ export interface AppOptions extends PlanOptions {
   beforeStart?: BeforeStart
   /** Base's checkout, whose `app.start` starts both sides. Absent when there is only the one checkout. */
   configDir?: string
+  /** When the build and the wait for an answer are cut short (epoch ms). The caller checks whether they were. */
+  stopAt?: number
 }
 
 // Requests go to the request container a few at a time, so one call's arguments stay small.
@@ -333,7 +352,14 @@ export async function withSandboxedApp<T>(
 ): Promise<AppRunResult<T>> {
   const { exec, limits } = options
   const notes: string[] = []
-  const fail = (failure: BootFailure, detail: string): AppRunResult<T> => ({ ok: false, failure, detail, notes })
+  const fail = (failure: BootFailure, detail: string, unnamed = false): AppRunResult<T> => ({
+    ok: false,
+    failure,
+    detail,
+    notes,
+    ...(unnamed || VAGUE.has(failure) || KILLED.test(detail) ? { vague: true as const } : {}),
+  })
+  const msLeft = (): number => Math.max(1, (options.stopAt ?? Infinity) - Date.now())
 
   if (!(await dockerAvailable(exec))) return fail('no-docker', 'Docker is not available')
   const qa = await readAppConfig(dir, options.configDir)
@@ -453,12 +479,12 @@ export async function withSandboxedApp<T>(
       if (!labelled.labelled) notes.push(STAGES_NOT_LABELLED)
       await fs.writeFile(dockerfile, labelled.dockerfile)
     }
-    const build = await buildImage(exec, { contextDir, dockerfile, tag: image, id, timeoutMs: limits.buildTimeoutMs })
+    const build = await buildImage(exec, { contextDir, dockerfile, tag: image, id, timeoutMs: Math.min(limits.buildTimeoutMs, msLeft()) })
     if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
     if (build.code !== 0 && !useRepoDockerfile && toolsLayerFailed(build)) return fail('sandbox-failed', "NEAT's own build tools could not be installed in the sandbox image")
     if (build.code !== 0) {
       const step = useRepoDockerfile || source === null ? '' : failedPlannedStep(build, source)
-      return fail('build-failed', `the sandbox image did not build${step ? ` (${step})` : ''}`)
+      return fail('build-failed', `the sandbox image did not build${step ? ` (${step})` : ''}`, step === '' || FETCH_FAILURE.test(`${build.stderr}\n${build.stdout}`))
     }
 
     if (!(await createInternalNetwork(exec, network))) return fail('sandbox-failed', 'the sandbox network could not be created')
@@ -532,7 +558,7 @@ export async function withSandboxedApp<T>(
       bootMs = Date.now() - started
       return null
     }
-    const booted = await boot()
+    const booted = await boot(msLeft())
     if (booted) return fail(booted.failure, booted.detail)
 
     const send = (requests: AppRequest[], timeoutMs = Infinity): Promise<AppResponse[] | null> => drive(requests, Math.min(limits.runTimeoutMs, timeoutMs))

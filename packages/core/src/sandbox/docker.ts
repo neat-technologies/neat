@@ -254,7 +254,7 @@ export function failedPlannedStep(build: { stdout: string; stderr: string }, pla
 }
 
 // A build that failed fetching from a registry, its only network step (an attach layer's npm install).
-const FETCH_FAILURE = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|network (?:is )?unreachable|fetch failed|ERR_SOCKET_TIMEOUT/i
+export const FETCH_FAILURE = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|network (?:is )?unreachable|fetch failed|ERR_SOCKET_TIMEOUT/i
 
 /** buildImage, once more when the first build failed on a network fetch (neat#2448). Any other failure stands. */
 export async function buildImageRetryingFetch(
