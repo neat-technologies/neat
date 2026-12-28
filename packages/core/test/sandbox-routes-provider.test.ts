@@ -255,20 +255,44 @@ describe('the sandboxed routes provider', () => {
       g.mergeNodeAttributes('route:svc:ALL /databases', { prefixUnresolved: true } as never)
       return g
     }
-    it("isn't called, and the detail says so", async () => {
+    const check = async (statusFor: (p: string, side: 'base' | 'head') => number | null, known: Array<[string, string]> = [['GET', '/a']], base = unplaced(...known)) => {
       await startable()
-      const docker = fakeDocker()
-      const r = await sandboxRoutesProvider({ exec: docker.exec }).run({ ...ctx([]), headGraph: unplaced(['GET', '/a']) })
-      expect(r).toMatchObject({ status: 'pass', evidence: { called: 1, skipped: [{ pathTemplate: '/databases', reason: 'prefix-unknown' }] } })
-      expect(r.detail).toBe("called 1 route in the sandbox, none errored; 1 not called because NEAT can't read the prefix it is served under (/databases (serves every method))")
-      expect(docker.driven()).not.toContain('GET /databases')
+      return sandboxRoutesProvider({ exec: fakeDocker({ statusFor }).exec }).run({ ...ctx([]), baseGraph: base, headGraph: unplaced(...known) })
+    }
+    const NOTE = "1 not checked for certain, because NEAT can't read the prefix it is served under (/databases (serves every method))"
+    const on = (head: number, base = 200) => (p: string, side: string) => (p === '/databases' ? (side === 'head' ? head : base) : 200)
+
+    it.each([200, 302, 401, 404])('is named and never counted as opened when it answers %i', async (status) => {
+      const r = await check(on(status))
+      expect(r).toMatchObject({ status: 'pass', judged: true, evidence: { called: 1, locked: [], uncertain: [{ pathTemplate: '/databases', status }], uncertainCount: 1 } })
+      expect(r.detail).toBe(`called 1 route in the sandbox, none errored; ${NOTE}`)
     })
-    it('is unknown when there was no other to call', async () => {
-      await startable()
-      const docker = fakeDocker()
-      const r = await sandboxRoutesProvider({ exec: docker.exec }).run({ ...ctx([]), headGraph: unplaced() })
-      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'none-callable' } })
-      expect(docker.calls).toEqual([])
+    it.each<[string, number]>([['answers', 404], ['gives an error', 500]])('says nothing when it is alone and base %s too', async (_name, status) => {
+      const r = await check(on(status, status), [])
+      expect(r).toMatchObject({ status: 'pass', detail: `called no route it can judge: ${NOTE}`, coverage: { empty: 'nothing-to-check' }, evidence: { called: 0, alreadyErroring: 0 } })
+      expect(r).not.toHaveProperty('judged')
+    })
+    it('fails on an error base does not have, naming the address it called', async () => {
+      const r = await check(on(500))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/databases', path: '/databases', prefixUnknown: true, status: 500, baseStatus: 200 }] } })
+      expect(r.detail).toContain("/databases (called at /databases, because NEAT can't read the prefix it is served under)")
+      expect(r.evidence).not.toHaveProperty('uncertain')
+    })
+    it('keeps each answer with its route when one of several errors is on both sides', async () => {
+      const r = await check((p, side) => (p === '/databases' ? 500 : p === '/z' && side === 'head' ? 500 : 200), [['GET', '/a'], ['ALL', '/z']])
+      expect(r).toMatchObject({ status: 'fail', evidence: { called: 2, errored: [{ pathTemplate: '/z', baseStatus: 200 }], alreadyErroring: 0, uncertainCount: 1 } })
+    })
+    it('never fails one that is new', async () => {
+      const r = await check(on(500), [['GET', '/a']], graphOf([['GET', '/a']]))
+      expect(r).toMatchObject({ status: 'pass', evidence: { errored: [], uncertainCount: 1 } })
+      expect(r.evidence).not.toHaveProperty('uncounted')
+    })
+    it('gives the call to a route whose path is known', () => {
+      const g = graphOf([['ALL', '/databases'], ['GET', '/databases']])
+      g.mergeNodeAttributes('route:svc:ALL /databases', { prefixUnresolved: true } as never)
+      const { calls } = routePlan(g)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).not.toHaveProperty('prefixUnknown')
     })
   })
 

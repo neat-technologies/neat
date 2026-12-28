@@ -23,7 +23,7 @@ import { pyStaticStringText, pythonMountPrefixes, type MountedPrefix } from './p
 import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shared.js'
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
 import { nextSegment, readNextPages } from './next-pages.js'
-import { upsertRouteNode } from './route-node.js'
+import { retireUndeclaredRoutes, upsertRouteNode } from './route-node.js'
 import { canonicalizeTemplate } from '../identity/route.js'
 import { GRAMMAR_BY_EXT } from './symbols.js'
 import { declared } from './declare.js'
@@ -2861,6 +2861,8 @@ export async function addRoutes(
   // Next.js pages are added after every route, so a `route.*` handler at the same path keeps it.
   const nextServices: DiscoveredService[] = []
   const handlers = new Set<string>()
+  // The urls modules this pass read, by service: a Django route one of them no longer declares is retired.
+  const djangoRead = new Map<string, Set<string>>()
 
   for (const service of services) {
     const deps = {
@@ -3061,6 +3063,7 @@ export async function addRoutes(
         recordExtractionError('route extraction', file.path, err)
         continue
       }
+      if (isPy && djMounts?.mounts.has(relFile)) djangoRead.set(service.pkg.name, (djangoRead.get(service.pkg.name) ?? new Set()).add(relFile))
       if (routes.length === 0) continue
 
       // A cross-file Express mount prefix for this file's routes, if one resolved.
@@ -3114,6 +3117,8 @@ export async function addRoutes(
       }
     }
   }
+
+  retireUndeclaredRoutes(graph, 'django', djangoRead, handlers)
 
   // The pages a Next.js app declares, as GET routes marked `page` (static-extraction.md, neat#2452).
   for (const service of nextServices) {

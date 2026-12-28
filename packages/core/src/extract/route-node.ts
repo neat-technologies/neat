@@ -1,6 +1,8 @@
-import type { RouteNode } from '@neat.is/types'
+import { NodeType, Provenance, type GraphEdge, type RouteNode } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { declared } from './declare.js'
+import { extractionSource } from './calls/shared.js'
+import { declared, liveGraphOf } from './declare.js'
+import { retireSupersededNode } from './retire.js'
 
 // Add a statically-extracted RouteNode. A route a SERVER span already minted
 // observed-first (ADR-275) sits at the same id with no source locus; extraction
@@ -43,4 +45,28 @@ export function upsertRouteNode(graph: NeatGraph, node: RouteNode): boolean {
   // The same for a prefix that can't be read: one declaration with a full path settles it.
   if (existing.prefixUnresolved && !node.prefixUnresolved) graph.removeNodeAttribute(node.id, 'prefixUnresolved' as never)
   return false
+}
+
+/**
+ * Retire a framework's routes that the files this pass read no longer declare: a prefix that changed or can
+ * now be read gives a route a new id, and nothing else removes the old one (neat#2527). `read` is the
+ * files by service, `kept` the ids this pass declared. A route that production was seen serving stays,
+ * as the observed-only route it now is.
+ */
+export function retireUndeclaredRoutes(graph: NeatGraph, framework: string, read: ReadonlyMap<string, ReadonlySet<string>>, kept: ReadonlySet<string>): void {
+  // The live graph, so the pass's handle doesn't stamp the lowered declarer list again.
+  const live = liveGraphOf(graph)
+  const old: string[] = []
+  live.forEachNode((id, attrs) => {
+    if (attrs.type !== NodeType.RouteNode) return
+    const route = attrs as RouteNode
+    if (route.framework === framework && !kept.has(id) && route.path !== undefined && read.get(route.service)?.has(route.path)) old.push(id)
+  })
+  for (const id of old) {
+    if (retireSupersededNode(live, id, extractionSource())) continue
+    const route = live.getNodeAttributes(id) as RouteNode
+    if (route.declaredBy || !live.edges(id).some((e) => (live.getEdgeAttributes(e) as GraphEdge).provenance === Provenance.OBSERVED)) continue
+    for (const field of ['path', 'line', 'framework', 'prefixUnresolved'] as const) live.removeNodeAttribute(id, field as never)
+    live.mergeNodeAttributes(id, { discoveredVia: 'otel' })
+  }
 }

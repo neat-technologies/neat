@@ -40,8 +40,18 @@ interface UrlsModule {
   includes: Include[]
 }
 
-// Includes nest a few levels in practice; past this, or on a module that includes itself, the walk stops.
+interface PyFile {
+  urls: UrlsModule | null
+  rootUrlconfs: string[]
+  // Folders the file puts on sys.path, relative to the service. '' is the service's own folder.
+  importRoots: string[]
+}
+
+// Limits a real project stays far below. A urls module past one has an unknown prefix, never part of its list.
 const MAX_DEPTH = 24
+const MAX_PREFIXES = 32
+// Prefixes beyond the first of each module, over the whole project.
+const MAX_EXTRA_PREFIXES = 1000
 
 const calleeOf = (node: Parser.SyntaxNode): string | undefined => {
   const fn = node.type === 'call' ? node.childForFieldName('function') : null
@@ -62,10 +72,14 @@ function includedModule(include: Parser.SyntaxNode): string | null {
 function prefixAround(include: Parser.SyntaxNode): { prefix: string } | { reason: string } {
   const call = include.parent?.parent
   const name = call ? calleeOf(call) : undefined
-  if (!call || name !== 'path') return { reason: name ? `the include sits in ${name}(...)` : 'the include sits in no path(...)' }
+  const regex = name === 're_path' || name === 'url'
+  if (!call || (name !== 'path' && !regex)) return { reason: name ? `the include sits in ${name}(...)` : 'the include sits in no path(...)' }
   const first = positionals(call)[0]
-  const own = first?.type === 'string' ? pyStaticStringText(first) : null
-  if (own === null) return { reason: `the prefix ${first?.text ?? ''} is not a plain string` }
+  const text = first?.type === 'string' ? pyStaticStringText(first) : null
+  if (text === null) return { reason: `the prefix ${first?.text ?? ''} is not a plain string` }
+  // `re_path(r"^up/", ...)` is the plain prefix `up/`. Without the `^` it matches anywhere in the path.
+  const own = regex ? /^\^([\w/-]*)$/.exec(text)?.[1] : text
+  if (own === undefined) return { reason: `the pattern ${first?.text ?? ''} is not plain text after a ^` }
   let list = call.parent
   if (list?.type !== 'list') {
     const around = list?.parent ? calleeOf(list.parent) : undefined
@@ -84,21 +98,82 @@ function prefixAround(include: Parser.SyntaxNode): { prefix: string } | { reason
   return 'prefix' in around ? { prefix: around.prefix + own } : around
 }
 
-function readModule(root: Parser.SyntaxNode): { urls: UrlsModule | null; rootUrlconfs: string[] } {
+/**
+ * The folder or file a path expression in a settings file or manage.py stands for, relative to the service,
+ * or null when it can't be read. `cwd` is where the app is started, which a plain relative string starts from.
+ */
+function readPath(node: Parser.SyntaxNode | null | undefined, file: string, cwd: string, names: ReadonlyMap<string, Parser.SyntaxNode>, depth = 0): string | null {
+  if (!node || depth > MAX_DEPTH) return null
+  const read = (n: Parser.SyntaxNode | null | undefined): string | null => readPath(n, file, cwd, names, depth + 1)
+  const inside = (p: string | null): string | null => (p === null || p === '..' || p.startsWith('../') ? null : p)
+  const under = (base: string | null, parts: ReadonlyArray<string | null>): string | null =>
+    base === null || parts.some((p) => p === null || p.startsWith('/')) ? null : inside(path.posix.join(base, ...(parts as string[])))
+  const text = (n: Parser.SyntaxNode | null | undefined): string | null => (n?.type === 'string' ? pyStaticStringText(n) : null)
+  const up = (p: string | null): string | null => (p === null || p === '.' || p === '' ? null : path.posix.dirname(p))
+  switch (node.type) {
+    case 'string':
+      return under(cwd, [text(node)])
+    case 'identifier':
+      return node.text === '__file__' ? file : read(names.get(node.text))
+    case 'parenthesized_expression':
+      return read(node.namedChildren[0])
+    case 'binary_operator':
+      return node.childForFieldName('operator')?.text === '/' ? under(read(node.childForFieldName('left')), [text(node.childForFieldName('right'))]) : null
+    case 'attribute':
+      return node.childForFieldName('attribute')?.text === 'parent' ? up(read(node.childForFieldName('object'))) : null
+    case 'subscript': {
+      // `Path(__file__).resolve().parents[1]`
+      const of = node.childForFieldName('value')
+      const n = Number(node.childForFieldName('subscript')?.text)
+      if (of?.type !== 'attribute' || of.childForFieldName('attribute')?.text !== 'parents' || !Number.isInteger(n) || n < 0 || n > MAX_DEPTH) return null
+      let at = read(of.childForFieldName('object'))
+      for (let i = 0; i <= n; i++) at = up(at)
+      return at
+    }
+    case 'call': {
+      const args = positionals(node)
+      switch (calleeOf(node)) {
+        case 'str':
+        case 'Path':
+        case 'fspath':
+        case 'abspath':
+        case 'realpath':
+        case 'normpath':
+          return args.length === 1 ? read(args[0]) : null
+        case 'resolve':
+        case 'absolute':
+          return args.length === 0 ? read(node.childForFieldName('function')?.childForFieldName('object')) : null
+        case 'dirname':
+          return up(read(args[0]))
+        case 'join':
+          return under(read(args[0]), args.slice(1).map(text))
+        case 'joinpath':
+          return under(read(node.childForFieldName('function')?.childForFieldName('object')), args.map(text))
+      }
+    }
+  }
+  return null
+}
+
+function readModule(root: Parser.SyntaxNode, file: string, cwd: string): PyFile {
   let line: number | null = null
   const includes: Include[] = []
   const rootUrlconfs: string[] = []
+  const importRoots: string[] = []
+  const names = new Map<string, Parser.SyntaxNode>()
   const visit = (node: Parser.SyntaxNode): void => {
     if (node.type === 'assignment') {
-      const left = node.childForFieldName('left')?.text
+      const left = node.childForFieldName('left')
       const right = node.childForFieldName('right')
-      if (left === 'urlpatterns') line ??= node.startPosition.row + 1
-      if (left === 'ROOT_URLCONF' && right?.type === 'string') {
+      if (left?.text === 'urlpatterns') line ??= node.startPosition.row + 1
+      if (left?.text === 'ROOT_URLCONF' && right?.type === 'string') {
         const named = pyStaticStringText(right)
         if (named) rootUrlconfs.push(named)
       }
+      if (left?.type === 'identifier' && right) names.set(left.text, right)
     }
-    if (calleeOf(node) === 'include') {
+    const callee = calleeOf(node)
+    if (callee === 'include') {
       const module = includedModule(node)
       if (module) {
         const around = prefixAround(node)
@@ -111,85 +186,177 @@ function readModule(root: Parser.SyntaxNode): { urls: UrlsModule | null; rootUrl
         })
       }
     }
+    // `sys.path.insert(0, X)` and `sys.path.append(X)`
+    if ((callee === 'insert' || callee === 'append') && node.childForFieldName('function')?.childForFieldName('object')?.text === 'sys.path') {
+      const dir = readPath(positionals(node)[callee === 'insert' ? 1 : 0], file, cwd, names)
+      if (dir !== null) importRoots.push(dir === '.' ? '' : dir.replace(/\/$/, ''))
+    }
     for (const child of node.namedChildren) visit(child)
   }
   visit(root)
-  return { urls: line === null ? null : { line, includes }, rootUrlconfs }
+  return { urls: line === null ? null : { line, includes }, rootUrlconfs, importRoots }
+}
+
+/** One Django project in the service: where it starts, and the folders its imports are looked up in. */
+interface Project {
+  start: string
+  importRoots: string[]
+  targets: Map<string, Target>
+}
+
+interface Target {
+  files: string[]
+  sure: boolean
+  reason: string
 }
 
 /** Where each urls module of a Django service is served. `files` are the service's source files. */
 export function djangoMounts(files: SourceFile[], serviceDir: string): DjangoMounts {
   const out: DjangoMounts = { mounts: new Map(), unresolved: [] }
   const parser = makePyParser()
-  const all = new Set<string>()
+  const sources = files
+    .map((f) => ({ rel: toPosix(path.relative(serviceDir, f.path)), content: f.content }))
+    .filter((f) => path.extname(f.rel) === '.py' && !isTestOrFixturePath(f.rel))
+  const all = new Set(sources.map((f) => f.rel))
+  const parentsOf = (file: string): string[] => {
+    const dirs: string[] = []
+    for (let dir = path.posix.dirname(file); dir !== '.'; dir = path.posix.dirname(dir)) dirs.push(dir)
+    return [...dirs, '']
+  }
+  const inDir = (dir: string, file: string): string => (dir === '' ? file : `${dir}/${file}`)
+  // The nearest folder above a file with a manage.py, which Python puts on sys.path when it runs.
+  const manageDir = (file: string): string | null => parentsOf(file).find((dir) => all.has(inDir(dir, 'manage.py'))) ?? null
+
   const urls = new Map<string, UrlsModule>()
   const roots: Array<{ from: string; module: string }> = []
-  for (const f of files) {
-    const rel = toPosix(path.relative(serviceDir, f.path))
-    if (path.extname(rel) !== '.py' || isTestOrFixturePath(rel)) continue
-    all.add(rel)
-    if (!f.content.includes('urlpatterns') && !f.content.includes('ROOT_URLCONF')) continue
+  // The folder of manage.py, null for none → the folders that project's own files put on sys.path.
+  const added = new Map<string | null, Set<string>>()
+  for (const { rel, content } of sources) {
+    const startsApp = ['manage.py', 'wsgi.py', 'asgi.py'].includes(path.posix.basename(rel)) || rel.includes('settings') || content.includes('ROOT_URLCONF')
+    if (!content.includes('urlpatterns') && !content.includes('ROOT_URLCONF') && !(startsApp && content.includes('sys.path'))) continue
     try {
-      const read = readModule(parseSource(parser, f.content).rootNode)
+      const read = readModule(parseSource(parser, content).rootNode, rel, manageDir(rel) ?? '')
       if (read.urls) urls.set(rel, read.urls)
       for (const module of read.rootUrlconfs) roots.push({ from: rel, module })
+      if (startsApp) {
+        const project = manageDir(rel)
+        added.set(project, new Set([...(added.get(project) ?? []), ...read.importRoots]))
+      }
     } catch {
       // A file that won't parse mounts nothing; the per-file reader records the failure itself.
     }
   }
   if (urls.size === 0) return out
 
-  // Django imports from the directory manage.py runs in, which is above the file naming the module.
-  const resolve = (from: string, dotted: string): string | null => {
-    const stem = dotted.split('.').join('/')
-    const bases: string[] = []
-    for (let dir = path.posix.dirname(from); ; dir = path.posix.dirname(dir)) {
-      bases.push(dir === '.' ? '' : `${dir}/`)
-      if (dir === '.') break
-    }
-    for (const base of [...bases, 'src/']) {
-      for (const file of [`${base}${stem}.py`, `${base}${stem}/__init__.py`]) if (all.has(file)) return file
-    }
-    return null
+  // The file a dotted module is in one folder, a package before a module of the same name, as Python picks.
+  const moduleIn = (dir: string, dotted: string): string | null => {
+    const stem = inDir(dir, dotted.split('.').join('/'))
+    return [`${stem}/__init__.py`, `${stem}.py`].find((f) => all.has(f)) ?? null
+  }
+  const find = (dirs: readonly string[], dotted: string): string[] => [...new Set(dirs.map((dir) => moduleIn(dir, dotted)).filter((f): f is string => f !== null))]
+  // Files a dotted name would fit in some folder. Never used as an answer, only to know the name is the project's own.
+  const byEnding = (dotted: string): string[] => {
+    const stem = `/${dotted.split('.').join('/')}`
+    return [...urls.keys()].filter((f) => `/${f}`.endsWith(`${stem}.py`) || `/${f}`.endsWith(`${stem}/__init__.py`))
   }
 
   const known = new Map<string, Set<string>>()
   const lost = new Set<string>()
+  // Past a limit: what is known about these is part of the list at best, so it isn't used.
+  const over = new Set<string>()
+  let extra = 0
   const noted = new Set<string>()
   const note = (file: string, line: number, expression: string, reason: string): void => {
     if (noted.has(`${file}|${line}|${expression}`)) return
     noted.add(`${file}|${line}|${expression}`)
     out.unresolved.push({ file, line, expression, reason })
   }
-  // `prefix` is null below a mount that couldn't be read.
-  const walk = (file: string, prefix: string | null, above: readonly string[]): void => {
-    const module = urls.get(file)
-    if (!module || above.includes(file) || above.length > MAX_DEPTH) return
-    if (prefix === null) {
-      if (lost.has(file)) return
+  // Where an include leads: one urls module, or `sure: false` with those it could mean and the reason.
+  const targets = (inc: Include, project: Project): Target => {
+    const cached = project.targets.get(inc.module)
+    if (cached) return cached
+    const found = find(project.importRoots, inc.module)
+    const target: Target =
+      found.length === 1
+        ? { files: found, sure: true, reason: '' }
+        : found.length > 1
+          ? { files: found, sure: false, reason: `${inc.module} is in more than one import folder` }
+          : { files: byEnding(inc.module), sure: false, reason: `${inc.module} is in no import folder NEAT can read` }
+    project.targets.set(inc.module, target)
+    return target
+  }
+  // The module and everything it includes have no prefix from here.
+  const lose = (from: readonly string[], project: Project): void => {
+    const todo = [...from]
+    for (let file = todo.pop(); file !== undefined; file = todo.pop()) {
+      if (lost.has(file)) continue
       lost.add(file)
-    } else {
-      const at = known.get(file) ?? new Set<string>()
-      if (at.has(prefix)) return
-      known.set(file, at.add(prefix))
+      for (const inc of urls.get(file)?.includes ?? []) todo.push(...targets(inc, project).files)
     }
+  }
+  const walk = (file: string, prefix: string, above: readonly string[], project: Project): void => {
+    const module = urls.get(file)
+    if (!module || above.includes(file) || over.has(file)) return
+    const at = known.get(file) ?? new Set<string>()
+    if (at.has(prefix)) return
+    if (at.size > 0) extra++
+    if (at.size >= MAX_PREFIXES || above.length > MAX_DEPTH || extra > MAX_EXTRA_PREFIXES) {
+      over.add(file)
+      return
+    }
+    known.set(file, at.add(prefix))
     for (const inc of module.includes) {
-      const target = resolve(file, inc.module)
-      if (target === null) continue
-      if (inc.prefix === null) note(file, inc.line, inc.expression, inc.reason)
-      walk(target, prefix === null || inc.prefix === null ? null : prefix + inc.prefix, [...above, file])
+      const to = targets(inc, project)
+      if (to.files.length === 0) continue
+      const reason = to.sure ? inc.reason : to.reason
+      if (to.sure && inc.prefix !== null) walk(to.files[0]!, prefix + inc.prefix, [...above, file], project)
+      else {
+        note(file, inc.line, inc.expression, reason)
+        lose(to.files, project)
+      }
     }
   }
 
-  const named = roots.map((r) => resolve(r.from, r.module)).filter((f): f is string => f !== null && urls.has(f))
-  const included = new Set([...urls].flatMap(([file, m]) => m.includes.map((i) => resolve(file, i.module))))
-  const starts = named.length > 0 ? named : [...urls.keys()].filter((f) => !included.has(f))
-  for (const file of [...new Set(starts)].sort()) walk(file, '', [])
+  const projects: Project[] = []
+  const guessed: Project[] = []
+  const project = (start: string, base: string): Project => {
+    const manage = manageDir(start)
+    return { start, importRoots: [...new Set([base, ...(manage === null ? [] : [manage]), ...(added.get(manage) ?? [])])], targets: new Map() }
+  }
+  for (const { from, module } of roots) {
+    // Where the app is started decides. Without a manage.py there, the module has to fit one folder only.
+    const manage = manageDir(from)
+    const dirs = [...new Set([...parentsOf(from), ...(added.get(manage) ?? []), 'src'])]
+    const base = manage !== null && moduleIn(manage, module) !== null ? manage : null
+    const found = base === null ? find(dirs, module) : [moduleIn(base, module)!]
+    for (const start of found.filter((f) => urls.has(f))) {
+      const dir = base ?? dirs.find((d) => moduleIn(d, module) === start)!
+      ;(found.length === 1 ? projects : guessed).push(project(start, dir))
+    }
+  }
+  if (projects.length === 0 && guessed.length === 0) {
+    // No root it can read: it starts at each urls module no other one includes.
+    const each = [...urls.keys()].map((file) => project(file, manageDir(file) ?? (file.startsWith('src/') ? 'src' : '')))
+    const included = new Set(each.flatMap((p) => urls.get(p.start)!.includes.flatMap((inc) => targets(inc, p).files)))
+    projects.push(...each.filter((p) => !included.has(p.start)))
+  }
+  const order = (a: Project, b: Project): number => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0)
+  for (const p of guessed.sort(order)) {
+    note(p.start, urls.get(p.start)!.line, 'urlpatterns', 'ROOT_URLCONF fits more than one file')
+    lose([p.start], p)
+  }
+  for (const p of projects.sort(order)) walk(p.start, '', [], p)
+  // What a module past a limit includes was followed only in part. A Set gives the ones added on the way too.
+  if (extra > MAX_EXTRA_PREFIXES) for (const file of urls.keys()) over.add(file)
+  for (const file of over) {
+    for (const p of projects) for (const inc of urls.get(file)?.includes ?? []) for (const target of targets(inc, p).files) over.add(target)
+  }
 
   for (const [file, module] of urls) {
-    const prefixes = [...(known.get(file) ?? [])].sort()
+    const prefixes = over.has(file) ? [] : [...(known.get(file) ?? [])].sort()
     out.mounts.set(file, { prefixes })
-    if (prefixes.length === 0 && !lost.has(file)) note(file, module.line, 'urlpatterns', 'no include it can read reaches this urls module from the root')
+    if (over.has(file)) note(file, module.line, 'urlpatterns', 'it is included in more places than NEAT follows')
+    else if (prefixes.length === 0 && !lost.has(file)) note(file, module.line, 'urlpatterns', 'no include it can read reaches this urls module from the root')
   }
   return out
 }

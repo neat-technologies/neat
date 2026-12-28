@@ -43,7 +43,7 @@ export interface SandboxRoutesOptions {
 export interface SkippedRoute {
   method: string
   pathTemplate: string
-  reason: 'destructive-get' | 'prefix-unknown'
+  reason: 'destructive-get'
   everyMethod?: true
 }
 
@@ -52,6 +52,16 @@ export interface RouteCall extends AppRequest {
   // True when the path had parameters and was called with stand-in values.
   standIn: boolean
   // The route serves every method and no GET is declared for it: the GET is NEAT's choice.
+  everyMethod?: true
+  // NEAT can't read the prefix the route is served under, so the call may reach another route or none.
+  prefixUnknown?: true
+}
+
+/** A route called without its unreadable prefix, whose answer says nothing about it (sandbox-qa.md section 5). */
+export interface UncertainRoute {
+  method: string
+  pathTemplate: string
+  status: number | null
   everyMethod?: true
 }
 
@@ -63,6 +73,9 @@ export interface ErroredRoute {
   baseStatus: number | null
   standIn: boolean
   everyMethod?: true
+  // Set, with the path that was called, when the route's prefix can't be read.
+  prefixUnknown?: true
+  path?: string
 }
 
 /** A handler that serves every method, new on head, that gave an error to NEAT's GET. It never fails the check. */
@@ -100,6 +113,10 @@ export interface SandboxRoutesEvidence {
   // How many routes answer only to methods the check doesn't call.
   otherMethodCount?: number
   uncounted?: UncountedRoute[]
+  // Routes whose prefix can't be read and that gave no error where they were called. They don't count
+  // in `called`. Capped like `errored`; `uncertainCount` is the full count.
+  uncertain?: UncertainRoute[]
+  uncertainCount?: number
   bootMs: number | null
   // Why base could not be booted, when that is the outcome.
   baseFailure?: BootFailure
@@ -167,7 +184,8 @@ export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_M
 /**
  * The calls to make, and the routes left out because their template is on the
  * destructive-GET list (`isDestructiveGet`, core's words plus `denyWords`). A skipped route
- * is never called, whatever its method, and nor is one whose mount prefix can't be read.
+ * is never called, whatever its method. A route whose mount prefix can't be read is called at the path
+ * its own file gives, marked `prefixUnknown`, and only when no route with a known path has that call.
  * `pages` counts the declared pages, which are never called here: the `ui` check opens and
  * reports them (recon-ui.md section 3, neat#2452). A handler that
  * serves every method (`ALL`) is called with GET. `others` are the routes whose method isn't allowed.
@@ -187,38 +205,33 @@ export function routePlan(
     if (attrs.type === NodeType.RouteNode && !isPageRoute(attrs) && (attrs as RouteNode).method.toUpperCase() === 'GET') declaredGets.add(normalizePathTemplate((attrs as RouteNode).pathTemplate))
   })
   let pages = 0
+  const routes: RouteNode[] = []
   graph.forEachNode((_id, attrs) => {
     if (attrs.type !== NodeType.RouteNode) return
-    if (isPageRoute(attrs)) {
-      pages++
-      return
-    }
-    const route = attrs as RouteNode
+    if (isPageRoute(attrs)) pages++
+    else routes.push(attrs as RouteNode)
+  })
+  for (const route of [...routes.filter((r) => !r.prefixUnresolved), ...routes.filter((r) => r.prefixUnresolved)]) {
     // A location in a proxy's config, not a handler of the app the sandbox boots (extract/infra/nginx.ts).
-    if (route.framework === 'nginx') return
+    if (route.framework === 'nginx') continue
     const declared = route.method.toUpperCase()
     const method = declared === 'ALL' ? 'GET' : declared
     const every = declared === 'ALL' && !declaredGets.has(normalizePathTemplate(route.pathTemplate)) ? { everyMethod: true as const } : {}
     const key = `${method} ${route.pathTemplate}`
-    if (seen.has(key)) return
+    if (seen.has(key)) continue
     seen.add(key)
     if (!allowed.has(method)) {
       others.push({ method: declared, pathTemplate: route.pathTemplate })
-      return
-    }
-    // Called without its prefix it would answer 404, which reads as an answer (neat#2527).
-    if (route.prefixUnresolved) {
-      skipped.push({ method, pathTemplate: route.pathTemplate, reason: 'prefix-unknown', ...every })
-      return
+      continue
     }
     if (isDestructiveGet(route.pathTemplate, denyWords)) {
       skipped.push({ method, pathTemplate: route.pathTemplate, reason: 'destructive-get', ...every })
-      return
+      continue
     }
     const path = fillPathTemplate(route.pathTemplate)
-    if (calls.some((c) => c.method === method && c.path === path)) return
-    calls.push({ method, path, pathTemplate: route.pathTemplate, standIn: path !== withLeadingSlash(route.pathTemplate), ...every })
-  })
+    if (calls.some((c) => c.method === method && c.path === path)) continue
+    calls.push({ method, path, pathTemplate: route.pathTemplate, standIn: path !== withLeadingSlash(route.pathTemplate), ...every, ...(route.prefixUnresolved ? { prefixUnknown: true as const } : {}) })
+  }
   // Handlers that serve every method go last: one that takes the app down on NEAT's GET must not cost a declared route its answer.
   const last = (c: RouteCall): number => (c.everyMethod ? 1 : 0)
   calls.sort((a, b) => last(a) - last(b) || (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
@@ -231,10 +244,12 @@ export function routePlan(
 const NAMED_IN_DETAIL = 5
 
 /** `GET /a, /b (serves every method; NEAT called it with GET) and 3 more`. */
-function named(routes: ReadonlyArray<{ method: string; pathTemplate: string; everyMethod?: true }>, called = true): string {
+function named(routes: ReadonlyArray<{ method: string; pathTemplate: string; everyMethod?: true; prefixUnknown?: true; path?: string }>, called = true): string {
   const more = routes.length - NAMED_IN_DETAIL
-  const name = (r: (typeof routes)[number]) =>
-    r.everyMethod || r.method === 'ALL' ? `${r.pathTemplate} (serves every method${called ? '; NEAT called it with GET' : ''})` : `${r.method} ${r.pathTemplate}`
+  const name = (r: (typeof routes)[number]): string => {
+    if (called && r.prefixUnknown) return `${r.pathTemplate} (called at ${r.path}, because NEAT can't read the prefix it is served under)`
+    return r.everyMethod || r.method === 'ALL' ? `${r.pathTemplate} (serves every method${called ? '; NEAT called it with GET' : ''})` : `${r.method} ${r.pathTemplate}`
+  }
   return `${routes.slice(0, NAMED_IN_DETAIL).map(name).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
 
@@ -325,9 +340,6 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         if (plan.pages > 0) notes.add(`${plan.pages} ${plan.pages === 1 ? 'page' : 'pages'} left to the ui check`)
         const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length, ...(plan.others.length > 0 ? { otherMethodCount: plan.others.length } : {}) }
         const denied = plan.skipped.filter((r) => r.reason === 'destructive-get')
-        const unplaced = plan.skipped.filter((r) => r.reason === 'prefix-unknown')
-        const lost = `${unplaced.length} not called because NEAT can't read the prefix ${unplaced.length === 1 ? 'it is' : 'they are'} served under (${named(unplaced, false)})`
-        if (unplaced.length > 0 && calls.length > 0) notes.add(lost)
         const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null, ...skips }
         if (calls.length === 0) {
           const leftOut = plan.others.filter((r) => ['ALL', ...SAFE_METHODS].includes(r.method))
@@ -336,7 +348,6 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             // Routes it could have read and never called are no evidence, so never a pass.
             const why = [
               ...(denied.length > 0 ? [`${denied.length} skipped as destructive GETs (${named(denied, false)})`] : []),
-              ...(unplaced.length > 0 ? [lost] : []),
               ...(leftOut.length > 0 ? [`${leftOut.length} left out by routes.methods in .neat/qa.json (${named(leftOut, false)})`] : []),
             ].join('; ')
             return result('unknown', `NEAT knows of ${known} ${known === 1 ? 'route' : 'routes'} it could read and called none: ${why}`, { ...none, outcome: 'none-callable' }, 'nothing-judged')
@@ -387,8 +398,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         if (!ran.ok) {
           return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure }, bootFailureReason(ran.failure))
         }
-        const { responses, bootMs, base, again }: HeadRun = ran.value
-        if (responses === null) {
+        const { responses: answers, bootMs, base, again }: HeadRun = ran.value
+        if (answers === null) {
           // The driver is NEAT's: calls that couldn't be made are its side (neat#2238).
           return result('unknown', 'the app booted, but the route calls could not be made', {
             ...none,
@@ -396,18 +407,27 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             outcome: 'calls-failed',
           }, 'sandbox-unavailable')
         }
-        const statuses = responses.map((r) => r.status)
         const pages = [
           ...new Set(
             calls
-              .map((call, i) => ({ call, response: responses[i] }))
+              .map((call, i) => ({ call, response: answers[i] }))
               .filter(({ call, response }) => call.method === 'GET' && response !== undefined && servesPage({ template: call.pathTemplate, status: response.status, contentType: response.contentType ?? undefined }))
               .map(({ call }) => call.pathTemplate),
           ),
         ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-        const locked = calls
-          .map((call, i): LockedRoute | null => {
-            const status = statuses[i]
+        const at = calls.map((call, i) => ({ call, status: answers[i]?.status ?? null }))
+        // Where each call sits among those base was asked, which are head's errors on routes that aren't new.
+        const nth = new Map(at.filter((r) => isError(r.status) && !isNew(r.call)).map((r, i) => [r.call, i]))
+        const onBase = (call: RouteCall): number | null => (base?.ok ? (base.value?.[nth.get(call)!] ?? null) : null)
+        // Without its prefix, a route's answer may be another route's or a catch-all's. So only an error that
+        // base doesn't have says something, by the same rules as for any other route.
+        const says = (r: (typeof at)[number]): boolean => isError(r.status) && !isNew(r.call) && !(base?.ok && base.value !== null && isError(onBase(r.call)))
+        const unsure = at.filter((r) => r.call.prefixUnknown && !says(r))
+        const asked = at.filter((r) => !unsure.includes(r))
+        const total = asked.length
+        const notCertain = `${unsure.length} not checked for certain, because NEAT can't read the prefix ${unsure.length === 1 ? 'it is' : 'they are'} served under (${named(unsure.map((r) => r.call), false)})`
+        const locked = asked
+          .map(({ call, status }): LockedRoute | null => {
             return status === 401 || status === 403
               ? { method: call.method, pathTemplate: call.pathTemplate, status, standIn: call.standIn }
               : null
@@ -415,29 +435,40 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           .filter((r): r is LockedRoute => r !== null)
           .sort((a, b) => (a.pathTemplate < b.pathTemplate ? -1 : a.pathTemplate > b.pathTemplate ? 1 : a.method.localeCompare(b.method)))
         const counts: Omit<SandboxRoutesEvidence, 'outcome' | 'errored' | 'alreadyErroring'> = {
-          called: calls.length,
-          calledWithStandIns: calls.filter((c) => c.standIn).length,
+          called: total,
+          calledWithStandIns: asked.filter((r) => r.call.standIn).length,
           bootMs,
           ...skips,
           pageTemplates: pages.slice(0, PAGE_TEMPLATE_CAP),
           pageTemplateCount: pages.length,
           locked: locked.slice(0, ERRORED_CAP),
           lockedCount: locked.length,
+          ...(unsure.length > 0
+            ? {
+                uncertain: unsure.slice(0, ERRORED_CAP).map(({ call, status }) => ({ method: call.method, pathTemplate: call.pathTemplate, status, ...(call.everyMethod ? { everyMethod: true as const } : {}) })),
+                uncertainCount: unsure.length,
+              }
+            : {}),
         }
-        const noun = calls.length === 1 ? 'route' : 'routes'
-        const erring = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
+        if (total === 0) {
+          const why = `called no route it can judge: ${notCertain}`
+          return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...counts, errored: [], alreadyErroring: 0, outcome: 'passed' } })
+        }
+        if (unsure.length > 0) notes.add(notCertain)
+        const noun = total === 1 ? 'route' : 'routes'
+        const erring = asked.filter((r) => isError(r.status))
         const onHead = erring.filter((r) => !isNew(r.call))
         const uncounted = erring.filter((r) => isNew(r.call))
         if (uncounted.length > 0) {
           counts.uncounted = uncounted.slice(0, ERRORED_CAP).map((r) => ({ pathTemplate: r.call.pathTemplate, status: r.status }))
           notes.add(`${named(uncounted.map((r) => r.call))} gave an error, which doesn't count: ${uncounted.length === 1 ? 'the route is' : 'the routes are'} new, and nobody declared a GET for ${uncounted.length === 1 ? 'it' : 'them'}`)
         }
-        if (uncounted.length === calls.length) {
-          const why = `called ${calls.length} new ${noun} in the sandbox, with no answer to judge`
+        if (uncounted.length === total) {
+          const why = `called ${total} new ${noun} in the sandbox, with no answer to judge`
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...counts, errored: [], alreadyErroring: 0, outcome: 'passed' } })
         }
         if (onHead.length === 0) {
-          return result('judged', `called ${calls.length} ${noun} in the sandbox, ${uncounted.length === 0 ? 'none errored' : calls.length - uncounted.length === 1 ? 'the other answered' : `the other ${calls.length - uncounted.length} answered`}`, {
+          return result('judged', `called ${total} ${noun} in the sandbox, ${uncounted.length === 0 ? 'none errored' : total - uncounted.length === 1 ? 'the other answered' : `the other ${total - uncounted.length} answered`}`, {
             ...counts,
             errored: [],
             alreadyErroring: 0,
@@ -447,7 +478,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
 
         if (!base) throw new Error('routes: head has errors and base was not asked')
         if (!base.ok) {
-          return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and base could not be booted to compare`, {
+          return result('unknown', `${onHead.length} of ${total} routes error on head, and base could not be booted to compare`, {
             ...counts,
             errored: [],
             alreadyErroring: 0,
@@ -457,7 +488,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }
         const baseStatuses = base.value
         if (baseStatuses === null) {
-          return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and the calls to base could not be made`, {
+          return result('unknown', `${onHead.length} of ${total} routes error on head, and the calls to base could not be made`, {
             ...counts,
             errored: [],
             alreadyErroring: 0,
@@ -465,16 +496,17 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           }, 'sandbox-unavailable')
         }
         const second = again && 'statuses' in again ? again.statuses : null
-        const compared = onHead.map(({ call, status }, i) => ({
+        const compared = onHead.map(({ call, status }) => ({
           method: call.method,
           pathTemplate: call.pathTemplate,
           status,
-          baseStatus: baseStatuses[i] ?? null,
+          baseStatus: onBase(call),
           standIn: call.standIn,
           ...(call.everyMethod ? { everyMethod: true as const } : {}),
+          ...(call.prefixUnknown ? { prefixUnknown: true as const, path: call.path } : {}),
         }))
         const first = compared.filter((r) => !isError(r.baseStatus))
-        const errored = compared.filter((r, i) => !isError(r.baseStatus) && second !== null && isError(second[i] ?? null))
+        const errored = compared.filter((r, i) => !isError(r.baseStatus) && second !== null && isError(second[nth.get(onHead[i]!.call)!] ?? null))
         const alreadyErroring = compared.length - first.length
         const unconfirmed = first.filter((r) => !errored.includes(r))
         const evidence = {
@@ -485,12 +517,12 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           ...(second ? { rerun: { first: first.length, again: errored.length } } : {}),
         }
         if (first.length === 0) {
-          return result('judged', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
+          return result('judged', `called ${total} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
             ...evidence,
             outcome: 'passed',
           })
         }
-        const newly = `${first.length} of ${calls.length} routes error on head and did not on base (5xx or no answer): ${named(first)}`
+        const newly = `${first.length} of ${total} routes error on head and did not on base (5xx or no answer): ${named(first)}`
         if (again && 'late' in again) {
           const why = again.late === 'not-started' ? "the run had no time left to ask them again, so it can't say whether they fail every time" : "asking them again was stopped when the run's time ran out, so it can't say whether they fail every time"
           return result('unknown', `${newly}; ${why}`, { ...evidence, outcome: 'no-time-to-rerun' }, 'budget')
@@ -506,7 +538,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }
         // The failing routes by name. The others are only counted here, so nobody looks there first.
         const others = unconfirmed.length === 0 ? '' : `. ${unconfirmed.length} ${unconfirmed.length === 1 ? 'other' : 'others'} gave an error once and answered when asked again, so ${unconfirmed.length === 1 ? "it doesn't count as a failure" : "they don't count as failures"}`
-        return result('fail', `${errored.length} of ${calls.length} routes ${errored.length === 1 ? 'errors' : 'error'} on head and not on base (5xx or no answer), and errored again on a second start: ${named(errored)}${others}`, {
+        return result('fail', `${errored.length} of ${total} routes ${errored.length === 1 ? 'errors' : 'error'} on head and not on base (5xx or no answer), and errored again on a second start: ${named(errored)}${others}`, {
           ...evidence,
           outcome: 'failed',
         })
