@@ -324,6 +324,12 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
 - **`test-data-unavailable` blocks.** The database didn't start or the seed
   didn't load (missing, outside the checkout, over 1 MB, or psql failed). The
   case is unknown, never run without data. Check `testData.seed`, then run again.
+- **`recon-errors` compares by route.** An error new on a route that base
+  answered without it fails the check when it shows again in a second run,
+  even when the same service or file already had errors on base. Older errors
+  elsewhere don't excuse it. When it doesn't show again, or there was no time
+  to look, the check passes with a note that "1 on a route that worked on base
+  is not counted": look into that route before you call the change done.
 - **Production evidence or static-only.** `gate_verdict` and the PR comment
   count as checked against production only when the evidence line's
   `production` is `true` with production edges in scope. No production traffic,
