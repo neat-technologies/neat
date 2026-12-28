@@ -258,6 +258,13 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   runner exits with an error. Neither proves anything about the change.
 - **Directives are the user's.** A deploy, a credential or a dependency outside
   the repo is reported for the user to fix. Pass it on; don't work around it.
+- **`app.start` decides which app starts.** When base's `.neat/qa.json` sets
+  `app.start`, every check starts that app, compose file or not. A step or case
+  that names a compose `service` still goes to the compose services. A step that
+  fails the same way on base reads `unknown` (`failing-on-base`), and the note
+  says the app ran without the compose file's services: name the compose
+  `service` in the step. A change to `app.start` takes effect once it merges;
+  until then a check may read `unknown` and say so.
 - **The suite is `.neat/recon.yml`.** It holds policy only: budgets, platforms,
   `flows` (`add`, `skip`, `deny`), `checks` (`block` or `warn`), test-data names
   and auto-merge classes. Boot, steps and traffic stay in `.neat/qa.json`. A
