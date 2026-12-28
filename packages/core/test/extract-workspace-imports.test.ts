@@ -8,7 +8,7 @@ import type { GraphEdge, GraphNode } from '@neat.is/types'
 import type { NeatGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { blastReach, unlinkedWorkspaceImports } from '../src/pr-verdict.js'
-import { splitBareSpecifier } from '../src/extract/workspace-imports.js'
+import { globsInside, splitBareSpecifier } from '../src/extract/workspace-imports.js'
 
 type Files = Record<string, string>
 const json = (o: unknown) => JSON.stringify(o, null, 2)
@@ -179,6 +179,28 @@ describe('imports between a workspace package and another (neat#2482)', () => {
       expect(graph.hasNode('file:@acme/lib:src/index.ts')).toBe(true)
       expect(importsFromApp(graph)).toEqual([])
       expect(unlinkedWorkspaceImports(graph, ['file:@acme/app:src/main.ts'])).toEqual(['@acme/lib'])
+    })
+  })
+
+  describe('after the second review', () => {
+    it('links the development condition before default, so a stub under default is not the target', async () => {
+      const files = repo('pnpm', { exports: { '.': { development: './src/index.ts', default: './stub.ts' } } }, 'workspace:*', "import { greet } from '@acme/lib'", {
+        'packages/lib/stub.ts': 'export const greet = () => ""\n',
+      })
+      expect(importsFromApp(await extract(files))).toEqual(['file:@acme/lib:src/index.ts'])
+    })
+    it('takes the paths pattern with the longest prefix, as TypeScript does', async () => {
+      const files = repo('pnpm', {}, null, "import { util } from '@acme/lib/util'", {
+        'packages/other/package.json': json({ name: '@acme/other', version: '1.0.0' }),
+        'packages/other/lib/util.ts': 'export const util = 0\n',
+        // The shorter pattern comes first and also resolves to a real file.
+        'packages/app/tsconfig.json': json({ compilerOptions: { paths: { '@acme/*': ['../other/*'], '@acme/lib/*': ['../lib/src/*'] } } }),
+      })
+      expect(importsFromApp(await extract(files))).toEqual(['file:@acme/lib:src/util.ts'])
+    })
+    it('drops a workspace glob that leaves the scan root before expanding it', () => {
+      expect(globsInside(['packages/*', '../**', '!../x', './apps/*', '**'], '/r', '/r')).toEqual(['packages/*', './apps/*', '**'])
+      expect(globsInside(['packages/*'], '/r/sub', '/r')).toEqual(['packages/*'])
     })
   })
 

@@ -459,14 +459,20 @@ export async function loadTsPathConfig(serviceDir: string, within?: string): Pro
   return { paths, baseDir: baseDir ?? pathsDir }
 }
 
+// `paths` patterns in the order TypeScript tries them: an exact match first, then the longest prefix before `*`.
+function pathPatterns(paths: Record<string, string[]>, specifier: string): Array<[string, string[], string]> {
+  const out: Array<[string, string[], string, number]> = []
+  for (const [pattern, targets] of Object.entries(paths)) {
+    if (pattern === specifier) out.push([pattern, targets, '', Number.MAX_SAFE_INTEGER])
+    else if (pattern.endsWith('/*') && specifier.startsWith(pattern.slice(0, -1))) out.push([pattern, targets, specifier.slice(pattern.length - 1), pattern.length - 1])
+  }
+  return out.sort((a, b) => b[3] - a[3]).map(([p, t, suffix]) => [p, t, suffix])
+}
+
 // The absolute file a `paths` alias names, wherever it is: inside this service or in another package of the
 // workspace. Null when no alias matches or no target exists.
 export async function resolveTsAliasAnywhere(specifier: string, config: TsPathConfig, within: string): Promise<string | null> {
-  for (const [pattern, targets] of Object.entries(config.paths)) {
-    let suffix: string | null = null
-    if (pattern === specifier) suffix = ''
-    else if (pattern.endsWith('/*') && specifier.startsWith(pattern.slice(0, -1))) suffix = specifier.slice(pattern.length - 1)
-    if (suffix === null) continue
+  for (const [, targets, suffix] of pathPatterns(config.paths, specifier)) {
     for (const target of targets) {
       const targetBase = target.endsWith('/*') ? target.slice(0, -2) : target.replace(/\*$/, '')
       const base = path.resolve(config.baseDir, targetBase, suffix)
@@ -485,24 +491,14 @@ export async function resolveTsAliasAnywhere(specifier: string, config: TsPathCo
   return null
 }
 
-// Resolve a bare specifier against `compilerOptions.paths`. Matches the first
-// alias whose pattern fits — exact (`@db`) or wildcard (`@db/*`) — and tries
-// each mapped target in declaration order. No match anywhere → null, the
-// silent-skip the contract calls for.
+// Resolve a bare specifier against `compilerOptions.paths`: an exact pattern first, then the wildcard with the
+// longest prefix, as TypeScript does, trying each mapped target in order. No match anywhere → null.
 async function resolveTsAlias(
   specifier: string,
   config: TsPathConfig,
   serviceDir: string,
 ): Promise<string | null> {
-  for (const [pattern, targets] of Object.entries(config.paths)) {
-    let suffix: string | null = null
-    if (pattern === specifier) {
-      suffix = ''
-    } else if (pattern.endsWith('/*')) {
-      const prefix = pattern.slice(0, -1) // keep the trailing '/'
-      if (specifier.startsWith(prefix)) suffix = specifier.slice(prefix.length)
-    }
-    if (suffix === null) continue
+  for (const [, targets, suffix] of pathPatterns(config.paths, specifier)) {
 
     for (const target of targets) {
       const targetBase = target.endsWith('/*') ? target.slice(0, -2) : target.replace(/\*$/, '')

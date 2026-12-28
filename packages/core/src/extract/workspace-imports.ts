@@ -13,7 +13,7 @@ import { expandWorkspaceGlobs, workspaceGlobs } from './services.js'
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']
 const BUILT_DIRS = new Set(['dist', 'build', 'lib', 'out'])
-const CONDITIONS = ['source', 'import', 'module', 'default', 'require', 'node', 'types']
+const CONDITIONS = ['source', 'development', 'import', 'module', 'default', 'require', 'node', 'types']
 const ENTRY_FIELDS = ['source', 'module', 'main', 'types', 'typings']
 
 interface RawPackage {
@@ -85,6 +85,11 @@ function isWithin(child: string, parent: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
 }
 
+/** The workspace globs that stay inside the scan root: one that leaves it is dropped before it is expanded, so nothing outside is even listed. */
+export function globsInside(globs: readonly string[], base: string, root: string): string[] {
+  return globs.filter((g) => isWithin(path.resolve(base, g.replace(/^!/, '').replace(/^\.\//, '').split('*')[0] || '.'), root))
+}
+
 /** Index the JavaScript packages among the discovered services, and which workspace each belongs to. */
 export async function buildWorkspaceIndex(services: readonly DiscoveredService[], scanRoot: string): Promise<WorkspaceIndex> {
   const root = await fs.realpath(scanRoot).catch(() => path.resolve(scanRoot))
@@ -127,8 +132,9 @@ export async function buildWorkspaceIndex(services: readonly DiscoveredService[]
     if (!owners.some((o) => isWithin(o.dir, candidate))) continue
     const globs = await globsAt(candidate, root)
     if (!globs) continue
-    const dirs = await expandWorkspaceGlobs(candidate, globs.filter((g) => !g.startsWith('!')))
-    const out = globs.filter((g) => g.startsWith('!')).map((g) => g.slice(1).replace(/^\.\//, ''))
+    const inside = globsInside(globs, candidate, root)
+    const dirs = await expandWorkspaceGlobs(candidate, inside.filter((g) => !g.startsWith('!')))
+    const out = inside.filter((g) => g.startsWith('!')).map((g) => g.slice(1).replace(/^\.\//, ''))
     const kept = dirs.filter((d) => !out.some((g) => minimatch(path.relative(candidate, d).split(path.sep).join('/'), g)))
     const real = (await Promise.all(kept.map((d) => realInside(d, root)))).filter((d): d is string => d !== null)
     members.set(candidate, new Set([candidate, ...real]))
