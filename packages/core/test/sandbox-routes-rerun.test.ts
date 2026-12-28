@@ -20,7 +20,7 @@ interface App {
 }
 const ROUTES = ['/a', '/b', '/c', '/d', '/e']
 
-async function run(apps: { base: App; head: App; deadline?: number; onHeadAgain?: () => void }) {
+async function run(apps: { base: App; head: App; deadline?: number; onHeadAgain?: () => void; every?: string[] }) {
   const dirs = { base: '', head: '' }
   for (const side of ['base', 'head'] as const) {
     dirs[side] = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-routes-rerun-'))
@@ -66,10 +66,13 @@ async function run(apps: { base: App; head: App; deadline?: number; onHeadAgain?
     }
     return ok()
   }
-  const graph = makeGraph()
-  for (const p of ROUTES) graph.addNode(p, { id: p, type: NodeType.RouteNode, name: p, service: 's', method: 'GET', pathTemplate: p, declaredBy: 'code' } as never)
+  const [graph, baseGraph] = [makeGraph(), makeGraph()]
+  for (const p of ROUTES) {
+    const method = apps.every?.includes(p) ? 'ALL' : 'GET'
+    for (const g of [graph, baseGraph]) g.addNode(p, { id: p, type: NodeType.RouteNode, name: p, service: 's', method, pathTemplate: p, declaredBy: 'code' } as never)
+  }
   try {
-    const r = await sandboxRoutesProvider({ exec, deadline: apps.deadline }).run({ baseDir: dirs.base, headDir: dirs.head, baseGraph: makeGraph(), headGraph: graph, changedPaths: [] })
+    const r = await sandboxRoutesProvider({ exec, deadline: apps.deadline }).run({ baseDir: dirs.base, headDir: dirs.head, baseGraph, headGraph: graph, changedPaths: [] })
     const evidence = r.evidence as SandboxRoutesEvidence
     return { r, evidence, errored: evidence.errored.map((e) => e.pathTemplate), asked, builds, starts }
   } finally {
@@ -185,5 +188,60 @@ describe('routes: head is asked again before it fails (neat#2510)', () => {
       const { r } = await run({ base: {}, head: {}, deadline: Date.now() })
       expect(r.status).toBe('pass')
     })
+  })
+})
+
+// A Django view serves every method, so in such an app every route could be named without counting. No
+// answer from an app that stopped halfway says nothing about the views it never got to (neat#2519).
+describe('routes: an app of handlers that serve every method, and that stops answering', () => {
+  const views = (base: App, head: App, over: { deadline?: number; every?: string[] } = {}) => run({ base, head, every: ROUTES, ...over })
+  const note = (named: string[]) => `the app stopped answering before ${named.map((p) => `${p} (serves every method; NEAT called it with GET)`).join(', ')} gave an answer, so NEAT didn't check ${named.length === 1 ? 'it' : 'them'}`
+  const notAsked = async (got: ReturnType<typeof run>, named: string[]) => {
+    const { r, evidence } = await got
+    expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'not-compared', notComparedCount: named.length } })
+    expect(r.detail).toContain(note(named))
+    expect(r.coverage?.note).toContain('the app stopped answering before')
+    expect(evidence.unanswered).toBeUndefined()
+  }
+
+  it('is unknown when a view takes it down every time, on both sides', async () => {
+    await notAsked(views({ routes: { '/c': 'crash' } }, { routes: { '/c': 'crash' } }), ['/c', '/d', '/e'])
+    await notAsked(views({ routes: { '/c': 'crash' } }, { routes: { '/c': 'crash' } }, { every: ROUTES.slice(1) }), ['/c', '/d', '/e'])
+  })
+  it('is unknown when it stops at once, on both sides', async () => {
+    await notAsked(views({ stopAfter: 0 }, { stopAfter: 0 }), ROUTES)
+  })
+  it('never passes when it stops by itself halfway, on both sides', async () => {
+    for (const stopAfter of [1, 2, 3, 4]) expect((await views({ stopAfter }, { stopAfter })).r.status).toBe('unknown')
+  })
+  it('asks once more after a fresh start on each side, and passes when every view answers', async () => {
+    const { r, asked, evidence } = await views({ routes: { '/c': once('crash') } }, { routes: { '/c': once('crash') } })
+    expect(asked).toEqual(['head1:abcde', 'base1:cde', 'base2:cde', 'head2:cde'])
+    expect(r).toMatchObject({ status: 'pass', judged: true, evidence: { called: 5 } })
+    expect(evidence.unanswered).toBeUndefined()
+  })
+  it('fails on a view the fresh start shows this change broke', async () => {
+    const { r, errored } = await views({ routes: { '/c': once('crash') } }, { routes: { '/c': once('crash'), '/d': 500 } })
+    expect(r.status).toBe('fail')
+    expect(errored).toEqual(['/d'])
+  })
+  it('is unknown without time for a fresh start', async () => {
+    const { asked } = await views({ routes: { '/c': once('crash') } }, { routes: { '/c': once('crash') } }, { deadline: Date.now() })
+    expect(asked).toEqual(['head1:abcde', 'base1:cde'])
+    await notAsked(views({ routes: { '/c': once('crash') } }, { routes: { '/c': once('crash') } }, { deadline: Date.now() }), ['/c', '/d', '/e'])
+  })
+  it('is unknown when only head stopped, since the change may be why', async () => {
+    await notAsked(views({ routes: { '/e': 'hang' } }, { routes: { '/e': 'crash' } }), ['/e'])
+  })
+  it('starts base alone again when only base stopped', async () => {
+    const { r, starts } = await views({ routes: { '/d': once('crash'), '/e': 'hang' } }, { routes: { '/d': 'hang', '/e': 'hang' } })
+    expect(starts.base).toBe(2)
+    expect(r.status).toBe('fail')
+  })
+  it('names a view that gives no answer while the app keeps answering, with no fresh start', async () => {
+    const { r, evidence, starts } = await views({ routes: { '/c': 'hang' } }, { routes: { '/c': 'hang' } })
+    expect(r.status).toBe('pass')
+    expect(evidence.unanswered).toEqual([{ pathTemplate: '/c' }])
+    expect(starts).toEqual({ base: 1, head: 1 })
   })
 })
