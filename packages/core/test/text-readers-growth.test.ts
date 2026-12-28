@@ -14,7 +14,7 @@ import { deepestApplicationFrame } from '../src/stacktrace.js'
 const PIECES = [
   'a', 'A', '1', '_', '-', '.', ' ', '/', ':', '@', '=', '(', ')', '[', ']', '"', "'", '`', '\\', ',', ';', '&', '?', '%', '+', '$', '#', '<', '>', '\n', '\t', '\r', '\u2028',
   '://', 'http://', 'TOKEN', 'SECRET', 'API_KEY', 'password', 'token', 'secret', 'credentials', 'Bearer ', 'with password ', 'process.env.', 'os.getenv("',
-  'eyJabcdefgh', 'sk-', 'glpat-', 'xoxb-', 'ghp_', '-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----', '/home/', '/Users/', '/root', '%2F', 'C:',
+  'eyJabcdefgh', 'sk-', 'glpat-', 'xoxb-', 'ghp_', 'hf_', 'SG.', 'ya29.', 'GOCSPX-', 'xapp-1-', 'hooks.slack.com/services/', '-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----', '/home/', '/Users/', '/root', '%2F', 'C:',
   'at ', 'File "', '", line 1', ':1:2', ':1', '.ts', 'ext', '--user ', '--token ', 'authorization: ',
   'select ', ' from ', ' where ', 'insert into t (', 'update t set ', ' is ', '$is', '\n  ',
 ]
