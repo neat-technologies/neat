@@ -394,11 +394,12 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           }
           const noneRan = plan.runtime === 'python' && (run.code === PYTHON_NO_TESTS_EXIT || (run.code === 0 && plan.testRunner === 'unittest' && ranNoTests(output)))
           if (run.code === 0 && !noneRan) {
-            return result('judged', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`, {
+            const missed = plan.testsNotRun ? notRunNote(plan.testsNotRun) : null
+            return result('judged', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})${missed ? `; ${missed.full}` : ''}`, {
               ...(scoped ? { scope: scoped } : {}),
               ...ran,
               outcome: 'passed',
-            }, scopeCoverage(scoped))
+            }, missed ? { note: missed.full.length <= COVERAGE_NOTE_CHARS ? missed.full : missed.short } : scopeCoverage(scoped))
           }
           if (run.code === null) {
             return result('unknown', 'the test run did not report an exit code', { ...ran, outcome: 'timed-out' })
@@ -498,6 +499,13 @@ async function planScope(ctx: { headDir: string; changedPaths: string[] }, scope
 const SKIPPED_KEPT = 100
 const SKIPPED_NAMED = 10
 const SKIPPED_WHY: Record<SkippedWorkspace['why'], string> = { 'not-reached': "the change doesn't reach it", 'no-test-script': 'no test script' }
+
+/** The folders with tests a run didn't reach, in one line, and as a count when the names are too long. */
+function notRunNote(folders: readonly string[]): { full: string; short: string } {
+  const more = folders.length - 3
+  const names = folders.slice(0, 3).map((f) => (f === '.' ? 'the root' : `\`${f}\``)).join(', ')
+  return { full: `tests in ${names}${more > 0 ? ` and ${more} more` : ''} were not run`, short: `tests in ${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} were not run` }
+}
 
 /** A narrowed run's coverage note, counts only: the one line a hosted run keeps of its scope. */
 function scopeCoverage(scope: SandboxTestsEvidence['scope']): GateProviderResult['coverage'] {

@@ -204,6 +204,62 @@ describe("a Django project's tests inside its app folders", () => {
     await put('tests/test_a.py', 'import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n')
     expect((await plan()).testCommand).toEqual(['python', '-m', 'unittest', 'discover', '-s', 'tests'])
   })
+  // Each of these has a test outside the apps that main's way runs.
+  it.each<[string, string, Record<string, string>, string[]]>([
+    ['tests/testApi.py beside server/manage.py', 'server/', { 'tests/testApi.py': CASE }, ['python', '-m', 'unittest', 'discover', '-s', 'tests']],
+    ['tests/tests.py beside server/manage.py', 'server/', { 'tests/tests.py': CASE }, ['python', '-m', 'unittest', 'discover', '-s', 'tests']],
+    ['tests/tests.py beside a root manage.py', '', { 'tests/tests.py': CASE }, ['python', '-m', 'unittest', 'discover', '-s', 'tests']],
+    ['a named pytest, tests/ without tests, server/manage.py', 'server/', { 'requirements-dev.txt': 'pytest\n', 'tests/helpers.py': '', 'libs/test_lib.py': CASE }, ['python', '-m', 'pytest', '-q']],
+    ['a named pytest, tests/ without tests, a root manage.py', '', { 'requirements-dev.txt': 'pytest\n', 'tests/helpers.py': '', 'libs/test_lib.py': CASE }, ['python', '-m', 'pytest', '-q']],
+    ['server/pytest.ini, tests/ without tests', 'server/', { 'requirements-dev.txt': 'pytest-django\n', 'server/pytest.ini': '[pytest]\n', 'tests/helpers.py': '', 'libs/test_lib.py': CASE }, ['python', '-m', 'pytest', '-q']],
+  ])('keeps the command that finds tests today: %s', async (_name, at, files, command) => {
+    await project(`${at}manage.py`, `${at}shop/tests/test_shop.py`)
+    for (const [file, body] of Object.entries(files)) await put(file, body)
+    expect((await plan()).testCommand).toEqual(command)
+  })
+
+  describe('names the folders with tests that the run did not reach', () => {
+    const packages = async (...folders: string[]) => {
+      for (const f of folders) await put(`${f}/__init__.py`, '')
+    }
+    const notRun = async () => (await plan()).testsNotRun
+    it('outside the project, and folders that are no package', async () => {
+      await project('server/manage.py', 'server/shop/tests/test_shop.py')
+      await packages('server/shop', 'server/shop/tests')
+      expect(await notRun()).toBeUndefined()
+      await put('libs/test_lib.py', CASE)
+      await put('server/loose/tests/test_b.py', CASE)
+      await put('server/shop/tests/more_tests.py', CASE)
+      expect(await notRun()).toEqual(['libs', 'server/loose/tests', 'server/shop/tests'])
+    })
+    it('outside the folder pytest runs from', async () => {
+      await project('server/manage.py', 'server/shop/tests/test_shop.py')
+      await put('server/pytest.ini', '[pytest]\n')
+      await put('libs/test_lib.py', CASE)
+      expect(await notRun()).toEqual(['libs'])
+    })
+    it('beside a root tests/ that unittest runs', async () => {
+      await project('manage.py', 'shop/tests/test_shop.py')
+      await put('tests/test_a.py', CASE)
+      expect(await notRun()).toEqual(['shop/tests'])
+    })
+    it('beside the files pytest is given by name, and never when pytest runs from the root', async () => {
+      await project('manage.py', 'shop/orders/tests/test_views.py')
+      await put('requirements-dev.txt', 'pytest-django\n')
+      expect(await notRun()).toBeUndefined()
+      await put('shop/tests.py', CASE)
+      expect(await notRun()).toEqual(['shop/orders/tests'])
+    })
+    it('in one line of a pass, and of its coverage note', async () => {
+      await project('server/manage.py', 'server/shop/tests/test_shop.py')
+      await packages('server/shop', 'server/shop/tests')
+      await put('libs/test_lib.py', CASE)
+      const r = await sandboxTestsProvider({ exec: async (_c, args) => ({ code: 0, timedOut: false, durationMs: 5, stdout: '', stderr: args[0] === 'run' ? '\nRan 3 tests in 0.010s\n\nOK\n' : '' }) })
+        .run({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
+      expect(r).toMatchObject({ status: 'pass', judged: true, coverage: { note: 'tests in `libs` were not run' } })
+      expect(r.detail).toContain('; tests in `libs` were not run')
+    })
+  })
   it('stops looking after 2,000 folders', async () => {
     await project('manage.py', 'zz/tests/test_a.py')
     await Promise.all(Array.from({ length: 2_100 }, (_, i) => fs.mkdir(path.join(dir, 'aa', `d${i}`), { recursive: true })))
