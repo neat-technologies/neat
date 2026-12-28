@@ -325,6 +325,8 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   elsewhere don't excuse it. When it doesn't show again, or there was no time
   to look, the check passes, and its note counts errors "on a route that worked
   on base" as not counted: look into that route before you call the change done.
+  The same goes for a route the note says "already failed, and fails
+  differently now".
 - **Production evidence or static-only.** `gate_verdict` and the PR comment
   count as checked against production only when the evidence line's
   `production` is `true` with production edges in scope. No production traffic,
