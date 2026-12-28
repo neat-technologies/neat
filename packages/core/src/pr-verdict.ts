@@ -128,12 +128,11 @@ export interface PrVerdictResult {
   durationMs: number
 }
 
-/** A verdict that could not be produced, carrying the HTTP status the route answers with. */
 /** Why a verdict's clone failed (action-hosted-seam.md, neat#2486). `timeout` and `aborted` are NEAT's side and retryable. */
 export type CloneFailure = 'timeout' | 'aborted' | 'not-found' | 'no-access' | 'bad-ref' | 'other'
 
 const TIMED_OUT = /request timed out|clone timed out after|\bETIMEDOUT\b|\bESOCKETTIMEDOUT\b/i
-const CONNECTION = /\baborted\b|\bECONNRESET\b|socket hang up|\bEPIPE\b|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bENETUNREACH\b|premature close/i
+const CONNECTION = /\baborted\b|\bECONNRESET\b|socket hang up|\bEPIPE\b|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bENETUNREACH\b|\bEHOSTUNREACH\b|premature close/i
 const MISSING = /not our ref|not available locally|no such|unknown revision|could not find/i
 
 /** Classify a clone error by its kind, then its HTTP status, then its text. Anything unrecognised is `other`. */
@@ -156,6 +155,7 @@ export function cloneFailureOf(err: unknown): CloneFailure {
   return 'other'
 }
 
+/** A verdict that could not be produced, carrying the HTTP status the route answers with. */
 export class PrVerdictError extends Error {
   constructor(
     message: string,

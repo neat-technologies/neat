@@ -5,7 +5,8 @@
 // complete, so such a clone fails as `aborted`, NEAT's side and retryable.
 //
 // It uses its own agent with no keep-alive, so a clone never reuses a socket another request left in a pool, and
-// it keeps the idle limit Node's default agent applied before, with the same message.
+// it keeps the rest of Node's default agent: its settings, a proxy included, and the idle limit, connecting
+// included, with the same message. A redirect to another origin never gets the credential.
 
 import http from 'node:http'
 import https from 'node:https'
@@ -43,11 +44,19 @@ function flatHeaders(raw: http.IncomingHttpHeaders): Record<string, string> {
   return out
 }
 
+interface Answer {
+  res: http.IncomingMessage
+  /** The idle limit's error, once it has ended this request. */
+  timedOut: () => Error | undefined
+}
+
 /** A body that rejects when the response closes before it is complete, and records that it did. */
-async function* completeBody(res: http.IncomingMessage, failed: (err: Error) => void): AsyncGenerator<Uint8Array> {
+async function* completeBody({ res, timedOut }: Answer, failed: (err: Error) => void): AsyncGenerator<Uint8Array> {
   try {
     for await (const chunk of res) yield chunk as Uint8Array
-  } catch (err) {
+  } catch (cause) {
+    // Node reports a response destroyed by the idle limit as `aborted` too.
+    const err = timedOut() ?? cause
     failed(err as Error)
     throw err
   }
@@ -58,13 +67,15 @@ async function* completeBody(res: http.IncomingMessage, failed: (err: Error) => 
   }
 }
 
-function once(url: string, method: string, headers: Record<string, string>, body: Buffer | undefined, idleMs: number): Promise<http.IncomingMessage> {
+function once(url: string, method: string, headers: Record<string, string>, body: Buffer | undefined, idleMs: number): Promise<Answer> {
   const target = new URL(url)
   const lib = target.protocol === 'https:' ? https : http
-  const agent = new lib.Agent({ keepAlive: false })
+  const agent = new lib.Agent({ ...(lib.globalAgent as unknown as { options?: https.AgentOptions }).options, keepAlive: false, timeout: idleMs })
+  let idle: Error | undefined
   return new Promise((resolve, reject) => {
-    const req = lib.request(target, { method, headers: { ...headers, ...(body ? { 'content-length': String(body.length) } : {}) }, agent }, resolve)
-    req.setTimeout(idleMs, () => req.destroy(new Error('Request timed out')))
+    const req = lib.request(target, { method, headers: { ...headers, ...(body ? { 'content-length': String(body.length) } : {}) }, agent, timeout: idleMs }, (res) => resolve({ res, timedOut: () => idle }))
+    // Not `req.setTimeout`, which starts counting only once the socket has connected.
+    req.on('timeout', () => req.destroy((idle = new Error('Request timed out'))))
     req.on('error', reject)
     req.end(body)
   })
@@ -85,15 +96,22 @@ export function cloneHttp(idleMs: number = CLONE_IDLE_TIMEOUT_MS): { request: (r
       const payload = await collect(body)
       let current = url
       let verb = method
+      let sent = headers
       for (let hop = 0; ; hop++) {
-        const res = await once(current, verb, headers, verb === 'GET' ? undefined : payload, idleMs).catch((err: Error) => {
+        const answer = await once(current, verb, sent, verb === 'GET' ? undefined : payload, idleMs).catch((err: Error) => {
           failed(err)
           throw err
         })
+        const { res } = answer
         const location = res.headers.location
         if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && location && hop < MAX_REDIRECTS) {
           res.resume()
-          current = new URL(location, current).toString()
+          const next = new URL(location, current)
+          // The credential is for the host it was given for, and never goes out over plain HTTP after HTTPS.
+          if (next.origin !== new URL(current).origin) {
+            sent = Object.fromEntries(Object.entries(sent).filter(([k]) => !/^(?:authorization|cookie)$/i.test(k)))
+          }
+          current = next.toString()
           // A 301/302/303 to a POST is followed as a GET, as browsers and simple-get do; 307/308 keep the method.
           if (verb === 'POST' && res.statusCode <= 303) verb = 'GET'
           continue
@@ -104,7 +122,7 @@ export function cloneHttp(idleMs: number = CLONE_IDLE_TIMEOUT_MS): { request: (r
           statusCode: res.statusCode ?? 0,
           statusMessage: res.statusMessage ?? '',
           headers: flatHeaders(res.headers),
-          body: completeBody(res, failed),
+          body: completeBody(answer, failed),
         }
       }
     },

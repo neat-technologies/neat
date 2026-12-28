@@ -9,7 +9,8 @@ import { makeGraph, resetGraph, getGraph, type NeatGraph } from '../src/graph.js
 import { Projects, pathsForProject } from '../src/projects.js'
 import { buildApi } from '../src/api.js'
 import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import net, { type AddressInfo } from 'node:net'
+import { cloneHttp } from '../src/connectors/clone-http.js'
 import { defaultCloneCommit } from '../src/connectors/hosted-repos.js'
 import {
   changedPathsBetween,
@@ -363,6 +364,7 @@ describe('cloneFailureOf (neat#2486)', () => {
     ['ECONNRESET', coded('ECONNRESET', 'read ECONNRESET'), 'aborted'],
     ['socket hang up', new Error('socket hang up'), 'aborted'],
     ['ENOTFOUND', coded('ENOTFOUND', 'getaddrinfo ENOTFOUND github.com'), 'aborted'],
+    ['EHOSTUNREACH', coded('EHOSTUNREACH', 'connect EHOSTUNREACH 1.2.3.4:443'), 'aborted'],
     ['a 503', http(503), 'aborted'],
     ['a 429', http(429), 'aborted'],
     ['a 401 (GitHub, for a repo that is missing or private)', http(401), 'no-access'],
@@ -411,6 +413,69 @@ describe("a real clone's failure reason, through defaultCloneCommit (neat#2486)"
     expect(err).toMatchObject({ status: 422, stage: 'clone-base', cloneFailure: 'aborted' })
   }, 20_000)
 })
+
+describe("the clone's transport (neat#2486)", () => {
+  const servers: Server[] = []
+  afterEach(async () => {
+    for (const s of servers.splice(0)) await new Promise<void>((r) => s.close(() => r()))
+  })
+  async function serve(handler: Parameters<typeof createServer>[1]): Promise<number> {
+    const server = createServer(handler)
+    servers.push(server)
+    server.on('connection', (socket) => server.once('close', () => socket.destroy()))
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    return (server.address() as AddressInfo).port
+  }
+  const headers = { Authorization: 'Basic dG9rZW4=', accept: 'x/y' }
+
+  it('a redirect to another origin never gets the credential, on that hop or a later one', async () => {
+    const seen: (string | undefined)[] = []
+    const other = await serve((req, res) => {
+      seen.push(req.headers.authorization)
+      if (req.url === '/x') res.writeHead(302, { location: '/y' }).end()
+      else res.end(req.headers.accept)
+    })
+    const first = await serve((_req, res) => void res.writeHead(302, { location: `http://127.0.0.1:${other}/x` }).end())
+    const res = await cloneHttp().request({ url: `http://127.0.0.1:${first}/`, headers })
+    expect(await text(res.body)).toBe('x/y')
+    expect(seen).toEqual([undefined, undefined])
+  })
+
+  it('a redirect on the same origin keeps it, for a renamed repo', async () => {
+    const port = await serve((req, res) => {
+      if (req.url === '/old') res.writeHead(301, { location: '/new' }).end()
+      else res.end(req.headers.authorization)
+    })
+    const res = await cloneHttp().request({ url: `http://127.0.0.1:${port}/old`, headers })
+    expect(await text(res.body)).toBe(headers.Authorization)
+  })
+
+  it('an answer that stalls part way is a timeout', async () => {
+    const port = await serve((_req, res) => void res.writeHead(200).write('part'))
+    const http = cloneHttp(100)
+    const res = await http.request({ url: `http://127.0.0.1:${port}/` })
+    await expect(text(res.body)).rejects.toThrow('Request timed out')
+    expect(cloneFailureOf(http.failure())).toBe('timeout')
+  })
+
+  it('the idle limit covers connecting', async () => {
+    const connect = vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(function (this: net.Socket) {
+      Object.assign(this, { connecting: true })
+      return this
+    })
+    try {
+      await expect(cloneHttp(100).request({ url: 'http://127.0.0.1:9/' })).rejects.toThrow('Request timed out')
+    } finally {
+      connect.mockRestore()
+    }
+  }, 3_000)
+})
+
+async function text(body: AsyncIterable<Uint8Array>): Promise<string> {
+  const parts: Uint8Array[] = []
+  for await (const part of body) parts.push(part)
+  return Buffer.concat(parts).toString()
+}
 
 describe('parsePrVerdictRequest', () => {
   const body = (over: Record<string, unknown> = {}) => ({ ...request(), ...over })
