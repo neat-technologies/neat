@@ -142,7 +142,7 @@ describe('runUiReplay picks the flows a change reaches (recon-ui-flows.md §4b, 
   it('replays nothing for a change no flow reaches, and gives that as the reason, without booting', async () => {
     const g = fakes()
     const none = await runUiReplay(await change({ 'report.js': "module.exports = () => 'weekly'\n" }), { ...g, ...pr })
-    expect(none).toMatchObject({ status: 'pass', coverage: { note: `${NO_FLOW_REACHED} (from static code only)`, covered: 0, total: 2 } })
+    expect(none).toMatchObject({ status: 'pass', coverage: { note: `${NO_FLOW_REACHED} (from static code only)`, covered: 0, total: 2, empty: 'nothing-to-check' } })
     expect(none!.detail).toContain(NO_FLOW_REACHED)
     expect(none!.detail).toContain('not selected for this change: settings, todos')
     expect(g.replayed).toEqual([])

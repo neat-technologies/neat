@@ -28,12 +28,34 @@ function noSpans(name: string, base: ScratchSide, head: ScratchSide): GateProvid
   }
   if (base.spans > 0 && head.spans > 0) return null
   const side = base.spans === 0 ? (head.spans === 0 ? 'base and head' : 'base') : 'head'
-  // The sandbox added no preload because a script names NEAT's: the start that ran may not use it.
-  const quiet = [base.spans === 0 ? base : null, head.spans === 0 ? head : null].find((x) => x?.preloadScripts?.length)
-  const why = quiet
-    ? `; the app's package.json names NEAT's preload in ${quiet.preloadScripts!.join(', ')}, so the sandbox added none of its own, and the start that ran may not use ${quiet.preloadScripts!.length === 1 ? 'that script' : 'those scripts'}`
-    : ''
-  return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run${why}` }
+  return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run` }
+}
+
+// A side whose requests can't be told apart (neat#2448). An app's own copy older than 0.14.0 (the first
+// with the one-copy check), loaded beside the sandbox's, may lose both route and call site (measured with
+// 0.13.10), so every request's error lands on the service and a new
+// error in one handler reads as an old one in another. A side is blind when the checkout may load its own
+// otel-node AND some service has server spans, none of them naming a route or call site, AND the
+// extracted graph holds routes for that service (for a span service the graph doesn't know: any routes
+// at all). Counted per service, so a routed service can't hide a blind one beside it. Such a side can't
+// pass an oracle; a failure it does find still fails. An app that never had routes (plain node:http) or
+// declares no otel-node is judged as before.
+export const INDISTINCT_DETAIL = "this app's own @neat.is/otel-node is loaded beside Recon's and its requests can't be told apart; update it to 0.14 or later"
+function indistinct(base: ScratchSide, head: ScratchSide): string | null {
+  const blind = (s: ScratchSide) =>
+    s.ownOtelNode === true &&
+    Object.entries(s.serverByService).some(([svc, c]) => {
+      if (c.server === 0 || c.located > 0) return false
+      return s.knownServices.includes(svc) ? s.routedServices.includes(svc) : s.routedServices.length > 0
+    })
+  const b = blind(base)
+  const h = blind(head)
+  return b || h ? (b && h ? 'base and head' : b ? 'base' : 'head') : null
+}
+function passOrIndistinct(result: GateProviderResult, base: ScratchSide, head: ScratchSide): GateProviderResult {
+  if (result.status !== 'pass') return result
+  const side = indistinct(base, head)
+  return side ? { name: result.name, status: 'unknown', reason: 'no-run-spans', detail: `the ${side} run's server spans name no route or call site: ${INDISTINCT_DETAIL}` } : result
 }
 
 // What a side saw, for a pass's detail (section 3, "A pass says what the run saw"): counts by kind,
@@ -74,7 +96,7 @@ export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderR
   const newErrors = [...fresh.values()].sort((a, b) => errorKey(a as never).localeCompare(errorKey(b as never)))
   if (newErrors.length === 0) {
     const { line, observed } = saw(base, head)
-    return { name, status: 'pass', detail: `no error the base run did not raise (${line})`, evidence: { observed } }
+    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no error the base run did not raise (${line})`, evidence: { observed } }, base, head)
   }
   const nodes = [...new Set(newErrors.map((e) => e.affectedNode))]
   return {
@@ -99,7 +121,7 @@ export function reconDivergences(base: ScratchSide, head: ScratchSide): GateProv
   const evidence = { counted: counted.map(shape), listed: introduced.filter((d) => !isCountedDivergence(d)).map(shape) }
   if (counted.length === 0) {
     const { line, observed } = saw(base, head)
-    return { name, status: 'pass', detail: `no counted divergence introduced (${evidence.listed.length} listed; ${line})`, evidence: { ...evidence, observed } }
+    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no counted divergence introduced (${evidence.listed.length} listed; ${line})`, evidence: { ...evidence, observed } }, base, head)
   }
   return { name, status: 'fail', detail: `${counted.length} divergence${counted.length === 1 ? '' : 's'} introduced`, evidence }
 }
@@ -123,17 +145,25 @@ export function reconObservedBreaks(input: {
   const name = 'recon-observed-breaks'
   const unknown = noSpans(name, input.base, input.head)
   if (unknown) return unknown
-  if (!input.production) return { name, status: 'pass', detail: NO_PRODUCTION, coverage: { note: NO_PRODUCTION } }
+  const settle = (r: GateProviderResult) => passOrIndistinct(r, input.base, input.head)
+  if (!input.production) return settle({ name, status: 'pass', detail: NO_PRODUCTION, coverage: { note: NO_PRODUCTION, empty: 'no-production-graph' } })
   let env: string
   try {
     env = environmentFor(input.production)
   } catch {
     const note = 'several environments and none is production: production edges not checked'
-    return { name, status: 'pass', detail: note, coverage: { note } }
+    return settle({ name, status: 'pass', detail: note, coverage: { note, empty: 'no-production-graph' } })
   }
   const prod = input.production
   const breaks = new Map<string, { edge: string; type: string; service: string; target: string }>()
-  for (const e of productionSet(prod, env)) {
+  const edges = [...productionSet(prod, env)]
+  if (edges.length === 0) {
+    // A production graph with no runtime edge in production has nothing for this check to read.
+    const note = 'no production edges in the production graph: production edges not checked'
+    return settle({ name, status: 'pass', detail: note, coverage: { note, empty: 'no-production-graph' } })
+  }
+  let exercisedCount = 0
+  for (const e of edges) {
     // The same owning-service call recon-coverage.md section 2 reads, on the project graph.
     // A source no service owns is matched as itself.
     const service = owningService(prod, e.source)
@@ -148,10 +178,16 @@ export function reconObservedBreaks(input: {
     const stubbed = input.stubbedPeers?.has(e.target) ?? false
     // The error half needs base to have exercised the edge cleanly: "whose base twin had no
     // errors" (section 3), never an edge base didn't run.
+    if (b.hit || h.hit) exercisedCount++
     const broke = (!stubbed && b.hit && b.errors === 0 && h.hit && h.errors > 0) || (b.hit && !h.hit)
     if (broke) breaks.set(e.id, { edge: e.id, type: e.type, service, target: e.target })
   }
   const list = [...breaks.values()].sort((a, b) => a.edge.localeCompare(b.edge))
-  if (list.length === 0) return { name, status: 'pass', detail: 'no production edge the run exercised broke' }
+  if (list.length === 0 && exercisedCount === 0) {
+    // Production has edges, but neither run exercised one: nothing here was judged.
+    const note = 'production edges exercised'
+    return settle({ name, status: 'pass', detail: 'neither run exercised a production edge', coverage: { note, covered: 0, total: edges.length, empty: 'nothing-to-check' } })
+  }
+  if (list.length === 0) return settle({ name, status: 'pass', judged: true, detail: 'no production edge the run exercised broke' })
   return { name, status: 'fail', detail: `${list.length} production edge${list.length === 1 ? '' : 's'} broke`, evidence: { breaks: list } }
 }

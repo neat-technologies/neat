@@ -12,6 +12,7 @@ import { buildSecurityCards, isImportedDependency, rankSecurityCards, reconcileS
 import { loadMatchedCode, unknownVersionsOf, type LoadDependencyCode } from './security-scan.js'
 import { loadMatchedDependencyCode } from './dependency-code-loop.js'
 import { setCheckoutSubdir } from './extract/scan-guard.js'
+import { linkStaysInside, removeLinksLeaving } from './copy-links.js'
 
 // scan_diff (security-card.md §6): the known vulnerabilities a change introduced,
 // removed and left in place. It is the check behind "the fix removed the CVE and
@@ -251,13 +252,6 @@ export interface MaterializeReport {
   linksLeftOut: string[]
 }
 
-// True when `target`, read relative to the link at `rel` (POSIX, inside the copy), stays inside it.
-function linkStaysInside(rel: string, target: string): boolean {
-  if (target === '' || path.posix.isAbsolute(target) || target.includes('\\') || /^[A-Za-z]:/.test(target)) return false
-  const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(rel), target))
-  return resolved !== '..' && !resolved.startsWith('../') && !path.posix.isAbsolute(resolved)
-}
-
 // Make `dir` (inside `root`) with no component a symbolic link, so nothing is written through one.
 async function mkdirNoLinks(root: string, dir: string, made: Set<string>): Promise<void> {
   if (made.has(dir)) return
@@ -327,20 +321,7 @@ export async function materializeRef(repoRoot: string, ref: string, subdir: stri
       return null
     },
   })
-  // Links through links can still leave the copy (one to `.`, another through it to `..`), so each
-  // made link is resolved on disk and removed when it lands outside. All are resolved first, then
-  // the ones outside removed: removing a link can only leave another dangling, never send it out,
-  // so one pass decides every link (linear in the links, neat#2375 review).
-  if (links.length > 0) {
-    const root = await fs.realpath(outDir)
-    const outside: string[] = []
-    for (const rel of links) {
-      const real = await fs.realpath(path.join(outDir, ...rel.split('/'))).catch(() => null)
-      if (real !== null && real !== root && !real.startsWith(root + path.sep)) outside.push(rel)
-    }
-    for (const rel of outside) await fs.unlink(path.join(outDir, ...rel.split('/')))
-    report.linksLeftOut.push(...outside)
-  }
+  report.linksLeftOut.push(...(await removeLinksLeaving(outDir, links)))
   return report
 }
 

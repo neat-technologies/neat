@@ -102,7 +102,7 @@ describe('sandboxCasesProvider without a boot', () => {
 
   it('passes with a note when no case is declared, and is unknown on a malformed QA file', async () => {
     const p = sandboxCasesProvider({ exec: neverDocker })
-    expect(await p.run(await checkouts(undefined, { steps: [] }))).toMatchObject({ status: 'pass', coverage: { note: 'none declared, not applicable' } })
+    expect(await p.run(await checkouts(undefined, { steps: [] }))).toMatchObject({ status: 'pass', coverage: { note: 'none declared, not applicable', empty: 'nothing-to-check' } })
     expect((await p.run(await checkouts(undefined, '{ not json'))).status).toBe('unknown')
   })
 

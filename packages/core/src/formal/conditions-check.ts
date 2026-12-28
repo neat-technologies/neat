@@ -1,6 +1,7 @@
 import path from 'node:path'
 import {
   StatedConditionSchema,
+  policyNodeType,
   type ConditionCandidate,
   type ConditionPreview,
   type ConditionProblem,
@@ -172,7 +173,7 @@ export function previewCondition(graph: NeatGraph, c: StatedConditionInput, inde
     case 'no-new-node-of-type': {
       let n = 0
       graph.forEachNode((_id, attrs) => {
-        if ((attrs as { type?: unknown }).type === c.nodeType) n++
+        if (policyNodeType(attrs as { type?: unknown; page?: unknown }) === c.nodeType) n++
       })
       return { index, condition: c, status: 'gate', detail: `checked by \`neat gate\` against the base; the graph has ${n} ${c.nodeType} node(s) now`, matchingNow: n }
     }

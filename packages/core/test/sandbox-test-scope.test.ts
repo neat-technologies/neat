@@ -100,6 +100,29 @@ describe("reading a checkout's workspaces", () => {
       { name: 'a', dir: 'packages/a', deps: [], hasTest: true, hasBuild: true },
       { name: 'b', dir: 'packages/b', deps: ['a'], hasTest: false, hasBuild: false },
     ])
+    // One that only the root compiles: its entry isn't in the checkout and it has no build of its own.
+    await write('package.json', { name: 'root', workspaces: ['packages/*'], scripts: { build: 'tsc --build' } })
+    await write('packages/b/package.json', { name: 'b', exports: { '.': './dist/index.js' }, scripts: { test: 'node --test' } })
+    await write('packages/c/package.json', { name: 'c', main: 'index.js', scripts: { test: 'node --test' } })
+    await write('packages/c/index.js', '')
+    const compiled = (await readWorkspaces(dir))!
+    expect(compiled.filter((w) => w.builtByRoot).map((w) => w.name)).toEqual(['b'])
+    const scope = scopeWorkspaces(compiled, ['packages/b/x.ts'])
+    expect(scope).toMatchObject({ kind: 'workspaces', test: ['b'], rootBuild: true })
+    expect(scope.kind === 'workspaces' && scopedTestCommand('npm', scope)[2]).toBe('status=0\nnpm run build || exit 1\nnpm run test -w b || status=1\nexit $status')
+    expect(scopeWorkspaces(compiled, ['packages/c/x.ts'])).not.toHaveProperty('rootBuild')
+    // A source entry named without its extension is there.
+    await write('packages/b/package.json', { name: 'b', main: './src/index', scripts: { test: 'vitest' } })
+    await write('packages/b/src/index.ts', '')
+    expect((await readWorkspaces(dir))!.some((w) => w.builtByRoot)).toBe(false)
+    // `npm init` names an index.js that never existed: no build makes it, unless its source is beside it.
+    await write('packages/b/package.json', { name: 'b', main: 'index.js', scripts: { test: 'vitest' } })
+    expect((await readWorkspaces(dir))!.some((w) => w.builtByRoot)).toBe(false)
+    await write('packages/b/package.json', { name: 'b', main: 'src/gone.js', scripts: { test: 'vitest' } })
+    expect((await readWorkspaces(dir))!.some((w) => w.builtByRoot)).toBe(false)
+    await write('packages/b/package.json', { name: 'b', main: 'index.js', scripts: { test: 'vitest' } })
+    await write('packages/b/index.ts', '')
+    expect((await readWorkspaces(dir))!.filter((w) => w.builtByRoot).map((w) => w.name)).toEqual(['b'])
     await write('package.json', { name: 'single', scripts: { test: 'jest' } })
     expect(await readWorkspaces(dir)).toBeNull()
   })

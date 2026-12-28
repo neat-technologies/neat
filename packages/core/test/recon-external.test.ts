@@ -141,6 +141,17 @@ describe('placing a check on the graph', () => {
     expect(place({ route: '/slots', method: 'DELETE' })).toEqual({ node: null, reason: 'not-in-graph', side: 'neat' })
     expect(place({ service: 'nope' })).toEqual({ node: null, reason: 'not-in-graph', side: 'neat' })
   })
+
+  it('lands on a declared page only when no other route matches', () => {
+    const g = graph()
+    const page = (id: string, service: string, pathTemplate: string) =>
+      g.addNode(id, { id, type: NodeType.RouteNode, name: `GET ${pathTemplate}`, service, method: 'GET', pathTemplate, page: true } as never)
+    page('route:web:GET /slots', 'web', '/slots')
+    page('route:web:GET /about', 'web', '/about')
+    const placed = (on: object) => placeExternalChecks(g, [{ id: 'c', status: 'pass', on } as never])[0]
+    expect(placed({ route: '/slots', method: 'GET' })).toEqual({ node: 'route:shop:GET /slots' })
+    expect(placed({ route: '/about' })).toEqual({ node: 'route:web:GET /about' })
+  })
 })
 
 describe('the ledger', () => {

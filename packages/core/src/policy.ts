@@ -22,6 +22,7 @@ import {
   PolicyFileSchema,
   isAgentSessionNodeId,
   isDependencyNodeId,
+  policyNodeType,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { DEFAULT_PROJECT } from './graph.js'
@@ -122,7 +123,7 @@ const evaluateStructural: RuleEvaluator<Extract<PolicyRule, { type: 'structural'
   const violations: PolicyViolation[] = []
   graph.forEachNode((id, attrs) => {
     const a = attrs as GraphNode
-    if (a.type !== rule.fromNodeType) return
+    if (policyNodeType(a) !== rule.fromNodeType) return
     let satisfied = false
     for (const edgeId of graph.outboundEdges(id)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
@@ -131,7 +132,7 @@ const evaluateStructural: RuleEvaluator<Extract<PolicyRule, { type: 'structural'
       // FrontierNodes are unresolved peers (ADR-068) — skip; the rule
       // counts edges that resolve to a real typed node only.
       if (target.type === NodeType.FrontierNode) continue
-      if (target.type === rule.toNodeType) {
+      if (policyNodeType(target) === rule.toNodeType) {
         satisfied = true
         break
       }
@@ -161,7 +162,7 @@ const evaluateOwnership: RuleEvaluator<Extract<PolicyRule, { type: 'ownership' }
   const violations: PolicyViolation[] = []
   graph.forEachNode((id, attrs) => {
     const a = attrs as GraphNode & Record<string, unknown>
-    if (a.type !== rule.nodeType) return
+    if (policyNodeType(a) !== rule.nodeType) return
     const value = a[rule.field]
     if (typeof value !== 'string' || value.length === 0) {
       violations.push(
@@ -225,7 +226,7 @@ const evaluateBlastRadius: RuleEvaluator<Extract<PolicyRule, { type: 'blast-radi
   const depth = rule.depth
   graph.forEachNode((id, attrs) => {
     const a = attrs as GraphNode
-    if (a.type !== rule.nodeType) return
+    if (policyNodeType(a) !== rule.nodeType) return
     const result = depth !== undefined ? getBlastRadius(graph, id, depth) : getBlastRadius(graph, id)
     if (result.totalAffected > rule.maxAffected) {
       violations.push(
@@ -384,7 +385,7 @@ const evaluateFieldGuard: RuleEvaluator<Extract<PolicyRule, { type: 'field-guard
   const violations: PolicyViolation[] = []
   graph.forEachNode((id, attrs) => {
     const a = attrs as GraphNode & Record<string, unknown>
-    if (a.type !== rule.nodeType) return
+    if (policyNodeType(a) !== rule.nodeType) return
     if (rule.nodeKind !== undefined && a.kind !== rule.nodeKind) return
     // Set B — the covering guard set. Absent / non-array ⇒ indeterminate ⇒ silent.
     const guardRaw = a[rule.guardSet]
@@ -745,7 +746,7 @@ function blastRadiusSubjectReaching(
   graph.forEachNode((subjId, attrs) => {
     if (found !== null) return
     if (subjId === nodeId) return
-    if ((attrs as GraphNode).type !== rule.nodeType) return
+    if (policyNodeType(attrs as GraphNode) !== rule.nodeType) return
     const radius =
       rule.depth !== undefined
         ? getBlastRadius(graph, subjId, rule.depth)
@@ -764,7 +765,7 @@ function matchPolicyToNode(
   const rule = policy.rule
   switch (rule.type) {
     case 'structural': {
-      if (node.type === rule.fromNodeType) {
+      if (policyNodeType(node) === rule.fromNodeType) {
         return {
           match: 'subject',
           reason: `every ${rule.fromNodeType} must have a ${rule.edgeType} edge to a ${rule.toNodeType}`,
@@ -772,7 +773,7 @@ function matchPolicyToNode(
       }
       // The target end is one hop inside the rule's region — editing it can
       // make a sibling fromNodeType pass or fail the rule.
-      if (node.type === rule.toNodeType) {
+      if (policyNodeType(node) === rule.toNodeType) {
         return {
           match: 'region',
           reason: `${rule.fromNodeType} nodes must reach a ${rule.toNodeType} like this one via a ${rule.edgeType} edge`,
@@ -781,7 +782,7 @@ function matchPolicyToNode(
       return null
     }
     case 'ownership': {
-      if (node.type === rule.nodeType) {
+      if (policyNodeType(node) === rule.nodeType) {
         return {
           match: 'subject',
           reason: `every ${rule.nodeType} must declare a non-empty "${rule.field}" field`,
@@ -791,7 +792,7 @@ function matchPolicyToNode(
     }
     case 'blast-radius': {
       const depthLabel = rule.depth !== undefined ? ` at depth ${rule.depth}` : ''
-      if (node.type === rule.nodeType) {
+      if (policyNodeType(node) === rule.nodeType) {
         return {
           match: 'subject',
           reason: `no ${rule.nodeType} may exceed a blast radius of ${rule.maxAffected}${depthLabel}`,
@@ -810,7 +811,7 @@ function matchPolicyToNode(
       if (subject) {
         return {
           match: 'region',
-          reason: `this node is in the blast radius of ${subject} (a ${rule.nodeType} held to a blast radius of ${rule.maxAffected}${depthLabel}) — it breaks if that ${rule.nodeType} changes`,
+          reason: `this node is in the blast radius of ${subject} (a ${rule.nodeType} held to a blast radius of ${rule.maxAffected}${depthLabel}), so it breaks if that ${rule.nodeType} changes`,
         }
       }
       return null
@@ -871,7 +872,7 @@ function matchPolicyToNode(
       if (node.type === NodeType.ServiceNode && node.name === service) {
         return { match: 'subject', reason: `this service is held to the OpenAPI spec ${rule.spec}` }
       }
-      if (node.type === NodeType.RouteNode && (node as RouteNode).service === service) {
+      if (policyNodeType(node) === NodeType.RouteNode && (node as RouteNode).service === service) {
         return {
           match: 'region',
           reason: `this route's service is held to the OpenAPI spec ${rule.spec}, which must declare it`,
@@ -885,7 +886,7 @@ function matchPolicyToNode(
       // sets on the one node, so there is no region hop to surface.
       const kindLabel = rule.nodeKind !== undefined ? ` (kind ${rule.nodeKind})` : ''
       if (
-        node.type === rule.nodeType &&
+        policyNodeType(node) === rule.nodeType &&
         (rule.nodeKind === undefined || (node as { kind?: string }).kind === rule.nodeKind)
       ) {
         return {
@@ -900,7 +901,7 @@ function matchPolicyToNode(
       // `through` nodes are its region: removing one can open a path that avoids the rest.
       const c = rule.condition
       if (c.kind === 'no-new-node-of-type') {
-        return node.type === c.nodeType ? { match: 'subject', reason: `no new ${c.nodeType} node may be added` } : null
+        return policyNodeType(node) === c.nodeType ? { match: 'subject', reason: `no new ${c.nodeType} node may be added` } : null
       }
       if (nodeId === c.from || nodeId === c.to) {
         const reason =

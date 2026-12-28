@@ -1,9 +1,10 @@
-import { existsSync, promises as fs } from 'node:fs'
+import { lstatSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { UI_REPLAY_EVIDENCE_LIMIT, type UiAnchorResult, type UiFlowPick, type UiFlowRecording, type UiFlowSideResult, type UiReplayEvidence, type UiReplayFlowEvidence, type UiReplaySideEvidence } from '@neat.is/types'
-import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
+import { emptyPass, type GateConditionProvider, type GateContext, type GateProviderResult } from '../gate-providers.js'
+import { leavesRepository, leftOutOfCopy, notReadText } from '../copy-links.js'
 import { bootFailureReason, withSandboxedApp } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import type { GateScope } from './test-scope.js'
@@ -27,6 +28,7 @@ export interface ReadRecordings {
 /** A checkout's recordings. A file that doesn't parse is listed, never skipped. */
 export async function readUiFlowRecordings(dir: string): Promise<ReadRecordings> {
   const folder = path.join(dir, UI_FLOWS_DIR)
+  if (await leavesRepository(dir, folder)) return { recordings: [], malformed: [notReadText(UI_FLOWS_DIR.split(path.sep).join('/'))] }
   let names: string[]
   try {
     names = (await fs.readdir(folder)).filter((n) => n.endsWith('.json')).sort()
@@ -36,6 +38,10 @@ export async function readUiFlowRecordings(dir: string): Promise<ReadRecordings>
   const recordings: UiFlowRecording[] = []
   const malformed: string[] = []
   for (const name of names) {
+    if (await leavesRepository(dir, path.join(folder, name))) {
+      malformed.push(notReadText(name))
+      continue
+    }
     const parsed = parseUiFlowRecording(await fs.readFile(path.join(folder, name), 'utf8'))
     if (!parsed.ok) malformed.push(`${name}: ${parsed.issues[0] ?? 'invalid'}`)
     else if (`${parsed.recording.name}.json` !== name) malformed.push(`${name}: its name is "${parsed.recording.name}"`)
@@ -44,9 +50,10 @@ export async function readUiFlowRecordings(dir: string): Promise<ReadRecordings>
   return { recordings, malformed }
 }
 
-/** Whether a checkout holds any recording file. */
+/** Whether a checkout holds a recordings folder, or a link where one would be. */
 export function hasUiFlows(dir: string): boolean {
-  return existsSync(path.join(dir, UI_FLOWS_DIR))
+  const folder = path.join(dir, UI_FLOWS_DIR)
+  return lstatSync(folder, { throwIfNoEntry: false }) !== undefined || leftOutOfCopy(dir, folder)
 }
 
 type Boot = typeof withSandboxedApp
@@ -201,10 +208,11 @@ export async function runUiReplay(ctx: GateContext, options: UiReplayOptions = {
   const said = (r: GateProviderResult, judged: readonly UiReplayOutcome[]): GateProviderResult => ({
     ...r,
     detail: [r.detail, ...notes].join('; '),
-    coverage: pickCoverage(pick, judged.filter((o) => o.base.status !== 'not-run' && o.head.status !== 'not-run').length),
+    // A pass that replayed nothing keeps saying so beside the pick (no-regression-gate.md section 5).
+    coverage: { ...pickCoverage(pick, judged.filter((o) => o.base.status !== 'not-run' && o.head.status !== 'not-run').length), ...(r.coverage?.empty ? { empty: r.coverage.empty } : {}) },
     evidence: uiReplayEvidence(judged, pickedOf, skipped, drafts),
-  })
-  if (plans.length === 0) return said({ name: 'ui-replay', status: 'pass', detail: `${NO_FLOW_REACHED}${pick.staticOnly ? ' (from static code only)' : ''}, so none was replayed` }, [])
+  } as GateProviderResult)
+  if (plans.length === 0) return said(emptyPass('ui-replay', `${NO_FLOW_REACHED}${pick.staticOnly ? ' (from static code only)' : ''}, so none was replayed`, { note: NO_FLOW_REACHED, empty: 'nothing-to-check' }), [])
 
   // A platform with no runner yet is NEAT's gap, never booted and never a pass (ADR-320 decision 6).
   const built = (p: UiReplayPlan) => UI_REPLAY_BUILT_PLATFORMS.has(p.base.platform) && UI_REPLAY_BUILT_PLATFORMS.has(p.head.platform)

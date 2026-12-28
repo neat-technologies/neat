@@ -56,6 +56,11 @@ itself matched the original doc-sourced guess exactly, only the query's argument
 - **Poll cadence:** on daemon tick / the connector's own poll loop for local; a fixed interval
   for hosted. The real rate limit is still needs-endpoint-testing, not yet hit in practice.
 
+- **A refused read shows on the status.** Request logs and network flow logs are read apart. When
+  Railway refuses one ("Not Authorized"), the other's signals land and the status carries
+  `request logs not read: ...` or `network flow logs not read: ...` as its warning
+  (`connectors.md` §8). When every one it tried fails, the poll fails.
+
 ### 2. `httpMetrics` / `httpDurationMetrics` (both profiles), pre-aggregated percentiles
 
 The same GraphQL API exposes pre-aggregated request-count and latency-percentile time series,
