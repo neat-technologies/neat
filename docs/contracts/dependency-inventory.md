@@ -51,6 +51,8 @@ On main, `uv.lock` is read before `poetry.lock` (`packages/core/src/extract/depe
 
 For Go, `go.mod` since 1.17 is the complete build list and `go.sum` confirms it; before 1.17 the require block can omit indirect modules, so `go.sum` completes the module/version set.
 
+A workspace's services share the JavaScript lockfile above them, so a pass parses each one once and resolves every service from that copy. The copy is used again only for the same path and the same content, nothing that receives it changes it, and it goes when the pass ends. A lockfile that doesn't parse is still reported for each service that needs it.
+
 With no lockfile, only exact pins become nodes, and the service is marked `dependencyResolution: 'partial'` so a surface never presents an incomplete inventory as complete. A service whose directory holds more than one ecosystem is `partial` when any of its inventories is `partial`. On the extraction and install paths lockfiles are read and never written (init.md and sdk-install.md forbid writing them, ADR-047). The one exception is the remediation path: applying a proven fix (security-card.md §4, `security-apply.ts`) deliberately edits the manifest and regenerates the lockfile, a user-or-agent-triggered write that extraction and instrumentation never make.
 
 **n8n versions** (ADR-293 decision 10). An n8n export has no manifest, so its version sources are the repo's container files. They are read in this phase, on a full pass and a `scope: 'security'` pass alike.

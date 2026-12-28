@@ -96,7 +96,11 @@ export function isYarnBerry(text: string): boolean {
   return /^__metadata:/m.test(text)
 }
 
-function lookup(entries: Map<string, YarnEntry>, name: string, range: string): YarnEntry | undefined {
+export function parseYarnLock(text: string): ReadonlyMap<string, YarnEntry> {
+  return isYarnBerry(text) ? parseYarnBerry(text) : parseYarnV1(text)
+}
+
+function lookup(entries: ReadonlyMap<string, YarnEntry>, name: string, range: string): YarnEntry | undefined {
   return (
     entries.get(`${name}@${range}`) ??
     entries.get(`${name}@npm:${range}`) ??
@@ -111,12 +115,11 @@ function lookup(entries: Map<string, YarnEntry>, name: string, range: string): Y
  * nothing here and its subtree isn't attributed to this service.
  */
 export function resolveYarnLock(
-  text: string,
+  entries: ReadonlyMap<string, YarnEntry>,
   lockPath: string,
   manifest: ServiceManifest,
   opts: { ownsLockfile: boolean } = { ownsLockfile: true },
 ): ServiceInventory {
-  const entries = isYarnBerry(text) ? parseYarnBerry(text) : parseYarnV1(text)
   const fold = new TreeFold('npm')
   const roots: Array<{ name: string; range: string; dev: boolean }> = [
     ...Object.entries(manifest.dependencies ?? {}).map(([name, range]) => ({ name, range, dev: false })),

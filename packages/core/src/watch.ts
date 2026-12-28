@@ -305,7 +305,7 @@ async function runPhases(
     edgesAdded += r.edgesAdded
   }
   if (phases.has('imports')) {
-    const r = await addImports(graph, services)
+    const r = await addImports(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
     // The edited file's package imports were retired with its other edges.
