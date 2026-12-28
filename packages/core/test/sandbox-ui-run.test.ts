@@ -349,6 +349,44 @@ describe('a page broken on head is planned from base (recon-ui.md section 3)', (
     expect(ui.detail).toContain('route /about')
     expect(ui.coverage).toMatchObject({ total: 2 })
   })
+
+  it("never calls a new handler that serves every method, so one that takes the app down breaks no page (neat#2527)", async () => {
+    let side: 'base' | 'head' = 'head'
+    let down = false
+    const asked: string[] = []
+    const exec: Exec = async (_cmd, args) => {
+      if (args[0] === 'build') side = (await fs.readFile(path.join(args[args.length - 1]!, 'side'), 'utf8').catch(() => 'head')) === 'base' ? 'base' : 'head'
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      if (args[0] === 'run' && args.includes('--detach')) down = false
+      else if (args[0] === 'run') {
+        const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
+        return ok({ stdout: JSON.stringify(requests.map((r) => {
+          asked.push(r.path)
+          if (r.path === '/about-hook' && side === 'head') down = true
+          return down ? { status: null, type: null } : { status: 200, type: 'text/html' }
+        })) + '\n' })
+      }
+      return ok()
+    }
+    const driver: UiDriver = {
+      async visit(_app, plan): Promise<UiSideResult> {
+        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p, i) => ({ page: p.page, outcome: down ? ('broke' as const) : ('loaded' as const), statusClass: down ? null : ('2xx' as const), consoleErrors: 0, captured: true, shot: `${plan.platform}-${e.engine}-${String(i).padStart(3, '0')}.png` })) })) }
+      },
+      async compare(entries) { return entries.map((e) => ({ platform: e.platform, engine: e.engine, page: e.page, ratio: 0 })) },
+    }
+    const site = (...routes: Array<[string, string]>) => {
+      const g = graph([['site', { framework: 'next' }]])
+      for (const [method, t] of routes) g.addNode(`route:site:${method} ${t}`, { id: `route:site:${method} ${t}`, type: NodeType.RouteNode, name: t, service: 'site', method, pathTemplate: t } as unknown as GraphNode)
+      return g
+    }
+    const old: Array<[string, string]> = [['ALL', '/card'], ['GET', '/zoo']]
+    const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'blast-radius' })
+    const { evaluated } = await evaluateGateProviders(providers, ctxOf(site(...old), site(...old, ['ALL', '/about-hook']), { baseDir, headDir }))
+    // One both sides have is still looked at for a page.
+    expect(evaluated.find((e) => e.condition.name === 'ui')!.condition).toMatchObject({ status: 'pass', coverage: { covered: 2, total: 2 } })
+    expect(asked).toContain('/card')
+    expect(asked).not.toContain('/about-hook')
+  })
 })
 
 describe('following a head redirect within its origin (recon-ui.md section 3)', () => {
