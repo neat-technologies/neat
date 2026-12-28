@@ -5,6 +5,7 @@ import type { NeatGraph } from '../graph.js'
 import { normalizePathTemplate } from '../identity/route.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type AppStatus, type BootedApp, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
+import { startedServices } from './started-service.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
 import { RERUN_RESERVE_MS } from './tests-rerun.js'
@@ -80,7 +81,7 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
@@ -99,6 +100,8 @@ export interface SandboxRoutesEvidence {
   skippedCount: number
   // How many routes answer only to methods the check doesn't call.
   otherMethodCount?: number
+  // Services that answered 404 to every one of their calls while others answered, so they weren't judged (neat#2546).
+  notChecked?: { routes: number; services: string[] }
   uncounted?: UncountedRoute[]
   bootMs: number | null
   // Why base could not be booted, when that is the outcome.
@@ -170,12 +173,15 @@ export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_M
  * is never called, whatever its method. `pages` counts the declared pages, which are never called
  * here: the `ui` check opens and reports them (recon-ui.md section 3, neat#2452). A handler that
  * serves every method (`ALL`) is called with GET. `others` are the routes whose method isn't allowed.
+ * `owners` says which services declare a call, by its method and path. Those of `first` are called first.
  */
 export function routePlan(
   graph: NeatGraph,
   methods: readonly string[] = SAFE_METHODS,
   denyWords: readonly string[] = [],
-): { calls: RouteCall[]; skipped: SkippedRoute[]; pages: number; others: Array<{ method: string; pathTemplate: string }> } {
+  first: ReadonlySet<string> = new Set(),
+): { calls: RouteCall[]; skipped: SkippedRoute[]; pages: number; others: Array<{ method: string; pathTemplate: string }>; owners: Map<string, Set<string>> } {
+  const owners = new Map<string, Set<string>>()
   const allowed = new Set(methods.map((m) => m.toUpperCase()))
   const seen = new Set<string>()
   const calls: RouteCall[] = []
@@ -197,6 +203,8 @@ export function routePlan(
     if (route.framework === 'nginx') return
     const declared = route.method.toUpperCase()
     const method = declared === 'ALL' ? 'GET' : declared
+    const at = `${method} ${fillPathTemplate(route.pathTemplate)}`
+    owners.set(at, (owners.get(at) ?? new Set()).add(route.service))
     const every = declared === 'ALL' && !declaredGets.has(normalizePathTemplate(route.pathTemplate)) ? { everyMethod: true as const } : {}
     const key = `${method} ${route.pathTemplate}`
     if (seen.has(key)) return
@@ -215,10 +223,11 @@ export function routePlan(
   })
   // Handlers that serve every method go last: one that takes the app down on NEAT's GET must not cost a declared route its answer.
   const last = (c: RouteCall): number => (c.everyMethod ? 1 : 0)
-  calls.sort((a, b) => last(a) - last(b) || (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
+  const later = (c: RouteCall): number => ([...owners.get(`${c.method} ${c.path}`)!].some((s) => first.has(s)) ? 0 : 1)
+  calls.sort((a, b) => last(a) - last(b) || later(a) - later(b) || (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
   skipped.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
   others.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
-  return { calls, skipped, pages, others }
+  return { calls, skipped, pages, others, owners }
 }
 
 /** How many routes a detail names. The evidence keeps the rest. */
@@ -231,6 +240,9 @@ function named(routes: ReadonlyArray<{ method: string; pathTemplate: string; eve
     r.everyMethod || r.method === 'ALL' ? `${r.pathTemplate} (serves every method${called ? '; NEAT called it with GET' : ''})` : `${r.method} ${r.pathTemplate}`
   return `${routes.slice(0, NAMED_IN_DETAIL).map(name).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
+
+/** What a coverage note may hold: a hosted run drops a longer one whole (`coverageOf`). */
+const NOTE_MAX = 200
 
 const WRITE_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE']
 
@@ -312,8 +324,10 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
     section: 'sandbox',
     async run(ctx) {
       const notes = new Set<string>()
+      // What the answer doesn't cover, for the detail and the coverage note. `short` leaves the names out.
+      let uncovered: { full: string; short: string } | undefined
       const out = await (async (): Promise<GateProviderResult> => {
-        const plan = routePlan(ctx.headGraph, options.methods, options.denyWords)
+        const plan = routePlan(ctx.headGraph, options.methods, options.denyWords, await startedServices(ctx.headDir, ctx.headGraph))
         const isNew = newEveryMethod(ctx.baseGraph)
         const calls = [...plan.calls.filter((c) => !isNew(c)), ...plan.calls.filter(isNew)]
         if (plan.pages > 0) notes.add(`${plan.pages} ${plan.pages === 1 ? 'page' : 'pages'} left to the ui check`)
@@ -421,6 +435,28 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           counts.uncounted = uncounted.slice(0, ERRORED_CAP).map((r) => ({ pathTemplate: r.call.pathTemplate, status: r.status }))
           notes.add(`${named(uncounted.map((r) => r.call))} gave an error, which doesn't count: ${uncounted.length === 1 ? 'the route is' : 'the routes are'} new, and nobody declared a GET for ${uncounted.length === 1 ? 'it' : 'them'}`)
         }
+        // An app answers 404 to a route it doesn't have, so nothing but 404s is no evidence (section 5). A new
+        // handler that serves every method is left out of that question, whatever it answered.
+        const declared = calls.filter((c) => !isNew(c))
+        const notFound = (list: readonly RouteCall[]): boolean => list.length > 0 && list.every((c) => statuses[calls.indexOf(c)] === 404)
+        const each = (n: number): string => (n === 1 ? 'it' : 'each')
+        if (notFound(declared)) {
+          const n = declared.length
+          if (declared.some((c) => !c.standIn)) {
+            return result('unknown', `called ${n} ${n === 1 ? 'route' : 'routes'} in the sandbox and ${each(n)} answered 404, so NEAT can't say that the app it started serves ${n === 1 ? 'it' : 'them'}`, { ...counts, errored: [], alreadyErroring: 0, outcome: 'all-not-found' }, 'nothing-judged')
+          }
+          const only = `${n === 1 ? 'the one declared route' : `all ${n} declared routes`} answered 404: NEAT had no record to open`
+          uncovered = { full: only, short: only }
+        } else {
+          const by = (service: string): RouteCall[] => declared.filter((c) => plan.owners.get(`${c.method} ${c.path}`)!.has(service))
+          const silent = [...new Set(declared.flatMap((c) => [...plan.owners.get(`${c.method} ${c.path}`)!]))].sort().filter((s) => notFound(by(s)))
+          if (silent.length > 0) {
+            const [n, more] = [new Set(silent.flatMap(by)).size, silent.length - 3]
+            counts.notChecked = { routes: n, services: silent.slice(0, ERRORED_CAP) }
+            const say = (whose: string): string => `${n} ${n === 1 ? 'route' : 'routes'} of ${whose} not checked: ${each(n)} answered 404`
+            uncovered = { full: say(`${silent.slice(0, 3).join(', ')}${more > 0 ? ` and ${more} more` : ''}`), short: say(silent.length === 1 ? 'another service' : `${silent.length} services`) }
+          }
+        }
         if (uncounted.length === calls.length) {
           const why = `called ${calls.length} new ${noun} in the sandbox, with no answer to judge`
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...counts, errored: [], alreadyErroring: 0, outcome: 'passed' } })
@@ -502,7 +538,12 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       })()
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).
-      return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
+      const said = [...(uncovered ? [uncovered.full] : []), ...notes]
+      const detail = [out.detail, ...said].join('; ')
+      if (!uncovered) return { ...out, detail }
+      const note = (tail: string): string => [...(out.coverage ? [out.coverage.note] : []), tail].join('; ')
+      const full = note(uncovered.full)
+      return { ...out, detail, coverage: { ...out.coverage, note: full.length <= NOTE_MAX ? full : note(uncovered.short) } } as GateProviderResult
     },
   }
 }
