@@ -11,8 +11,8 @@ import { sandboxRoutesProvider, type SandboxRoutesEvidence } from '../src/sandbo
 // Docker is a stand-in: each side builds, exits or stays silent as its `Side` says.
 
 interface Side {
-  /** The planned command that fails, with its exit code, and what else the build printed. */
-  build?: { command: string; code?: number; log?: string }
+  /** The planned command that fails, with its exit code. `times`: only that many builds fail. */
+  build?: { command: string; code?: number; times?: number }
   buildTimesOut?: boolean
   /** The app exits with this code before it answers. */
   exits?: number
@@ -59,7 +59,9 @@ async function run(sides: { head: Side; base: Side }, opts: { routes?: Routes; o
       if (side === 'base') await opts.onBaseBuild?.()
       const { build, buildTimesOut } = sides[side]
       if (buildTimesOut) return ok({ code: 1, timedOut: true })
-      if (build) return ok({ code: 1, stderr: `${build.log ?? ''}\nERROR: process "/bin/sh -c ${build.command}" did not complete successfully: exit code: ${build.code ?? 1}` })
+      // A quiet build prints where it stopped, the command and its exit code, never the command's own output.
+      if (build && built.filter((s) => s === side).length <= (build.times ?? Infinity))
+        return ok({ code: 1, stderr: `Dockerfile:10\n--------------------\n  10 | >>> RUN ${build.command}\n--------------------\nERROR: failed to build: failed to solve: process "/bin/sh -c ${build.command}" did not complete successfully: exit code: ${build.code ?? 1}` })
     }
     if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'root\n' })
     if (args[0] === 'logs') return ok({ stderr: sides[up].logs ?? '' })
@@ -77,11 +79,11 @@ async function run(sides: { head: Side; base: Side }, opts: { routes?: Routes; o
   return { result, evidence: result.evidence as SandboxRoutesEvidence, built }
 }
 
-const BUILD: Side = { build: { command: 'npm run build', log: 'one error' } }
+const BUILD: Side = { build: { command: 'npm run build' } }
 
 describe('routes when the app cannot start and only handlers that serve every method are left', () => {
   it.each<[string, Side, Side, string]>([
-    ['the same build command fails, whatever it printed', BUILD, { build: { command: 'npm run build', log: 'another error' } }, 'build-failed'],
+    ['the same build command fails', BUILD, BUILD, 'build-failed'],
     ['the app exits the same way', { exits: 1 }, { exits: 1 }, 'app-exited'],
     ['neither answers in its full time', { silent: true }, { silent: true }, 'not-ready'],
     [
@@ -97,7 +99,8 @@ describe('routes when the app cannot start and only handlers that serve every me
     expect(result.coverage!.note).toContain('NEAT called nothing')
     expect(result.coverage!.note!.length).toBeLessThanOrEqual(200)
     expect(evidence).toMatchObject({ outcome: 'starts-on-neither', called: 0, baseFailure: failure })
-    expect(built).toEqual(['head', 'base'])
+    // A failed build on base is made once more, in case it only lost the network.
+    expect(built).toEqual(failure === 'build-failed' ? ['head', 'base', 'base'] : ['head', 'base'])
   })
 
   it.each<[string, Side, Side, string]>([
@@ -109,7 +112,8 @@ describe('routes when the app cannot start and only handlers that serve every me
     ['base builds and then exits', BUILD, { exits: 1 }, "can't say it stops in the same way"],
     ['base exits with another code', { exits: 1 }, { exits: 2 }, "can't say it stops in the same way"],
     ['base exits and head never answers', { silent: true }, { exits: 1 }, "can't say it stops in the same way"],
-    ["base's build stops fetching", BUILD, { build: { command: 'npm run build', log: 'getaddrinfo ENOTFOUND host' } }, "can't say it stops in the same way"],
+    ["base's build fails once, as from a short network fault, and then starts", BUILD, { build: { command: 'npm run build', times: 1 } }, "base's app starts"],
+    ["base's build fails once and its app then exits", BUILD, { build: { command: 'npm run build', times: 1 }, exits: 1 }, "can't say it stops in the same way"],
   ])('stays unknown when %s', async (_name, head, base, why) => {
     const { result, evidence, built } = await run({ head, base })
     expect(result.status).toBe('unknown')
@@ -122,7 +126,6 @@ describe('routes when the app cannot start and only handlers that serve every me
     ['was killed', { exits: 137 }],
     ['had its build killed', { build: { command: 'npm run build', code: 137 } }],
     ['ran out of time to build', { buildTimesOut: true }],
-    ['could not fetch from a registry', { build: { command: 'npm run build', log: 'ECONNRESET' } }],
     ["failed in the repo's own Dockerfile, where no step is named", { dockerfile: 'FROM node:20\nRUN x\n', build: { command: 'x' } }],
   ])('stays unknown and leaves base alone when head %s, even if base would do the same', async (_name, side) => {
     const { result, built } = await run({ head: side, base: side })
@@ -145,6 +148,14 @@ describe('routes when the app cannot start and only handlers that serve every me
     expect(result).toMatchObject({ status: 'unknown', reason: 'build-failed' })
     expect(result.detail).toContain('no time left')
     expect(built).toEqual(['head'])
+  })
+
+  it('stays unknown when there is no time to build base a second time, and says so', async () => {
+    // About 3 s to use, and base's first build takes 2 of them.
+    const { result, built } = await run({ head: BUILD, base: BUILD }, { deadline: Date.now() + 23_000, onBaseBuild: () => new Promise((r) => setTimeout(r, 2_000)) })
+    expect(result).toMatchObject({ status: 'unknown', reason: 'build-failed' })
+    expect(result.detail).toContain('no time left to build it again')
+    expect(built).toEqual(['head', 'base'])
   })
 
   it("stays unknown when the run's time cuts base's wait short", async () => {

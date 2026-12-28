@@ -11,7 +11,6 @@ import {
   dockerAvailable,
   exitedOverForcedUser,
   exitedOverNeatFiles,
-  FETCH_FAILURE,
   imageRunsAsRoot,
   UNPRIVILEGED_USER,
   removeContainer,
@@ -484,7 +483,7 @@ export async function withSandboxedApp<T>(
     if (build.code !== 0 && !useRepoDockerfile && toolsLayerFailed(build)) return fail('sandbox-failed', "NEAT's own build tools could not be installed in the sandbox image")
     if (build.code !== 0) {
       const step = useRepoDockerfile || source === null ? '' : failedPlannedStep(build, source)
-      return fail('build-failed', `the sandbox image did not build${step ? ` (${step})` : ''}`, step === '' || FETCH_FAILURE.test(`${build.stderr}\n${build.stdout}`))
+      return fail('build-failed', `the sandbox image did not build${step ? ` (${step})` : ''}`, step === '')
     }
 
     if (!(await createInternalNetwork(exec, network))) return fail('sandbox-failed', 'the sandbox network could not be created')

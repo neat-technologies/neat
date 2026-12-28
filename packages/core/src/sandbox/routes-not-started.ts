@@ -17,19 +17,29 @@ export function onlyEveryMethod(sides: readonly Known[]): boolean {
 }
 
 /** Whether base's app stopped as head's did, or why the comparison doesn't excuse the change. */
-export type BaseStart = { alike: true; notes: string[] } | { alike: false; why: string; notes: string[]; baseFailure?: BootFailure }
+export type BaseStart = { alike: true; notes: string[]; tookMs: number } | { alike: false; why: string; notes: string[]; baseFailure?: BootFailure }
 
-/** Start base's app after head's didn't start. Null when head's failure can't be compared. */
+/**
+ * Start base's app after head's didn't start. Null when head's failure can't be compared. A build that failed as
+ * head's did is made once more: a quiet build doesn't say that a step only lost the network.
+ */
 export async function startBase(ctx: GateContext, head: AppNotStarted, options: AppOptions, stopAt: number, tookMs: number): Promise<BaseStart | null> {
   if (head.vague) return null
-  const late = "the run had no time left to see whether base's app starts"
-  if (stopAt - Date.now() < tookMs * 1.1) return { alike: false, why: late, notes: [] }
+  const first = await tryBase(ctx, head, options, stopAt, tookMs, "the run had no time left to see whether base's app starts")
+  if (!first.alike || head.failure !== 'build-failed') return first
+  const again = await tryBase(ctx, head, options, stopAt, first.tookMs, "base's build failed too, but the run had no time left to build it again and rule out a passing fault")
+  return { ...again, notes: [...first.notes, ...again.notes] }
+}
+
+async function tryBase(ctx: GateContext, head: AppNotStarted, options: AppOptions, stopAt: number, needMs: number, late: string): Promise<BaseStart> {
+  const at = Date.now()
+  if (stopAt - at < needMs * 1.1) return { alike: false, why: late, notes: [] }
   const base = await withSandboxedApp(ctx.baseDir, { ...options, stopAt }, async () => null)
   const { notes } = base
   if (base.ok) return { alike: false, why: "base's app starts, so this change may be what stops it", notes }
   // Stopped by the clock, base says nothing about the app.
   if (Date.now() >= stopAt) return { alike: false, why: late, notes }
-  if (stoppedAlike(head, base)) return { alike: true, notes }
+  if (stoppedAlike(head, base)) return { alike: true, notes, tookMs: Date.now() - at }
   return { alike: false, why: `base's app can't be started either, but NEAT can't say it stops in the same way: ${base.detail}`, notes, baseFailure: base.failure }
 }
 
