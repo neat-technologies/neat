@@ -6,8 +6,9 @@ import path from 'node:path'
 import { makeGraph } from '../src/graph.js'
 import type { Exec } from '../src/sandbox/docker.js'
 import { readSink, sinkRunArgs, SINK_ALIAS, SINK_SCRIPT } from '../src/sandbox/sink.js'
-import { attachDockerfile, oracleTraffic, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
-import { readSinkBodies } from '../src/sandbox/recon-scratch.js'
+import { attachDockerfile, oracleTraffic, reconOracleProviders, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
+import { buildScratchGraph, readSinkBodies } from '../src/sandbox/recon-scratch.js'
+import { reconErrors } from '../src/sandbox/recon-oracles.js'
 
 // neat-sink (recon-oracles.md section 2): the real script, run with the local Node, and the
 // pieces that put it beside a booted app.
@@ -204,5 +205,58 @@ describe('the traffic', () => {
     // A step naming a compose service carries it, so the compose path sends it there.
     await fs.writeFile(path.join(head, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'charge', service: 'billing', request: { path: '/charge' } }] }))
     expect(await oracleTraffic(ctx, {})).toEqual([{ method: 'GET', path: '/charge', service: 'billing' }])
+  })
+
+  describe('and handlers that serve every method (neat#2527)', () => {
+    const setup = async (base: string[], head: string[]) => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-oracle-every-'))
+      dirs.push(dir)
+      const graph = (routes: string[]) => {
+        const g = makeGraph()
+        g.addNode('service:web', { id: 'service:web', type: 'ServiceNode', name: 'web', language: 'javascript' } as never)
+        for (const r of routes) {
+          const [method, pathTemplate] = r.split(' ')
+          g.addNode(`route:web:${r}`, { id: `route:web:${r}`, type: 'RouteNode', name: r, service: 'web', method, pathTemplate, path: 'server.js' } as never)
+        }
+        return g
+      }
+      return { baseDir: dir, headDir: dir, baseGraph: graph(base), headGraph: graph(head), changedPaths: [] }
+    }
+    const paths = async (ctx: Awaited<ReturnType<typeof setup>>) => (await oracleTraffic(ctx, {}) as Array<{ path: string }>).map((r) => r.path)
+    const joins = async (ctx: Awaited<ReturnType<typeof setup>>) => Promise.all(reconOracleProviders().map((p) => p.applies!(ctx)))
+
+    it('leaves them out, so on their own they bring no Recon check into a run', async () => {
+      const mixed = await setup(['ALL /hook', 'GET /orders'], ['ALL /hook', 'ALL /new', 'GET /orders'])
+      expect(await paths(mixed)).toEqual(['/orders'])
+      expect(await joins(mixed)).toEqual([true, true, true])
+      const alone = await setup(['ALL /hook'], ['ALL /hook'])
+      expect(await joins(alone)).toEqual([false, false, false])
+      await fs.mkdir(path.join(alone.baseDir, '.neat'))
+      await fs.writeFile(path.join(alone.baseDir, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'home', request: { path: '/' } }] }))
+      expect(await paths(alone)).toEqual(['/'])
+      expect(await joins(alone)).toEqual([true, true, true])
+    })
+
+    it("so one that errors on both sides can't hide a declared route's new error", async () => {
+      const routes = ['ALL /hook', 'GET /orders']
+      const ctx = await setup(routes, routes)
+      const sent = await paths(ctx)
+      const side = (orders: number) => {
+        const status: Record<string, number> = { '/hook': 500, '/orders': orders }
+        const spans = sent.map((p, i) => ({
+          traceId: String(orders + i).padStart(32, '0'), spanId: String(orders + i).padStart(16, '0'), name: `GET ${p}`, kind: 2,
+          startTimeUnixNano: '1767225600000000000', endTimeUnixNano: '1767225600001000000', status: { code: status[p]! >= 500 ? 2 : 0 },
+          attributes: [
+            { key: 'http.request.method', value: { stringValue: 'GET' } },
+            { key: 'http.route', value: { stringValue: p } },
+            { key: 'url.path', value: { stringValue: p } },
+            { key: 'http.response.status_code', value: { intValue: String(status[p]) } },
+          ],
+        }))
+        const resource = { attributes: [{ key: 'service.name', value: { stringValue: 'web' } }] }
+        return buildScratchGraph({ extracted: ctx.headGraph, bodies: [{ resourceSpans: [{ resource, scopeSpans: [{ scope: { name: 't' }, spans }] }] }] as never, scanPath: ctx.headDir, errorsPath: path.join(ctx.headDir, `${orders}.ndjson`) })
+      }
+      expect(reconErrors(await side(200), await side(500))).toMatchObject({ status: 'fail', detail: expect.stringContaining('1 new error') })
+    })
   })
 })

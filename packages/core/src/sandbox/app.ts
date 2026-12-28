@@ -75,7 +75,7 @@ export interface BootedApp {
   // `timeoutMs` shortens the run limit they are made under.
   call(requests: AppRequest[], timeoutMs?: number): Promise<AppStatus[] | null>
   // The same calls, with the answer to each request's `contains` question.
-  send(requests: AppRequest[]): Promise<AppResponse[] | null>
+  send(requests: AppRequest[], timeoutMs?: number): Promise<AppResponse[] | null>
   // End the app's container and keep its image, for `restart`.
   stop(): Promise<void>
   // Start the app again in a fresh container from the same image, and wait until it answers.
@@ -526,7 +526,7 @@ export async function withSandboxedApp<T>(
 
     const send = (requests: AppRequest[], timeoutMs = Infinity): Promise<AppResponse[] | null> => drive(requests, Math.min(limits.runTimeoutMs, timeoutMs))
     const app: BootedApp = {
-      send: (requests) => send(requests),
+      send: (requests, timeoutMs) => send(requests, timeoutMs),
       call: async (requests, timeoutMs) => (await send(requests, timeoutMs))?.map((response) => response.status) ?? null,
       stop: () => removeContainer(exec, appName),
       restart: async (timeoutMs) => {
