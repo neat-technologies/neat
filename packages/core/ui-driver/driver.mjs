@@ -14,7 +14,9 @@
 // Plan, visit mode:
 //   { mode: 'visit', baseUrl, platform, engines: [{ engine, device? }],
 //     pages: [{ page: UiPage, path }], loadTimeoutMs, idleTimeoutMs,
-//     electron?: { args: string[] } }
+//     electron?: { args: string[] }, report?: { budgetMs, deny: string[] } }
+//   `report` is for declared pages, reported and never judged (section 3): no screenshot, each page
+//   says when it ended on another path, and no page is started past the budget.
 // Plan, compare mode:
 //   { mode: 'compare', baseDir, headDir, threshold, entries: [{ platform, engine, page, baseFile, headFile }] }
 // Plan, replay mode (recon-ui-flows.md section 3):
@@ -49,6 +51,75 @@ export function shotName(platform, engine, index) {
   return `${platform}-${engine}-${String(index).padStart(3, '0')}.png`
 }
 
+// The same sign-in words and deny rule core reads (sandbox/ui-app-pages.ts, destructive-get.ts). This
+// file imports nothing of core's, so a test holds the two to the same answers.
+const SIGN_IN = /(^|[^a-z0-9])(log-?in|sign-?in|log_in|sign_in|auth|authorize|oauth2?|sso|saml)([^a-z0-9]|$)/i
+
+/** Where a page ended up, when that isn't the path it was opened at: `sign-in` or `redirect`, never the path. */
+export function landedAt(baseUrl, wanted, url) {
+  let to
+  try {
+    to = new URL(url)
+  } catch {
+    return 'redirect'
+  }
+  const bare = (p) => p.replace(/\/+$/, '') || '/'
+  const from = new URL(wanted, baseUrl)
+  const home = to.origin === from.origin
+  if (home && bare(to.pathname) === bare(from.pathname)) return null
+  return SIGN_IN.test(home ? to.pathname : to.hostname + to.pathname) ? 'sign-in' : 'redirect'
+}
+
+/** True when a request to `url` holds a denied word as a whole word in its path; one that won't decode counts. */
+export function deniedUrl(url, words) {
+  let path
+  try {
+    path = new URL(url).pathname
+    for (let i = 0; i < 4 && path.includes('%'); i++) path = decodeURIComponent(path)
+  } catch {
+    return true
+  }
+  // In the same forms core judges (destructive-get.ts).
+  const forms = [path, path.replace(/[\t\r\n]/g, '')].map((f) => f.toLowerCase())
+  return words.some((w) => {
+    const match = new RegExp(`(^|[^a-z0-9])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`)
+    return forms.some((f) => match.test(f))
+  })
+}
+
+/** Stop a declared page's own navigations to a denied path at once. Everything else is `guardProxy`'s. */
+export async function guardRequests(context, deny) {
+  await context.route('**/*', (route) => {
+    const request = route.request()
+    return request.resourceType() === 'document' && deniedUrl(request.url(), deny) ? route.abort() : route.continue()
+  })
+}
+
+/**
+ * A proxy inside the driver's container that every request of a declared page's browser goes through.
+ * One to a denied path is answered 204 and never sent: a redirect's next hop, a beacon, a prefetch and
+ * an image included, none of which Playwright's `route` sees. 204 leaves a navigation where it was and
+ * throws nothing in the page, so NEAT's own guard never makes a page read as broken.
+ */
+export async function guardProxy(deny, http) {
+  const server = http.createServer((req, res) => {
+    if (deniedUrl(req.url, deny)) return void res.writeHead(204).end()
+    const up = http.request(req.url, { method: req.method, headers: req.headers }, (from) => {
+      res.writeHead(from.statusCode, from.headers)
+      from.pipe(res)
+    })
+    // No answer upstream is no answer here, as it is without the proxy.
+    up.on('error', () => res.destroy())
+    res.on('close', () => up.destroy())
+    req.pipe(up)
+  })
+  // TLS and web sockets: the sandbox network has no route out, and a path in a tunnel can't be read.
+  server.on('connect', (_req, socket) => socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'))
+  server.on('clientError', (_err, socket) => socket.destroy())
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { url: `http://127.0.0.1:${server.address().port}`, close: () => (server.closeAllConnections(), server.close()) }
+}
+
 /**
  * Visit one page on an open browser page object and report what happened, with no concrete
  * path, text or title in the result. `page` is Playwright's Page, or a fake with the same
@@ -77,7 +148,8 @@ export async function visitPage(page, entry, opts) {
   }
   const broke = !navigated || status === null || status >= 500 || threw
   let captured = false
-  if (!broke) {
+  const landed = opts.report && !broke ? landedAt(opts.baseUrl, entry.path, page.url()) : null
+  if (!broke && !opts.report) {
     try {
       await page.screenshot({ ...SCREENSHOT_OPTIONS, path: opts.shotPath })
       captured = true
@@ -87,7 +159,7 @@ export async function visitPage(page, entry, opts) {
   }
   page.off('console', onConsole)
   page.off('pageerror', onPageError)
-  return { page: entry.page, outcome: broke ? 'broke' : 'loaded', statusClass: statusClass(status), consoleErrors, captured }
+  return { page: entry.page, outcome: broke ? 'broke' : 'loaded', statusClass: statusClass(status), consoleErrors, captured, ...(landed ? { landed } : {}) }
 }
 
 /**
@@ -97,15 +169,24 @@ export async function visitPage(page, entry, opts) {
 export async function visitAll(browser, plan, run, outDir, join) {
   const context = await browser.newContext(contextOptions(run.deviceDescriptor))
   const results = []
+  const until = plan.report ? Date.now() + plan.report.budgetMs : Infinity
   try {
-    const page = await context.newPage()
+    if (plan.report) await guardRequests(context, plan.report.deny)
+    let page = await context.newPage()
     for (let i = 0; i < plan.pages.length; i++) {
+      if (Date.now() >= until) break
+      // A page of its own per declared page, so one that redirects late can't move the next.
+      if (plan.report && i > 0) {
+        await page.close().catch(() => {})
+        page = await context.newPage()
+      }
       const shot = shotName(plan.platform, run.engine, i)
       const result = await visitPage(page, plan.pages[i], {
         baseUrl: plan.baseUrl,
         loadTimeoutMs: plan.loadTimeoutMs,
         idleTimeoutMs: plan.idleTimeoutMs,
         shotPath: join(outDir, shot),
+        report: plan.report !== undefined,
       })
       // Each captured result names its own screenshot, so pairing never depends on position.
       results.push(result.captured ? { ...result, shot } : result)
@@ -378,8 +459,10 @@ async function main() {
   } else {
     const pw = await import('playwright')
     const runs = []
+    const guard = plan.report ? await guardProxy(plan.report.deny, await import('node:http')) : null
     for (const e of plan.engines) {
-      const browser = await pw[e.engine].launch()
+      // `<-loopback>`: the browser's own loopback goes through the guard too.
+      const browser = await pw[e.engine].launch(guard ? { proxy: { server: guard.url, bypass: '<-loopback>' } } : {})
       try {
         const deviceDescriptor = e.device ? pw.devices[e.device] : undefined
         runs.push(await visitAll(browser, plan, { ...e, deviceDescriptor }, outDir, path.join))
@@ -387,6 +470,7 @@ async function main() {
         await browser.close()
       }
     }
+    guard?.close()
     out = { runs }
   }
   process.stdout.write(JSON.stringify(out) + '\n')

@@ -1,16 +1,13 @@
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
-import { parseAllDocuments } from 'yaml'
 import type { ServiceNode } from '@neat.is/types'
 import { NodeType } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { recordExtractionError } from './errors.js'
+import { k8sManifests, type K8sResource } from './k8s-manifests.js'
 import {
-  CONFIG_FILE_EXTENSIONS,
-  IGNORED_DIRS,
   exists,
   findComposeFile,
-  isPythonVenvDir,
   readComposeServices,
   type ComposeService,
   type DiscoveredService,
@@ -27,21 +24,6 @@ import {
 // resolveServiceId in ingest.ts checks aliases before falling back to a
 // FRONTIER placeholder; promoteFrontierNodes uses them to retire stale
 // placeholders once they map to a real service.
-
-interface K8sDoc {
-  kind?: string
-  metadata?: {
-    name?: string
-    namespace?: string
-    labels?: Record<string, string>
-  }
-  spec?: {
-    selector?: {
-      app?: string
-      matchLabels?: Record<string, string>
-    }
-  }
-}
 
 const K8S_KINDS_WITH_HOSTNAMES = new Set([
   'Service',
@@ -155,23 +137,6 @@ async function collectDockerfileAliases(
   }
 }
 
-async function walkYamlFiles(start: string, depth = 0, max = 5): Promise<string[]> {
-  if (depth > max) return []
-  const out: string[] = []
-  const entries = await fs.readdir(start, { withFileTypes: true }).catch(() => [])
-  for (const entry of entries) {
-    if (entry.isDirectory()) {
-      if (IGNORED_DIRS.has(entry.name)) continue
-      const child = path.join(start, entry.name)
-      if (await isPythonVenvDir(child)) continue
-      out.push(...(await walkYamlFiles(child, depth + 1, max)))
-    } else if (entry.isFile() && CONFIG_FILE_EXTENSIONS.has(path.extname(entry.name))) {
-      out.push(path.join(start, entry.name))
-    }
-  }
-  return out
-}
-
 function k8sHostnames(name: string, namespace: string | undefined): string[] {
   const ns = namespace ?? 'default'
   return [
@@ -183,22 +148,15 @@ function k8sHostnames(name: string, namespace: string | undefined): string[] {
 }
 
 function k8sServiceTarget(
-  doc: K8sDoc,
+  resource: K8sResource,
   byName: Map<string, string>,
 ): string | null {
   // For `Service` resources, the target is whatever app the spec selects, not
   // necessarily the Service's own metadata.name. We prefer that mapping; if no
   // selector, fall back to the metadata.name match.
-  const selector = doc.spec?.selector
-  const selectorApp = selector?.app ?? selector?.matchLabels?.app
-  if (selectorApp && byName.has(selectorApp)) return byName.get(selectorApp)!
-
-  const labelApp = doc.metadata?.labels?.app
-  if (labelApp && byName.has(labelApp)) return byName.get(labelApp)!
-
-  const metaName = doc.metadata?.name
-  if (metaName && byName.has(metaName)) return byName.get(metaName)!
-
+  for (const app of [resource.selectorApp, resource.labelApp, resource.name]) {
+    if (app && byName.has(app)) return byName.get(app)!
+  }
   return null
 }
 
@@ -207,21 +165,13 @@ async function collectK8sAliases(
   scanPath: string,
   serviceIndex: Map<string, string>,
 ): Promise<void> {
-  const files = await walkYamlFiles(scanPath)
-  for (const file of files) {
-    const content = await fs.readFile(file, 'utf8')
-    let docs: K8sDoc[]
-    try {
-      docs = parseAllDocuments(content).map((d) => d.toJSON() as K8sDoc)
-    } catch {
-      continue
-    }
-    for (const doc of docs) {
-      if (!doc?.kind || !doc.metadata?.name) continue
-      if (!K8S_KINDS_WITH_HOSTNAMES.has(doc.kind)) continue
-      const target = k8sServiceTarget(doc, serviceIndex)
+  for (const { file, resources, error } of await k8sManifests(scanPath)) {
+    if (error) recordExtractionError('aliases k8s', path.relative(scanPath, file), error)
+    for (const resource of resources) {
+      if (!K8S_KINDS_WITH_HOSTNAMES.has(resource.kind)) continue
+      const target = k8sServiceTarget(resource, serviceIndex)
       if (!target) continue
-      addAliases(graph, target, k8sHostnames(doc.metadata.name, doc.metadata.namespace))
+      addAliases(graph, target, k8sHostnames(resource.name, resource.namespace))
     }
   }
 }

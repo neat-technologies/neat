@@ -10,6 +10,7 @@ import type { NeatGraph } from './graph.js'
 import { normalizeSpecPath, type OpenApiSpec } from './openapi.js'
 import { evaluateAllPolicies, resolveOnViolation, type PolicyEnvironmentScope } from './policy.js'
 import type { DirectoryPolicySources } from './policy-sources.js'
+import { specCoverage, type SpecCoverage } from './spec-divergences.js'
 
 /** One bound repo's sources: what its clone held, or `pending` until a pass reads it. */
 export type RepoPolicyState = DirectoryPolicySources | { status: 'pending' }
@@ -209,6 +210,31 @@ export function evaluatePolicySet(
     }
   }
   return out
+}
+
+/**
+ * Every rule a set evaluates, as a policy: a single source's policies, or each variant of a
+ * merged set's ids under its merged name, severity and action, in listed order. The
+ * applicable-policy reads match a node against these, so an id applies when any of its
+ * repos' rules does (policy-evaluation.md, "A hosted project's policy set").
+ */
+export function policyVariants(set: PolicySet): Policy[] {
+  if (!set.units) return set.policies
+  const byId = new Map<string, Policy[]>()
+  for (const unit of set.units) {
+    for (const p of unit.policies) byId.set(p.id, [...(byId.get(p.id) ?? []), p])
+  }
+  return set.policies.flatMap((p) => byId.get(p.id) ?? [])
+}
+
+/**
+ * The spec coverage `computeDivergences` takes for a set (divergence-query.md section 5k):
+ * each `openapi` rule whose spec loaded. A merged set's coverage names each unit's repo, so
+ * a repo's rules are judged against its own specs only, as `evaluatePolicySet` judges them.
+ */
+export function policySetSpecCoverage(set: PolicySet): SpecCoverage[] {
+  if (!set.units) return specCoverage(set.policies, set.specs ?? new Map())
+  return set.units.flatMap((u) => specCoverage(u.policies, u.specs).map((c) => ({ ...c, repo: u.repo })))
 }
 
 /**

@@ -9,9 +9,10 @@ import type { InventoryItem } from './advisories/index.js'
 import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
 import { buildSecurityCards, isImportedDependency, rankSecurityCards, reconcileSecurityCards } from './security-card.js'
-import { loadMatchedCode, type LoadDependencyCode } from './security-scan.js'
+import { loadMatchedCode, unknownVersionsOf, type LoadDependencyCode } from './security-scan.js'
 import { loadMatchedDependencyCode } from './dependency-code-loop.js'
 import { setCheckoutSubdir } from './extract/scan-guard.js'
+import { linkStaysInside, removeLinksLeaving } from './copy-links.js'
 
 // scan_diff (security-card.md §6): the known vulnerabilities a change introduced,
 // removed and left in place. It is the check behind "the fix removed the CVE and
@@ -52,9 +53,10 @@ function ordered(entries: SecurityDiffEntry[], side: Side): SecurityDiffEntry[] 
  * of a package in one service, the most exposed card stands for it.
  *
  * - `introduced`: a finding after (`imported` or above) that wasn't one before,
- *   including a package that was only in the lockfile and is now imported.
+ *   including a package that was only in the lockfile and is now imported, or whose
+ *   affected n8n node a workflow step now uses.
  * - `removed`: a finding before that isn't one after, whether the package went,
- *   moved to an unaffected version, or is no longer imported.
+ *   moved to an unaffected version, or is no longer imported or used.
  * - `stillPresent`: a finding on both sides.
  * - `context`: matches that are only in the lockfile, appearing or going.
  */
@@ -132,6 +134,11 @@ export async function scanDiffGraphs(
     errors: loaded.errors,
     base: { ref: refs.base, inventory: invB.length },
     head: { ref: refs.head, inventory: invA.length },
+    // What the head doesn't pin can't be matched, so the diff says so (dependency-inventory.md §3).
+    ...((): { unknownVersions?: ReturnType<typeof unknownVersionsOf> } => {
+      const u = unknownVersionsOf(after, opts.service)
+      return u.length > 0 ? { unknownVersions: u } : {}
+    })(),
   }
   if (!loaded.snapshot) {
     return { ...head, asOf: null, introduced: [], removed: [], stillPresent: [], context: { introduced: [], removed: [] } }
@@ -225,9 +232,53 @@ async function resolveIn(repo: Repo, rev: string): Promise<string> {
 /**
  * Write the tree of `ref` under `subdir` of the repository at `repoRoot` into
  * `outDir`, from the local object store (no network). Blobs over 2MB are left
- * out; extraction doesn't read them.
+ * out; extraction doesn't read them. With `full` (a sandboxed gate run, whose
+ * tests and build read the checkout as git has it, sandbox-qa.md section 1),
+ * every blob is written whatever its size, an executable keeps its mode and a
+ * symbolic link stays a link, unfollowed (neat#2375).
  */
-export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string): Promise<void> {
+/** The most a `full` copy may hold: generous for a real repository, bounded for the worker's disk. */
+export const FULL_COPY_MAX_BYTES = 2 * 1024 * 1024 * 1024
+
+/** A `full` copy that would pass FULL_COPY_MAX_BYTES. Nothing is used from a copy that threw it. */
+export class CopyTooLargeError extends Error {
+  constructor(readonly limitBytes: number) {
+    super(`the checkout is over ${Math.round(limitBytes / (1024 * 1024))} MB, more than the sandbox copies`)
+  }
+}
+
+/** What a `full` copy left out: symbolic links whose target is absolute or resolves outside the copy. */
+export interface MaterializeReport {
+  linksLeftOut: string[]
+}
+
+// Make `dir` (inside `root`) with no component a symbolic link, so nothing is written through one.
+async function mkdirNoLinks(root: string, dir: string, made: Set<string>): Promise<void> {
+  if (made.has(dir)) return
+  const rel = path.relative(root, dir)
+  let at = root
+  for (const part of rel === '' ? [] : rel.split(path.sep)) {
+    at = path.join(at, part)
+    if (made.has(at)) continue
+    // The walk writes in parallel, so another writer may make the same directory first: whoever
+    // made it, what stands there is checked after the attempt, never assumed.
+    await fs.mkdir(at).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== 'EEXIST') throw e
+    })
+    const st = await fs.lstat(at)
+    if (st.isSymbolicLink()) throw new Error(`refusing to write through a link at ${path.relative(root, at)}`)
+    if (!st.isDirectory()) throw new Error(`${path.relative(root, at)} is not a directory`)
+    made.add(at)
+  }
+}
+
+export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string, opts: { full?: boolean; maxBytes?: number } = {}): Promise<MaterializeReport> {
+  const report: MaterializeReport = { linksLeftOut: [] }
+  const maxBytes = opts.maxBytes ?? FULL_COPY_MAX_BYTES
+  let total = 0
+  const made = new Set<string>()
+  const links: string[] = []
+  if (opts.full) await fs.mkdir(outDir, { recursive: true })
   setCheckoutSubdir(subdir)
   const repo = await openRepo(repoRoot)
   const oid = await resolveIn(repo, ref)
@@ -243,13 +294,35 @@ export async function materializeRef(repoRoot: string, ref: string, subdir: stri
       if ((await entry.type()) !== 'blob') return true
       if (prefix && !filepath.startsWith(prefix)) return null
       const content = await entry.content()
-      if (!content || content.byteLength > MAX_BLOB_BYTES) return null
-      const dest = path.join(outDir, ...filepath.slice(prefix.length).split('/'))
-      await fs.mkdir(path.dirname(dest), { recursive: true })
-      await fs.writeFile(dest, content)
+      if (!content) return null
+      const rel = filepath.slice(prefix.length)
+      const dest = path.join(outDir, ...rel.split('/'))
+      if (!opts.full) {
+        if (content.byteLength > MAX_BLOB_BYTES) return null
+        await fs.mkdir(path.dirname(dest), { recursive: true })
+        await fs.writeFile(dest, content)
+        return null
+      }
+      total += content.byteLength
+      if (total > maxBytes) throw new CopyTooLargeError(maxBytes)
+      await mkdirNoLinks(outDir, path.dirname(dest), made)
+      const mode = await entry.mode()
+      if (mode === 0o120000) {
+        const target = Buffer.from(content).toString('utf8')
+        // A link that leaves the copy is never made: host-side reads of the copy can't be led out of it.
+        if (linkStaysInside(rel, target)) {
+          await fs.symlink(target, dest)
+          links.push(rel)
+        } else report.linksLeftOut.push(rel)
+        return null
+      }
+      // wx: never write over, or through, anything already there.
+      await fs.writeFile(dest, content, { flag: 'wx', mode: mode === 0o100755 ? 0o755 : 0o644 })
       return null
     },
   })
+  report.linksLeftOut.push(...(await removeLinksLeaving(outDir, links)))
+  return report
 }
 
 /**

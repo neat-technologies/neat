@@ -13,6 +13,7 @@ governs:
   - "server.json"
   - "packages/vscode/package.json"
   - ".github/workflows/publish-vscode.yml"
+  - "scripts/check-release-pins.mjs"
 adr: [ADR-052, ADR-064, ADR-059, ADR-153, ADR-171, ADR-289]
 enforcement: [lint, review]
 ---
@@ -49,7 +50,28 @@ A contract test parses each wrapper file, extracts the require target via regex,
 
 ## Version lockstep
 
-All six publishable packages carry the same `version` string (the five of the CLI train plus `@neat.is/otel-node`, the Node attachment package ADR-232 ships into the user's running app) in their `package.json` on `main`. Cross-package dep ranges in the packages that depend on others (`core` → `types`, `mcp` → `types`, `umbrella` → `core`/`mcp`/`claude-skill`) must match the same `X.Y.Z` exactly. `mcp` builds against `core` as a devDependency and bundles the few core helpers it uses into its `dist`, so installing it installs no engine (mcp-tools.md, #2110); that range is in lockstep too.
+All six publishable packages carry the same `version` string (the five of the CLI train plus `@neat.is/otel-node`, the Node attachment package ADR-232 ships into the user's running app) in their `package.json` on `main`. Cross-package dependencies in the packages that depend on others (`core` → `types`, `mcp` → `types`, `umbrella` → `core`/`mcp`/`claude-skill`) are **exact pins** to that same `X.Y.Z`: `"@neat.is/core": "0.13.10"`, never `^0.13.10` (#2406). `mcp` builds against `core` as a devDependency and bundles the few core helpers it uses into its `dist`, so installing it installs no engine (mcp-tools.md, #2110); that pin is exact too.
+
+- **Why exact.** On a 0.x version a caret allows every later patch of the same minor, so with ranges an older umbrella resolves the newest core, mcp and types in range: `npm i neat.is@0.13.8` after 0.13.9 was published ran core 0.13.9. With ranges, pinning an old version to reproduce a bug runs newer code, moving the `latest` dist-tag back is not a rollback, and `neat --version` (core's) can differ from the umbrella installed. Exact pins make an umbrella version name exactly the code it runs.
+- **What it costs.** A release of one lockstep package alone reaches nobody who installs the umbrella until the umbrella is released pointing at it. The lockstep release publishes all six together, so a hotfix is always a release of the set.
+- **Outside the pins.** `@neat.is/instrumentation-registry` keeps its caret range (`^1.0.0`), by its own contract (instrumentation-registry.md §5). `@neat.is/otel-node` has no `@neat.is` dependencies; the range the installer writes into a user's app is the next rule.
+
+## otel-node: what a version tells a user's app (#2406)
+
+The installer writes `"@neat.is/otel-node": "^<core version>"` into each instrumented package (`attachPackageRange`, sdk-install.md), so a user's next install without a lockfile, or a lockfile update, takes the newest otel-node patch in that minor without re-running NEAT. That is how privacy and crash fixes reach running apps, and it is why the range stays a caret. It also means every otel-node patch lands in users' apps unannounced, so a change of a different kind ships as a minor:
+- **A minor bump (0.x.0) is required** when any of otel-node's runtime dependencies moves to a new release line (its major, or its minor on 0.x: the range a caret allows), is added or removed, or when its `engines` change. Every runtime dependency reaches users' apps through the caret, not only `@opentelemetry/*`. The release check fails a patch release that does any of these, and reports a range moved within its line (a security floor).
+- **A change to what the preload does on load** (`register.cjs`, `register.mjs`, `copies.cjs`, `src/wire.ts`) is reported by the release check with its commits, for the person cutting the release to judge: redaction and fail-closed fixes in those files ship as patches, and a change to the SDK's wiring or start-up behaviour ships as a minor. Either way the release notes (`docs/releases/v<version>.md`) must mention otel-node; the check fails when they don't.
+
+On main, the check is `scripts/check-release-pins.mjs`, run by `.github/workflows/publish.yml` before publishing and by the contract test.
+
+## What the installer requires from another index is served (#2421)
+
+An npm release ships installers that write NEAT packages published from other indexes into users' projects. Today that is `neat-otel` on PyPI, at the range in `NEAT_OTEL_PACKAGE` in `packages/core/src/installers/python.ts`. The release check reads that constant from the installer source (never a copy; the check fails if it can't find it) and takes the version the range names as its floor (`>=0.1.1` names `0.1.1`). The npm release fails, naming the version, when:
+
+- PyPI does not serve that exact version (a release counts when it has files and they are not all yanked), or
+- the last `publish-python` workflow run for its tag (`neat-otel-v<version>`) did not succeed.
+
+A version PyPI serves with no `publish-python` run for its tag (published before the workflow existed) passes with a warning. A PyPI or GitHub API error fails the check rather than passing it: a release is cut online, and an unverified requirement is what this rule exists to stop. `@neat.is/otel-node` is in the lockstep set and published by the same run, so the smoke test covers it instead.
 
 Half-bumped state on `main` is a contract violation. The CI workflow's "Verify versions are in lockstep" step blocks publish; a contract test on `main` blocks merge.
 
@@ -120,16 +142,19 @@ Every publishable package and the umbrella. Older Node fails at install, not at 
 - **Version lockstep.** `server.json`'s `version` and its `packages[0].version` carry the same `X.Y.Z` as the six publishable packages. Bumping a release bumps `server.json` too; a half-bumped manifest on `main` is a contract violation, caught by the same test that guards package lockstep.
 - **Additive publish, not a release gate.** The registry publish is a separate `mcp_registry` job in `publish.yml` that `needs: release` and runs only on a real tag release, after the npm publish, the container image and the GitHub Release (the registry validates against the live package, so it must already be on npm). It authenticates with `mcp-publisher login github-oidc` and `publish`. A failure isolates to this job; it never unpublishes the npm / ghcr / Release trio, and the release does not depend on it.
 
-## Job order: npm, then image, then Release (ADR-073, #336)
+## Job order: image check, npm, image, then Release (ADR-073, #336, #2514)
 
 `publish.yml` runs the trio as a chain of jobs, each `needs:` the one before, so a later surface never lands without the earlier one:
 
-1. **`publish`**: build, test, lint, the lockstep check, the npm publish in dependency order, and the umbrella tarball smoke gate.
-2. **`image`**: calls the reusable `container-image.yml` with the tag. Its `image_build` matrix builds the image natively per architecture, `linux/amd64` on `ubuntu-latest` and `linux/arm64` on `ubuntu-24.04-arm`. No QEMU emulation: building arm64 under emulation timed out the v0.12.0 publish. Each leg pushes to `ghcr.io/neat-technologies/neat` by digest and caches its layers in the GitHub Actions cache, scoped per architecture. Its `manifest` job stitches the two digests into one multi-arch manifest tagged `vX.Y.Z` and `latest` (`docker buildx imagetools create`), then runs the ADR-073 §3 container auth smoke against that tag.
-3. **`release`**: creates the GitHub Release, only on a tag ref and only once `image` is green.
-4. **`mcp_registry`**: calls the reusable `mcp-registry.yml` with the tag. Additive, above.
+1. **`image_build`**: calls the reusable `image-build.yml`. Its matrix builds the image natively per architecture, `linux/amd64` on `ubuntu-latest` and `linux/arm64` on `ubuntu-24.04-arm`. No QEMU emulation: building arm64 under emulation timed out the v0.12.0 publish. Each leg runs `scripts/check-image.mjs` on its image and pushes nothing if that fails. The check starts every command the image ships (`neat --version`, `neatd start`, `neat-mcp`), asks the daemon for `/graph` with and without its token (ADR-073 §3), and compares each dependency a shipped package declares with the version it would load, because a wrong version can start and fail later. The image carries each shipped package's own `node_modules`, where npm puts a dependency when the root holds another version of it. Each leg then pushes the image it checked to `ghcr.io/neat-technologies/neat` by digest, with no tag, and `scripts/same-image.mjs` confirms the pushed layers are the checked ones. Layers are cached in the GitHub Actions cache, scoped per architecture.
+2. **`publish`**: build, test, lint, the lockstep check, the npm publish in dependency order, and the umbrella tarball smoke gate. It needs `image_build`: an npm version can't be replaced, so a broken image stops the release before npm has anything.
+3. **`image`**: calls the reusable `container-image.yml` with the tag. Its `manifest` job stitches the two digests from step 1 into one multi-arch manifest tagged `vX.Y.Z` and `latest` (`docker buildx imagetools create`), then runs the ADR-073 §3 container auth smoke against that tag.
+4. **`release`**: creates the GitHub Release, only on a tag ref and only once `image` is green.
+5. **`mcp_registry`**: calls the reusable `mcp-registry.yml` with the tag. Additive, above.
 
-`container-image.yml` and `mcp-registry.yml` take a `tag` input (`workflow_call`), check out that tag, and validate it as `vX.Y.Z`, so a recovery workflow can rebuild the image or list the registry entry for an existing tag without re-running the npm half. A dry run (`workflow_dispatch` with `dry_run: true`) runs `publish` in dry-run mode and skips every job after it.
+`image-build.yml` also runs by hand, and on a pull request that changes the Dockerfile, a manifest it installs from, the lockfile or the check. Those runs build and check both architectures and push nothing. A dry run of `publish.yml` (`workflow_dispatch` with `dry_run: true`) does the same, then runs `publish` in dry-run mode, and skips every job after it.
+
+`mcp-registry.yml` takes a `tag` input (`workflow_call`), checks out that tag, and validates it as `vX.Y.Z`. `release-finish.yml` rebuilds the image, through the same two image workflows, or lists the registry entry for an existing tag without re-running the npm half.
 
 ## Repo-hosted plugin + marketplace (ADR-159)
 
@@ -148,7 +173,7 @@ If the plugin ever needs a tagged release independent of `main`, `claude plugin 
 - **Bin wrappers**: `packages/neat.is/bin/{neat,neatd,neat-mcp}`
 - **Package metadata**: each publishable `package.json`
 - **MCP Registry manifest**: `server.json` + the `mcpName` marker in `packages/mcp/package.json`
-- **CI publish**: `.github/workflows/publish.yml`, calling `.github/workflows/container-image.yml` and `.github/workflows/mcp-registry.yml`
+- **CI publish**: `.github/workflows/publish.yml`, calling `.github/workflows/image-build.yml`, `.github/workflows/container-image.yml` and `.github/workflows/mcp-registry.yml`
 - **Local fallback**: `scripts/publish.sh`
 - **Process docs**: `docs/runbook-publish.md`
 
@@ -167,7 +192,8 @@ If the plugin ever needs a tagged release independent of `main`, `claude plugin 
 - **Registry manifest name ↔ marker (ADR-153)**: `server.json` `name` equals `packages/mcp/package.json` `mcpName`, and both start with `io.github.`.
 - **Registry manifest lockstep (ADR-153)**: `server.json` `version` and `packages[0].version` match the six-package lockstep version, and `packages[0].identifier` is `@neat.is/mcp`.
 - **Registry publish is additive + OIDC (ADR-153)**: `publish.yml` carries an `mcp_registry` job that `needs` the release job and uses `mcp-publisher login github-oidc` + `publish`.
-- **Native per-arch image, then Release**: `container-image.yml` is a `workflow_call` workflow that builds on `ubuntu-24.04-arm` and `ubuntu-latest` without QEMU and merges the digests with `docker buildx imagetools create`; `publish.yml` calls it, and its `release` job `needs: image`.
+- **Image check before npm and before the push**: `publish.yml`'s `publish` job needs `image_build`. `image-build.yml` runs `scripts/check-image.mjs` before the step that pushes and asks for no permissions of its own, `release-finish.yml` builds only through it, and the Dockerfile copies the own `node_modules` of every package it ships.
+- **Native per-arch image, then Release**: `image-build.yml` builds on `ubuntu-24.04-arm` and `ubuntu-latest` without QEMU and pushes by digest; `container-image.yml` merges the digests with `docker buildx imagetools create`; `publish.yml` calls both, and its `release` job `needs: image`.
 
 Documented invariants without mechanized tests (policy, not code):
 

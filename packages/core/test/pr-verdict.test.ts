@@ -8,8 +8,13 @@ import { extractFromDirectory } from '../src/extract.js'
 import { makeGraph, resetGraph, getGraph, type NeatGraph } from '../src/graph.js'
 import { Projects, pathsForProject } from '../src/projects.js'
 import { buildApi } from '../src/api.js'
+import { createServer, type Server } from 'node:http'
+import net, { type AddressInfo } from 'node:net'
+import { cloneHttp } from '../src/connectors/clone-http.js'
+import { defaultCloneCommit } from '../src/connectors/hosted-repos.js'
 import {
   changedPathsBetween,
+  cloneFailureOf,
   createPrVerdictRunner,
   prVerdictTimeoutFromEnv,
   DEFAULT_PR_VERDICT_TIMEOUT_MS,
@@ -154,7 +159,7 @@ describe('createPrVerdictRunner', () => {
     await extractFromDirectory(quiet, dir)
     const v = await run(request(), { liveGraph: quiet })
     expect(v.gate?.evidence).toMatchObject({ productionEdges: 0, staticOnly: true })
-    expect(v.body).toContain('NEAT — static-only check')
+    expect(v.body).toContain('NEAT: static-only check')
     expect(v.body).toContain('No production traffic reaches what this PR touches')
     expect(v.body).not.toMatch(/all clear|✅/i)
   })
@@ -181,7 +186,7 @@ describe('createPrVerdictRunner', () => {
     const v = await run(request({ changedFiles: ['src/index.js'] }), { liveGraph: live, productionEnv: 'staging' })
     const n = v.gate!.evidence!.productionEdges
     expect(n).toBeGreaterThan(0)
-    expect(v.body).toContain('NEAT — all clear')
+    expect(v.body).toContain('NEAT: all clear')
     expect(v.body).toContain(`Checked against ${n} observed edge${n === 1 ? '' : 's'} in this PR's scope in production.`)
 
     // The same traffic on a project whose production environment isn't among them: no environment
@@ -189,7 +194,7 @@ describe('createPrVerdictRunner', () => {
     const other = await run(request({ changedFiles: ['src/index.js'] }), { liveGraph: live, productionEnv: 'live' })
     expect(other.gate?.evidence).toBeUndefined()
     expect(other.gate?.evidenceAbsent).toBe('environment-required')
-    expect(other.body).toContain('NEAT — production evidence unknown')
+    expect(other.body).toContain('NEAT: production evidence unknown')
     expect(other.body).toContain('several environments and none is named production')
     expect(other.body).not.toMatch(/all clear|✅|Static-only check\./i)
   })
@@ -221,7 +226,7 @@ describe('createPrVerdictRunner', () => {
     expect(v.gate?.evidence).toMatchObject({ env: 'staging', production: false, staticOnly: false })
     const n = v.gate!.evidence!.productionEdges
     expect(n).toBeGreaterThan(0)
-    expect(v.body).toContain('NEAT — static-only check')
+    expect(v.body).toContain('NEAT: static-only check')
     expect(v.body).toContain(`NEAT counted ${n} observed edge${n === 1 ? '' : 's'} in this PR's scope in the \`staging\` environment, shown for information only`)
     expect(v.body).not.toMatch(/all clear|✅/i)
   })
@@ -327,7 +332,150 @@ describe('createPrVerdictRunner', () => {
     expect(err.message).not.toContain('ghs_secret123')
     expect(err.message).toContain('x-access-token:***@')
   })
+
+  it('says why a clone failed beside the unchanged text, and only for a clone (neat#2486)', async () => {
+    const failing = (thrown: unknown) =>
+      createPrVerdictRunner({
+        cloneCommit: async () => {
+          throw thrown
+        },
+      })
+    const err = (await failing(new Error('Request timed out'))(request(), { liveGraph: makeGraph() }).catch((e) => e)) as PrVerdictError
+    expect(err).toMatchObject({ status: 422, stage: 'clone-base', cloneFailure: 'timeout', message: 'clone-base failed: Request timed out' })
+    const refused = Object.assign(new Error('HTTP Error: 401 Unauthorized'), { code: 'HttpError', data: { statusCode: 401 } })
+    expect(((await failing(refused)(request(), { liveGraph: makeGraph() }).catch((e) => e)) as PrVerdictError).cloneFailure).toBe('no-access')
+    // An extraction that fails is not a clone, so it carries no reason.
+    const extracting = createPrVerdictRunner({ cloneCommit: async () => {}, extract: async () => { throw new Error('boom') } })
+    const ex = (await extracting(request(), { liveGraph: makeGraph() }).catch((e) => e)) as PrVerdictError
+    expect(ex).toMatchObject({ status: 422, stage: 'extract-base' })
+    expect(ex.cloneFailure).toBeUndefined()
+  })
 })
+
+describe('cloneFailureOf (neat#2486)', () => {
+  const http = (statusCode: number) => Object.assign(new Error(`HTTP Error: ${statusCode}`), { code: 'HttpError', data: { statusCode } })
+  const coded = (code: string, message = code) => Object.assign(new Error(message), { code })
+  it.each([
+    // The shapes isomorphic-git and Node give, as captured against GitHub and local servers.
+    ['Request timed out', new Error('Request timed out'), 'timeout'],
+    ['the clone ceiling', new Error('clone timed out after 300000ms'), 'timeout'],
+    ['ETIMEDOUT', coded('ETIMEDOUT', 'connect ETIMEDOUT 1.2.3.4:443'), 'timeout'],
+    ['aborted', new Error('aborted'), 'aborted'],
+    ['ECONNRESET', coded('ECONNRESET', 'read ECONNRESET'), 'aborted'],
+    ['socket hang up', new Error('socket hang up'), 'aborted'],
+    ['ENOTFOUND', coded('ENOTFOUND', 'getaddrinfo ENOTFOUND github.com'), 'aborted'],
+    ['EHOSTUNREACH', coded('EHOSTUNREACH', 'connect EHOSTUNREACH 1.2.3.4:443'), 'aborted'],
+    ['a 503', http(503), 'aborted'],
+    ['a 429', http(429), 'aborted'],
+    ['a 401 (GitHub, for a repo that is missing or private)', http(401), 'no-access'],
+    ['a 403', http(403), 'no-access'],
+    ['a 404', http(404), 'not-found'],
+    ['a commit not fetched', coded('CommitNotFetchedError', 'Failed to checkout "bbb" because commit bbb is not available locally.'), 'not-found'],
+    ['not our ref', new Error('upload-pack: not our ref bbbb'), 'not-found'],
+    ['a malformed ref', coded('InvalidRefNameError'), 'bad-ref'],
+    ['a malformed oid', coded('InvalidOidError'), 'bad-ref'],
+    ['a 400', http(400), 'other'],
+    ['anything else', new Error('something new'), 'other'],
+    ['not an error', 'oops', 'other'],
+  ])('%s is %s', (_label, err, want) => {
+    expect(cloneFailureOf(err)).toBe(want)
+  })
+})
+
+describe("a real clone's failure reason, through defaultCloneCommit (neat#2486)", () => {
+  const servers: Server[] = []
+  afterEach(async () => {
+    for (const s of servers.splice(0)) await new Promise<void>((r) => s.close(() => r()))
+  })
+  async function serve(handler: Parameters<typeof createServer>[1]): Promise<string> {
+    const server = createServer(handler)
+    servers.push(server)
+    server.on('connection', (socket) => server.once('close', () => socket.destroy()))
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}/acme/repo.git`
+  }
+  const runWith = (url: string) =>
+    createPrVerdictRunner({ cloneCommit: (_u, sha, dest) => defaultCloneCommit(url, sha, dest) })(request(), { liveGraph: makeGraph() }).catch((e) => e) as Promise<PrVerdictError>
+
+  it('a server that sends nothing is a timeout, with the text hosted runs log today', async () => {
+    const url = await serve(() => {})
+    const err = await runWith(url)
+    expect(err).toMatchObject({ status: 422, stage: 'clone-base', cloneFailure: 'timeout', message: 'clone-base failed: Request timed out' })
+  }, 20_000)
+
+  it('a server that drops the connection mid-answer is aborted', async () => {
+    const url = await serve((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement' })
+      res.write('001e# service=git-upload-pack\n')
+      setTimeout(() => res.socket?.destroy(), 50)
+    })
+    const err = await runWith(url)
+    expect(err).toMatchObject({ status: 422, stage: 'clone-base', cloneFailure: 'aborted' })
+  }, 20_000)
+})
+
+describe("the clone's transport (neat#2486)", () => {
+  const servers: Server[] = []
+  afterEach(async () => {
+    for (const s of servers.splice(0)) await new Promise<void>((r) => s.close(() => r()))
+  })
+  async function serve(handler: Parameters<typeof createServer>[1]): Promise<number> {
+    const server = createServer(handler)
+    servers.push(server)
+    server.on('connection', (socket) => server.once('close', () => socket.destroy()))
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    return (server.address() as AddressInfo).port
+  }
+  const headers = { Authorization: 'Basic dG9rZW4=', accept: 'x/y' }
+
+  it('a redirect to another origin never gets the credential, on that hop or a later one', async () => {
+    const seen: (string | undefined)[] = []
+    const other = await serve((req, res) => {
+      seen.push(req.headers.authorization)
+      if (req.url === '/x') res.writeHead(302, { location: '/y' }).end()
+      else res.end(req.headers.accept)
+    })
+    const first = await serve((_req, res) => void res.writeHead(302, { location: `http://127.0.0.1:${other}/x` }).end())
+    const res = await cloneHttp().request({ url: `http://127.0.0.1:${first}/`, headers })
+    expect(await text(res.body)).toBe('x/y')
+    expect(seen).toEqual([undefined, undefined])
+  })
+
+  it('a redirect on the same origin keeps it, for a renamed repo', async () => {
+    const port = await serve((req, res) => {
+      if (req.url === '/old') res.writeHead(301, { location: '/new' }).end()
+      else res.end(req.headers.authorization)
+    })
+    const res = await cloneHttp().request({ url: `http://127.0.0.1:${port}/old`, headers })
+    expect(await text(res.body)).toBe(headers.Authorization)
+  })
+
+  it('an answer that stalls part way is a timeout', async () => {
+    const port = await serve((_req, res) => void res.writeHead(200).write('part'))
+    const http = cloneHttp(100)
+    const res = await http.request({ url: `http://127.0.0.1:${port}/` })
+    await expect(text(res.body)).rejects.toThrow('Request timed out')
+    expect(cloneFailureOf(http.failure())).toBe('timeout')
+  })
+
+  it('the idle limit covers connecting', async () => {
+    const connect = vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(function (this: net.Socket) {
+      Object.assign(this, { connecting: true })
+      return this
+    })
+    try {
+      await expect(cloneHttp(100).request({ url: 'http://127.0.0.1:9/' })).rejects.toThrow('Request timed out')
+    } finally {
+      connect.mockRestore()
+    }
+  }, 3_000)
+})
+
+async function text(body: AsyncIterable<Uint8Array>): Promise<string> {
+  const parts: Uint8Array[] = []
+  for await (const part of body) parts.push(part)
+  return Buffer.concat(parts).toString()
+}
 
 describe('parsePrVerdictRequest', () => {
   const body = (over: Record<string, unknown> = {}) => ({ ...request(), ...over })
@@ -430,9 +578,22 @@ describe('POST /pr-verdict', () => {
       const res = await a.inject({ method: 'POST', url: '/projects/shop/pr-verdict', payload: request() })
       expect(res.statusCode).toBe(s)
       if (s === 422) expect(res.json()).toMatchObject({ stage: 'extract-head', project: 'shop' })
+      if (s === 422) expect(res.json()).not.toHaveProperty('cloneFailure')
       if (s === 429) expect(res.headers['retry-after']).toBe('30')
       await a.close()
     }
+  })
+
+  it("sends a failed clone's reason beside the unchanged text (neat#2486)", async () => {
+    const a = await app({
+      prVerdict: async () => {
+        throw new PrVerdictError('clone-base failed: Request timed out', 422, 'clone-base', undefined, 'timeout')
+      },
+    })
+    const res = await a.inject({ method: 'POST', url: '/projects/shop/pr-verdict', payload: request() })
+    expect(res.statusCode).toBe(422)
+    expect(res.json()).toEqual({ error: 'clone-base failed: Request timed out', project: 'shop', stage: 'clone-base', cloneFailure: 'timeout' })
+    await a.close()
   })
 
   it('is 400 for a bad body, 404 for a project it doesn’t host, 401 without the token', async () => {
@@ -506,5 +667,58 @@ describe('prVerdictTimeoutFromEnv (#1995)', () => {
       if (before === undefined) delete process.env.NEAT_PR_VERDICT_TIMEOUT_MS
       else process.env.NEAT_PR_VERDICT_TIMEOUT_MS = before
     }
+  })
+})
+
+// ADR-325 (Deniz, 2026-12-24): the control plane sends the project's own ceilings in the body, only when
+// set. Absent, over the default warns; a pre-0.14.2 control plane that sends nothing gets the warning.
+describe('POST /pr-verdict: the project\'s own blast-radius ceiling (ADR-325)', () => {
+  const many: Record<string, string> = {}
+  for (let i = 0; i < 60; i++) many[`src/m${i}.js`] = `exports.v${i}=${i}`
+  const headMany: Record<string, string> = {}
+  for (let i = 0; i < 60; i++) headMany[`src/m${i}.js`] = `exports.v${i}=${i + 1}`
+
+  async function app() {
+    const dir = await tmp('neat-pr-ceiling-')
+    const registry = new Projects()
+    registry.set('shop', { paths: pathsForProject('shop', dir) })
+    // The real runner over fixture clones: base and head differ in 60 files and nothing else.
+    const prVerdict = createPrVerdictRunner({
+      cloneCommit: async (_u, sha, dest) => write(dest, sha === BASE ? { ...BASE_TREE, ...many } : { ...BASE_TREE, ...headMany }),
+    })
+    return buildApi({ projects: registry, prVerdict })
+  }
+  const blastOf = (body: { gate: { conditions: Array<{ name: string; status: string }> } }) => body.gate.conditions.find((c) => c.name === 'blast-radius')!
+
+  it('with no ceiling sent, over the default is advisory and does not fail the gate', async () => {
+    const a = await app()
+    const res = await a.inject({ method: 'POST', url: '/projects/shop/pr-verdict', payload: request() })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    expect(blastOf(body).status).toBe('fail')
+    expect(body.gate.advisory).toContain('blast-radius')
+    // tests is unknown on the hosted path (Recon decides it); blast radius is not what holds the gate.
+    expect(body.gate.conditions.filter((c: { name: string; status: string }) => c.status !== 'pass').map((c: { name: string }) => c.name)).toEqual(['blast-radius', 'tests'])
+    await a.close()
+  })
+
+  it('with the project\'s ceiling sent, over it blocks', async () => {
+    const a = await app()
+    const res = await a.inject({ method: 'POST', url: '/projects/shop/pr-verdict', payload: { ...request(), gate: { blastRadius: { maxFiles: 50 } } } })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    expect(blastOf(body).status).toBe('fail')
+    expect(body.gate.advisory ?? []).not.toContain('blast-radius')
+    expect(body.gate.passed).toBe(false)
+    await a.close()
+  })
+
+  it('refuses a ceiling that is not a positive whole number, or an empty one', async () => {
+    const a = await app()
+    for (const blastRadius of [{ maxFiles: 0 }, { maxServices: 1.5 }, {}]) {
+      const res = await a.inject({ method: 'POST', url: '/projects/shop/pr-verdict', payload: { ...request(), gate: { blastRadius } } })
+      expect(res.statusCode).toBe(400)
+    }
+    await a.close()
   })
 })

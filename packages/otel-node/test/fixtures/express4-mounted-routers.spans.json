@@ -1,0 +1,1266 @@
+[
+ {
+  "scope": "@opentelemetry/instrumentation-http",
+  "traceId": "0c1cd26ab211de7c6a64e276e7b69c20",
+  "spanId": "64c8c2531a8d8f61",
+  "kind": 2,
+  "name": "GET /api/tags",
+  "attributes": {
+   "http.url": "http://127.0.0.1:4398/api/tags",
+   "http.host": "127.0.0.1:4398",
+   "net.host.name": "127.0.0.1",
+   "http.method": "GET",
+   "http.scheme": "http",
+   "http.target": "/api/tags",
+   "http.flavor": "1.1",
+   "net.transport": "ip_tcp",
+   "code.file.path": "app.cjs",
+   "code.line.number": 4,
+   "code.function.name": "Object.<anonymous>",
+   "net.host.ip": "::ffff:127.0.0.1",
+   "net.host.port": 4398,
+   "http.status_code": 200,
+   "http.status_text": "OK",
+   "http.route": "/api/tags"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "0c1cd26ab211de7c6a64e276e7b69c20",
+  "spanId": "52607f7a67ef1dfd",
+  "parentSpanId": "64c8c2531a8d8f61",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "0c1cd26ab211de7c6a64e276e7b69c20",
+  "spanId": "5536ef8018306d56",
+  "parentSpanId": "64c8c2531a8d8f61",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "0c1cd26ab211de7c6a64e276e7b69c20",
+  "spanId": "46829ef94505069c",
+  "parentSpanId": "64c8c2531a8d8f61",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "0c1cd26ab211de7c6a64e276e7b69c20",
+  "spanId": "4844bc5c849086fc",
+  "parentSpanId": "64c8c2531a8d8f61",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "0c1cd26ab211de7c6a64e276e7b69c20",
+  "spanId": "ac6b831f58b21bd0",
+  "parentSpanId": "64c8c2531a8d8f61",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "0c1cd26ab211de7c6a64e276e7b69c20",
+  "spanId": "ed37748267c9d1d6",
+  "parentSpanId": "64c8c2531a8d8f61",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "0c1cd26ab211de7c6a64e276e7b69c20",
+  "spanId": "a3600269c80fc717",
+  "parentSpanId": "64c8c2531a8d8f61",
+  "kind": 1,
+  "name": "request handler - /api/tags",
+  "attributes": {
+   "http.route": "/api/tags",
+   "express.name": "/api/tags",
+   "express.type": "request_handler"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "989de575a848bef2b88fc952dd06f88a",
+  "spanId": "12e7976609d4b2a7",
+  "parentSpanId": "16d0695ce8aa3cb3",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "989de575a848bef2b88fc952dd06f88a",
+  "spanId": "2b726fe77af248bb",
+  "parentSpanId": "16d0695ce8aa3cb3",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "989de575a848bef2b88fc952dd06f88a",
+  "spanId": "4de51e03dab25c30",
+  "parentSpanId": "16d0695ce8aa3cb3",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "989de575a848bef2b88fc952dd06f88a",
+  "spanId": "b3670cb112caee7b",
+  "parentSpanId": "16d0695ce8aa3cb3",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "989de575a848bef2b88fc952dd06f88a",
+  "spanId": "8a661a167041a80a",
+  "parentSpanId": "16d0695ce8aa3cb3",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "989de575a848bef2b88fc952dd06f88a",
+  "spanId": "2dc586b0aa3abcdd",
+  "parentSpanId": "16d0695ce8aa3cb3",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "989de575a848bef2b88fc952dd06f88a",
+  "spanId": "b5ee75736b21fa38",
+  "parentSpanId": "16d0695ce8aa3cb3",
+  "kind": 1,
+  "name": "router - /articles",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/articles",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "989de575a848bef2b88fc952dd06f88a",
+  "spanId": "81f86ca959c3e182",
+  "parentSpanId": "16d0695ce8aa3cb3",
+  "kind": 1,
+  "name": "request handler - /articles",
+  "attributes": {
+   "http.route": "/articles",
+   "express.name": "/articles",
+   "express.type": "request_handler"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-http",
+  "traceId": "989de575a848bef2b88fc952dd06f88a",
+  "spanId": "16d0695ce8aa3cb3",
+  "kind": 2,
+  "name": "GET /articles",
+  "attributes": {
+   "http.url": "http://127.0.0.1:4398/api/articles",
+   "http.host": "127.0.0.1:4398",
+   "net.host.name": "127.0.0.1",
+   "http.method": "GET",
+   "http.scheme": "http",
+   "http.target": "/api/articles",
+   "http.flavor": "1.1",
+   "net.transport": "ip_tcp",
+   "code.file.path": "app.cjs",
+   "code.line.number": 7,
+   "code.function.name": "Object.<anonymous>",
+   "net.host.ip": "::ffff:127.0.0.1",
+   "net.host.port": 4398,
+   "http.status_code": 200,
+   "http.status_text": "OK",
+   "http.route": "/articles"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "019830c52cdebd75bf7051285dc21f6a",
+  "spanId": "b3330c653d872970",
+  "parentSpanId": "bcb285351b14de6f",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "019830c52cdebd75bf7051285dc21f6a",
+  "spanId": "f9d36d370785bd8e",
+  "parentSpanId": "bcb285351b14de6f",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "019830c52cdebd75bf7051285dc21f6a",
+  "spanId": "f70510316312cae5",
+  "parentSpanId": "bcb285351b14de6f",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "019830c52cdebd75bf7051285dc21f6a",
+  "spanId": "48da234aaf180f52",
+  "parentSpanId": "bcb285351b14de6f",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "019830c52cdebd75bf7051285dc21f6a",
+  "spanId": "5e095bd03bfbf0e6",
+  "parentSpanId": "bcb285351b14de6f",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "019830c52cdebd75bf7051285dc21f6a",
+  "spanId": "d26679e7c1e6aa27",
+  "parentSpanId": "bcb285351b14de6f",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "019830c52cdebd75bf7051285dc21f6a",
+  "spanId": "72b39b01c860124f",
+  "parentSpanId": "bcb285351b14de6f",
+  "kind": 1,
+  "name": "router - /articles",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/articles",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "019830c52cdebd75bf7051285dc21f6a",
+  "spanId": "0b8db5d311311095",
+  "parentSpanId": "bcb285351b14de6f",
+  "kind": 1,
+  "name": "request handler - /articles/feed",
+  "attributes": {
+   "http.route": "/articles/feed",
+   "express.name": "/articles/feed",
+   "express.type": "request_handler"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-http",
+  "traceId": "019830c52cdebd75bf7051285dc21f6a",
+  "spanId": "bcb285351b14de6f",
+  "kind": 2,
+  "name": "GET /articles/feed",
+  "attributes": {
+   "http.url": "http://127.0.0.1:4398/api/articles/feed",
+   "http.host": "127.0.0.1:4398",
+   "net.host.name": "127.0.0.1",
+   "http.method": "GET",
+   "http.scheme": "http",
+   "http.target": "/api/articles/feed",
+   "http.flavor": "1.1",
+   "net.transport": "ip_tcp",
+   "code.file.path": "app.cjs",
+   "code.line.number": 8,
+   "code.function.name": "Object.<anonymous>",
+   "net.host.ip": "::ffff:127.0.0.1",
+   "net.host.port": 4398,
+   "http.status_code": 200,
+   "http.status_text": "OK",
+   "http.route": "/articles/feed"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "ef3e24ee0099f016e04c96659fa4b080",
+  "spanId": "d6726052541bcb4b",
+  "parentSpanId": "74528c04e902caa3",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "ef3e24ee0099f016e04c96659fa4b080",
+  "spanId": "5bbd29c35a1956cb",
+  "parentSpanId": "74528c04e902caa3",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "ef3e24ee0099f016e04c96659fa4b080",
+  "spanId": "3ed6278472e28de2",
+  "parentSpanId": "74528c04e902caa3",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "ef3e24ee0099f016e04c96659fa4b080",
+  "spanId": "6a226f93c476469e",
+  "parentSpanId": "74528c04e902caa3",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "ef3e24ee0099f016e04c96659fa4b080",
+  "spanId": "759df8d879163cae",
+  "parentSpanId": "74528c04e902caa3",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "ef3e24ee0099f016e04c96659fa4b080",
+  "spanId": "d7e2dc57da0354ea",
+  "parentSpanId": "74528c04e902caa3",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "ef3e24ee0099f016e04c96659fa4b080",
+  "spanId": "5847aaaba6885c10",
+  "parentSpanId": "74528c04e902caa3",
+  "kind": 1,
+  "name": "router - /articles",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/articles",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-http",
+  "traceId": "ef3e24ee0099f016e04c96659fa4b080",
+  "spanId": "74528c04e902caa3",
+  "kind": 2,
+  "name": "GET /articles/:slug",
+  "attributes": {
+   "http.url": "http://127.0.0.1:4398/api/articles/how-to-train-your-dragon",
+   "http.host": "127.0.0.1:4398",
+   "net.host.name": "127.0.0.1",
+   "http.method": "GET",
+   "http.scheme": "http",
+   "http.target": "/api/articles/how-to-train-your-dragon",
+   "http.flavor": "1.1",
+   "net.transport": "ip_tcp",
+   "code.file.path": "app.cjs",
+   "code.line.number": 9,
+   "code.function.name": "Object.<anonymous>",
+   "net.host.ip": "::ffff:127.0.0.1",
+   "net.host.port": 4398,
+   "http.status_code": 200,
+   "http.status_text": "OK",
+   "http.route": "/articles/:slug"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "ef3e24ee0099f016e04c96659fa4b080",
+  "spanId": "b8f8bada22a40ddf",
+  "parentSpanId": "74528c04e902caa3",
+  "kind": 1,
+  "name": "request handler - /articles/:slug",
+  "attributes": {
+   "http.route": "/articles/:slug",
+   "express.name": "/articles/:slug",
+   "express.type": "request_handler"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "945498cf51eb6949740c965220e9ec01",
+  "spanId": "acf0afff37ea1128",
+  "parentSpanId": "b93a605ee70d58a2",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "945498cf51eb6949740c965220e9ec01",
+  "spanId": "836ca9ee6f1e13b7",
+  "parentSpanId": "b93a605ee70d58a2",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "945498cf51eb6949740c965220e9ec01",
+  "spanId": "739600f002f5c7f4",
+  "parentSpanId": "b93a605ee70d58a2",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "945498cf51eb6949740c965220e9ec01",
+  "spanId": "187845118f5aff0c",
+  "parentSpanId": "b93a605ee70d58a2",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "945498cf51eb6949740c965220e9ec01",
+  "spanId": "1453f0cbf3bc14a1",
+  "parentSpanId": "b93a605ee70d58a2",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "945498cf51eb6949740c965220e9ec01",
+  "spanId": "9e9a0c80cd101642",
+  "parentSpanId": "b93a605ee70d58a2",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "945498cf51eb6949740c965220e9ec01",
+  "spanId": "84b5fb345424c6d6",
+  "parentSpanId": "b93a605ee70d58a2",
+  "kind": 1,
+  "name": "router - /articles",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/articles",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "945498cf51eb6949740c965220e9ec01",
+  "spanId": "c66364e29d688cb8",
+  "parentSpanId": "b93a605ee70d58a2",
+  "kind": 1,
+  "name": "router - /users/login",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/users/login",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "945498cf51eb6949740c965220e9ec01",
+  "spanId": "e6d36562ea613ac1",
+  "parentSpanId": "b93a605ee70d58a2",
+  "kind": 1,
+  "name": "request handler - /user",
+  "attributes": {
+   "http.route": "/user",
+   "express.name": "/user",
+   "express.type": "request_handler"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-http",
+  "traceId": "945498cf51eb6949740c965220e9ec01",
+  "spanId": "b93a605ee70d58a2",
+  "kind": 2,
+  "name": "GET /user",
+  "attributes": {
+   "http.url": "http://127.0.0.1:4398/api/user",
+   "http.host": "127.0.0.1:4398",
+   "net.host.name": "127.0.0.1",
+   "http.method": "GET",
+   "http.scheme": "http",
+   "http.target": "/api/user",
+   "http.flavor": "1.1",
+   "net.transport": "ip_tcp",
+   "code.file.path": "app.cjs",
+   "code.line.number": 20,
+   "code.function.name": "Object.<anonymous>",
+   "net.host.ip": "::ffff:127.0.0.1",
+   "net.host.port": 4398,
+   "http.status_code": 401,
+   "http.status_text": "UNAUTHORIZED",
+   "http.route": "/user"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e2ab2726056e6dfc537295a2b8128b55",
+  "spanId": "07411f5d16ffb090",
+  "parentSpanId": "6da75cf9db3e414f",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e2ab2726056e6dfc537295a2b8128b55",
+  "spanId": "dc73428232960cd9",
+  "parentSpanId": "6da75cf9db3e414f",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e2ab2726056e6dfc537295a2b8128b55",
+  "spanId": "18832b84b5443bdf",
+  "parentSpanId": "6da75cf9db3e414f",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e2ab2726056e6dfc537295a2b8128b55",
+  "spanId": "729dcc2bffa4ff85",
+  "parentSpanId": "6da75cf9db3e414f",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e2ab2726056e6dfc537295a2b8128b55",
+  "spanId": "0b1d5304c914e285",
+  "parentSpanId": "6da75cf9db3e414f",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e2ab2726056e6dfc537295a2b8128b55",
+  "spanId": "e8283bd4cc6f41bf",
+  "parentSpanId": "6da75cf9db3e414f",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e2ab2726056e6dfc537295a2b8128b55",
+  "spanId": "03aa0e71d8f9fb3d",
+  "parentSpanId": "6da75cf9db3e414f",
+  "kind": 1,
+  "name": "router - /articles",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/articles",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e2ab2726056e6dfc537295a2b8128b55",
+  "spanId": "97c2b7d2a3a37411",
+  "parentSpanId": "6da75cf9db3e414f",
+  "kind": 1,
+  "name": "router - /users/login",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/users/login",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-http",
+  "traceId": "e2ab2726056e6dfc537295a2b8128b55",
+  "spanId": "6da75cf9db3e414f",
+  "kind": 2,
+  "name": "GET /",
+  "attributes": {
+   "http.url": "http://127.0.0.1:4398/api/nope",
+   "http.host": "127.0.0.1:4398",
+   "net.host.name": "127.0.0.1",
+   "http.method": "GET",
+   "http.scheme": "http",
+   "http.target": "/api/nope",
+   "http.flavor": "1.1",
+   "net.transport": "ip_tcp",
+   "code.file.path": "app.cjs",
+   "code.line.number": 17,
+   "code.function.name": "Object.<anonymous>",
+   "net.host.ip": "::ffff:127.0.0.1",
+   "net.host.port": 4398,
+   "http.status_code": 404,
+   "http.status_text": "NOT FOUND",
+   "http.route": "/"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "a59cfeeb421da46b7ad2294bff5aaa98",
+  "spanId": "198478e97a3bc33f",
+  "parentSpanId": "020a3f6339aabc49",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "a59cfeeb421da46b7ad2294bff5aaa98",
+  "spanId": "c9f72cd26e66c7c2",
+  "parentSpanId": "020a3f6339aabc49",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "a59cfeeb421da46b7ad2294bff5aaa98",
+  "spanId": "9102245c752ef6e2",
+  "parentSpanId": "020a3f6339aabc49",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "a59cfeeb421da46b7ad2294bff5aaa98",
+  "spanId": "ccdae8226fb0f64f",
+  "parentSpanId": "020a3f6339aabc49",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "a59cfeeb421da46b7ad2294bff5aaa98",
+  "spanId": "2761fcf6c0680f52",
+  "parentSpanId": "020a3f6339aabc49",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "a59cfeeb421da46b7ad2294bff5aaa98",
+  "spanId": "890a8a2058336cfd",
+  "parentSpanId": "020a3f6339aabc49",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "a59cfeeb421da46b7ad2294bff5aaa98",
+  "spanId": "8e1c9281e80c18a3",
+  "parentSpanId": "020a3f6339aabc49",
+  "kind": 1,
+  "name": "router - /articles",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/articles",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "a59cfeeb421da46b7ad2294bff5aaa98",
+  "spanId": "d7452f25eae571e7",
+  "parentSpanId": "020a3f6339aabc49",
+  "kind": 1,
+  "name": "router - /users/login",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/users/login",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-http",
+  "traceId": "a59cfeeb421da46b7ad2294bff5aaa98",
+  "spanId": "020a3f6339aabc49",
+  "kind": 2,
+  "name": "GET /",
+  "attributes": {
+   "http.url": "http://127.0.0.1:4398/api",
+   "http.host": "127.0.0.1:4398",
+   "net.host.name": "127.0.0.1",
+   "http.method": "GET",
+   "http.scheme": "http",
+   "http.target": "/api",
+   "http.flavor": "1.1",
+   "net.transport": "ip_tcp",
+   "code.file.path": "app.cjs",
+   "code.line.number": 17,
+   "code.function.name": "Object.<anonymous>",
+   "net.host.ip": "::ffff:127.0.0.1",
+   "net.host.port": 4398,
+   "http.status_code": 404,
+   "http.status_text": "NOT FOUND",
+   "http.route": "/"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "f7bbcba270eac61901cd9eea015ae11e",
+  "spanId": "6c8c03267d7fca25",
+  "parentSpanId": "fc6519d299b3cf11",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "f7bbcba270eac61901cd9eea015ae11e",
+  "spanId": "e75900597a88b41d",
+  "parentSpanId": "fc6519d299b3cf11",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "f7bbcba270eac61901cd9eea015ae11e",
+  "spanId": "bc942d8322fc0841",
+  "parentSpanId": "fc6519d299b3cf11",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "f7bbcba270eac61901cd9eea015ae11e",
+  "spanId": "855aa65eb437d36b",
+  "parentSpanId": "fc6519d299b3cf11",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "f7bbcba270eac61901cd9eea015ae11e",
+  "spanId": "4d9806c38edfa9db",
+  "parentSpanId": "fc6519d299b3cf11",
+  "kind": 1,
+  "name": "request handler - /",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/",
+   "express.type": "request_handler"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-http",
+  "traceId": "f7bbcba270eac61901cd9eea015ae11e",
+  "spanId": "fc6519d299b3cf11",
+  "kind": 2,
+  "name": "GET /",
+  "attributes": {
+   "http.url": "http://127.0.0.1:4398/",
+   "http.host": "127.0.0.1:4398",
+   "net.host.name": "127.0.0.1",
+   "http.method": "GET",
+   "http.scheme": "http",
+   "http.target": "/",
+   "http.flavor": "1.1",
+   "net.transport": "ip_tcp",
+   "code.file.path": "app.cjs",
+   "code.line.number": 19,
+   "code.function.name": "Object.<anonymous>",
+   "net.host.ip": "::ffff:127.0.0.1",
+   "net.host.port": 4398,
+   "http.status_code": 200,
+   "http.status_text": "OK",
+   "http.route": "/"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e0bcc4b8426d51b785716aa979511f6c",
+  "spanId": "3dd7f5754c077cf2",
+  "parentSpanId": "c55fb2f7021ebc5a",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e0bcc4b8426d51b785716aa979511f6c",
+  "spanId": "e3b11534119d3e9d",
+  "parentSpanId": "c55fb2f7021ebc5a",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e0bcc4b8426d51b785716aa979511f6c",
+  "spanId": "49b815974219ffd3",
+  "parentSpanId": "c55fb2f7021ebc5a",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e0bcc4b8426d51b785716aa979511f6c",
+  "spanId": "5ca515487463d7fb",
+  "parentSpanId": "c55fb2f7021ebc5a",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e0bcc4b8426d51b785716aa979511f6c",
+  "spanId": "581c0d80c8f565b6",
+  "parentSpanId": "c55fb2f7021ebc5a",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e0bcc4b8426d51b785716aa979511f6c",
+  "spanId": "04aadcd8d2d67cc7",
+  "parentSpanId": "c55fb2f7021ebc5a",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-http",
+  "traceId": "e0bcc4b8426d51b785716aa979511f6c",
+  "spanId": "c55fb2f7021ebc5a",
+  "kind": 2,
+  "name": "POST /articles",
+  "attributes": {
+   "http.url": "http://127.0.0.1:4398/api/articles",
+   "http.host": "127.0.0.1:4398",
+   "net.host.name": "127.0.0.1",
+   "http.method": "POST",
+   "http.scheme": "http",
+   "http.target": "/api/articles",
+   "http.flavor": "1.1",
+   "net.transport": "ip_tcp",
+   "code.file.path": "app.cjs",
+   "code.line.number": 20,
+   "code.function.name": "Object.<anonymous>",
+   "net.host.ip": "::ffff:127.0.0.1",
+   "net.host.port": 4398,
+   "http.status_code": 401,
+   "http.status_text": "UNAUTHORIZED",
+   "http.route": "/articles"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e0bcc4b8426d51b785716aa979511f6c",
+  "spanId": "d0c609f6bc986f86",
+  "parentSpanId": "c55fb2f7021ebc5a",
+  "kind": 1,
+  "name": "router - /articles",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/articles",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "e0bcc4b8426d51b785716aa979511f6c",
+  "spanId": "99716f9459de2013",
+  "parentSpanId": "c55fb2f7021ebc5a",
+  "kind": 1,
+  "name": "request handler - /articles",
+  "attributes": {
+   "http.route": "/articles",
+   "express.name": "/articles",
+   "express.type": "request_handler"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "b392a88051850ec404e3c07674e8ac81",
+  "spanId": "c200772c1e2e449d",
+  "parentSpanId": "4872638bbbe3bc9b",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "b392a88051850ec404e3c07674e8ac81",
+  "spanId": "9d10e47d0d771a9e",
+  "parentSpanId": "4872638bbbe3bc9b",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "b392a88051850ec404e3c07674e8ac81",
+  "spanId": "a75b11aabfe57e34",
+  "parentSpanId": "4872638bbbe3bc9b",
+  "kind": 1,
+  "name": "middleware - __neatHandler",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "__neatHandler",
+   "express.type": "middleware"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "b392a88051850ec404e3c07674e8ac81",
+  "spanId": "882ca92064688c46",
+  "parentSpanId": "4872638bbbe3bc9b",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "b392a88051850ec404e3c07674e8ac81",
+  "spanId": "c2611a439eda9081",
+  "parentSpanId": "4872638bbbe3bc9b",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "b392a88051850ec404e3c07674e8ac81",
+  "spanId": "9a3a9a7cac701add",
+  "parentSpanId": "4872638bbbe3bc9b",
+  "kind": 1,
+  "name": "router - /tags",
+  "attributes": {
+   "http.route": "/api",
+   "express.name": "/tags",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "b392a88051850ec404e3c07674e8ac81",
+  "spanId": "506ab95482a92745",
+  "parentSpanId": "4872638bbbe3bc9b",
+  "kind": 1,
+  "name": "router - /articles",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/articles",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "b392a88051850ec404e3c07674e8ac81",
+  "spanId": "e0ac149d778c5bcf",
+  "parentSpanId": "4872638bbbe3bc9b",
+  "kind": 1,
+  "name": "router - /users/login",
+  "attributes": {
+   "http.route": "/",
+   "express.name": "/users/login",
+   "express.type": "router"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-express",
+  "traceId": "b392a88051850ec404e3c07674e8ac81",
+  "spanId": "b770b4418808ef90",
+  "parentSpanId": "4872638bbbe3bc9b",
+  "kind": 1,
+  "name": "request handler - /users/login",
+  "attributes": {
+   "http.route": "/users/login",
+   "express.name": "/users/login",
+   "express.type": "request_handler"
+  }
+ },
+ {
+  "scope": "@opentelemetry/instrumentation-http",
+  "traceId": "b392a88051850ec404e3c07674e8ac81",
+  "spanId": "4872638bbbe3bc9b",
+  "kind": 2,
+  "name": "POST /users/login",
+  "attributes": {
+   "http.url": "http://127.0.0.1:4398/api/users/login",
+   "http.host": "127.0.0.1:4398",
+   "net.host.name": "127.0.0.1",
+   "http.method": "POST",
+   "http.scheme": "http",
+   "http.target": "/api/users/login",
+   "http.flavor": "1.1",
+   "net.transport": "ip_tcp",
+   "code.file.path": "app.cjs",
+   "code.line.number": 12,
+   "code.function.name": "Object.<anonymous>",
+   "net.host.ip": "::ffff:127.0.0.1",
+   "net.host.port": 4398,
+   "http.status_code": 200,
+   "http.status_text": "OK",
+   "http.route": "/users/login"
+  }
+ }
+]

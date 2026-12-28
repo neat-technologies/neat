@@ -302,3 +302,55 @@ test('the same package direct in one service and transitive in another gets both
   const lines = packageFixes([direct, trans])
   assert.equal(lines.length, 2)
 })
+
+// A version the repo doesn't pin can't be matched (dependency-inventory.md §3): with
+// nothing found, the comment leads with that, never with "no known vulnerabilities".
+const unknownN8n = [{ package: 'n8n', reason: 'env-interpolated', side: 'repo', file: 'docker-compose.yml', line: 7, image: 'docker.n8n.io/n8nio/n8n:${N8N_VERSION}', service: 'n8n' }]
+
+test('a head scan with an unknown n8n version says so instead of "no known vulnerabilities"', () => {
+  const { body } = renderSecurity({ advisories: 'osv', asOf: '2026-12-23T00:00:00Z', stale: 0, errors: [], inventory: 3, findings: [], unknownVersions: unknownN8n })
+  assert.match(body, /### NEAT security: n8n version unknown, so advisories can't be matched/)
+  assert.doesNotMatch(body, /no known vulnerabilities/)
+  assert.match(body, /`n8n` in n8n: its image tag is a variable \(`docker-compose.yml:7`\)/)
+})
+
+test('a scan diff with an unknown n8n version says so too', () => {
+  const { body } = renderSecurity({
+    advisories: 'osv', asOf: '2026-12-23T00:00:00Z', stale: 0, errors: [],
+    base: { ref: 'main', inventory: 3 }, head: { ref: 'pr', inventory: 3 },
+    introduced: [], removed: [], stillPresent: [], context: { introduced: [], removed: [] },
+    unknownVersions: unknownN8n,
+  })
+  assert.match(body, /### NEAT security: n8n version unknown, so advisories can't be matched/)
+  assert.doesNotMatch(body, /no known vulnerabilities/)
+})
+
+test('with no unknown version the clean headline is unchanged', () => {
+  const { body } = renderSecurity({ advisories: 'osv', asOf: '2026-12-23T00:00:00Z', stale: 0, errors: [], inventory: 3, findings: [] })
+  assert.match(body, /no known vulnerabilities in imported dependencies at this PR's head/)
+})
+
+const step = (over = {}) => ({ workflow: 'Deploy', step: 'Clone repo', symbol: 's', file: 'flows/deploy.json', line: 13, type: 'n8n-nodes-base.git', typeVersion: 1, provenance: 'EXTRACTED', ...over })
+const stepCard = (steps, more = 0) =>
+  card({ dependency: { name: 'n8n', version: '1.50.0' }, reachability: { level: 'reachable-static', importers: [], workflowSteps: { steps, more, disabled: 0 } } })
+
+test('an n8n advisory reached by a workflow step names the step, and does not say n8n is imported', () => {
+  const r = renderSecurity(diff({ introduced: [entry(null, stepCard([step()]))] }))
+  assert.match(r.body, /this PR introduces 1 known vulnerability in imported dependencies or n8n nodes a workflow uses/)
+  assert.match(r.body, /affected node used by a workflow step/)
+  assert.match(r.body, /used by step `Clone repo` in workflow `Deploy` \(`flows\/deploy\.json:13`\)\. Its mode and options are not checked\./)
+  assert.equal(r.introduced, 1)
+  assert.equal(securityGateFails(r, 'fail'), true)
+})
+
+test('a step name cannot leave its code span, and the list is bounded', () => {
+  const line = cardLine(stepCard([step({ step: 'x` @someone\n# hi' }), step(), step(), step()], 6))
+  assert.ok(line.includes('`x @someone # hi`'))
+  assert.ok(!line.includes('\n'))
+  assert.match(line, / and 7 more\./)
+})
+
+test('a card with no workflow step reads as it did', () => {
+  assert.ok(!cardLine(card()).includes('workflow'))
+  assert.ok(!cardLine(card({ reachability: { workflowSteps: { steps: [], more: 0, disabled: 2 } } })).includes('workflow'))
+})

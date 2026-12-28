@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { GateUnknownReason } from '@neat.is/types'
+import type { GateProviderResult } from '../gate-providers.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import {
   bootFailureReason,
@@ -13,8 +14,9 @@ import {
   type AppResponse,
   type BootFailure,
 } from './app.js'
-import { bootCompose, type BootedService, type ServiceState } from './compose-boot.js'
+import { bootCompose, notReadyText, type BootedService, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
+import { leavesRepository } from './context.js'
 import { createInternalNetwork, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec } from './docker.js'
 import { STUB_LIMITS } from './stub-container.js'
 
@@ -26,14 +28,23 @@ import { STUB_LIMITS } from './stub-container.js'
 /** A booted service's state, as the gate's reason (no-regression-gate.md section 5). */
 export const SERVICE_STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUnknownReason> = {
   'build-failed': 'build-failed',
+  'layer-failed': 'sandbox-unavailable',
+  'outside-repo': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
+  'user-refused': 'sandbox-unavailable',
+  'setup-failed': 'sandbox-unavailable',
+  'port-guessed': 'sandbox-unavailable',
 }
+
+/** An unknown over a service that stopped, with what may be why as its coverage note: a hosted run sends that, never the detail. */
+export const withWhy = (r: GateProviderResult, mayBeWhy?: string): GateProviderResult =>
+  mayBeWhy ? ({ ...r, coverage: { note: mayBeWhy } } as GateProviderResult) : r
 
 /** Where one request can go: a sender, or why the target can't be judged. */
 export type ComposeTarget =
   | { ok: true; service: string; send: (request: AppRequest) => Promise<AppResponse | null> }
-  | { ok: false; service: string; reason?: GateUnknownReason; detail: string }
+  | { ok: false; service: string; reason?: GateUnknownReason; detail: string; /** BootedService's. */ mayBeWhy?: string }
 
 export interface ComposeTopology {
   /** The services that booted, in start order. */
@@ -47,6 +58,9 @@ export interface ComposeTopology {
 export type ComposeRun<T> =
   | { ok: true; value: T; notes: string[] }
   | { ok: false; reason?: GateUnknownReason; detail: string; notes: string[] }
+
+/** A compose file that is a link out of the repository is never read: what it names is not the repo's (sandbox-qa.md section 1). */
+export const COMPOSE_OUTSIDE_REPO = 'the compose file points outside the repository, so NEAT did not read it'
 
 /** The checkout's compose file, when it has one: the switch between one app and a topology. */
 export async function composeFileOf(dir: string): Promise<string | null> {
@@ -63,6 +77,7 @@ export async function withComposeTopology<T>(
   composeFile: string,
   fn: (topology: ComposeTopology) => Promise<T>,
 ): Promise<ComposeRun<T>> {
+  if (await leavesRepository(dir, composeFile)) return { ok: false, reason: 'sandbox-unavailable', detail: COMPOSE_OUTSIDE_REPO, notes: [] }
   const raw = await readComposeServices(composeFile).catch(() => null)
   if (!raw) return { ok: false, reason: 'no-runtime-plan', detail: 'the compose file could not be read', notes: [] }
   const plan = planComposeBoot({ services: raw })
@@ -97,7 +112,7 @@ export async function withComposeTopology<T>(
         const state = b && b.state !== 'ready' ? b.state : undefined
         // A state says whose; with none, a service the boot never started is NEAT's, one with no port the repo's.
         const reason = state ? SERVICE_STATE_REASON[state] : !b ? 'sandbox-unavailable' : 'no-runtime-plan'
-        t = { ok: false, service: name, reason, detail: `${name} is not ready${state ? ` (${state})` : ''}` }
+        t = { ok: false, service: name, reason, detail: notReadyText(name, state, b?.mayBeWhy), ...(b?.mayBeWhy ? { mayBeWhy: b.mayBeWhy } : {}) }
       } else {
         t = { ok: true, service: name, send: driverSend(exec, network, `http://${planned.aliases[0]}:${b.port}`, id) }
       }
@@ -132,7 +147,7 @@ export function driverSend(exec: Exec, network: string, baseUrl: string, id: str
 
 export type SideAnswers =
   | { ok: true; value: AppResponse[] | null; notes: string[] }
-  | { ok: false; failure?: BootFailure; reason?: GateUnknownReason; detail: string; notes: string[] }
+  | { ok: false; failure?: BootFailure; reason?: GateUnknownReason; detail: string; mayBeWhy?: string; notes: string[] }
 
 /**
  * Boot one side and send it `requests` in order (`replay`): the compose topology's root service
@@ -157,6 +172,6 @@ export async function sendToSide(exec: Exec, dir: string, requests: AppRequest[]
   })
   if (!ran.ok) return ran
   const v = ran.value
-  if (v !== null && !Array.isArray(v)) return { ok: false, ...(v.reason ? { reason: v.reason } : {}), detail: v.detail, notes: ran.notes }
+  if (v !== null && !Array.isArray(v)) return { ok: false, ...(v.reason ? { reason: v.reason } : {}), detail: v.detail, ...(v.mayBeWhy ? { mayBeWhy: v.mayBeWhy } : {}), notes: ran.notes }
   return { ok: true, value: v, notes: ran.notes }
 }
