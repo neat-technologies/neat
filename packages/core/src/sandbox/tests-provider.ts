@@ -29,7 +29,7 @@ import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
 import { commandsNotFound, missingCommandNote } from './missing-command.js'
 import { hideValues } from './example-settings.js'
-import { currentSettingsRun, keepTestFiles, withSettingsEnv, writeSettings, type EmptyDatabase } from './settings-run.js'
+import { currentSettingsRun, withSettingsEnv, writeSettings, type EmptyDatabase } from './settings-run.js'
 import { rerunFailed, RERUN_RESERVE_MS, type KeptRun, type TestsRerun } from './tests-rerun.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
@@ -334,7 +334,6 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               outcome: 'context-failed',
             })
           }
-          await keepTestFiles(contextDir)
           if (settings) await writeSettings(contextDir, settings)
 
           const build = await buildImage(exec, { contextDir, dockerfile, tag, id, timeoutMs: limits.buildTimeoutMs })

@@ -28,6 +28,8 @@ interface Behaviour {
   database?: boolean
   broken?: boolean
   migrationsFail?: boolean
+  /** A setting its migrations stop without. */
+  migrationsNeed?: string
   /** What its app prints on stdout, after what it prints on stderr. */
   then?: string
   /** A command its tests call and the image doesn't have. */
@@ -107,7 +109,7 @@ function docker() {
     if (command.includes('seed')) return ok({ code: image.side.scripts?.[command.split(' ').at(-1)!] ? 0 : 1 })
     if (command.includes('db:migrate')) {
       log.push('migrations')
-      return ok({ code: image.side.migrationsFail ? 1 : 0 })
+      return ok({ code: image.side.migrationsFail || (image.side.migrationsNeed && !image.env[image.side.migrationsNeed]) ? 1 : 0 })
     }
     if (command.includes('command -v')) return ok({ stdout: `${image.side.absent ?? ''}\n` })
     const app = args.includes('--detach')
@@ -474,7 +476,7 @@ describe('what the review of the second way found (neat#2496)', () => {
     const r = await gate('tests', { example: 'A=1\n' }, { example: 'A=1\nLOG_LEVEL=info\n', broken: true }, [], { wrap: later })
     expect(n).toBe(5)
     expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'quarantined' })
-    expect(r.detail).toContain('the setting made no difference')
+    expect(r.detail).toContain('that made no difference')
     expect(r.detail).not.toContain('still did not work')
   })
 
@@ -554,15 +556,14 @@ describe.each(CHECKS)('what holds for every check’s second way: %s', (check) =
   it('does not credit the setting for a head that only failed at first', async () => {
     const r = await gate(check, plain, adds({ turns: failed }))
     expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'quarantined' })
-    expect(r.detail).toContain('the setting made no difference')
-    expect(r.coverage?.note ?? '').not.toContain('before you deploy')
+    expect(r.coverage?.note).toBe('it passed with `NEW_MODE` and without, so that made no difference; ran with .env.example')
   })
 
   it.each(['refused', 'killed'] as const)('takes a last run that was %s for no answer', async (end) => {
     const r = await gate(check, plain, adds({ turns: [...failed, 'works', 'works', end, end] }))
     expect(r.status, r.detail).toBe('unknown')
     expect(r.detail).toContain('a last run without it gave no answer')
-    expect(r.coverage?.note ?? '').not.toContain('before you deploy')
+    expect(r.coverage?.note).toBe('it passed with `NEW_MODE`, and a run without gave no answer; ran with .env.example')
   })
 
   it('keeps the first answer when a second run with the setting does not pass', async () => {
@@ -586,6 +587,17 @@ describe.each(CHECKS)('what holds for every check’s second way: %s', (check) =
     expect(r.coverage?.note).toContain(RAN)
   })
 
+  it('passes a change whose migrations read the setting it adds too, and fails one whose migrations want an outside key', async () => {
+    const mode = await gate(check, needy, { ...needy, example: `${EXAMPLE}NEW_MODE=fast\n`, migrationsNeed: 'NEW_MODE' })
+    expect(mode.status, mode.detail).toBe('pass')
+    expect(mode.coverage?.note).toContain(`needs \`NEW_MODE\` set before you deploy; ${RAN}`)
+    const key = await gate(check, needy, { ...needy, example: `${EXAMPLE}MAIL_API_KEY=\n`, migrationsNeed: 'MAIL_API_KEY' })
+    expect(key.status, key.detail).toBe('fail')
+    expect(key.detail).toContain('migrations')
+    expect(key.coverage?.note).toContain('`MAIL_API_KEY`')
+    expect(key.coverage?.note).toContain(RAN)
+  })
+
   it('never says a value', async () => {
     const secret: Side = { example: 'TOKEN=s3cretvalue\nSHORT=zq9\n', needs: ['TOKEN'], files: ASKED }
     const names: Wrap = (exec) => async (c, a, o) => {
@@ -605,7 +617,8 @@ describe('the second way’s smaller rules (neat#2496)', () => {
     const { exec, log } = docker()
     const ctx = { baseDir: await checkout(side), headDir: await checkout(side), baseGraph: routes(), headGraph: routes(), changedPaths: [] } as unknown as GateContext
     const first: GateProviderResult = { name: 'steps', status: 'unknown', reason: 'service-exited', detail: 'a service exited' }
-    expect(await exampleSettingsWay({ exec })(provide('steps', exec), ctx, first)).toBeNull()
+    const r = await exampleSettingsWay({ exec })(provide('steps', exec), ctx, first)
+    expect(r).toEqual({ ...first, detail: "a service exited; NEAT did not try the repo's example settings, since these steps run on the compose file's services and those don't get them" })
     expect(log).toEqual([])
   })
 
@@ -654,18 +667,48 @@ describe('the second way’s smaller rules (neat#2496)', () => {
     expect(r.detail).not.toContain('also tried')
   })
 
-  it('puts test files the .dockerignore drops back in the first run too', async () => {
-    const seen: string[] = []
-    const side: Side = { files: { '.dockerignore': 'tests\n' } }
-    const wrap: Wrap = (exec) => async (c, a, o) => {
-      if (a[0] === 'build') seen.push(await fs.readFile(path.join(a.at(-1)!, '.dockerignore'), 'utf8'))
-      return exec(c, a, o)
+  it('does not fail an operation, or a spec, only head has', async () => {
+    const side: Side = { example: 'MODE=dev\n', needs: ['MODE'], files: ASKED }
+    // Base answers 404 for it, which head's spec allows.
+    const both = "openapi: 3.0.3\ninfo: { title: x, version: '1' }\npaths:\n  /x:\n    get:\n      responses: { '200': { description: ok }, '404': { description: none } }\n"
+    for (const spec of [undefined, both.replace('/x', '/other')]) {
+      const files = { '.neat/qa.json': ASKED['.neat/qa.json'], ...(spec ? { 'openapi.yaml': spec } : {}) }
+      const r = await gate('openapi', { ...side, files, answers: 404 }, { ...side, files: { ...ASKED, 'openapi.yaml': both }, answers: 500 })
+      expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'base-unrun' })
     }
-    expect((await gate('tests', side, side, [], { wrap })).status).toBe('pass')
-    expect(seen).toHaveLength(1)
-    expect(seen[0]).toContain('!**/tests/**')
-    await gate('routes', side, side, [], { wrap })
-    expect(seen[1]).toBe('tests\n')
+  })
+
+  it.each(['routes', 'openapi', 'steps'] as const)('says it was base that did not start again: %s', async (check) => {
+    const side: Side = { example: 'MODE=dev\n', needs: ['MODE'], files: ASKED }
+    // Base starts without settings, then with them, then not when the check asks it.
+    const r = await gate(check, { ...side, turns: ['broken', 'works', 'broken'] }, { ...side, answers: 500 })
+    expect(r.status, r.detail).toBe('unknown')
+    expect(r.coverage?.note).toContain("base's app started once with .env.example, and not a second time")
+    expect(r.detail).not.toContain("this change's does not")
+  })
+
+  it('leaves the first run as it is: the same copy, build and command, with an example file and a .dockerignore that drops tests', async () => {
+    const files = { ...ASKED, '.dockerignore': 'tests\n**/*.test.js\n.env\n', 'tests/a.test.js': '' }
+    for (const check of CHECKS) {
+      const seen = async (example: string | undefined): Promise<string[]> => {
+        const calls: string[] = []
+        const wrap: Wrap = (exec) => async (c, a, o) => {
+          if (a[0] === 'build') {
+            const copy = a.at(-1)!
+            expect(await fs.readFile(path.join(copy, '.dockerignore'), 'utf8')).toBe(files['.dockerignore'])
+            expect(await readPlainFile(copy, '.env')).toBeNull()
+            calls.push(await fs.readFile(a[a.indexOf('--file') + 1]!, 'utf8'))
+          }
+          calls.push(a.join(' '))
+          return exec(c, a, o)
+        }
+        const side: Side = { files, ...(example === undefined ? {} : { example }) }
+        const r = await gate(check, side, side, [], { wrap })
+        expect(r.status, r.detail).toBe('pass')
+        return calls.map((l) => l.replace(/[0-9a-f]{12}/g, 'ID').replace(/neat-(?:sandbox|way)-[\w-]+/g, 'NAME').replace(/\/\S*NAME\S*/g, 'PATH'))
+      }
+      expect(await seen(EXAMPLE)).toEqual(await seen(undefined))
+    }
   })
 })
 

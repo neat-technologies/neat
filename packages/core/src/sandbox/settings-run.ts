@@ -105,23 +105,12 @@ export function withSettingsEnv(dockerfile: string, env: Record<string, string>)
   return lines.length === 0 ? dockerfile : dockerfile.replace(/^COPY .*$/m, (copy) => [copy, ...lines].join('\n'))
 }
 
-// Test files and what runs them, put back in the tests image when the repo's `.dockerignore` drops them.
-const TEST_FILES = ['test', 'tests', 'e2e', '__tests__'].flatMap((d) => [`**/${d}`, `**/${d}/**`]).concat(['**/*.test.*', '**/*.spec.*', '**/test_*.py', '**/*_test.*', '**/conftest.py', '**/vitest.config.*', '**/vite.config.*', '**/jest.config.*', '**/.mocharc*', '**/pytest.ini', '**/tsconfig*.json'])
-
 /** Write the settings' `.env` into the image's copy of the checkout, and keep the repo's `.dockerignore` from dropping it. */
 export async function writeSettings(contextDir: string, settings: Settings): Promise<void> {
   if (settings.file === null) return
   await writeInCopy(contextDir, '.env', settings.file)
-  await putBack(contextDir, ['.env'])
-}
-
-/** Keep the repo's `.dockerignore` from dropping its test files, with settings or without. */
-export const keepTestFiles = (contextDir: string): Promise<void> => putBack(contextDir, TEST_FILES)
-
-async function putBack(contextDir: string, back: readonly string[]): Promise<void> {
   const text = await readPlainFile(contextDir, '.dockerignore')
-  if (text === null) return
-  await writeInCopy(contextDir, '.dockerignore', `${text.replace(/\n*$/, '\n')}${back.map((p) => `!${p}\n`).join('')}`)
+  if (text !== null) await writeInCopy(contextDir, '.dockerignore', `${text.replace(/\n*$/, '\n')}!.env\n`)
 }
 
 // A schema command of a tool NEAT runs itself, as one part of a build script.

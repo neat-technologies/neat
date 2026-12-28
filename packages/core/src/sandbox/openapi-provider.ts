@@ -322,8 +322,8 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
             standIn: requests[v.index]!.standIn,
             policies: p.policies,
             block: p.block,
-            // Whether base's answer fits: an operation only head declares is held to head's copy.
-            held: baseOp !== undefined || !judges.get(p.ref.spec)!.judge(p.op, answer).violates,
+            // Whether base's own spec declares it, so that base passed it.
+            held: baseOp !== undefined && !baseSpecs.absent.includes(p.ref.spec),
           })
         })
         // A required check is failed only by an operation a block rule covers.
@@ -344,7 +344,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         }
         // With example settings, base has to have passed one of them (section 11).
         const way = currentSettingsRun()
-        if (way) way.onBase = failing.some((f) => f.held) ? 'passed' : 'failed'
+        if (way) way.onBase = failing.some((f) => f.held) ? 'passed' : 'absent'
         return result('fail', `${failing.length} of ${planned.length} operations violate their spec on head and did not on base${advisoryNote}`, { ...evidence, outcome: 'failed' }, { note })
       })()
       return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }

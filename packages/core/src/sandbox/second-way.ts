@@ -34,7 +34,11 @@ const NOTE_CHARS = 200
 
 /** Head's app started and called, and something came up only then: not a head that doesn't start. */
 const startedOnce = (r: GateProviderResult): boolean => ((r.evidence as Partial<SandboxRoutesEvidence> | undefined)?.unconfirmed ?? []).length > 0
-const notBooted = (r: GateProviderResult): boolean => r.status === 'unknown' && r.reason !== undefined && NOT_BOOTED.has(r.reason) && !startedOnce(r)
+/** Nothing came up on one side or the other, for a reason of the repo's. */
+const nowhere = (r: GateProviderResult): boolean => r.status === 'unknown' && r.reason !== undefined && NOT_BOOTED.has(r.reason) && !startedOnce(r)
+/** It was base that didn't start, after head did. The reason alone reads as head's. */
+const baseDown = (r: GateProviderResult): boolean => r.status === 'unknown' && outcomeOf(r) === 'base-not-bootable'
+const notBooted = (r: GateProviderResult): boolean => nowhere(r) && !baseDown(r)
 
 interface Used {
   settings: Settings
@@ -56,7 +60,7 @@ interface Answer {
 
 export function exampleSettingsWay(options: SecondWayOptions = {}): (p: GateConditionProvider, ctx: GateContext, first: GateProviderResult) => Promise<GateProviderResult | null> {
   return async (p, ctx, first) => {
-    const found = p.name === 'tests' ? await testsAgain(p, ctx, first) : APP_CHECKS.has(p.name) && notBooted(first) ? await appAgain(p, ctx, first, options) : null
+    const found = p.name === 'tests' ? await testsAgain(p, ctx, first) : APP_CHECKS.has(p.name) && nowhere(first) ? await appAgain(p, ctx, first, options) : null
     return found && upheld(p, ctx, first, found)
   }
 }
@@ -86,10 +90,11 @@ async function upheld(p: GateConditionProvider, ctx: GateContext, first: GatePro
   // An app has to stop the way it did before: anything else is another problem.
   if (without.did === 'broken' && (without.r.status === 'fail' || outcomeOf(without.r) === outcomeOf(added.without))) return said(found)
   const passed = `with ${code(added.names.added)}, which this change adds to its example settings, it passed twice`
-  const { result: before, ...rest } = added.before
-  if (without.did === 'works') return said({ ...rest, result: unknown(before, 'quarantined', `${passed}, and without it once more it passed too, so the setting made no difference and NEAT can't say what did`) })
+  const before = added.before.result
+  const ends = (how: (list: string) => string, result: GateProviderResult): GateProviderResult => said({ result, used, lead: (chars) => fitted(added.names.added, how, chars) })
+  if (without.did === 'works') return ends((list) => `it passed with ${list} and without, so that made no difference`, unknown(before, 'quarantined', `${passed}, and without it once more it passed too, so NEAT can't say what made it pass`))
   const why = without.r.status === 'unknown' ? without.r.reason : undefined
-  return said({ ...rest, result: unknown(before, why ?? 'sandbox-unavailable', `${passed}, and a last run without it gave no answer, so NEAT can't say whether the setting is what it needed`) })
+  return ends((list) => `it passed with ${list}, and a run without gave no answer`, unknown(before, why ?? 'sandbox-unavailable', `${passed}, and a last run without it gave no answer, so NEAT can't say whether the setting is what it needed`))
 }
 
 type Did = 'works' | 'broken' | 'no answer'
@@ -146,7 +151,9 @@ const setFirst = (a: Answer): Answer => ({ ...a, lead: (chars) => fitted(a.added
 
 async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateProviderResult, options: SecondWayOptions): Promise<Answer | null> {
   // Steps on a compose topology get none of these settings.
-  if (p.name === 'steps' && ((await composeFileOf(ctx.headDir)) ?? (await composeFileOf(ctx.baseDir)))) return null
+  if (p.name === 'steps' && ((await composeFileOf(ctx.headDir)) ?? (await composeFileOf(ctx.baseDir)))) {
+    return { result: { ...first, detail: `${first.detail}; NEAT did not try the repo's example settings, since these steps run on the compose file's services and those don't get them` } }
+  }
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
   const boots = async (run: SettingsRun): Promise<boolean> => (await withSettingsRun(run, () => withSandboxedApp(ctx.baseDir, { exec, limits }, async () => true))).ok
@@ -154,7 +161,10 @@ async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateP
   let before: Answer = { result: first }
   // Head's app stopping, as the check said it with what base works with.
   let without = first
-  if (!(await boots(newRun(ctx, () => null)))) {
+  if (await boots(newRun(ctx, () => null))) {
+    // Head started and base didn't, and now base does: nothing here is about a setting.
+    if (baseDown(first)) return null
+  } else {
     base = await readSettings(ctx.baseDir)
     if (!base) return null
     const settings = base
@@ -164,16 +174,22 @@ async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateP
     const used = { settings, run }
     const head = await checkWith(p, ctx, run)
     if (head.status !== 'unknown' || startedOnce(head)) return { result: head, used }
+    if (baseDown(head)) {
+      const ran = `base's app started once with ${given(settings)}, and not a second time`
+      return { result: { ...head, detail: `${head.detail}; ${ran}` }, used, ran }
+    }
+    without = head
     const step = run.failed.get(ctx.headDir)
     if (step) {
       // Base's app started, so its own ran to the end.
       run.onBase = 'passed'
-      return { result: failed(first, `the repo's own ${step} ${step === 'seed' ? 'fails' : 'fail'} on an empty database with this change, and ${step === 'seed' ? 'works' : 'work'} on base`), used }
+      before = { result: failed(first, `the repo's own ${step} ${step === 'seed' ? 'fails' : 'fail'} on an empty database with this change, and ${step === 'seed' ? 'works' : 'work'} on base`), used }
+    } else if (!notBooted(head)) {
+      return tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's gave no answer")
+    } else {
+      // Said on whatever answer follows: base started and this change didn't.
+      before = { ...tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's does not"), used, ran: `base's app starts with ${given(settings)}, and this change's does not` }
     }
-    if (!notBooted(head)) return tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's gave no answer")
-    // Said on whatever answer follows: base started and this change didn't.
-    before = { ...tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's does not"), used, ran: `base's app starts with ${given(settings)}, and this change's does not` }
-    without = head
   }
 
   // Base's app starts and head's doesn't.
@@ -185,7 +201,8 @@ async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateP
   if (result.status === 'pass') return setFirst({ result, used, added: { names, base, before, without } })
   if (result.status === 'fail') return { result, used, lead: (chars) => fitted(names.added, (list) => `with ${list}, which this change adds to its example settings`, chars) }
   const did = didOf(result, run, ctx.headDir)
-  if (names.noValue.length === 0 || !notBooted(result)) return stillFailing(before, names, CAME[did])
+  // Migrations that work on base and not here are a fail already, and it names the key.
+  if (before.result.status === 'fail' || names.noValue.length === 0 || !notBooted(result)) return stillFailing(before, names, CAME[did])
   const exited = run.exited.get(ctx.headDir)
   if (exited?.whole && stoppedByKeyAlone(exited.lines, names.noValue)) {
     const result = { ...before.result, reason: 'service-exited', detail: `${before.result.detail}; it needs ${code(names.noValue)}, which this change adds, and ${NOT_MADE_UP}` } as GateProviderResult
