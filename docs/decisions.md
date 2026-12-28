@@ -8435,7 +8435,7 @@ Taking the right to run such functions away closes the first Postgres gap, and o
 |---|---|
 | Whole stack as published, images already there | 25 s, about 1.1 GB of memory, 2.1 GB of images |
 | The parts an app calls (database, auth, REST, storage, gateway) as published | 12 s, about 290 MB |
-| The same parts under section 1's rules, no route out | 10 and 15 s, about 355 and 410 MB |
+| The same parts under section 1's rules, on a network closed to the internet and to other networks | 10 and 15 s, about 355 and 410 MB |
 
 Its database image doesn't start as root without capabilities, or as user 65534. It starts as its own user, given by number, with a tmpfs for its data.
 
@@ -8480,7 +8480,7 @@ With structure only, nobody can sign in and every table is empty.
 | Ready | not measured. The project has to report healthy first | 10 to 15 s |
 | Cost | by the hour for each project, a part hour charged as a whole one | the run's machine, already there |
 | Closest to the customer's | the same hosted service | its open-source release, which can be behind |
-| Network | the app needs a route to it | no route out |
+| Network | the app has to reach it | closed to the internet and to other networks |
 | Deleting | Supabase's guide says deletion is permanent and takes backups with it. Its data processing terms allow 30 days, backup copies included | gone with the containers, and with the machine |
 | After a crash | a project is left until something deletes it by its recorded id | the machine has its own deadline, whether or not NEAT is running |
 
