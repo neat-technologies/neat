@@ -11,7 +11,7 @@ governs:
   - "packages/action/src/github.mjs"
   - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
-adr: [ADR-277, ADR-235, ADR-286, ADR-291, ADR-310, ADR-311, ADR-325]
+adr: [ADR-277, ADR-235, ADR-286, ADR-291, ADR-310, ADR-311, ADR-325, ADR-328]
 enforcement: [lint, review]
 ---
 
@@ -164,7 +164,7 @@ A check that needs more than the two graphs (running the repo's tests, booting t
 
   **One list for both repos.** A Recon run's reason (neat-infra `recon-runs.md` rule 8) is a string from this same set, and a run's NEAT-side reasons are the codes its conditions carry when the run ends unknown. `gate.ts` is the source. neat-infra doesn't depend on `@neat.is/types` yet, so it declares the list against this contract, as its `src/types.ts` does for every wire type, and switches to the import when it takes the dependency. A new reason is added here first.
 
-  **`repo-timeout` and `budget`.** The line is whose limit ran out. `repo-timeout` is one check's own build or run limit (`sandbox-qa.md` section 1), spent by the repo's build, tests or app, so the repo is slow or hangs. `budget` is the run's whole time (30 minutes for a pull request, neat#1932 point 3), which NEAT's own steps and the other checks also spend, so a re-run can pass where the repo didn't change.
+  **`repo-timeout` and `budget`.** The line is whose limit ran out. `repo-timeout` is one check's own build or run limit (`sandbox-qa.md` section 1), spent by the repo's build, tests or app, so the repo is slow or hangs. `budget` is the run's whole time (30 minutes for a pull request, neat#1932 point 3), which NEAT's own steps and the other checks also spend, so a re-run can pass where the repo didn't change. **Proposed with ADR-328, not built:** one more repo-side reason beside `repo-timeout`, `repo-silent`, for a step that printed nothing and used no CPU for 10 minutes (`sandbox-qa.md` section 1, Stop on silence). `repo-timeout` then means the ceiling.
 
   The side decides how a host shows the check: `failure` for a repo cause, `action_required` with a re-run for a NEAT cause, never `neutral` or `success` (Deniz, 2026-12-07, neat#1932 points 7 and 8). The codes are #1932's, plus `quarantined` for a check Recon marked flaky (D5 decision 3, ruled 2026-12-13). A reason never changes `passed`: the condition is still `unknown`, so a required one still fails the verdict. How a host shows an `unknown` that carries no reason is the host's contract to say (neat-infra `recon-triggers`); this one only guarantees that the reason, when present, is from the set.
 - **Passed through.** `runGateProviders` keeps a provider's `reason` and `coverage` on the condition it files, and `buildGateVerdict` keeps every condition as given. A provider whose `applies` or `run` throws files `unknown` with `sandbox-unavailable`: the throw is NEAT's own code failing, which is what that code means for a runner or driver ([`sandbox-qa.md`](./sandbox-qa.md) section 5), and with no reason the hosted check would conclude `failure` and blame the repo for it (ruled by Jed, neat#2293, 2026-12-22). So every unknown the gate makes carries a reason, with no exception.
