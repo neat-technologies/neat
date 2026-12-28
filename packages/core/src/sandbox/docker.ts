@@ -426,6 +426,31 @@ export async function imageRunsAsRoot(exec: Exec, image: string): Promise<boolea
   }
 }
 
+/** How long the question below may take. */
+const IMAGE_USER_TIMEOUT_MS = 20_000
+
+/**
+ * The user an image runs as, by number (`uid:gid`), for `--user` (sandbox-qa.md section 1). Null when either
+ * is 0 or isn't one plain number. The container that answers has no network and the sandbox's lockdown.
+ * A caller starts the image with these numbers, never with the image's own user.
+ */
+export async function imageUser(exec: Exec, image: string, name: string, id: string): Promise<string | null> {
+  const numbers: string[] = []
+  for (const flag of ['-u', '-g']) {
+    const container = `${name}${flag}`
+    const r = await exec(
+      'docker',
+      ['run', '--rm', '--name', container, '--label', `${SANDBOX_LABEL}=${id}`, '--network', 'none', '--memory', '128m', '--memory-swap', '128m', '--cpus', '1', '--pids-limit', '64', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', '/usr/bin/id', image, flag],
+      { timeoutMs: IMAGE_USER_TIMEOUT_MS },
+    )
+    if (r.timedOut) await removeContainer(exec, container)
+    const answer = r.stdout.trim()
+    if (r.code !== 0 || !/^[1-9]\d{0,9}$/.test(answer)) return null
+    numbers.push(answer)
+  }
+  return numbers.join(':')
+}
+
 // What a program says when it was refused something root would have been allowed.
 const REFUSED = /\bEACCES\b|\bEPERM\b|permission denied|operation not permitted|must be (?:run|started|executed) (?:as|by) root/i
 
@@ -440,4 +465,13 @@ export async function exitedOverForcedUser(exec: Exec, container: string): Promi
   if (exit.stdout.trim() === '126') return false
   const logs = await exec('docker', ['logs', '--tail', '200', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
   return REFUSED.test(`${logs.stdout}\n${logs.stderr}`)
+}
+
+/**
+ * Whether a container with NEAT's own files in `folder` exited because one of them wasn't there
+ * (sandbox-qa.md section 3). Read here, never kept.
+ */
+export async function exitedOverNeatFiles(exec: Exec, container: string, folder: string): Promise<boolean> {
+  const logs = await exec('docker', ['logs', '--tail', '200', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  return `${logs.stdout}\n${logs.stderr}`.includes(`Cannot find module '${folder}/`)
 }

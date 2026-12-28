@@ -4,15 +4,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { DRIVER_IMAGE } from './app.js'
 import { copyBuildContext, envNote, lookInCopy } from './context.js'
-import { buildImage, buildImageRetryingFetch, createInternalNetwork, exitedOverForcedUser, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
+import { buildImage, buildImageRetryingFetch, createInternalNetwork, exitedOverForcedUser, exitedOverNeatFiles, imageRunsAsRoot, imageUser, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
 import { planImage, toolsLayerFailed, withBuildStep } from './runtime.js'
 
 // Booting a planned compose topology (sandbox-qa.md section 7). Each service is one
 // `docker run` under section 1's rules on one `--internal` network: an alias for its compose
-// name and the names extraction recorded, no mount or published port, the unprivileged user
-// when its image would run as root, with a tmpfs owned by that user on each declared volume.
+// name and the names extraction recorded, no mount or published port, and never root: an image
+// NEAT planned runs as its own user, by number, and any other that would run as root runs as the
+// unprivileged user, with a tmpfs owned by that user on each declared volume.
 // A pulled image and a build both happen in the build phase, the only phase with network. With
 // a stub CA, each service runs FROM a thin trust layer (section 8). Readiness is a TCP
 // connection from a driver container to the service's port; with no port, five seconds without
@@ -22,15 +23,17 @@ import { planImage, toolsLayerFailed, withBuildStep } from './runtime.js'
 // NEAT's side, never the repo's build (neat#2448).
 // `user-refused`: it exited over the unprivileged user NEAT forced on it. `port-guessed`: it never
 // answered on PLANNED_PORT, which nothing declared. Both are NEAT's (neat#2457).
+// `setup-failed`: the image NEAT planned doesn't run as an unprivileged user, so it wasn't started, or it
+// exited over NEAT's own files in it. NEAT's too (neat#2533).
 // `outside-repo`: its build folder or Dockerfile leads out of the checkout, so nothing was built (section 1).
-export type ServiceState = 'ready' | 'build-failed' | 'layer-failed' | 'outside-repo' | 'repo-timeout' | 'service-exited' | 'user-refused' | 'port-guessed'
+export type ServiceState = 'ready' | 'build-failed' | 'layer-failed' | 'outside-repo' | 'repo-timeout' | 'service-exited' | 'user-refused' | 'setup-failed' | 'port-guessed'
 
 /** Why a service in state `outside-repo`, or one that depends on it, isn't ready. Never where the path leads. */
 export const OUTSIDE_REPO = 'a build folder or Dockerfile it needs points outside the checkout, so NEAT did not build it'
 
-/** What a check says of a service that isn't ready: its state, and for `outside-repo` the plain reason. */
-export const notReadyText = (name: string, state?: ServiceState): string =>
-  `${name} is not ready${state === undefined ? '' : state === 'outside-repo' ? `: ${OUTSIDE_REPO}` : ` (${state})`}`
+/** What a check says of a service that isn't ready: its state, for `outside-repo` the plain reason, and what may be why. */
+export const notReadyText = (name: string, state?: ServiceState, mayBeWhy?: string): string =>
+  `${name} is not ready${state === undefined ? '' : state === 'outside-repo' ? `: ${OUTSIDE_REPO}` : ` (${state})`}${mayBeWhy ? `: ${mayBeWhy}` : ''}`
 
 export interface BootedService {
   name: string
@@ -42,6 +45,8 @@ export interface BootedService {
   planned?: 'node' | 'python'
   /** It ran with the attach layer and the OTLP variables (recon-oracles.md section 2). */
   attached?: boolean
+  /** For one that stopped, or that waits on one that did: something NEAT left out that may be why. Short enough for a coverage note. */
+  mayBeWhy?: string
 }
 
 export interface ComposeBootOptions {
@@ -61,6 +66,8 @@ export interface ComposeBootOptions {
   attach?: {
     dockerfile: (image: string) => string
     env: (serviceName: string) => Record<string, string>
+    /** Where the layer keeps its files. */
+    folder?: string
   }
   /** Told each container's name before it is made, so a stopped run removes it. */
   onContainer?: (name: string) => void
@@ -286,11 +293,13 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   const out: BootedService[] = []
   for (const s of o.services) {
     const container = `neat-compose-${id}-${slug(s)}`
-    const blocked = s.dependsOn.map((d) => states.get(d)).find((st) => st !== 'ready')
+    const blocker = s.dependsOn.find((d) => states.get(d) !== 'ready')
+    const blocked = blocker === undefined ? undefined : states.get(blocker)
     const image = built.get(s.name) ?? null
     if (blocked) {
       states.set(s.name, blocked)
-      out.push({ name: s.name, container: '', state: blocked })
+      const mayBeWhy = out.find((b) => b.name === blocker)?.mayBeWhy
+      out.push({ name: s.name, container: '', state: blocked, ...(mayBeWhy ? { mayBeWhy } : {}) })
       continue
     }
     if (!image) {
@@ -322,9 +331,18 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       run = { ...s, ...(command ? { command } : {}), expose: [port], env: { PORT: String(port), ...s.env } }
     }
     if (attached.has(s.name) && o.attach) run = { ...run, env: { ...run.env, ...o.attach.env(s.name) } }
-    const asRoot = await imageRunsAsRoot(exec, image)
+    // `plan` is this boot's own record that NEAT wrote the image's Dockerfile. Its user owns what the build
+    // installed, so the service starts as that user, by the numbers it answered (sandbox-qa.md section 1).
+    const planUser = plan ? await imageUser(exec, image, `neat-compose-${id}-user-${slug(s)}`, id) : null
+    if (plan && planUser === null) {
+      notes.push(`${s.name}: not started, NEAT could not confirm its planned image runs as an unprivileged user`)
+      states.set(s.name, 'setup-failed')
+      out.push({ name: s.name, container: '', state: 'setup-failed', planned: plan.runtime })
+      continue
+    }
+    const asRoot = !plan && (await imageRunsAsRoot(exec, image))
     const { volumes, ports } = await inspectImage(exec, image)
-    const args = serviceRunArgs({ service: run, image, name: container, network, ...(asRoot ? { user: UNPRIVILEGED_USER } : {}), tmpfs: asRoot ? volumes : [], id, limits: { pids: 512 } })
+    const args = serviceRunArgs({ service: run, image, name: container, network, ...(planUser !== null ? { user: planUser } : asRoot ? { user: UNPRIVILEGED_USER } : {}), tmpfs: asRoot ? volumes : [], id, limits: { pids: 512 } })
     containers.push(container)
     o.onContainer?.(container)
     const started = await exec('docker', args, { timeoutMs: 60_000 })
@@ -352,8 +370,10 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       }
     }
     if (state === 'service-exited' && asRoot && (await exitedOverForcedUser(exec, container))) state = 'user-refused'
+    if (state === 'service-exited' && attached.has(s.name) && o.attach?.folder && (await exitedOverNeatFiles(exec, container, o.attach.folder))) state = 'setup-failed'
+    const mayBeWhy = s.hadVolumes && (state === 'service-exited' || state === 'user-refused') ? `${s.name.slice(0, 100)} stopped, and NEAT doesn't provide compose volumes, which may be why` : undefined
     states.set(s.name, state)
-    out.push({ name: s.name, container, state, ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(attached.has(s.name) ? { attached: true } : {}) })
+    out.push({ name: s.name, container, state, ...(mayBeWhy ? { mayBeWhy } : {}), ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(attached.has(s.name) ? { attached: true } : {}) })
   }
   return { network, services: out, notes, teardown }
 }
