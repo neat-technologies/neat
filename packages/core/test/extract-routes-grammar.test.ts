@@ -92,8 +92,8 @@ describe('the Express mount pass composes the same prefixes under either grammar
 
   it.each(services.map((d) => [path.relative(FIXTURES, d).split(path.sep).join('/'), d]))('%s', async (_rel, dir) => {
     const files = sourceFiles(dir).map((f) => ({ path: f, content: fs.readFileSync(f, 'utf8') }))
-    const before = await expressMountPrefixes(files, dir, null, () => javascript)
-    const after = await expressMountPrefixes(files, dir, null)
+    const before = (await expressMountPrefixes(files, dir, null, () => javascript)).prefixes
+    const after = (await expressMountPrefixes(files, dir, null)).prefixes
     expect(asObject(after)).toEqual(asObject(before))
   })
 })
@@ -147,8 +147,8 @@ describe('TypeScript shapes the readers take (neat#2368)', () => {
           typed ? 'const app: express.Express = express()' : 'const app = express()',
           "app.use('/api', users)",
         ])
-      expect((await expressMountPrefixes([app(false), users], dir, null)).get('users.ts')).toBe('/api')
-      expect((await expressMountPrefixes([app(true), users], dir, null)).get('users.ts')).toBe('/api')
+      expect((await expressMountPrefixes([app(false), users], dir, null)).prefixes.get('users.ts')).toBe('/api')
+      expect((await expressMountPrefixes([app(true), users], dir, null)).prefixes.get('users.ts')).toBe('/api')
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -174,7 +174,7 @@ describe('TypeScript shapes the readers take (neat#2368)', () => {
           write('app.ts', ["const express = require('express')", 'const app = express()', ...app]),
           write('r.ts', ["const express = require('express')", 'const r = express.Router()', ...router, 'module.exports = r']),
         ]
-        expect((await expressMountPrefixes(files, dir, null)).get('r.ts'), label).toBe('/api')
+        expect((await expressMountPrefixes(files, dir, null)).prefixes.get('r.ts'), label).toBe('/api')
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
@@ -215,8 +215,8 @@ describe('TypeScript shapes the readers take (neat#2368)', () => {
           write('app.ts', ["import express from 'express'", "import r from './r'", ...app]),
           write('r.ts', ["import express from 'express'", ...router]),
         ]
-        expect((await expressMountPrefixes(files, dir, null)).get('r.ts'), `${label}, TypeScript grammar`).toBe('/api')
-        expect((await expressMountPrefixes(files, dir, null, () => javascript)).get('r.ts'), `${label}, JavaScript grammar`).toBeUndefined()
+        expect((await expressMountPrefixes(files, dir, null)).prefixes.get('r.ts'), `${label}, TypeScript grammar`).toBe('/api')
+        expect((await expressMountPrefixes(files, dir, null, () => javascript)).prefixes.get('r.ts'), `${label}, JavaScript grammar`).toBeUndefined()
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
