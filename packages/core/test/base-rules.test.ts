@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { promises as fs } from 'node:fs'
+import { promises as fs, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NoRegressionGateVerdict } from '@neat.is/types'
 import { holdToBaseRules } from '../src/base-rules.js'
 import { runGateCommand } from '../src/gate-cli.js'
@@ -14,6 +14,8 @@ import { createPrVerdictRunner, parsePrVerdictRequest, type PrVerdictRequest } f
 type Tree = Record<string, string>
 const dirs: string[] = []
 afterEach(async () => {
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
   while (dirs.length > 0) await fs.rm(dirs.pop()!, { recursive: true, force: true })
 })
 const tmp = async (): Promise<string> => {
@@ -117,6 +119,14 @@ describe('/pr-verdict compared from the merge base', () => {
     const request = { owner: 'acme', name: 'shop', baseSha: BASE, headSha: HEAD, cloneUrl: 'https://x-access-token:t@github.com/acme/shop.git', ...over }
     return { cloned, v: await run(request, { liveGraph: makeGraph() }) }
   }
+  // OSV stand-in: lodash's two advisories by name, the records from fixtures.
+  const osv = (async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/v1/querybatch')) {
+      const { queries } = JSON.parse(String(init?.body)) as { queries: { package: { name: string } }[] }
+      return Response.json({ results: queries.map((q) => ({ vulns: q.package.name === 'lodash' ? [{ id: 'GHSA-35jh-r3h4-6jhm' }, { id: 'GHSA-p6mc-m468-83gw' }] : [] })) })
+    }
+    return new Response(readFileSync(path.join(__dirname, 'fixtures/osv', `${decodeURIComponent(url.split('/v1/vulns/')[1] ?? '')}.json`), 'utf8'))
+  }) as typeof fetch
   const size = (v: Awaited<ReturnType<typeof verdictOf>>['v']) => v.gate.conditions.find((c) => c.name === 'blast-radius')!.detail
 
   it("doesn't count files the base changed after the branch was cut", async () => {
@@ -133,11 +143,21 @@ describe('/pr-verdict compared from the merge base', () => {
     expect(cloned).toEqual([BASE, HEAD, CUT])
   })
 
-  it("doesn't blame a branch for dependency versions the base has updated since", async () => {
-    const old = { 'package.json': service({ lodash: '4.17.0' }), 'src/a.js': 'exports.v = 1\n' }
-    const trees = { [CUT]: old, [BASE]: { ...old, 'package.json': service({ lodash: '4.17.21' }) }, [HEAD]: { ...old, 'src/a.js': 'exports.v = 2\n' } }
-    expect((await verdictOf(trees)).v.changedFiles).toBe(2)
-    expect((await verdictOf(trees, { mergeBaseSha: CUT })).v.changedFiles).toBe(1)
+  it("doesn't blame a branch for vulnerable versions the base has updated since", async () => {
+    vi.stubEnv('NEAT_HOME', await tmp())
+    vi.stubGlobal('fetch', osv)
+    const at = (version: string): Tree => ({
+      'package.json': service({ lodash: version }),
+      'package-lock.json': JSON.stringify({ name: 'shop', version: '1.0.0', lockfileVersion: 3, packages: { '': { name: 'shop', version: '1.0.0', dependencies: { lodash: version } }, 'node_modules/lodash': { version } } }),
+      'app.js': "const _ = require('lodash')\nmodule.exports = () => _.template('x')\n",
+    })
+    const security = (v: Awaited<ReturnType<typeof verdictOf>>['v']) => v.gate.conditions.find((c) => c.name === 'security')!.status
+    const trees = { [CUT]: at('4.17.15'), [BASE]: at('4.17.21'), [HEAD]: { ...at('4.17.15'), 'src/mine.js': 'exports.v = 1\n' } }
+    expect(security((await verdictOf(trees)).v)).toBe('fail')
+    expect(security((await verdictOf(trees, { mergeBaseSha: CUT })).v)).toBe('pass')
+    // One the branch adds itself still fails.
+    const adds = { ...trees, [CUT]: at('4.17.21') }
+    expect(security((await verdictOf(adds, { mergeBaseSha: CUT })).v)).toBe('fail')
   })
 
   it('compares a branch that has merged the base in as it is, from the base', async () => {
@@ -208,6 +228,6 @@ describe('neat gate --rules', () => {
     const { shallow, cut, head, scratch } = await setup()
     const run = (args: string[]) => runGateCommand(args, { cwd: shallow, tmpRoot: scratch, out: () => undefined, err: () => undefined, gate: async () => green })
     expect(await run(['--rules', cut])).toBe(2)
-    expect(await run(['--base', cut, '--head', head, '--rules', 'f'.repeat(40)])).toBe(2)
+    expect(await run(['--base', cut, '--head', head, '--rules', 'nope'])).toBe(2)
   })
 })
