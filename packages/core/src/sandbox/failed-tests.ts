@@ -59,19 +59,28 @@ export function failedTests(output: string): FailedTests | undefined {
   return { names: names.slice(0, NAMES_KEPT), ...(leftOut > 0 ? { leftOut } : {}), ...(cut ? { cut: true as const } : {}) }
 }
 
-/** `a > b, c and 4 more`, fit for a public pull request, or '' with nothing to name. */
+/** `a > b, c and 4 more`, fit for a public pull request, the count alone when every name was left out, or '' with nothing to say. */
 export function namedFailures(failed: FailedTests | undefined): string {
   const plain = (failed?.names ?? []).map(plainText).filter((n) => n !== '')
-  if (!failed || plain.length === 0) return ''
+  if (!failed) return ''
+  const cut = failed.cut ? ' (the output was cut, so there may be others)' : ''
+  if (plain.length === 0) {
+    const n = failed.leftOut ?? 0
+    return n === 0 ? '' : `${n} ${n === 1 ? 'test whose name was' : 'tests whose names were'} left out${cut}`
+  }
   const shown = plain.slice(0, NAMED_IN_DETAIL)
   const more = plain.length - shown.length + (failed.leftOut ?? 0)
-  return `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}${failed.cut ? ' (the output was cut, so there may be others)' : ''}`
+  return `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}${cut}`
 }
 
-/** The tests both runs failed, or undefined when their names share none. */
+/**
+ * The tests both runs failed, or undefined when their names share none. A name left out can't be compared, so as many
+ * as both runs left out are counted.
+ */
 export function failedInBoth(a: FailedTests | undefined, b: FailedTests | undefined): FailedTests | undefined {
   const names = (a?.names ?? []).filter((n) => b?.names.includes(n))
-  return names.length > 0 ? { names } : undefined
+  const leftOut = Math.min(a?.leftOut ?? 0, b?.leftOut ?? 0)
+  return names.length > 0 ? { names, ...(leftOut > 0 ? { leftOut } : {}) } : undefined
 }
 
 /** The failed tests as the Recon worker sends them beside the `tests` condition (recon-worker.md rule 6, neat#2580). */
@@ -149,12 +158,14 @@ const ORDINARY_COLONS = new RegExp(
     // Node's own modules.
     String.raw`(?<![\w:@.-])node:(?:assert|buffer|child_process|crypto|events|fs|http|https|net|os|path|process|sqlite|stream|test|timers|url|util|worker_threads)(?![\w:@])`,
     // A route's parameters: `/orders/:id`, `/users:id`.
-    String.raw`(?<![\w:@.-])\/(?:[\w.~*{}()/-]|:[A-Za-z_]{1,32}(?![\w@:]))*`,
+    String.raw`(?<![\w:@.-])\/(?:[\w.~*{}()/-]|:[A-Za-z_]{1,32}(?![\w@:])(?![^\s/:]*\d))*`,
   ].join('|'),
   'gu',
 )
 const GLUED_COLON = /:\S|%3a\S/i
 const NAMED_SECRET = /(?:passw(?:or)?d|passphrase|pwd|secret|token|api[ _-]?key|credentials?)["'`\])]*\s*(?:=\s*\S|:\s*(?=\S*\d)\S)/i
+// The short words, whole or as the end of a camel-case one: `bypass` and `passes` are neither.
+const NAMED_PASS = /(?:(?<![A-Za-z])(?:[Pp]ass|PASS|[Pp]w|PW)|(?<=[a-z\d])P(?:ass|w))["'`\])]*\s*(?:=\s*\S|:\s*(?=\S*\d)\S)/
 // A provider's token stuck to the word before it, where the shared scrub, which starts at a word's edge, sees none.
 const GLUED_TOKEN = /(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|[sr]k_(?:live|test)_|whsec_|AIza|npm_|AKIA|ASIA|eyJ)(?=[\w-]*\d)[\w-]{8,}/
 
@@ -164,7 +175,7 @@ const GLUED_TOKEN = /(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|[sr]k_(?:live|
  */
 function mayHoldCredential(name: string): boolean {
   if (name.includes(REDACTED) || redactSecretValues(name) !== name) return true
-  return GLUED_COLON.test(name.replace(ORDINARY_COLONS, ' ')) || NAMED_SECRET.test(name) || GLUED_TOKEN.test(name)
+  return GLUED_COLON.test(name.replace(ORDINARY_COLONS, ' ')) || NAMED_SECRET.test(name) || NAMED_PASS.test(name) || GLUED_TOKEN.test(name)
 }
 
 /**

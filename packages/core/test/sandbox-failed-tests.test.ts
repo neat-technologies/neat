@@ -69,7 +69,9 @@ describe('what a name may carry', () => {
     const got = failedTests([`not ok 1 - uses ${secret}`, 'not ok 2 - calls https://bob:pa$$word@db.example.com/x', 'not ok 3 - mails jane@example.com', 'not ok 4 - reads /Users/jane/notes'].join('\n'))
     expect(got).toEqual({ names: ['mails [email]', 'reads ~/notes'], leftOut: 2 })
     expect(failedTests(`not ok 1 - uses ${secret}`)).toEqual({ names: [], leftOut: 1 })
-    expect(namedFailures(failedTests(`not ok 1 - uses ${secret}`))).toBe('')
+    expect(namedFailures(failedTests(`not ok 1 - uses ${secret}`))).toBe('1 test whose name was left out')
+    expect(namedFailures({ names: [], leftOut: 2, cut: true })).toBe('2 tests whose names were left out (the output was cut, so there may be others)')
+    expect(namedFailures({ names: [] })).toBe('')
   })
 
   it('never keeps the half of a line a cut left, where half a credential would go unseen', () => {

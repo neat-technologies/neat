@@ -946,6 +946,9 @@ describe("the failed tests' names on the callback (rule 6, neat#2580)", () => {
     const fail = { name: 'tests', status: 'fail', detail: 'x' }
     expect(sent({ failedTests: { names: ['a', 'b'] }, rerun: { outcome: 'failed', failedTests: { names: ['b', 'c'] } } }, fail)).toEqual({ names: ['b'] })
     expect(sent({ failedTests: { names: ['a'] }, rerun: { outcome: 'failed', failedTests: { names: ['c'] } } }, fail)).toEqual({ names: ['a'] })
+    // Names left out count too, as many as both runs left out.
+    expect(sent({ failedTests: { names: ['a', 'b'], leftOut: 2 }, rerun: { outcome: 'failed', failedTests: { names: ['b'], leftOut: 1 } } }, fail)).toEqual({ names: ['b'], more: 1 })
+    expect(sent({ failedTests: { names: ['b'], leftOut: 1 }, rerun: { outcome: 'failed', failedTests: { names: ['b'] } } }, fail)).toEqual({ names: ['b'] })
   })
 
   it('sends 3 names of 80 characters with nothing in them that could link, mention or format, and counts the rest', () => {
@@ -977,6 +980,15 @@ describe("the failed tests' names on the callback (rule 6, neat#2580)", () => {
       ['connects to postgres://admin:p@ss/w0rd@db/x', 'w0rd'],
       ['calls https://hunter2secret@host/x', 'hunter2'],
       ['posts to /login:hunter2', 'hunter2'],
+      ['posts to /login:Summer-2024', 'Summer'],
+      ['posts to /login:hunter-2', 'hunter'],
+      ['posts to /login:correct(horse)9', 'horse'],
+      ['posts to /admin:Hunter~2secret', '2secret'],
+      ['sends DB_PASS=hunter2', 'hunter2'],
+      ['sends user=admin pass=hunter2', 'hunter2'],
+      ['sends {"user": "admin", "pass": "hunter2"}', 'hunter2'],
+      ['sends dbPass=hunter2', 'hunter2'],
+      ['sends pw=hunter2', 'hunter2'],
       ['runs at 12:30:hunter2', 'hunter2'],
       ['runs localhost:hunter2', 'hunter2'],
       ['tests/a.py::test_x:hunter2', 'hunter2'],
@@ -999,7 +1011,7 @@ describe("the failed tests' names on the callback (rule 6, neat#2580)", () => {
   })
 
   it('keeps the names tests really have', () => {
-    for (const n of ['tests/test_cart.py::test_adds_item_2_times', 'src/cart.test.ts > cart > adds 2 items', 'GET /orders/:id returns 404', 'node:test runs', 'listens on localhost:3000', 'GET /users:id', 'cart: adds an item', 'opens at 12:30', 'parses 2026-12-28T12:30:00Z', 'fails at src/cart.ts:12:5', 'password: must be long', 'GET /orders/:id/items/:itemId', 'हिन्दी में दिखाता है'])
+    for (const n of ['tests/test_cart.py::test_adds_item_2_times', 'src/cart.test.ts > cart > adds 2 items', 'GET /orders/:id returns 404', 'node:test runs', 'listens on localhost:3000', 'GET /users:id', 'cart: adds an item', 'opens at 12:30', 'parses 2026-12-28T12:30:00Z', 'fails at src/cart.ts:12:5', 'password: must be long', 'GET /orders/:id/items/:itemId', 'GET /flights/:from-:to', 'GET /files/:name.json', 'GET /v1/:id/v2/x', 'bypass: 3 ways', 'passes: 2 items', 'हिन्दी में दिखाता है'])
       expect(sent({ failedTests: { names: [n] } }), n).toEqual({ names: [n] })
     expect(sent({ failedTests: { names: ['admin:hunter2', 'cart: adds an item', 'c', 'd', 'e'], leftOut: 1 } })).toEqual({ names: ['cart: adds an item', 'c', 'd'], more: 3 })
     expect(sent({ failedTests: { names: ['\u3164\u3164'] } })).toBeUndefined()
