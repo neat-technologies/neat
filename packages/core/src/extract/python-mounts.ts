@@ -656,6 +656,7 @@ export function pythonMountPrefixes(files: SourceFile[], serviceDir: string): Py
   const firstSite = new Map<string, string>() // `${file}|${var}` → where that prefix came from
   const conflicted = new Set<string>()
   const visited = new Set<string>()
+  const walkedAt = new Map<string, string | null>() // the one prefix walked from so far, null after a second
 
   const record = (key: string, prefix: Prefix, site: string): void => {
     if (conflicted.has(key)) return
@@ -692,11 +693,20 @@ export function pythonMountPrefixes(files: SourceFile[], serviceDir: string): Py
     }
   }
 
-  const walkRouter = (file: string, name: string, prefix: Prefix, site: string, depth: number): void => {
+  // `above` is the routers this walk came through: one that includes itself, or two that
+  // include each other, are followed for one lap.
+  const walkRouter = (file: string, name: string, prefix: Prefix, site: string, above: ReadonlySet<string>): void => {
     const key = `${file}|${name}`
-    if (depth > MAX_DEPTH || visited.has(`${key}|${prefix.v}`)) return
+    if (above.size > MAX_DEPTH || above.has(key) || visited.has(`${key}|${prefix.v}`)) return
     visited.add(`${key}|${prefix.v}`)
+    // Two different prefixes already settle this router and every one below it: they are all in
+    // conflict, so a third adds nothing. A trailing slash alone may not reach below (Flask drops it).
+    const plain = prefix.v.replace(/\/+$/, '')
+    const first = walkedAt.get(key)
+    if (first === null) return
+    walkedAt.set(key, first === undefined || first === plain ? plain : null)
     record(key, prefix, site)
+    const through = new Set(above).add(key)
     const info = mods.get(file)
     const parent = info?.routers.get(name)
     if (!info || !parent) return
@@ -729,7 +739,7 @@ export function pythonMountPrefixes(files: SourceFile[], serviceDir: string): Py
       } else {
         continue
       }
-      walkRouter(target.file, target.name, childPrefix, `${file}:${m.line}`, depth + 1)
+      walkRouter(target.file, target.name, childPrefix, `${file}:${m.line}`, through)
     }
     // Sub-applications: Starlette serves a mounted app's routes under the mount
     // path with its trailing slash stripped (`Mount.__init__`: path.rstrip("/")).
@@ -751,7 +761,7 @@ export function pythonMountPrefixes(files: SourceFile[], serviceDir: string): Py
         if (own === null) continue
         childPrefix = join2(childPrefix, own)
       }
-      walkRouter(sub.file, sub.name, childPrefix, `${file}:${m.line}`, depth + 1)
+      walkRouter(sub.file, sub.name, childPrefix, `${file}:${m.line}`, through)
     }
   }
 
@@ -771,7 +781,7 @@ export function pythonMountPrefixes(files: SourceFile[], serviceDir: string): Py
   for (const [rel, info] of sortedMods) {
     for (const [name, decl] of info.routers) {
       if (isRootKind(decl.kind) && !mountedApps.has(`${rel}|${name}`)) {
-        walkRouter(rel, name, { v: '' }, `${rel}:${decl.line}`, 0)
+        walkRouter(rel, name, { v: '' }, `${rel}:${decl.line}`, new Set())
       }
     }
   }
