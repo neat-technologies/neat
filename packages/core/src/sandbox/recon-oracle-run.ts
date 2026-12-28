@@ -16,7 +16,7 @@ import { planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
 import { reconDivergences, reconErrors, reconObservedBreaks } from './recon-oracles.js'
-import { newEveryMethod, routeCalls, SAFE_METHODS } from './routes-provider.js'
+import { routeCalls, SAFE_METHODS } from './routes-provider.js'
 import { readSink, SINK_ALIAS, SINK_PORT, startSink } from './sink.js'
 import { toRequest } from './steps-provider.js'
 
@@ -162,13 +162,12 @@ export function attachDockerfile(image: string): string {
 }
 
 /** One request of the run's traffic, with the compose service a QA step names (sandbox-qa.md section 5). */
-export type TrafficRequest = AppRequest & { service?: string; everyMethod?: true }
+export type TrafficRequest = AppRequest & { service?: string }
 
 /** The requests a run sends, the same on both sides. */
 export async function oracleTraffic(ctx: GateContext, options: ReconOracleOptions): Promise<TrafficRequest[] | { malformed: string }> {
-  // Not a new handler that serves every method: NEAT chose its GET, and an error to it would read as the change's.
-  const isNew = newEveryMethod(ctx.baseGraph)
-  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? []).filter((c) => !isNew(c))
+  // Not a handler that serves every method: an error to NEAT's GET would hide the same error on a declared route, since errors are keyed by service or file.
+  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? []).filter((c) => !c.everyMethod)
   const sourced: Array<{ step: QaStep; from: 'base' | 'head' }> = []
   const seen = new Set<string>()
   for (const [from, dir] of [['base', ctx.baseDir], ['head', ctx.headDir]] as const) {
@@ -183,23 +182,7 @@ export async function oracleTraffic(ctx: GateContext, options: ReconOracleOption
   }
   const plan = planQaSteps(sourced, options.flows ?? { accepted: [] }, options.denyWords ?? [])
   if (!plan.ok) return { malformed: plan.reason }
-  const steps = plan.run.map((s) => ({ ...toRequest(s.step), ...(s.step.service ? { service: s.step.service } : {}) }))
-  // Handlers that serve every method last: one that goes down on NEAT's GET costs nothing before it.
-  return [...calls.filter((c) => !c.everyMethod), ...steps, ...calls.filter((c) => c.everyMethod)]
-}
-
-/**
- * Send the traffic and give the batch processors time to flush: once at the end, and once before the
- * handlers that serve every method, since one that takes the app down would lose the spans still waiting.
- */
-async function sendAndFlush(requests: readonly TrafficRequest[], options: ReconOracleOptions, send: (list: TrafficRequest[]) => Promise<unknown>): Promise<void> {
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
-  const chosen = requests.filter((r) => r.everyMethod)
-  await send(requests.filter((r) => !r.everyMethod))
-  await sleep(FLUSH_MS)
-  if (chosen.length === 0) return
-  await send(chosen)
-  await sleep(FLUSH_MS)
+  return [...calls, ...plan.run.map((s) => ({ ...toRequest(s.step), ...(s.step.service ? { service: s.step.service } : {}) }))]
 }
 
 type SideRun =
@@ -272,12 +255,11 @@ async function runComposeSide(
       }
       return senders.get(name)!
     }
-    await sendAndFlush(requests, options, async (list) => {
-      for (const { service, everyMethod: _everyMethod, ...request } of list) {
-        const send = senderFor(service ?? root.name)
-        if (send) await send(request)
-      }
-    })
+    for (const { service, ...request } of requests) {
+      const send = senderFor(service ?? root.name)
+      if (send) await send(request)
+    }
+    await (options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(FLUSH_MS)
     const read = await readSink(exec, sinkName, work)
     if (!read) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
     const side = await buildScratchGraph({
@@ -330,10 +312,10 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     }
     return { image: tag, env: otlpEnv(service), teardown: async () => { await stopSink(); await removeBuild(x, tag, id) } }
   }
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, beforeStart }, async (app) => {
-    await sendAndFlush(requests, options, async (list) => {
-      if (list.length > 0) await sendAll(app, list.map(({ service: _service, everyMethod: _everyMethod, ...r }) => r))
-    })
+    if (requests.length > 0) await sendAll(app, requests.map(({ service: _service, ...r }) => r))
+    await sleep(FLUSH_MS)
     return readSink(exec, sinkName!, work)
   })
   if (!ran.ok) {
@@ -353,9 +335,6 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
 
 const ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const
 type OracleName = (typeof ORACLES)[number]
-
-/** Why the three were left out of a run whose only routes serve every method. */
-export const NO_TRAFFIC = "Recon's checks had no traffic to look at: the only routes NEAT could call serve every method, and nobody declared a GET for them. The routes check called them."
 
 /** Both sides booted, the traffic sent, and the three oracles judged (recon-connectors waits on the stub). */
 export async function runReconOracles(ctx: GateContext, options: ReconOracleOptions = {}): Promise<Record<OracleName, GateProviderResult>> {
@@ -394,7 +373,7 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
 
 /**
  * The three oracle providers, sharing one run per gate context. Required, in the `sandbox`
- * section, and in the run only when there is declared traffic to send (recon-oracles.md section 3).
+ * section, and in the run only when there is traffic to send (recon-oracles.md section 3).
  */
 export function reconOracleProviders(options: ReconOracleOptions = {}): GateConditionProvider[] {
   const runs = new WeakMap<GateContext, ReturnType<typeof runReconOracles>>()
@@ -408,20 +387,13 @@ export function reconOracleProviders(options: ReconOracleOptions = {}): GateCond
   }
   const applies = async (ctx: GateContext): Promise<boolean> => {
     const t = await oracleTraffic(ctx, options)
-    if (!Array.isArray(t) || t.some((r) => !r.everyMethod)) return true
-    // Handlers that serve every method don't bring these checks in on their own. Base's declared GETs
-    // do, so a change can't drop the checks by turning its routes into such handlers.
-    return t.length > 0 && routeCalls(ctx.baseGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? []).some((c) => !c.everyMethod)
+    return !Array.isArray(t) || t.length > 0
   }
-  const note = async (ctx: GateContext): Promise<string | null> =>
-    routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? []).length > 0 && !(await applies(ctx)) ? NO_TRAFFIC : null
   return ORACLES.map((name) => ({
     name,
     required: true,
     section: 'sandbox' as const,
     applies,
-    // One note for the three.
-    ...(name === ORACLES[0] ? { note } : {}),
     run: async (ctx: GateContext) => (await shared(ctx))[name],
   }))
 }

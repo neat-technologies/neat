@@ -258,7 +258,7 @@ function slashRedirect(origin: string, path: string, response: AppResponse): str
  * Whether a call goes to a handler that serves every method and that base's graph doesn't have. Nobody
  * declared a GET for it and base has nothing to compare, so an error is no evidence against the change.
  */
-export function newEveryMethod(baseGraph: NeatGraph): (call: RouteCall) => boolean {
+function newEveryMethod(baseGraph: NeatGraph): (call: RouteCall) => boolean {
   const onBase = new Set<string>()
   baseGraph.forEachNode((_id, attrs) => {
     if (attrs.type !== NodeType.RouteNode) return

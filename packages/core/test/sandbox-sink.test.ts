@@ -6,8 +6,9 @@ import path from 'node:path'
 import { makeGraph } from '../src/graph.js'
 import type { Exec } from '../src/sandbox/docker.js'
 import { readSink, sinkRunArgs, SINK_ALIAS, SINK_SCRIPT } from '../src/sandbox/sink.js'
-import { attachDockerfile, NO_TRAFFIC, oracleTraffic, reconOracleProviders, runReconOracles, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
-import { readSinkBodies } from '../src/sandbox/recon-scratch.js'
+import { attachDockerfile, oracleTraffic, reconOracleProviders, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
+import { buildScratchGraph, readSinkBodies } from '../src/sandbox/recon-scratch.js'
+import { reconErrors } from '../src/sandbox/recon-oracles.js'
 
 // neat-sink (recon-oracles.md section 2): the real script, run with the local Node, and the
 // pieces that put it beside a booted app.
@@ -206,72 +207,56 @@ describe('the traffic', () => {
     expect(await oracleTraffic(ctx, {})).toEqual([{ method: 'GET', path: '/charge', service: 'billing' }])
   })
 
-  it("leaves out a handler that serves every method and that base doesn't have (neat#2527)", async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-oracle-every-'))
-    dirs.push(dir)
-    const graph = (...routes: string[]) => {
-      const g = makeGraph()
-      for (const r of routes) {
-        const [method, pathTemplate] = r.split(' ')
-        g.addNode(r, { id: r, type: 'RouteNode', name: r, service: 'web', method, pathTemplate } as never)
+  describe('and handlers that serve every method (neat#2527)', () => {
+    const setup = async (base: string[], head: string[]) => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-oracle-every-'))
+      dirs.push(dir)
+      const graph = (routes: string[]) => {
+        const g = makeGraph()
+        g.addNode('service:web', { id: 'service:web', type: 'ServiceNode', name: 'web', language: 'javascript' } as never)
+        for (const r of routes) {
+          const [method, pathTemplate] = r.split(' ')
+          g.addNode(`route:web:${r}`, { id: `route:web:${r}`, type: 'RouteNode', name: r, service: 'web', method, pathTemplate, path: 'server.js' } as never)
+        }
+        return g
       }
-      return g
+      return { baseDir: dir, headDir: dir, baseGraph: graph(base), headGraph: graph(head), changedPaths: [] }
     }
-    const ctx = { baseDir: dir, headDir: dir, baseGraph: graph('ALL /api/orders'), headGraph: graph('ALL /api/orders', 'ALL /api/hook', 'GET /new'), changedPaths: [] }
-    expect(await oracleTraffic(ctx, {})).toMatchObject([{ method: 'GET', path: '/new' }, { method: 'GET', path: '/api/orders' }])
-    // One that takes the app down costs a QA step nothing either.
-    await fs.mkdir(path.join(dir, '.neat'))
-    await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'home', request: { path: '/zz' } }] }))
-    expect((await oracleTraffic(ctx, {}) as Array<{ path: string }>).map((r) => r.path)).toEqual(['/new', '/zz', '/api/orders'])
-  })
+    const paths = async (ctx: Awaited<ReturnType<typeof setup>>) => (await oracleTraffic(ctx, {}) as Array<{ path: string }>).map((r) => r.path)
+    const joins = async (ctx: Awaited<ReturnType<typeof setup>>) => Promise.all(reconOracleProviders().map((p) => p.applies!(ctx)))
 
-  it('lets the spans flush before a handler that serves every method can take the app down (neat#2527)', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-oracle-flush-'))
-    dirs.push(dir)
-    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
-    const g = makeGraph()
-    for (const [method, pathTemplate] of [['ALL', '/api/hook'], ['GET', '/orders']] as const) g.addNode(pathTemplate, { id: pathTemplate, type: 'RouteNode', name: pathTemplate, service: 'web', method, pathTemplate } as never)
-    const log: string[] = []
-    const exec: Exec = async (_cmd, args) => {
-      const last = args[args.length - 1] ?? ''
-      if (args[0] === 'run' && !args.includes('--detach') && last.startsWith('[')) {
-        const paths = (JSON.parse(last) as Array<{ path: string }>).map((r) => r.path)
-        log.push(...paths.filter((p) => p !== '/'))
-        return { code: 0, timedOut: false, stdout: JSON.stringify(paths.map(() => 200)) + '\n', stderr: '', durationMs: 1 }
-      }
-      return { code: 0, timedOut: false, stdout: args[0] === 'inspect' ? 'true\n' : '', stderr: '', durationMs: 1 }
-    }
-    await runReconOracles({ baseDir: dir, headDir: dir, baseGraph: g, headGraph: g, changedPaths: [] }, { exec, sleep: async () => void log.push('flush') })
-    expect(log.slice(0, 4)).toEqual(['/orders', 'flush', '/api/hook', 'flush'])
-  })
+    it('leaves them out, so on their own they bring no Recon check into a run', async () => {
+      const mixed = await setup(['ALL /hook', 'GET /orders'], ['ALL /hook', 'ALL /new', 'GET /orders'])
+      expect(await paths(mixed)).toEqual(['/orders'])
+      expect(await joins(mixed)).toEqual([true, true, true])
+      const alone = await setup(['ALL /hook'], ['ALL /hook'])
+      expect(await joins(alone)).toEqual([false, false, false])
+      await fs.mkdir(path.join(alone.baseDir, '.neat'))
+      await fs.writeFile(path.join(alone.baseDir, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'home', request: { path: '/' } }] }))
+      expect(await paths(alone)).toEqual(['/'])
+      expect(await joins(alone)).toEqual([true, true, true])
+    })
 
-  it('joins a run for a declared GET or a step, never for handlers that serve every method alone (neat#2527)', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-oracle-applies-'))
-    dirs.push(dir)
-    const graph = (routes: string[]) => {
-      const g = makeGraph()
-      for (const r of routes) {
-        const [method, pathTemplate] = r.split(' ')
-        g.addNode(r, { id: r, type: 'RouteNode', name: r, service: 'web', method, pathTemplate } as never)
+    it("so one that errors on both sides can't hide a declared route's new error", async () => {
+      const routes = ['ALL /hook', 'GET /orders']
+      const ctx = await setup(routes, routes)
+      const sent = await paths(ctx)
+      const side = (orders: number) => {
+        const status: Record<string, number> = { '/hook': 500, '/orders': orders }
+        const spans = sent.map((p, i) => ({
+          traceId: String(orders + i).padStart(32, '0'), spanId: String(orders + i).padStart(16, '0'), name: `GET ${p}`, kind: 2,
+          startTimeUnixNano: '1767225600000000000', endTimeUnixNano: '1767225600001000000', status: { code: status[p]! >= 500 ? 2 : 0 },
+          attributes: [
+            { key: 'http.request.method', value: { stringValue: 'GET' } },
+            { key: 'http.route', value: { stringValue: p } },
+            { key: 'url.path', value: { stringValue: p } },
+            { key: 'http.response.status_code', value: { intValue: String(status[p]) } },
+          ],
+        }))
+        const resource = { attributes: [{ key: 'service.name', value: { stringValue: 'web' } }] }
+        return buildScratchGraph({ extracted: ctx.headGraph, bodies: [{ resourceSpans: [{ resource, scopeSpans: [{ scope: { name: 't' }, spans }] }] }] as never, scanPath: ctx.headDir, errorsPath: path.join(ctx.headDir, `${orders}.ndjson`) })
       }
-      return g
-    }
-    const joins = async (base: string[], head: string[]) => {
-      const ctx = { baseDir: dir, headDir: dir, baseGraph: graph(base), headGraph: graph(head), changedPaths: [] }
-      const providers = reconOracleProviders()
-      const applies = await Promise.all(providers.map((p) => p.applies!(ctx)))
-      expect(new Set(applies).size).toBe(1)
-      return { applies: applies[0], notes: (await Promise.all(providers.map((p) => p.note?.(ctx) ?? null))).filter((n) => n !== null) }
-    }
-    expect(await joins(['ALL /a'], ['ALL /a'])).toEqual({ applies: false, notes: [NO_TRAFFIC] })
-    // A new one is in no traffic at all, and the run says the same.
-    expect(await joins([], ['ALL /a'])).toEqual({ applies: false, notes: [NO_TRAFFIC] })
-    expect(await joins([], ['POST /a'])).toEqual({ applies: false, notes: [] })
-    expect(await joins(['ALL /a', 'GET /b'], ['ALL /a', 'GET /b'])).toEqual({ applies: true, notes: [] })
-    // The change turns base's GET into such a handler.
-    expect(await joins(['GET /a'], ['ALL /a'])).toEqual({ applies: true, notes: [] })
-    await fs.mkdir(path.join(dir, '.neat'))
-    await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'home', request: { path: '/' } }] }))
-    expect(await joins(['ALL /a'], ['ALL /a'])).toEqual({ applies: true, notes: [] })
+      expect(reconErrors(await side(200), await side(500))).toMatchObject({ status: 'fail', detail: expect.stringContaining('1 new error') })
+    })
   })
 })
