@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   appArgs,
+  appMemoryMb,
+  DEFAULT_LIMITS,
   buildImage,
   failedPlannedStep,
   createInternalNetwork,
@@ -105,6 +107,8 @@ export type BootFailure =
   | 'start-failed'
   // The app's container started and exited before it answered: the repo's app (neat#2214).
   | 'app-exited'
+  // Docker says the app's container ran out of its memory, whatever code it exited with.
+  | 'out-of-memory'
   // It exited because the sandbox forced it to an unprivileged user (exitedOverForcedUser): NEAT's.
   | 'user-refused'
   // The sandbox's own network, or a container beside the app, couldn't be started, or a file NEAT added to
@@ -131,6 +135,7 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason {
     case 'sandbox-failed':
     case 'start-failed':
     case 'user-refused':
+    case 'out-of-memory':
     case 'port-guessed':
     case 'outside-repo':
       return 'sandbox-unavailable'
@@ -184,6 +189,8 @@ export type BeforeStart = (ctx: {
 export interface AppOptions extends PlanOptions {
   exec: Exec
   limits: SandboxLimits
+  /** Memory of what `beforeStart` starts beside the app and a database, in MB. Infinity leaves the app the default. */
+  besideMb?: number
   beforeStart?: BeforeStart
   /** Base's checkout, whose `app.start` starts both sides. Absent when there is only the one checkout. */
   configDir?: string
@@ -331,11 +338,14 @@ export async function withSandboxedApp<T>(
   options: AppOptions,
   use: (app: BootedApp) => Promise<T>,
 ): Promise<AppRunResult<T>> {
-  const { exec, limits } = options
+  const { exec } = options
   const notes: string[] = []
   const fail = (failure: BootFailure, detail: string): AppRunResult<T> => ({ ok: false, failure, detail, notes })
 
   if (!(await dockerAvailable(exec))) return fail('no-docker', 'Docker is not available')
+  // Sized to the machine, unless the caller set a limit of its own.
+  const sized = options.limits.memoryMb === DEFAULT_LIMITS.memoryMb
+  const limits = sized ? { ...options.limits, memoryMb: await appMemoryMb(exec, options.besideMb) } : options.limits
   const qa = await readAppConfig(dir, options.configDir)
   if (!qa.ok) return fail('bad-qa-config', qa.reason)
   const appConfig = qa.app
@@ -505,11 +515,16 @@ export async function withSandboxedApp<T>(
       }
       if (start.code !== 0) return refusal('start-failed', `the app container did not start (${startedBy})`)
 
+      const outOfMemory = refusal('out-of-memory', `the app ran out of the ${limits.memoryMb} MB of memory NEAT's sandbox gives it, before it answered (${startedBy})`)
       let ready = false
+      let oom = false
       while (Date.now() - started < Math.min(readyMs, withinMs)) {
-        const running = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', appName], { timeoutMs: 10_000 })
-        const [state, exitCode] = running.stdout.trim().split(/\s+/)
+        const running = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}', appName], { timeoutMs: 10_000 })
+        const [state, exitCode, killed] = running.stdout.trim().split(/\s+/)
+        oom = killed === 'true'
         if (state !== 'true') {
+          // Before the exit code: with only a child process killed, the app exits with a code of its own.
+          if (oom) return outOfMemory
           if (await overUser()) return refusal('user-refused', refused)
           if (neatFolder && (await exitedOverNeatFiles(exec, appName, neatFolder))) return refusal('sandbox-failed', `the app stopped because a file NEAT added to its image was missing (${startedBy})`)
           const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
@@ -523,6 +538,7 @@ export async function withSandboxedApp<T>(
         await sleep(READY_POLL_MS)
       }
       if (!ready) {
+        if (oom) return outOfMemory
         // On NEAT's own guess at the port, the repo has a port to say, not an app that's too slow (neat-c7's review).
         if (declaredPort === null) {
           return refusal('port-guessed', `the app did not answer on port ${port}, NEAT's default, within ${Math.round(readyMs / 1000)}s: set app.port in .neat/qa.json`)
