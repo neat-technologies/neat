@@ -92,6 +92,26 @@ describe.skipIf(!run)('example settings and an empty Postgres, in real Docker', 
     expect((await gate('routes', { ...example, 'server.js': `console.error('Error: relation "users" does not exist')\n${stop}${REPO['server.js']}` })).status).toBe('fail')
   }, 1_800_000)
 
+  // The real Prisma: it finds a config file only at the root or in `.config`, and fails without this one.
+  it('runs Prisma with a config file in its own folder, for an app on the port its example names', async () => {
+    const { 'migrate.js': _m, 'tests/items.test.js': _t, ...rest } = REPO
+    const base: Files = {
+      ...rest,
+      'package.json': JSON.stringify({ name: 'made-up', version: '1.0.0', scripts: { start: 'node server.js' }, dependencies: { pg: '8.13.1', prisma: '7.10.1' } }),
+      '.env.example': `${REPO['.env.example']}APP_PORT=3001\n`,
+      'server.js': REPO['server.js']!.replace('listen(process.env.PORT)', 'listen(process.env.APP_PORT)'),
+      'prisma/schema.prisma': 'datasource db {\n  provider = "postgresql"\n}\nmodel items {\n  name String @id\n}\n',
+      'prisma/prisma.config.ts': "import { defineConfig } from 'prisma/config'\nexport default defineConfig({ schema: './schema.prisma', migrations: { path: './migrations', seed: 'node seed.js' }, datasource: { url: process.env.DATABASE_URL } })\n",
+      'prisma/migrations/migration_lock.toml': 'provider = "postgresql"\n',
+      'prisma/migrations/1_items/migration.sql': 'create table items (name text primary key);\n',
+    }
+    const c = await gate('routes', { 'README.md': 'hello\n' }, base)
+    expect(c.status, c.detail).toBe('pass')
+    expect(c.coverage?.note).toContain("after the repo's own migrations and seed")
+    expect((await gate('routes', BROKEN, base)).status).toBe('fail')
+    expect((await gate('routes', { 'prisma/migrations/2_bad/migration.sql': 'create tabel x (id int);\n' }, base)).status).toBe('fail')
+  }, 1_800_000)
+
   it('leaves nothing behind', () => {
     for (const args of [['ps', '-a', '--format', '{{.Names}}'], ['network', 'ls', '--format', '{{.Name}}']]) {
       expect(spawnSync('docker', args, { encoding: 'utf8' }).stdout.split('\n').filter((n) => /^neat-(?:sandbox|compose)/.test(n))).toEqual([])
