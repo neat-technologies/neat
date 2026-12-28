@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { minimatch } from 'minimatch'
 import { parse as parseYaml } from 'yaml'
 import { expandWorkspaceGlobs, workspaceGlobs } from '../extract/services.js'
 
@@ -73,7 +74,11 @@ export async function monorepoGlobs(dir: string): Promise<string[] | null> {
 export async function readWorkspaces(dir: string): Promise<Workspace[] | null> {
   const globs = await monorepoGlobs(dir)
   if (!globs) return null
-  const dirs = await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!')))
+  const excluded = globs.filter((g) => g.startsWith('!')).map((g) => g.slice(1).replace(/^\.\//, ''))
+  const dirs = (await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!')))).filter((abs) => {
+    const rel = path.relative(dir, abs).split(path.sep).join('/')
+    return !excluded.some((g) => minimatch(rel, g))
+  })
   const raw: Array<{ name: string; dir: string; deps: string[]; scripts: Record<string, unknown> }> = []
   for (const abs of dirs) {
     const pkg = await readJson(path.join(abs, 'package.json'))
@@ -130,6 +135,28 @@ export function scopeWorkspaces(workspaces: readonly Workspace[], changedPaths: 
   if (test.length === 0) return { kind: 'full', why: 'no reached workspace has a test script' }
   if (test.length > MAX_SCOPED_WORKSPACES) return { kind: 'full', why: `${test.length} reached workspaces have tests, over the cap of ${MAX_SCOPED_WORKSPACES}` }
   if (test.some((n) => !PLAIN_NAME.test(n))) return { kind: 'full', why: 'a workspace name is not a plain package name' }
+  const build = buildsFirst(workspaces, test)
+  if (build.some((n) => !PLAIN_NAME.test(n))) return { kind: 'full', why: 'a workspace name is not a plain package name' }
+  const skipped = workspaces
+    .filter((w) => !test.includes(w.name))
+    .map((w): SkippedWorkspace => ({ name: w.name, why: reached.has(w.name) ? 'no-test-script' : 'not-reached' }))
+    .sort((a, b) => (a.name < b.name ? -1 : 1))
+  return { kind: 'workspaces', test, build, total: workspaces.filter((w) => w.hasTest).length, skipped }
+}
+
+/**
+ * Every workspace's own tests, for a root with no test script (sandbox-qa.md section 3). Null when
+ * none has any, or when a name isn't safe on a command line.
+ */
+export function everyWorkspace(workspaces: readonly Workspace[]): { test: string[]; build: string[] } | null {
+  const test = workspaces.filter((w) => w.hasTest).map((w) => w.name).sort()
+  const build = buildsFirst(workspaces, test)
+  return test.length === 0 || [...test, ...build].some((n) => !PLAIN_NAME.test(n)) ? null : { test, build }
+}
+
+/** The workspaces to build before `test` runs. */
+function buildsFirst(workspaces: readonly Workspace[], test: readonly string[]): string[] {
+  const byName = new Map(workspaces.map((w) => [w.name, w]))
   // Every workspace a tested one depends on, through any chain, built first in dependency order,
   // tested or not: a dependent imports its dependency's build, so leaving a tested dependency
   // unbuilt would fail its dependents on base and head alike and hide the regression they're
@@ -152,12 +179,7 @@ export function scopeWorkspaces(workspaces: readonly Workspace[], changedPaths: 
     if (needed.has(n) && byName.get(n)?.hasBuild) build.push(n)
   }
   for (const n of [...needed].sort()) visit(n)
-  if (build.some((n) => !PLAIN_NAME.test(n))) return { kind: 'full', why: 'a workspace name is not a plain package name' }
-  const skipped = workspaces
-    .filter((w) => !test.includes(w.name))
-    .map((w): SkippedWorkspace => ({ name: w.name, why: reached.has(w.name) ? 'no-test-script' : 'not-reached' }))
-    .sort((a, b) => (a.name < b.name ? -1 : 1))
-  return { kind: 'workspaces', test, build, total: workspaces.filter((w) => w.hasTest).length, skipped }
+  return build
 }
 
 /** One workspace script through the package manager's own workspace flag. */
@@ -177,10 +199,13 @@ export function scopedTestCommand(pm: PackageManagerName, scope: { test: readonl
   return ['sh', '-c', ['status=0', ...builds, ...tests, 'exit $status'].join('\n')]
 }
 
-/** The package manager a checkout's lockfile names (as runtime.ts plans the install). */
+/** The package manager a checkout's lockfile names, else its `packageManager` field, else npm (runtime.ts plans the install with it). */
 export async function packageManagerOf(dir: string): Promise<PackageManagerName> {
   const exists = (f: string) => fs.access(path.join(dir, f)).then(() => true, () => false)
   if (await exists('pnpm-lock.yaml')) return 'pnpm'
   if (await exists('yarn.lock')) return 'yarn'
-  return 'npm'
+  if (await exists('package-lock.json')) return 'npm'
+  const named = (await readJson(path.join(dir, 'package.json')))?.packageManager
+  const pm = typeof named === 'string' ? named.split('@')[0] : undefined
+  return pm === 'pnpm' || pm === 'yarn' ? pm : 'npm'
 }
