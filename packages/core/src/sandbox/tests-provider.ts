@@ -1,6 +1,7 @@
 import type { GateCoverageNote, GateTestRunner, GateUnknownReason } from '@neat.is/types'
 import { holdResources } from './cleanup.js'
 import { BuildContextError, copyBuildContext, envNote } from './context.js'
+import { keepTests } from './dockerignore.js'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -312,6 +313,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           try {
             const left = envNote(await copyBuildContext(dir, contextDir))
             if (left) notes.add(left)
+            await keepTests(contextDir)
           } catch (err) {
             if (!(err instanceof BuildContextError)) throw err
             return result('unknown', `the tests could not run: ${err.message}`, {
