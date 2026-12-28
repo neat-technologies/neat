@@ -81,6 +81,11 @@ describe('a repo whose test script opens one, or may', () => {
     expect(await repo({ test: 'vitest run' }, { [file]: text }, { devDependencies: { '@playwright/test': '1', 'jest-playwright-preset': '1' } })).toBe(true)
   })
 
+  // These run whatever test files they find.
+  it.each(['node --test', 'mocha', 'tsx --test', 'node --import tsx --test'])('through a test file that %s finds', async (command) => {
+    expect(await repo({ test: command }, { 'test/page.test.js': "const { chromium } = require('playwright')" })).toBe(true)
+  })
+
   it('through Jest’s settings in package.json', async () => {
     expect(await repo({ test: 'jest' }, {}, { devDependencies: { playwright: '1', 'jest-playwright-preset': '1' }, jest: { preset: 'jest-playwright-preset' } })).toBe(true)
   })

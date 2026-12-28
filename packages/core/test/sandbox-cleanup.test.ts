@@ -146,6 +146,7 @@ describe.skipIf(!existsSync(CLI) || process.platform === 'win32')('a sandboxed g
   for (const [stage, marker, setup] of [
     ['the browser base', 'install-deps', async () => {
       await fs.writeFile(path.join(root, 'repo', 'package.json'), JSON.stringify({ name: 'app', scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } }))
+      await fs.writeFile(path.join(root, 'repo', 'page.test.js'), "const { chromium } = require('playwright-core')\n")
       await fs.writeFile(path.join(root, 'repo', 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n\npackages:\n\n  playwright-core@1.50.0:\n    resolution: {integrity: sha512-x}\n")
     }],
     ['the app image with its build step', 'run build', async () => {
