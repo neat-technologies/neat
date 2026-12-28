@@ -249,6 +249,29 @@ describe('the sandboxed routes provider', () => {
     })
   })
 
+  describe('a route whose prefix NEAT cannot read', () => {
+    const unplaced = (...known: Array<[string, string]>) => {
+      const g = graphOf([...known, ['ALL', '/databases']])
+      g.mergeNodeAttributes('route:svc:ALL /databases', { prefixUnresolved: true } as never)
+      return g
+    }
+    it("isn't called, and the detail says so", async () => {
+      await startable()
+      const docker = fakeDocker()
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run({ ...ctx([]), headGraph: unplaced(['GET', '/a']) })
+      expect(r).toMatchObject({ status: 'pass', evidence: { called: 1, skipped: [{ pathTemplate: '/databases', reason: 'prefix-unknown' }] } })
+      expect(r.detail).toBe("called 1 route in the sandbox, none errored; 1 not called because NEAT can't read the prefix it is served under (/databases (serves every method))")
+      expect(docker.driven()).not.toContain('GET /databases')
+    })
+    it('is unknown when there was no other to call', async () => {
+      await startable()
+      const docker = fakeDocker()
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run({ ...ctx([]), headGraph: unplaced() })
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'none-callable' } })
+      expect(docker.calls).toEqual([])
+    })
+  })
+
   describe('a handler that serves every method and is new', () => {
     const bad = (p: string, side: string) => (side === 'base' ? 404 : p === '/api/hook' ? 500 : 200)
     it('never fails the check, and is named as not counting', async () => {

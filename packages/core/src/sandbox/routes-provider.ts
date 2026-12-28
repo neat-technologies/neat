@@ -43,7 +43,7 @@ export interface SandboxRoutesOptions {
 export interface SkippedRoute {
   method: string
   pathTemplate: string
-  reason: 'destructive-get'
+  reason: 'destructive-get' | 'prefix-unknown'
   everyMethod?: true
 }
 
@@ -167,8 +167,9 @@ export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_M
 /**
  * The calls to make, and the routes left out because their template is on the
  * destructive-GET list (`isDestructiveGet`, core's words plus `denyWords`). A skipped route
- * is never called, whatever its method. `pages` counts the declared pages, which are never called
- * here: the `ui` check opens and reports them (recon-ui.md section 3, neat#2452). A handler that
+ * is never called, whatever its method, and nor is one whose mount prefix can't be read.
+ * `pages` counts the declared pages, which are never called here: the `ui` check opens and
+ * reports them (recon-ui.md section 3, neat#2452). A handler that
  * serves every method (`ALL`) is called with GET. `others` are the routes whose method isn't allowed.
  */
 export function routePlan(
@@ -203,6 +204,11 @@ export function routePlan(
     seen.add(key)
     if (!allowed.has(method)) {
       others.push({ method: declared, pathTemplate: route.pathTemplate })
+      return
+    }
+    // Called without its prefix it would answer 404, which reads as an answer (neat#2527).
+    if (route.prefixUnresolved) {
+      skipped.push({ method, pathTemplate: route.pathTemplate, reason: 'prefix-unknown', ...every })
       return
     }
     if (isDestructiveGet(route.pathTemplate, denyWords)) {
@@ -318,6 +324,10 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const calls = [...plan.calls.filter((c) => !isNew(c)), ...plan.calls.filter(isNew)]
         if (plan.pages > 0) notes.add(`${plan.pages} ${plan.pages === 1 ? 'page' : 'pages'} left to the ui check`)
         const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length, ...(plan.others.length > 0 ? { otherMethodCount: plan.others.length } : {}) }
+        const denied = plan.skipped.filter((r) => r.reason === 'destructive-get')
+        const unplaced = plan.skipped.filter((r) => r.reason === 'prefix-unknown')
+        const lost = `${unplaced.length} not called because NEAT can't read the prefix ${unplaced.length === 1 ? 'it is' : 'they are'} served under (${named(unplaced, false)})`
+        if (unplaced.length > 0 && calls.length > 0) notes.add(lost)
         const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null, ...skips }
         if (calls.length === 0) {
           const leftOut = plan.others.filter((r) => ['ALL', ...SAFE_METHODS].includes(r.method))
@@ -325,7 +335,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           if (known > 0) {
             // Routes it could have read and never called are no evidence, so never a pass.
             const why = [
-              ...(plan.skipped.length > 0 ? [`${plan.skipped.length} skipped as destructive GETs (${named(plan.skipped, false)})`] : []),
+              ...(denied.length > 0 ? [`${denied.length} skipped as destructive GETs (${named(denied, false)})`] : []),
+              ...(unplaced.length > 0 ? [lost] : []),
               ...(leftOut.length > 0 ? [`${leftOut.length} left out by routes.methods in .neat/qa.json (${named(leftOut, false)})`] : []),
             ].join('; ')
             return result('unknown', `NEAT knows of ${known} ${known === 1 ? 'route' : 'routes'} it could read and called none: ${why}`, { ...none, outcome: 'none-callable' }, 'nothing-judged')
