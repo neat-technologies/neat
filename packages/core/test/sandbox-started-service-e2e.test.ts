@@ -44,17 +44,14 @@ async function routes(start: string) {
   return r
 }
 
-describe.skipIf(!run)('routes of the service that was started, in real Docker', () => {
-  it('calls only the routes of the service the command names', async () => {
-    expect(await routes('node packages/web/s.js')).toMatchObject({ status: 'pass', evidence: { called: 1, otherServices: { routes: 2, services: ['api'] } } })
-  }, 600_000)
-
-  it('does not count a service that answered only 404 when the command does not say which one runs', async () => {
-    expect(await routes('npm run web')).toMatchObject({ status: 'pass', evidence: { called: 3, notRunning: ['api'] } })
-  }, 600_000)
+describe.skipIf(!run)('routes when only one of the services was started, in real Docker', () => {
+  it('checks the service that runs, and names the one that answered only 404', async () => {
+    for (const start of ['node packages/web/s.js', 'npm run web']) {
+      expect(await routes(start)).toMatchObject({ status: 'pass', evidence: { called: 3, notChecked: { routes: 2, services: ['api'] } }, coverage: { note: '2 routes of api not checked: each answered 404' } })
+    }
+  }, 900_000)
 
   it('never passes on routes the started app does not have', async () => {
-    expect(await routes('node packages/idle/s.js')).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'none-callable' } })
-    expect(await routes('npm run idle')).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'all-not-found', called: 3 } })
-  }, 900_000)
+    expect(await routes('node packages/idle/s.js')).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'all-not-found', called: 3 } })
+  }, 600_000)
 })

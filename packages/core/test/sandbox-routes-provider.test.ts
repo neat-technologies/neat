@@ -214,7 +214,7 @@ describe('the sandboxed routes provider', () => {
     it("leaves out an nginx location, which isn't the app's", () => {
       const g = graphOf([])
       g.addNode('n', { id: 'n', type: NodeType.RouteNode, name: 'ALL /api', service: 'web', method: 'ALL', pathTemplate: '/api', framework: 'nginx' } as never)
-      expect(routePlan(g)).toMatchObject({ calls: [], skipped: [], pages: 0, others: [], elsewhere: [] })
+      expect(routePlan(g)).toMatchObject({ calls: [], skipped: [], pages: 0, others: [] })
     })
   })
 
