@@ -54,8 +54,7 @@ async function walkYamlFiles(start: string, depth = 0, max = 5): Promise<string[
       if (await isPythonVenvDir(child)) continue
       out.push(...(await walkYamlFiles(child, depth + 1, max)))
     } else if (entry.isFile() && CONFIG_FILE_EXTENSIONS.has(path.extname(entry.name))) {
-      // The dependency phase reads pnpm's lockfile, which holds no manifests.
-      if (entry.name !== 'pnpm-lock.yaml') out.push(path.join(start, entry.name))
+      out.push(path.join(start, entry.name))
     }
   }
   return out

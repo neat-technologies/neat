@@ -81,7 +81,6 @@ describe('Kubernetes manifests', () => {
     const other = await fs.mkdtemp(path.join(root, 'other-'))
     await fs.writeFile(path.join(other, 'a.yaml'), MANIFEST)
     await fs.writeFile(path.join(other, 'values.yaml'), 'image: x\n')
-    await fs.writeFile(path.join(other, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
     expect(await readK8sManifests(other)).toEqual([
       {
         file: path.join(other, 'a.yaml'),
@@ -91,7 +90,18 @@ describe('Kubernetes manifests', () => {
         ],
       },
     ])
-    expect(parsed.filter((text) => text.includes('lockfileVersion'))).toEqual([])
+  })
+
+  it('name a pnpm lockfile too deep to read that no service uses, in a full and a security pass', async () => {
+    // Beside an npm lockfile, in a folder with no package, and beside a Python service.
+    const places = ['api/pnpm-lock.yaml', 'docs/pnpm-lock.yaml', 'py/pnpm-lock.yaml']
+    await write('api/package-lock.json', '{"lockfileVersion":3,"packages":{}}')
+    await write('py/pyproject.toml', '[project]\nname = "py"\nversion = "1.0.0"\n')
+    for (const file of places) await write(file, `a: ${'['.repeat(101)}${']'.repeat(101)}\n`)
+    for (const scope of ['full', 'security'] as const) {
+      const read = await extractFromDirectory(makeGraph(), root, { announce: false, scope })
+      expect(read.refusedFiles).toEqual(places)
+    }
   })
 
   it('are parsed once for a watch pass that runs both phases', async () => {
