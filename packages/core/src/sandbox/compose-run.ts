@@ -14,7 +14,7 @@ import {
   type AppResponse,
   type BootFailure,
 } from './app.js'
-import { bootCompose, notReadyText, type BootedService, type ServiceState } from './compose-boot.js'
+import { bootCompose, notReadyText, ranOutWhileRunning, type BootedService, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
 import { leavesRepository } from './context.js'
 import { createInternalNetwork, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec } from './docker.js'
@@ -35,6 +35,7 @@ export const SERVICE_STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUn
   'user-refused': 'sandbox-unavailable',
   'setup-failed': 'sandbox-unavailable',
   'port-guessed': 'sandbox-unavailable',
+  'out-of-memory': 'sandbox-unavailable',
 }
 
 /** An unknown over a service that stopped, with what may be why as its coverage note: a hosted run sends that, never the detail. */
@@ -57,7 +58,7 @@ export interface ComposeTopology {
 
 export type ComposeRun<T> =
   | { ok: true; value: T; notes: string[] }
-  | { ok: false; reason?: GateUnknownReason; detail: string; notes: string[] }
+  | { ok: false; reason?: GateUnknownReason; detail: string; mayBeWhy?: string; notes: string[] }
 
 /** A compose file that is a link out of the repository is never read: what it names is not the repo's (sandbox-qa.md section 1). */
 export const COMPOSE_OUTSIDE_REPO = 'the compose file points outside the repository, so NEAT did not read it'
@@ -120,6 +121,8 @@ export async function withComposeTopology<T>(
       return t
     }
     const value = await fn({ services: boot.services, root, target })
+    const ranOut = await ranOutWhileRunning(exec, boot.services, plan.services)
+    if (ranOut) return { ok: false, reason: 'sandbox-unavailable', detail: ranOut, mayBeWhy: ranOut, notes: boot.notes }
     return { ok: true, value, notes: boot.notes }
   } finally {
     await boot?.teardown()

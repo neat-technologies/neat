@@ -6,8 +6,9 @@ import { normalizePathTemplate } from '../identity/route.js'
 import { loadOpenApiSpec, normalizeSpecPath, type OpenApiOperation, type OpenApiSpec } from '../openapi.js'
 import { resolveOnViolation } from '../policy.js'
 import { OPENAPI_CHECKS } from '../spec-divergences.js'
-import { bootFailureReason, sendAll, withSandboxedApp, type AppResponse, type BootFailure } from './app.js'
+import { bootFailureReason, bootFailureText, sendAll, withSandboxedApp, type AppResponse, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
+import { withWhy } from './compose-run.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { buildOpenApiRequest } from './openapi-request.js'
 import { OpenApiResponseJudge, type OpenApiProblem } from './openapi-validate.js'
@@ -255,7 +256,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         }))
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...base, called: 0, calledWithStandIns: 0, outcome: ran.failure }, { reason: bootFailureReason(ran.failure) })
+          return withWhy(result('unknown', bootFailureText(ran), { ...base, called: 0, calledWithStandIns: 0, outcome: ran.failure }, { reason: bootFailureReason(ran.failure) }), ran.mayBeWhy)
         }
         const { responses, bootMs } = ran.value
         base.bootMs = bootMs

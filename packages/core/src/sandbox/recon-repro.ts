@@ -9,7 +9,8 @@ import {
 import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import { reportStep } from '../gate-progress.js'
 import { canonicalJson } from '../spec-diff.js'
-import { bootFailureReason, sendUntil, withSandboxedApp, type BootedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
+import { bootFailureReason, bootFailureText, onlyHeadRanOut, sendUntil, withSandboxedApp, type BootedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
+import { withWhy } from './compose-run.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { isDeniedStep } from './flow-steps.js'
 import { gradeStep, toRequest, type StepResult } from './steps-provider.js'
@@ -202,18 +203,18 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
           const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => sendUntil(reporting(app), requests, baseStopAt, now))
           for (const n of base.notes) notes.add(n)
           if (!base.ok) {
-            return result('unknown', `base could not be booted in the sandbox to compare against: ${base.detail}`, {
+            return withWhy(result('unknown', base.failure === 'out-of-memory' ? `base: ${base.detail}` : `base could not be booted in the sandbox to compare against: ${base.detail}`, {
               outcome: 'base-not-bootable',
               findings: [],
               baseFailure: base.failure,
-            }, bootFailureReason(base.failure))
+            }, bootFailureReason(base.failure)), base.mayBeWhy)
           }
           const baseDone = base.value === null ? 0 : finishedCount(base.value.length)
           const headRequests = replayed.slice(0, baseDone).flatMap(({ f }) => f.steps.map(toRequest))
           const head = await withSandboxedApp(ctx.headDir, appOptions, (app) => sendUntil(reporting(app), headRequests, stopAt, now))
           for (const n of head.notes) notes.add(n)
           if (!head.ok) {
-            return result('unknown', `the app could not be booted in the sandbox: ${head.detail}`, { outcome: head.failure, findings: [] }, bootFailureReason(head.failure))
+            return withWhy(result('unknown', bootFailureText(head), { outcome: head.failure, findings: [] }, bootFailureReason(head.failure)), head.failure === 'out-of-memory' ? onlyHeadRanOut(head.mayBeWhy!) : head.mayBeWhy)
           }
           if (base.value === null || head.value === null) {
             return result('unknown', 'the apps booted, but the findings could not be replayed', { outcome: 'calls-failed', findings: [] })

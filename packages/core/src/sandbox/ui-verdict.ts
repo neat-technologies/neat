@@ -17,6 +17,8 @@ import { emptyPass, type GateProviderResult } from '../gate-providers.js'
 export interface UiUnavailable {
   reason?: GateUnknownReason
   detail: string
+  /** What the coverage note says instead of the page counts, since a hosted run never sends the detail. */
+  mayBeWhy?: string
 }
 
 export interface UiVerdictInput {
@@ -94,16 +96,16 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
   const unprovenEngines = input.runEngines.filter((e) => !proven.has(e))
   const visualRequired = input.checks['visual'] === 'block' && allProven
 
-  const unknown = (name: string, detail: string, reason?: GateUnknownReason): GateProviderResult => ({
-    name, status: 'unknown', detail, ...(reason ? { reason } : {}), coverage: cov,
+  const unknown = (name: string, detail: string, reason?: GateUnknownReason, mayBeWhy?: string): GateProviderResult => ({
+    name, status: 'unknown', detail, ...(reason ? { reason } : {}), coverage: mayBeWhy ? { ...cov, note: mayBeWhy } : cov,
   })
 
   // Head couldn't run: both unknown, with its reason.
   if (isUnavailable(input.head)) {
-    const { reason, detail } = input.head
+    const { reason, detail, mayBeWhy } = input.head
     return {
-      ui: { result: unknown('ui', detail, reason), required: uiRequired },
-      visual: { result: unknown('visual', detail, reason), required: visualRequired },
+      ui: { result: unknown('ui', detail, reason, mayBeWhy), required: uiRequired },
+      visual: { result: unknown('visual', detail, reason, mayBeWhy), required: visualRequired },
     }
   }
 

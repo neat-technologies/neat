@@ -5,10 +5,10 @@ import path from 'node:path'
 import { NodeType, type GraphNode, type QaStep } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
-import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type BeforeStart } from './app.js'
+import { bootFailureReason, bootFailureText, onlyHeadRanOut, sendAll, withSandboxedApp, type AppRequest, type BeforeStart } from './app.js'
 import { buildImageRetryingFetch, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
-import { bootCompose, notReadyText, type ServiceState } from './compose-boot.js'
+import { bootCompose, notReadyText, ranOutWhileRunning, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
 import { COMPOSE_OUTSIDE_REPO, driverSend } from './compose-run.js'
 import { leavesRepository } from './context.js'
@@ -186,7 +186,7 @@ export async function oracleTraffic(ctx: GateContext, options: ReconOracleOption
 
 type SideRun =
   | { ok: true; side: ScratchSide; unattached: string | null }
-  | { ok: false; result: Omit<GateProviderResult, 'name'> }
+  | { ok: false; result: Omit<GateProviderResult, 'name'>; /** Docker's word that it ran out of memory, as the report says it. */ outOfMemory?: string }
 
 const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'sandbox-unavailable' | 'repo-timeout' | 'service-exited'> = {
   'build-failed': 'build-failed',
@@ -197,6 +197,7 @@ const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'san
   'user-refused': 'sandbox-unavailable',
   'setup-failed': 'sandbox-unavailable',
   'port-guessed': 'sandbox-unavailable',
+  'out-of-memory': 'sandbox-unavailable',
 }
 
 /**
@@ -242,7 +243,7 @@ async function runComposeSide(
       // NEAT's own layer for it didn't build: said in the single app's words (neat#2448).
       const detail = state === 'layer-failed' ? `the ${which} root service ${root.name} is not ready: ${LAYER_FAILED}`
         : state === 'outside-repo' ? notReadyText(`the ${which} root service ${root.name}`, state) : notReadyText(`the ${which} root service ${root.name}`, undefined, target?.mayBeWhy)
-      return { ok: false, result: { status: 'unknown', reason, detail, ...(target?.mayBeWhy ? { coverage: { note: target.mayBeWhy } } : {}) } }
+      return { ok: false, ...(state === 'out-of-memory' && target?.mayBeWhy ? { outOfMemory: target.mayBeWhy } : {}), result: { status: 'unknown', reason, detail, ...(target?.mayBeWhy ? { coverage: { note: target.mayBeWhy } } : {}) } }
     }
     // Each request to the service its step names, else the root, as the steps check sends it.
     // A target that isn't in the topology or isn't ready gets nothing: the oracles judge spans.
@@ -260,6 +261,8 @@ async function runComposeSide(
       if (send) await send(request)
     }
     await (options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(FLUSH_MS)
+    const ranOut = await ranOutWhileRunning(exec, boot.services, plan.services)
+    if (ranOut) return { ok: false, outOfMemory: ranOut, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} app: ${ranOut}`, coverage: { note: ranOut } } }
     const read = await readSink(exec, sinkName, work)
     if (!read) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
     const side = await buildScratchGraph({
@@ -319,7 +322,11 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     return readSink(exec, sinkName!, work)
   })
   if (!ran.ok) {
-    return { ok: false, result: { status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the ${which} app could not be booted in the sandbox: ${ran.detail}` } }
+    return {
+      ok: false,
+      ...(ran.failure === 'out-of-memory' ? { outOfMemory: ran.mayBeWhy! } : {}),
+      result: { status: 'unknown', reason: bootFailureReason(ran.failure), detail: bootFailureText(ran, `the ${which} app`), ...(ran.mayBeWhy ? { coverage: { note: ran.mayBeWhy } } : {}) },
+    }
   }
   if (ran.value === null) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
   const side = await buildScratchGraph({
@@ -348,7 +355,8 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
     const base = await runSide(ctx, 'base', traffic, options, work)
     if (!base.ok) return all(base.result)
     const head = await runSide(ctx, 'head', traffic, options, work)
-    if (!head.ok) return all(head.result)
+    // Base ran to its end, so it stayed within the memory head ran out of.
+    if (!head.ok) return all(head.outOfMemory ? { ...head.result, coverage: { note: onlyHeadRanOut(head.outOfMemory) } } : head.result)
     const unattached = [...new Set([base.unattached, head.unattached].filter((s): s is string => s !== null))]
     const note = unattached.length > 0 ? { note: `unattached, so its calls are missing from the run graph: ${unattached.join(', ')}` } : null
     // Only a result with no coverage note gets this one, so it never meets an empty pass's note.

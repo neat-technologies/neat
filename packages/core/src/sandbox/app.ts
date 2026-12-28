@@ -82,12 +82,21 @@ export interface BootedApp {
   // Start the app again in a fresh container from the same image, and wait until it answers.
   // Null when it did, else why not. For an app booted with nothing beside it (no `beforeStart`).
   // It stops waiting after `timeoutMs`, when that is less than the app's own ready time.
-  restart(timeoutMs?: number): Promise<{ failure: BootFailure; detail: string } | null>
+  restart(timeoutMs?: number): Promise<BootRefusal | null>
+  // Docker confirmed that the app was killed at its memory cap after it answered. Known once it has been stopped.
+  outOfMemory(): boolean
   bootMs: number
   // The app's internal Docker network and its address on it, for a second container that drives
   // it from the same network (the UI driver, recon-ui.md section 2). Never reachable from outside.
   network: string
   url: string
+}
+
+/** Why the app isn't up. `mayBeWhy` is the part a check's coverage note carries, since a hosted run never sends the detail. */
+export interface BootRefusal {
+  failure: BootFailure
+  detail: string
+  mayBeWhy?: string
 }
 
 export type BootFailure =
@@ -103,6 +112,8 @@ export type BootFailure =
   | 'start-failed'
   // The app's container started and exited before it answered: the repo's app (neat#2214).
   | 'app-exited'
+  // Docker says it was killed at the memory cap NEAT gave it, before it answered or after: NEAT's (neat#2549).
+  | 'out-of-memory'
   // It exited because the sandbox forced it to an unprivileged user (exitedOverForcedUser): NEAT's.
   | 'user-refused'
   // The sandbox's own network, or a container beside the app, couldn't be started, or a file NEAT added to
@@ -128,6 +139,7 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason {
     case 'no-docker':
     case 'sandbox-failed':
     case 'start-failed':
+    case 'out-of-memory':
     case 'user-refused':
     case 'port-guessed':
     case 'outside-repo':
@@ -153,7 +165,29 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason {
 // Dockerfile built without stage labels.
 export type AppRunResult<T> =
   | { ok: true; value: T; notes: string[] }
-  | { ok: false; failure: BootFailure; detail: string; notes: string[] }
+  | ({ ok: false; notes: string[] } & BootRefusal)
+
+const gb = (mb: number): string => `${Math.round((mb / 1024) * 10) / 10} GB`
+
+/** What the report says of an app or a service Docker confirms was killed at its memory cap (neat#2549). */
+export const outOfMemoryText = (who: string, memoryMb: number, when: string): string => `${who} ran out of the memory NEAT gives it (${gb(memoryMb)}) while ${when}`
+
+/** The same when base ran within it, so the owner knows which version needs more. */
+export const onlyHeadRanOut = (text: string): string => `${text}; only the changed version did, base stayed within it`
+
+/** Exit 137 with no word from Docker about memory: it stays the repo's. */
+export const maybeMemoryText = (who: string): string => `${who} was killed (exit code 137), which often means it ran out of memory, but Docker didn't confirm that`
+
+/** Docker's word on a container that stopped: its exit code, and whether the kernel killed it at its memory cap. */
+export async function howItStopped(exec: Exec, container: string): Promise<{ stopped: boolean; exitCode: string | undefined; outOfMemory: boolean }> {
+  const r = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}', container], { timeoutMs: 10_000 })
+  const [running, exitCode, oom] = r.stdout.trim().split(/\s+/)
+  return { stopped: running !== 'true', exitCode, outOfMemory: r.code === 0 && running === 'false' && oom === 'true' }
+}
+
+/** A failed boot as a check's detail. An app that ran out of memory after it answered had booted. */
+export const bootFailureText = (r: Pick<BootRefusal, 'failure' | 'detail'>, app = 'the app'): string =>
+  r.failure === 'out-of-memory' ? (app === 'the app' ? r.detail : `${app}: ${r.detail}`) : `${app} could not be booted in the sandbox: ${r.detail}`
 
 /**
  * An optional seam before the app starts (sandbox-qa.md sections 8 and 9): given the app's built
@@ -329,7 +363,7 @@ export async function withSandboxedApp<T>(
 ): Promise<AppRunResult<T>> {
   const { exec, limits } = options
   const notes: string[] = []
-  const fail = (failure: BootFailure, detail: string): AppRunResult<T> => ({ ok: false, failure, detail, notes })
+  const fail = (failure: BootFailure, detail: string, mayBeWhy?: string): AppRunResult<T> => ({ ok: false, failure, detail, notes, ...(mayBeWhy ? { mayBeWhy } : {}) })
 
   if (!(await dockerAvailable(exec))) return fail('no-docker', 'Docker is not available')
   const qa = await readQaConfig(dir)
@@ -485,8 +519,10 @@ export async function withSandboxedApp<T>(
     // Whose image it was, for the ruling on a planned image's side: NEAT's plan, or the repo's own Dockerfile.
     const imageBy = useRepoDockerfile ? "the repo's own Dockerfile" : buildFirst && planned.ok && planned.plan.buildCommand ? "NEAT's planned image, built with the package's build script" : "NEAT's planned image"
     let bootMs = 0
-    const refusal = (failure: BootFailure, detail: string): { failure: BootFailure; detail: string } => ({ failure, detail })
-    const boot = async (withinMs = Infinity): Promise<{ failure: BootFailure; detail: string } | null> => {
+    const refusal = (failure: BootFailure, detail: string, mayBeWhy?: string): BootRefusal => ({ failure, detail, ...(mayBeWhy ? { mayBeWhy } : {}) })
+    // A start command can build the app first, and NEAT can't see where one ends and the other begins.
+    const starting = appConfig.start && /\bbuild\b/.test(appConfig.start) ? 'building or starting' : 'starting'
+    const boot = async (withinMs = Infinity): Promise<BootRefusal | null> => {
       reportStep('boot')
       const started = Date.now()
       const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
@@ -503,13 +539,17 @@ export async function withSandboxedApp<T>(
 
       let ready = false
       while (Date.now() - started < Math.min(readyMs, withinMs)) {
-        const running = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', appName], { timeoutMs: 10_000 })
-        const [state, exitCode] = running.stdout.trim().split(/\s+/)
-        if (state !== 'true') {
+        const { stopped, exitCode, outOfMemory } = await howItStopped(exec, appName)
+        if (stopped) {
+          if (outOfMemory) {
+            const text = outOfMemoryText('the app', limits.memoryMb, starting)
+            return refusal('out-of-memory', `${text} (${startedBy}, in ${imageBy})`, text)
+          }
           if (await overUser()) return refusal('user-refused', refused)
           if (neatFolder && (await exitedOverNeatFiles(exec, appName, neatFolder))) return refusal('sandbox-failed', `the app stopped because a file NEAT added to its image was missing (${startedBy})`)
           const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
-          return refusal('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
+          const maybe = exitCode === '137' ? maybeMemoryText('the app') : undefined
+          return refusal('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})${maybe ? `; ${maybe}` : ''}`, maybe)
         }
         const probe = await drive([{ method: 'GET', path: readyPath }], Math.min(20_000, Math.max(1, withinMs - (Date.now() - started))))
         if (probe && probe[0] && probe[0].status !== null) {
@@ -529,14 +569,25 @@ export async function withSandboxedApp<T>(
       return null
     }
     const booted = await boot()
-    if (booted) return fail(booted.failure, booted.detail)
+    if (booted) return fail(booted.failure, booted.detail, booted.mayBeWhy)
+
+    // Asked before each removal, since the answer goes with the container.
+    let ranOut = false
+    const askMemory = async (): Promise<void> => {
+      if (!ranOut) ranOut = (await howItStopped(exec, appName)).outOfMemory
+    }
 
     const send = (requests: AppRequest[], timeoutMs = Infinity): Promise<AppResponse[] | null> => drive(requests, Math.min(limits.runTimeoutMs, timeoutMs))
     const app: BootedApp = {
       send: (requests, timeoutMs) => send(requests, timeoutMs),
       call: async (requests, timeoutMs) => (await send(requests, timeoutMs))?.map((response) => response.status) ?? null,
-      stop: () => removeContainer(exec, appName),
+      stop: async () => {
+        await askMemory()
+        await removeContainer(exec, appName)
+      },
+      outOfMemory: () => ranOut,
       restart: async (timeoutMs) => {
+        await askMemory()
         await removeContainer(exec, appName)
         return boot(timeoutMs)
       },
@@ -544,7 +595,14 @@ export async function withSandboxedApp<T>(
       network,
       url: `http://${appName}:${port}`,
     }
-    return { ok: true, value: await use(app), notes }
+    const value = await use(app)
+    await askMemory()
+    // Nothing the app did or didn't answer then says anything about the change, so no check judges it.
+    if (ranOut) {
+      const text = outOfMemoryText('the app', limits.memoryMb, 'running')
+      return fail('out-of-memory', text, text)
+    }
+    return { ok: true, value, notes }
   } finally {
     await removeContainer(exec, appName)
     if (beforeTeardown) await beforeTeardown().catch(() => undefined)
