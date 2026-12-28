@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parse as parseYaml } from 'yaml'
+import { parseYaml } from '../../safe-parse.js'
 import type { ResolvedDependency, ServiceInventory } from '../dependencies/resolved.js'
 import { resolveNpmLock } from '../dependencies/npm-lock.js'
 import { recordExtractionError } from '../errors.js'

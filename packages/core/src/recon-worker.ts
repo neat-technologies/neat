@@ -879,5 +879,8 @@ export async function runReconWorkerCommand(argv: string[], deps: WorkerDeps = {
     err('neat recon worker: no run credential\n')
     return 64
   }
+  // The dispatch and the credential are in memory now, and nothing reads the files again, so they are
+  // removed before any container is built. A file on a read-only mount stays, and the run goes on.
+  for (const file of [tokenFile, dispatchFile]) if (file) await fs.rm(file, { force: true }).catch(() => undefined)
   return runReconWorker(dispatch, token, { ...deps, err })
 }

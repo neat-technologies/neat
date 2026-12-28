@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { promises as fs } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type { GateRunRecord } from '@neat.is/types'
 import { advisoryConditionNames } from '../src/pr-verdict.js'
 import { reconFindingId } from '../src/sandbox/recon-repro.js'
-import { CONDITIONS_DROPPED, FINDINGS_MAX_BYTES, findingOutcomesOf, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, uiFlowsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
+import { CONDITIONS_DROPPED, FINDINGS_MAX_BYTES, findingOutcomesOf, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, uiFlowsOf, runReconWorker, runReconWorkerCommand, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
 
 const HEAD = 'a'.repeat(40)
 const BASE = 'b'.repeat(40)
@@ -197,6 +198,33 @@ describe('recon worker (recon-worker.md)', () => {
     const { ReconDispatchSchema } = await import('../src/recon-worker.js')
     expect(ReconDispatchSchema.parse({ ...dispatch(), blastRadius: { maxServices: 4 } }).blastRadius).toEqual({ maxServices: 4 })
     expect(ReconDispatchSchema.parse(dispatch()).blastRadius).toBeUndefined()
+  })
+
+  it('deletes the dispatch and credential files before it starts anything, and goes on when it cannot (rule 1)', async () => {
+    for (const mode of [0o700, 0o500]) {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-worker-files-'))
+      const files = ['dispatch.json', 'token'].map((f) => path.join(dir, f)) as [string, string]
+      await fs.writeFile(files[0], JSON.stringify(dispatch()))
+      await fs.writeFile(files[1], 'rcw_secret\n')
+      await fs.chmod(dir, mode)
+      const cp = fakeCp()
+      const leftAtStart: string[][] = []
+      const inner = gitAndGate({ stdout: JSON.stringify(record()) })
+      const exec: ExecFn = async (...a) => {
+        leftAtStart.push(await fs.readdir(dir))
+        return inner(...a)
+      }
+      try {
+        expect(await runReconWorkerCommand(['--dispatch', files[0], '--token-file', files[1]], { ...base, exec, fetch: cp.doFetch })).toBe(0)
+        expect(leftAtStart.length).toBeGreaterThan(0)
+        // Read-only, as a mount can be: both stay, and the run still finishes.
+        for (const left of leftAtStart) expect(left).toEqual(mode === 0o700 ? [] : ['dispatch.json', 'token'])
+        expect(cp.calls[0]!.headers.authorization ?? cp.calls[0]!.headers.Authorization).toBe('Bearer rcw_secret')
+      } finally {
+        await fs.chmod(dir, 0o700)
+        await fs.rm(dir, { recursive: true, force: true })
+      }
+    }
   })
 
   it('runs the gate on base and head and completes with its conditions, revision chained (rules 5-7)', async () => {
