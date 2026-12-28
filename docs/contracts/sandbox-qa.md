@@ -5,7 +5,7 @@ governs:
   - "packages/core/src/sandbox/**"
   - "packages/core/test/sandbox-*.test.ts"
   - "packages/types/src/sandbox.ts"
-adr: [ADR-286, ADR-282, ADR-277, ADR-294, ADR-297, ADR-310, ADR-311]
+adr: [ADR-286, ADR-282, ADR-277, ADR-294, ADR-297, ADR-310, ADR-311, ADR-327]
 enforcement: [review]
 ---
 
@@ -327,9 +327,9 @@ Ruled by Deniz on 2026-12-13. Each rule is built in its own contract and code PR
 
 ## 11. Example settings and an empty database
 
-Ruled by the owner on 2026-12-27: Recon may use a repo's example settings and an empty throwaway database (neat#2485). It never uses a real `.env` or a secret, never a database outside the run, and the repo's code never gets a network that leads out. Not built yet. Where this section gives a container more than section 1 allows, this section is the exception and nothing else is.
+Ruled by the owner on 2026-12-27 (ADR-327): Recon may use a repo's example settings and an empty throwaway database (neat#2485). It never uses a real `.env` or a secret, never a database outside the run, and the repo's code never gets a network that leads out. Not built yet. Where this section gives a container more than section 1 allows, this section is the exception and nothing else is.
 
-- **Only where there is no answer today.** Every check first runs as sections 3 and 5 say, with none of this. The second way, below, is tried only when that leaves the check `unknown` and base got nowhere either: base's tests fail too, or base's app doesn't start. When base works without settings, a head that doesn't is judged as it is today. So a check that passes or fails today is never run again, never slower and never answers differently.
+- **Only where there is no answer today.** Every check first runs as sections 3 and 5 say, with none of this. The second way, below, is tried only when that leaves the check `unknown` and base got nowhere either: base's tests fail too, or base's app doesn't start. When base works without settings, a head that doesn't is judged as it is today. So a check that passes or fails today is never run again, never slower and never answers differently. The one exception is a setting the change adds, below.
 - **Both sides again, the same way.** Base runs first with the settings and the database. If base still doesn't work, the check stays `unknown` with the reason it had, and the detail adds what was tried. If base works, head runs with the same, and is judged against base as section 5 says. The database image, its user, password and name, and every value are the same for both sides. The second way starts only when the run has time left for it.
 - **Where a value comes from.** For each name, the first of these that gives it:
   1. `app.env` in base's `.neat/qa.json`;
@@ -339,7 +339,12 @@ Ruled by the owner on 2026-12-27: Recon may use a repo's example settings and an
   5. a made-up value (below).
 
   All of them are read from base, for both sides. The host's environment, an untracked file and a committed `.env` are never read.
-- **A setting only head names.** Head first runs with base's values. If it doesn't work, and head's own example file or compose file names settings base's don't, head runs once more with those added. If that works, the check is `unknown`, never a pass: the change needs settings its deployment may not have, and the detail names them. If it doesn't, head's first result stands. So an example value a change brings along can't make that change look healthy.
+- **A setting the change adds.** Adding a required setting is ordinary work, so it doesn't block. When base works and head doesn't, and head's example file names settings base's doesn't, head runs once more with those added and nothing else changed. "Works" is with or without the settings above, whichever way base ran.
+  - If everything then passes, the check is a `pass`, and its note names them: "needs `NEW_KEY` set before you deploy". The note is required: a pass that can't carry it is not given.
+  - If anything still fails, head's first result stands, and the detail names the settings that were tried.
+  - Only a name the change itself adds to the example file counts. A changed value for a name base already has is not used, and neither is a name head adds only to its compose file or `.neat/qa.json`.
+  - A setting head needs and its example doesn't name stays a failure, as today. The detail names it when NEAT can tell which it is: a name head's code reads from the environment and base's doesn't. It never quotes the app's output.
+  - An added name with a blank or placeholder value follows the next rule. A key to an outside service gets no value, so a head that can't start without one still fails, and the detail names it.
 - **A blank or placeholder value.** A value is a placeholder when it is blank, only asterisks, or holds `<...>`, `[...]`, `***` or `your-`/`your_` text.
   - The app's own secret gets a made-up value: a fixed 64-character hex string, different per name and the same on both sides and in every run. A name is the app's own secret only when every word in it is on a closed list (such as `APP`, `AUTH`, `NEXTAUTH`, `SESSION`, `COOKIE`, `JWT`, `ACCESS`, `REFRESH`, `CSRF`, `ENCRYPTION`, `SIGNING`, `TOKEN`, `SECRET`, `KEY`, `SALT`) and one of them is `SECRET`, `KEY` or `SALT`. `STRIPE_SECRET_KEY` has a word that isn't, so it is never made up.
   - Every other one is left as the file has it. When the side still doesn't work, the detail names the placeholders that were left, as what may be missing.
@@ -361,5 +366,5 @@ Ruled by the owner on 2026-12-27: Recon may use a repo's example settings and an
   - **Whose failure.** Migrations that work on base and fail on head are the change's: the check is a `fail`, and the detail says the migrations failed, never what they said. Failing on base leaves the check `unknown`, the repo's side. The database is empty, so a migration that breaks only on existing rows isn't seen, and a pass never says it was checked.
 - **Its own seed.** After the migrations, when the repo has a script named `db:seed`, `seed` or `seed:run`, or a Prisma seed command. It is read from base's `package.json` and run on both sides. A failure is judged as a migration's is.
 - **Tests that `.dockerignore` leaves out.** In the second way only, and in the tests image only, test files that the repo's `.dockerignore` drops are put back. Section 1's own exclusions still hold. The app's image keeps the repo's `.dockerignore` as it is.
-- **What the run says.** The detail of a check that used any of this says so, on a pass as on anything else: which example file, that the database was empty and which kind, whether migrations and a seed ran, and the names of the values NEAT made up. Names and paths only, never a value.
+- **What the run says.** The check's `coverage.note` and its detail say so, on a pass as on anything else: which example file, that the database was empty and which kind, whether migrations and a seed ran, and the names of the values NEAT made up. Names and paths only, never a value. A hosted run keeps the note and not the detail (recon-worker.md rule 6), and a note is one line of at most 200 characters, so it says what must be set before deploying first, then the rest, and counts the names that don't fit.
 - **What stays `unknown`.** A repo that needs an outside service itself, or a real key to it. A repo whose only settings are in a committed `.env`: whether that may be read is the owner's to rule.
