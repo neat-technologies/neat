@@ -133,6 +133,37 @@ describe('the sandboxed routes provider', () => {
     expect(r.evidence as SandboxRoutesEvidence).toMatchObject({ errored: [], alreadyErroring: 1, outcome: 'passed' })
   })
 
+  describe('a route that errors on head and that base never answered', () => {
+    const check = async (statusFor: (p: string, side: 'base' | 'head') => number | null, paths = ['/a', '/z']) => {
+      await startable()
+      const routes = paths.map((p): [string, string] => ['GET', p])
+      return sandboxRoutesProvider({ exec: fakeDocker({ statusFor }).exec }).run(ctx(routes, routes))
+    }
+    it.each<[string, number | null]>([['a 500', 500], ['no answer either', null]])('is unknown and named, never "on base and head alike": %s', async (_name, status) => {
+      const r = await check((p, side) => (p !== '/z' ? 200 : side === 'head' ? status : null))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'not-compared', alreadyErroring: 0, notCompared: [{ pathTemplate: '/z', status, baseStatus: null }], notComparedCount: 1 } })
+      expect(r.detail).toBe("1 of 2 routes errors on head and got no answer at all on base, so NEAT can't say whether this change broke it: GET /z")
+    })
+    it('is unknown when base answered nothing at all', async () => {
+      const r = await check((p, side) => (p === '/' ? 200 : side === 'head' ? 500 : null))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { alreadyErroring: 0, notComparedCount: 2 } })
+      expect(r.detail).toContain('2 of 2 routes error on head and got no answer at all on base')
+    })
+    it('is counted apart from one that errors on both sides', async () => {
+      const r = await check((p, side) => (p === '/a' ? 500 : p === '/z' ? (side === 'head' ? 500 : null) : 200))
+      expect(r).toMatchObject({ status: 'unknown', evidence: { alreadyErroring: 1, notComparedCount: 1 } })
+      expect(r.detail).toContain('1 other errors on base and head alike')
+    })
+    it("doesn't hide another route's break", async () => {
+      const r = await check((p, side) => (side === 'head' && p !== '/' ? 500 : p === '/z' ? null : 200))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/a' }], notCompared: [{ pathTemplate: '/z' }] } })
+      expect(r.detail).toMatch(/: GET \/a; 1 of 2 routes errors on head and got no answer at all on base/)
+    })
+    it('is still a pass when head answers it', async () => {
+      expect((await check((p, side) => (p === '/z' && side === 'base' ? null : 200))).status).toBe('pass')
+    })
+  })
+
   it('boots base only when head has an erroring route, and asks it only those calls', async () => {
     await startable()
     const clean = fakeDocker()
@@ -309,6 +340,11 @@ describe('the sandboxed routes provider', () => {
       expect(r.status).toBe('pass')
       expect(r.evidence).not.toHaveProperty('notChecked')
     })
+    it('stays not certain when base never answered it', async () => {
+      const r = await check((p, side) => (p === '/databases' ? (side === 'head' ? 500 : null) : 200))
+      expect(r).toMatchObject({ status: 'pass', evidence: { uncertain: [{ pathTemplate: '/databases', status: 500 }] } })
+      expect(r.evidence).not.toHaveProperty('notCompared')
+    })
     it('gives the call to a route whose path is known', () => {
       const g = graphOf([['ALL', '/databases'], ['GET', '/databases']])
       g.mergeNodeAttributes('route:svc:ALL /databases', { prefixUnresolved: true } as never)
@@ -363,7 +399,7 @@ describe('the sandboxed routes provider', () => {
       const docker = fakeDocker({ statusFor: (p, side) => (p === '/' ? ((down = false), 200) : p === '/api/hook' && (down = true), down ? null : p === '/orders' && side === 'head' ? 500 : 200) })
       const both: Array<[string, string]> = [['ALL', '/api/hook'], ['GET', '/orders']]
       const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(both, both))
-      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }], alreadyErroring: 1 } })
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }], alreadyErroring: 0, notCompared: [{ pathTemplate: '/api/hook' }] } })
     })
     it.each<[string, Array<[string, string]>]>([['new', []], ['on both sides', [['ALL', '/api/hook']]]])("%s and taking the app down, waits for a declared route's slash redirect", async (_name, hook) => {
       await startable()

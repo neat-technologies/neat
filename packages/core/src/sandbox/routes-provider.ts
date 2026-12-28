@@ -94,15 +94,19 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
   // The routes that error on head, both times, and did not on base, by template. Capped, so one broken
   // app cannot fill a verdict.
   errored: ErroredRoute[]
-  // How many routes error on head and on base alike.
+  // How many routes error on head and answered 5xx on base too.
   alreadyErroring: number
+  // Routes that error on head and that base never answered, so nothing says whether they're new.
+  // Capped like `errored`; `notComparedCount` is the full count.
+  notCompared?: ErroredRoute[]
+  notComparedCount?: number
   // The routes that errored on head alone and weren't seen to do it twice. Capped like `errored`.
   unconfirmed?: ErroredRoute[]
   // Head's second run, made before a fail: how many routes errored on head alone, and how many of those again.
@@ -548,15 +552,23 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }))
         const first = compared.filter((r) => !isError(r.baseStatus))
         const errored = compared.filter((r, i) => !isError(r.baseStatus) && second !== null && isError(second[nth.get(onHead[i]!.call)!] ?? null))
-        const alreadyErroring = compared.length - first.length
+        const notCompared = compared.filter((r) => r.baseStatus === null)
+        const alreadyErroring = compared.length - first.length - notCompared.length
         const unconfirmed = first.filter((r) => !errored.includes(r))
         const evidence = {
           ...counts,
           errored: errored.slice(0, ERRORED_CAP),
           alreadyErroring,
+          ...(notCompared.length > 0 ? { notCompared: notCompared.slice(0, ERRORED_CAP), notComparedCount: notCompared.length } : {}),
           ...(unconfirmed.length > 0 ? { unconfirmed: unconfirmed.slice(0, ERRORED_CAP) } : {}),
           ...(second ? { rerun: { first: first.length, again: errored.length } } : {}),
         }
+        const unanswered = `${notCompared.length} of ${total} ${noun} ${notCompared.length === 1 ? 'errors' : 'error'} on head and got no answer at all on base, so NEAT can't say whether this change broke ${notCompared.length === 1 ? 'it' : 'them'}: ${named(notCompared)}`
+        if (first.length === 0 && notCompared.length > 0) {
+          const alike = alreadyErroring > 0 ? `. ${alreadyErroring} ${alreadyErroring === 1 ? 'other errors' : 'others error'} on base and head alike` : ''
+          return result('unknown', `${unanswered}${alike}`, { ...evidence, outcome: 'not-compared' }, 'nothing-judged')
+        }
+        if (notCompared.length > 0) notes.add(unanswered)
         if (first.length === 0) {
           return result('judged', `called ${total} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
             ...evidence,
