@@ -662,6 +662,21 @@ describe('the second way’s smaller rules (neat#2496)', () => {
     expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'base-unrun' })
   })
 
+  it('holds a handler that serves every method to the same rules, with settings (neat#2527)', async () => {
+    const side: Side = { example: 'MODE=dev\n', needs: ['MODE'], files: ASKED }
+    const every = (): GateContext['headGraph'] => {
+      const g = routes()
+      g.mergeNodeAttributes('route:x', { name: 'ALL /x', method: 'ALL' } as never)
+      return g
+    }
+    const onBoth = await gate('routes', side, { ...side, answers: 500 }, [], { prepare: async (ctx) => void ((ctx.baseGraph = every()), (ctx.headGraph = every())) })
+    expect(onBoth, onBoth.detail).toMatchObject({ status: 'fail', ranWith: ['example-settings'] })
+    expect(onBoth.detail).toContain('/x (serves every method; NEAT called it with GET)')
+    const onHead = await gate('routes', side, { ...side, answers: 500 }, [], { prepare: async (ctx) => void ((ctx.baseGraph = new MultiDirectedGraph() as unknown as GateContext['baseGraph']), (ctx.headGraph = every())) })
+    expect(onHead, onHead.detail).toMatchObject({ status: 'pass', coverage: { empty: 'nothing-to-check' }, ranWith: ['example-settings'] })
+    expect(onHead.coverage?.note).toContain('no answer to judge')
+  })
+
   it('never fails a change for a workspace it deletes', async () => {
     const mk = async (dir: string, names: string[]) => {
       await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'root', workspaces: ['packages/*'], scripts: { test: 'npm test --workspaces' } }))
