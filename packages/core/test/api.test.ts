@@ -42,6 +42,7 @@ describe('REST API (fastify.inject)', () => {
       ok: true,
       uptimeMs: expect.any(Number),
       projects: expect.any(Array),
+      otlpLimits: { fieldsCut: 0, charactersLeftOut: 0, exceptionEventsDropped: 0, spansRefused: 0 },
     })
   })
 

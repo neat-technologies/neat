@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { promisify } from 'node:util'
-import type { GateRunRecord, ReconRunView, ReconScope } from '@neat.is/types'
+import { gateCoverageEmptyText, type GateRunRecord, type ReconRunView, type ReconScope } from '@neat.is/types'
 import { runGateCommand } from './gate-cli.js'
 import { projectBindingAtRoot } from './project-resolve.js'
 import {
@@ -140,6 +140,8 @@ export function defaultTrigger(env: NodeJS.ProcessEnv): string {
 function render(view: ReconRunView): string {
   const lines = [`neat recon: ${view.where}${view.runId ? ` run ${view.runId}` : ''}: ${view.verdict}${view.reason ? ` (${view.reason})` : ''}`]
   for (const c of view.conditions) if (c.status !== 'pass') lines.push(`  ${c.status.padEnd(7)} ${c.name}${c.reason ? ` (${c.reason})` : ''}`)
+  // A pass that checked nothing is named, so an all-empty run doesn't read as a plain pass (neat-infra#757).
+  for (const c of view.conditions) if (c.status === 'pass' && c.empty) lines.push(`  ${'empty'.padEnd(7)} ${c.name} (${gateCoverageEmptyText(c.name, c.empty)})`)
   return lines.join('\n') + '\n'
 }
 

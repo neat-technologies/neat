@@ -75,8 +75,49 @@ export const ExtractionCoverageSchema = z.object({
   // Up to a bounded sample of the files that failed to parse this pass.
   files: z.array(z.string()),
   updatedAt: z.string(),
+  // Route mount prefixes the pass could not resolve statically (#2270): the
+  // routes under them keep a shorter template and won't fuse with their spans.
+  // Absent when there are none. `items` is a bounded sample; `count` is exact.
+  unresolvedRoutePrefixes: z
+    .object({
+      count: z.number().int().nonnegative(),
+      items: z.array(
+        z.object({
+          service: z.string(),
+          file: z.string(),
+          line: z.number().int(),
+          expression: z.string(),
+          reason: z.string(),
+        }),
+      ),
+    })
+    .optional(),
 })
 export type ExtractionCoverage = z.infer<typeof ExtractionCoverageSchema>
+
+// A graph's size as one breakdown (#2327, rest-api.md): every surface reports the
+// same parts, so the same project gives the same numbers everywhere. The parts
+// don't overlap; agent-session nodes are in none of them, so they need not sum to
+// nodeCount, which stays the whole graph.
+export const GraphSizeSchema = z.object({
+  // First-party nodes, extracted from the repo (and anything extraction also saw).
+  yourCode: z.number().int().nonnegative(),
+  // The dependency layer: lockfile packages and the code read from matched ones.
+  dependencyCode: z.number().int().nonnegative(),
+  // Nodes known only from runtime evidence, with no EXTRACTED edge.
+  runtime: z.number().int().nonnegative(),
+  // True until the dependency-code loop's first pass for the project finishes.
+  dependencyCodeReading: z.boolean(),
+})
+export type GraphSize = z.infer<typeof GraphSizeSchema>
+
+const countText = (v: number): string => v.toLocaleString('en-US')
+
+/** A graph's size in one line, the same wording on every surface (#2327). */
+export function formatGraphSize(size: GraphSize): string {
+  const dep = `dependency code ${countText(size.dependencyCode)}${size.dependencyCodeReading ? ' (still reading)' : ''}`
+  return `your code ${countText(size.yourCode)} nodes · ${dep} · seen at runtime ${countText(size.runtime)}`
+}
 
 export const HealthResponseSchema = z
   .object({
@@ -85,6 +126,8 @@ export const HealthResponseSchema = z
     uptimeMs: z.number().int().nonnegative(),
     // Present when the most recent extraction pass recorded its coverage (#883).
     coverage: ExtractionCoverageSchema.optional(),
+    // The graph's size as the shared breakdown (#2327).
+    size: GraphSizeSchema.optional(),
   })
   .passthrough()
 export type HealthResponse = z.infer<typeof HealthResponseSchema>
@@ -103,6 +146,7 @@ export const DaemonHealthResponseSchema = z
         name: z.string(),
         nodeCount: z.number().int().nonnegative(),
         edgeCount: z.number().int().nonnegative(),
+        size: GraphSizeSchema.optional(),
       }).passthrough(),
     ),
   })

@@ -2,7 +2,13 @@
 // asks through this (cli-surface.md, the ship gate; neat#1991). It resolves the daemon the way
 // every CLI command does, reads the checkout's subject, and asks for exactly this subject's
 // verdict, never the newest run's (neat-infra recon-runs.md rules 2 and 5). With no verdict it
-// starts a run. It never runs Docker itself. It prints one JSON line and exits 0; the hook decides.
+// starts a local run. It never runs Docker itself. It prints one JSON line and exits 0; the hook
+// decides.
+//
+// A hosted-bound project asks hosted instead, through the read `recon_status` makes, and never
+// starts a run there (Jed on #2294, 2026-12-22). Every hosted answer carries `where: 'hosted'`,
+// and the hook lets the command through on all of them but a run on exactly this subject that
+// didn't pass.
 
 import { execFile } from 'node:child_process'
 import {
@@ -14,19 +20,25 @@ import {
   type ReconSubject,
   type ReconVerdictAnswer,
 } from '@neat.is/types'
-import { resolveProjectTargetSync } from './project-resolve.js'
+import { resolveCpCreds } from './cp-creds.js'
+import { resolveProjectSync, resolveProjectTargetSync } from './project-resolve.js'
+import { HttpError, NotAGitCheckoutError, readHostedSubjectRun, readSubject } from './recon-run.js'
+
+/** Set on every answer about a hosted-bound project: the hook allows all of them but `not-passed`. */
+type Hosted = { where?: 'hosted' }
 
 export type ReconHookDecision =
-  | { decision: 'passed'; scope: ReconScope; runId?: string }
-  | { decision: 'in-flight'; scope: ReconScope; runId?: string }
-  | { decision: 'not-passed'; scope: ReconScope; verdict: 'failed' | 'unknown'; runId?: string; view?: ReconRunView }
+  | ({ decision: 'passed'; scope: ReconScope; runId?: string } & Hosted)
+  | ({ decision: 'in-flight'; scope: ReconScope; runId?: string } & Hosted)
+  | ({ decision: 'not-passed'; scope: ReconScope; verdict: 'failed' | 'unknown'; runId?: string; view?: ReconRunView } & Hosted)
   | { decision: 'started'; scope: ReconScope; view: ReconRunView }
   | { decision: 'busy'; scope: ReconScope; view: ReconRunView }
-  | { decision: 'could-not-run'; why: string }
-  // A hosted-bound project: hosted Recon verdicts can't be read yet (neat-infra K1), so the hook
-  // runs the plain ship gate (`neat gate`) and says so. Once K1's verdict read exists, the hook
-  // asks hosted for this subject instead (cli-surface.md, the ship gate).
-  | { decision: 'hosted' }
+  | ({ decision: 'could-not-run'; why: string } & Hosted)
+  // Hosted only. Locally a subject with no verdict gets a run (`started`); hosted never starts one,
+  // so "no verdict" (none, cancelled, or a run on another subject) is its own answer.
+  | { decision: 'none'; where: 'hosted'; scope: ReconScope }
+  // Hosted only: the subject isn't on hosted, since a hosted run checks out a clean, pushed commit.
+  | { decision: 'not-on-hosted'; where: 'hosted'; scope: ReconScope; why: 'dirty' | 'unpushed' }
 
 export interface ReconHookDeps {
   cwd?: string
@@ -36,6 +48,8 @@ export interface ReconHookDeps {
   /** The daemon for cwd; defaults to the CLI's own resolution (ADR-273). */
   daemonFor?: (cwd: string, env: NodeJS.ProcessEnv) => { endpoint: string; authToken?: string; binding?: string }
   git?: (cwd: string, args: string[]) => Promise<string>
+  /** The checkout's subject, for a hosted-bound project; defaults to recon-run's readSubject. */
+  readSubject?: (cwd: string) => Promise<ReconSubject>
 }
 
 const SEPARATORS = new Set([';', '&', '|', ')', '&&', '||'])
@@ -78,8 +92,77 @@ export async function shipScope(verb: 'push' | 'merge', command: string, cwd: st
 }
 
 function defaultDaemonFor(cwd: string, env: NodeJS.ProcessEnv): { endpoint: string; authToken?: string; binding?: string } {
-  const t = resolveProjectTargetSync({ cwd, env })
-  return { endpoint: t.endpoint, ...(t.authToken ? { authToken: t.authToken } : {}), ...(t.project?.binding ? { binding: t.project.binding } : {}) }
+  try {
+    const t = resolveProjectTargetSync({ cwd, env })
+    return { endpoint: t.endpoint, ...(t.authToken ? { authToken: t.authToken } : {}), ...(t.project?.binding ? { binding: t.project.binding } : {}) }
+  } catch (err) {
+    // A hosted project this machine has no hosted daemon login for. The hook never reads that
+    // daemon anyway: it asks the control plane, and that read says what's missing.
+    let binding: string | undefined
+    try {
+      binding = resolveProjectSync({ cwd, env }).binding
+    } catch {
+      binding = undefined
+    }
+    if (binding === 'hosted') return { endpoint: '', binding }
+    throw err
+  }
+}
+
+/** The run is exactly this subject, at a scope that answers the ship's (recon-runs.md rules 2, 3 and 5). */
+function isThisSubject(run: ReconRunView, subject: ReconSubject, scope: ReconScope): boolean {
+  const s = run.subject
+  const same = (a: string | null | undefined, b: string | null | undefined): boolean => !!a && !!b && a.toLowerCase() === b.toLowerCase()
+  return (
+    same(s.owner, subject.owner) &&
+    same(s.name, subject.name) &&
+    s.commit === subject.commit &&
+    (s.subjectDigest === undefined || s.subjectDigest === subject.subjectDigest) &&
+    (scope === 'blast-radius' || s.scope === 'full')
+  )
+}
+
+/** Why hosted's verdict couldn't be read, in one line, naming `neat login` when the credentials are why. */
+function hostedWhy(err: unknown): string {
+  if (err instanceof HttpError && err.status === 401) return 'the control plane refused the credentials (401): run `neat login`, or check NEAT_API_KEY'
+  if (err instanceof HttpError) return `the control plane answered ${err.status}: ${err.message}`
+  if (err instanceof NotAGitCheckoutError) return 'this is not a git checkout with a commit'
+  // A missing credential (ReconSetupError) already says to run `neat login`; an unreachable
+  // control plane (TransportError) names the host.
+  return (err instanceof Error ? err.message : String(err)).split('\n')[0]!
+}
+
+/**
+ * A hosted-bound project (cli-surface.md, the ship gate's hosted project): this subject's hosted
+ * verdict, read and never started. Only `not-passed` stops the push; an error reading hosted is
+ * `could-not-run`, which the hook lets through.
+ */
+async function hostedDecision(verb: 'push' | 'merge', command: string, cwd: string, env: NodeJS.ProcessEnv, deps: ReconHookDeps): Promise<ReconHookDecision> {
+  const where = 'hosted' as const
+  try {
+    const scope = await shipScope(verb, command, cwd, deps.git ?? gitDefault)
+    const subject = await (deps.readSubject ?? readSubject)(cwd)
+    if (!subject.clean) return { decision: 'not-on-hosted', where, scope, why: 'dirty' }
+    if (!subject.pushed) return { decision: 'not-on-hosted', where, scope, why: 'unpushed' }
+    const creds = resolveCpCreds(env)
+    const target = { kind: 'hosted' as const, via: creds ? ('credentials' as const) : ('binding' as const), creds }
+    const got = await readHostedSubjectRun(target, subject, scope, deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {})
+    if ('unavailable' in got) {
+      const blockers = got.unavailable.length > 0 ? ` (${got.unavailable.join(', ')})` : ''
+      return { decision: 'could-not-run', where, why: `hosted Recon can't answer right now${blockers}` }
+    }
+    const run = got.run
+    // No run, or one on another subject: hosted has no verdict for this one.
+    if (!run || !isThisSubject(run, subject, scope)) return { decision: 'none', where, scope }
+    const runId = run.runId ? { runId: run.runId } : {}
+    if (run.verdict === 'passed') return { decision: 'passed', where, scope, ...runId }
+    if (run.verdict === 'in-flight') return { decision: 'in-flight', where, scope, ...runId }
+    if (run.verdict === 'failed' || run.verdict === 'unknown') return { decision: 'not-passed', where, scope, verdict: run.verdict, ...runId, view: run }
+    // `cancelled`, or `none`: the subject keeps no verdict (recon-runs.md rule 8).
+    return { decision: 'none', where, scope }
+  } catch (err) {
+    return { decision: 'could-not-run', where, why: hostedWhy(err) }
+  }
 }
 
 export async function reconHookDecision(verb: 'push' | 'merge', command: string, deps: ReconHookDeps = {}): Promise<ReconHookDecision> {
@@ -92,7 +175,7 @@ export async function reconHookDecision(verb: 'push' | 'merge', command: string,
   } catch (err) {
     return { decision: 'could-not-run', why: (err as Error).message.split('\n')[0]! }
   }
-  if (daemon.binding === 'hosted') return { decision: 'hosted' }
+  if (daemon.binding === 'hosted') return hostedDecision(verb, command, cwd, env, deps)
   const base = daemon.endpoint.replace(/\/+$/, '')
   const headers: Record<string, string> = daemon.authToken ? { authorization: `Bearer ${daemon.authToken}` } : {}
   const get = async (p: string): Promise<{ status: number; body: unknown }> => {

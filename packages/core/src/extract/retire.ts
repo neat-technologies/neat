@@ -16,10 +16,11 @@ function dropOrphanedFileNodes(graph: NeatGraph, source?: string): number {
     const node = attrs as GraphNode
     // A workflow and its steps (ADR-293) hang off their file the way the file
     // hangs off its service, so once every edge from a deleted export has
-    // retired they're orphans too. Other symbols are left as they are.
+    // retired they're orphans too, and so is a symbol defined in a step's code,
+    // which hangs off its step. Other symbols are left as they are.
     if (
       node.type === NodeType.WorkflowNode ||
-      (node.type === NodeType.SymbolNode && node.kind === 'workflow-step')
+      (node.type === NodeType.SymbolNode && (node.kind === 'workflow-step' || node.step !== undefined))
     ) {
       if (graph.inboundEdges(id).length === 0 && graph.outboundEdges(id).length === 0) {
         orphans.push(id)

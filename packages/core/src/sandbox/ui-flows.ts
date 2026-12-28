@@ -7,10 +7,14 @@ import {
   type UiCandidate,
   type UiCandidateList,
   type UiDestructiveClass,
+  type UiFlowDraft,
   type UiFlowRecording,
   type UiFlowSideResult,
 } from '@neat.is/types'
-import type { GateProviderResult } from '../gate-providers.js'
+import { emptyPass, type GateProviderResult } from '../gate-providers.js'
+import type { NeatGraph } from '../graph.js'
+import type { SelectionFlow } from '../recon-selection.js'
+import { NodeType, type RouteNode } from '@neat.is/types'
 import { redactSecretValues } from '../credential-scrub.js'
 
 // Recorded UI flows (ADR-320, recon-ui-flows.md). Pure: the candidate list a UI step
@@ -169,32 +173,32 @@ function describe(r: UiFlowSideResult): string {
   return 'passed'
 }
 
+/**
+ * One flow's verdict (recon-ui-flows.md §4): regressed when base passed and head didn't; unknown,
+ * with its reason and why, when it can't be judged; passed otherwise.
+ */
+export function flowVerdict(o: UiReplayOutcome): { outcome: 'passed' } | { outcome: 'regressed'; why: string } | { outcome: 'unknown'; reason: GateUnknownReason; why: string } {
+  if (o.plan.expectationChanged) return { outcome: 'unknown', reason: 'expectation-changed', why: 'head changed its anchors; a person decides' }
+  const notRun = o.base.status === 'not-run' ? o.base : o.head.status === 'not-run' ? o.head : undefined
+  if (notRun) return { outcome: 'unknown', reason: notRunReason(notRun.reason), why: `not run (${notRun.reason})` }
+  if (o.base.status === 'passed' && o.head.status !== 'passed') return { outcome: 'regressed', why: `passed on base, ${describe(o.head)} on head` }
+  if (o.base.status === 'step-missing' && o.head.status !== 'passed') return { outcome: 'unknown', reason: 'recording-stale', why: `${describe(o.base)} on base` }
+  if (o.base.status === 'anchor-failed' && o.head.status !== 'passed') return { outcome: 'unknown', reason: 'failing-on-base', why: `${describe(o.base)} on base` }
+  return { outcome: 'passed' }
+}
+
 /** `ui-replay`'s verdict over base and head (recon-ui-flows.md §4). */
 export function uiReplayVerdict(outcomes: readonly UiReplayOutcome[]): GateProviderResult {
+  if (outcomes.length === 0) {
+    // No flow replayed: nothing was checked, never a plain pass (neat-infra#757).
+    return emptyPass('ui-replay', 'no flow was replayed', { note: 'recorded flows replayed', covered: 0, total: 0, empty: 'nothing-to-check' })
+  }
   const regressed: string[] = []
   const unknowns: { name: string; reason: GateUnknownReason; why: string }[] = []
   for (const o of outcomes) {
-    const name = o.plan.name
-    if (o.plan.expectationChanged) {
-      unknowns.push({ name, reason: 'expectation-changed', why: 'head changed its anchors; a person decides' })
-      continue
-    }
-    const notRun = o.base.status === 'not-run' ? o.base : o.head.status === 'not-run' ? o.head : undefined
-    if (notRun) {
-      unknowns.push({ name, reason: notRunReason(notRun.reason), why: `not run (${notRun.reason})` })
-      continue
-    }
-    if (o.base.status === 'passed' && o.head.status !== 'passed') {
-      regressed.push(`${name}: passed on base, ${describe(o.head)} on head`)
-      continue
-    }
-    if (o.base.status === 'step-missing' && o.head.status !== 'passed') {
-      unknowns.push({ name, reason: 'recording-stale', why: `${describe(o.base)} on base` })
-      continue
-    }
-    if (o.base.status === 'anchor-failed' && o.head.status !== 'passed') {
-      unknowns.push({ name, reason: 'failing-on-base', why: `${describe(o.base)} on base` })
-    }
+    const v = flowVerdict(o)
+    if (v.outcome === 'regressed') regressed.push(`${o.plan.name}: ${v.why}`)
+    else if (v.outcome === 'unknown') unknowns.push({ name: o.plan.name, reason: v.reason, why: v.why })
   }
   if (regressed.length > 0) {
     return { name: 'ui-replay', status: 'fail', detail: `${regressed.length} of ${outcomes.length} flows regressed: ${regressed.slice(0, 5).join('; ')}` }
@@ -215,7 +219,7 @@ export function uiReplayVerdict(outcomes: readonly UiReplayOutcome[]): GateProvi
       reason: first.reason,
     }
   }
-  return { name: 'ui-replay', status: 'pass', detail: `${outcomes.length} flows replayed with no regression` }
+  return { name: 'ui-replay', status: 'pass', judged: true, detail: `${outcomes.length} flows replayed with no regression` }
 }
 
 /**
@@ -230,3 +234,47 @@ export function notRunReason(reason: string): GateUnknownReason {
 
 /** Platforms a replay can run on today (recon-ui-flows.md §4, ADR-320 decision 6). */
 export const UI_REPLAY_BUILT_PLATFORMS: ReadonlySet<UiFlowRecording['platform']> = new Set(['web', 'mobile-web'])
+
+/** The prefix a recorded UI flow's ref takes in a selection, beside D4's HTTP flows (recon-ui-flows.md §4b). */
+export const UI_FLOW_REF_PREFIX = 'ui:'
+
+/**
+ * Recordings as `selectFlows` input (recon-selection.md §2), so blast radius picks UI flows the way it
+ * picks HTTP flows: a flow's footprint is its start route (as a GET) and every route in its `reach`.
+ * A native flow starting at `app` with no reach has no footprint, so it always runs.
+ */
+export function uiSelectionFlows(recordings: readonly UiFlowRecording[]): SelectionFlow[] {
+  return recordings.map((r) => ({
+    ref: `${UI_FLOW_REF_PREFIX}${r.name}`,
+    steps: [...(r.start === 'app' ? [] : [{ method: 'GET', path: r.start }]), ...r.reach.map((x) => ({ method: x.method, path: x.path }))],
+  }))
+}
+
+/** The recording names a selection picked, from its refs. */
+export function selectedUiFlowNames(selectedRefs: readonly string[]): Set<string> {
+  return new Set(selectedRefs.filter((r) => r.startsWith(UI_FLOW_REF_PREFIX)).map((r) => r.slice(UI_FLOW_REF_PREFIX.length)))
+}
+
+const GET_PAGE = /^GET$/i
+
+/**
+ * Drafts from a graph diff (recon-ui-flows.md §4b): each GET route head has that base hasn't, which no
+ * recording starts at or reaches. A draft is a prompt for the customer's side to record a flow, listed
+ * with the run and never a verdict. Sorted, so a run lists them the same way twice.
+ */
+export function draftUiFlows(baseGraph: NeatGraph, headGraph: NeatGraph, recordings: readonly UiFlowRecording[]): UiFlowDraft[] {
+  const covered = new Set<string>()
+  for (const r of recordings) {
+    if (r.start !== 'app') covered.add(`GET ${r.start}`)
+    for (const x of r.reach) covered.add(`${x.method.toUpperCase()} ${x.path}`)
+  }
+  const drafts: UiFlowDraft[] = []
+  headGraph.forEachNode((id, attrs) => {
+    const route = attrs as RouteNode
+    if (route.type !== NodeType.RouteNode || !GET_PAGE.test(route.method)) return
+    if (baseGraph.hasNode(id)) return
+    if (covered.has(`GET ${route.pathTemplate}`)) return
+    drafts.push({ method: 'GET', path: route.pathTemplate, service: route.service, reason: 'new-route-without-flow' })
+  })
+  return drafts.sort((a, b) => (a.service + a.path < b.service + b.path ? -1 : a.service + a.path > b.service + b.path ? 1 : 0))
+}

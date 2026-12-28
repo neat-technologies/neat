@@ -22,6 +22,7 @@
 //      local context, every fact provenance-tagged + confidence-scored
 //      (docs/contracts/provenance.md).
 
+import { formatGraphSize, graphSize } from './graph-size.js'
 import { EnvironmentRequiredError } from './runtime-env.js'
 import type {
   AskFact,
@@ -64,6 +65,9 @@ export interface AskOptions {
   now?: number
   // Cap on how many entities the question resolves to (default 3).
   maxNodes?: number
+  // The project the graph is, so the size line can say whether its dependency
+  // code is still being read (#2327).
+  project?: string
 }
 
 const DEFAULT_MAX_NODES = 3
@@ -716,6 +720,7 @@ function buildGlobalIncidentsSection(graph: NeatGraph, incidents: ErrorEvent[] |
 function buildOverviewSections(
   graph: NeatGraph,
   incidents: ErrorEvent[] | undefined,
+  project?: string,
 ): AskSection[] {
   const nodeByType = new Map<string, number>()
   const services: string[] = []
@@ -737,7 +742,7 @@ function buildOverviewSections(
   // System shape: node + edge counts, each provenance tally tagged with its own
   // provenance so the footer reflects how much of the graph is OBSERVED.
   const shapeFacts: AskFact[] = [
-    { text: `${graph.order} nodes, ${graph.size} edges` },
+    { text: `${formatGraphSize(graphSize(graph, { project }))}; ${graph.size} edges` },
     {
       text: `${count(NodeType.ServiceNode)} services, ${count(NodeType.FileNode)} files, ${count(NodeType.SymbolNode)} symbols, ${count(NodeType.DatabaseNode)} databases`,
     },
@@ -806,6 +811,7 @@ function buildGlobalSections(
   intent: AskIntent,
   graph: NeatGraph,
   incidents: ErrorEvent[] | undefined,
+  project?: string,
 ): AskSection[] | null {
   switch (intent) {
     case 'divergence':
@@ -821,7 +827,7 @@ function buildGlobalSections(
     case 'root-cause':
       return [buildGlobalIncidentsSection(graph, incidents)]
     case 'overview':
-      return buildOverviewSections(graph, incidents)
+      return buildOverviewSections(graph, incidents, project)
     default:
       return null
   }
@@ -1033,7 +1039,7 @@ export async function askGraph(
     // No entity named. The graph-wide intents (overview / divergences /
     // incidents) answer across the whole graph instead of dead-ending; the
     // entity-required intents fall through to naming guidance (scope stays unset).
-    const global = resolution.ambiguousType ? null : buildGlobalSections(intent, graph, opts.incidents)
+    const global = resolution.ambiguousType ? null : buildGlobalSections(intent, graph, opts.incidents, opts.project)
     if (global) {
       scope = 'global'
       for (const s of global) if (s.facts.length > 0) sections.push(s)

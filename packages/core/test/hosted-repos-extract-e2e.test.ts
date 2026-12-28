@@ -1,12 +1,16 @@
 import { describe, it, expect } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, writeFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { MultiDirectedGraph } from 'graphology'
-import type { GraphEdge, GraphNode } from '@neat.is/types'
+import { PoliciesResponseSchema, type GraphEdge, type GraphNode } from '@neat.is/types'
 import { runRepoSyncPass, type CloneRepo, type HostedRepoSyncDeps } from '../src/connectors/hosted-repos.js'
 import { extractFromDirectory } from '../src/extract.js'
+import { drainExtractionErrors } from '../src/extract/errors.js'
 import type { NeatGraph } from '../src/graph.js'
+import { buildApi } from '../src/api.js'
+import { Projects, pathsForProject } from '../src/projects.js'
+import { HostedPolicySources } from '../src/policy-union.js'
 
 // End-to-end for the hosted "add your repos" leg that until now only lived as a one-off prod proof
 // (docs/hosted-web-repo-binding.md: proven on neat-technologies/neat-landing). The daemon's own unit tests
@@ -112,6 +116,63 @@ describe('hosted repo-sync — real extraction e2e (fresh graph + CP synced → 
       // The detail carries the real, non-zero counts the extractor produced (not a hard-coded string).
       expect(String(terminal.body.detail)).toMatch(/extracted [1-9]\d* nodes?, \d+ edges?/)
     } finally {
+      await rm(tmpRoot, { recursive: true, force: true })
+    }
+  })
+})
+
+// #2290 (policy-tools.md, "A hosted project's sources, one merged list"): the specs a repo's
+// pass discovered in its clone stay listed on GET /policies after the clone is removed,
+// beside the ones its policy.json names, every file named by its repo.
+describe('hosted repo-sync: GET /policies lists the specs the pass discovered', () => {
+  it('keeps the discovered specs after the clone goes, and names no clone directory', async () => {
+    const { fetchImpl } = cpFetch()
+    const graph = newGraph()
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'neat-repo-e2e-'))
+    const store = new HostedPolicySources()
+    const spec = (p: string): string => `openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  ${p}: { get: { responses: { '200': { description: ok } } } }\n`
+    const clone: CloneRepo = async (url, ref, destDir) => {
+      await materializeFixture(url, ref, destDir)
+      await writeFile(path.join(destDir, 'openapi.yaml'), spec('/a'))
+      await mkdir(path.join(destDir, 'docs'), { recursive: true })
+      await writeFile(path.join(destDir, 'docs', 'admin.yaml'), spec('/admin'))
+      await writeFile(path.join(destDir, 'docs', 'old.yaml'), 'swagger: "2.0"\npaths: {}\n')
+      await writeFile(
+        path.join(destDir, 'policy.json'),
+        JSON.stringify({ version: 1, policies: [{ id: 'app-api', name: 'app implements its spec', severity: 'error', rule: { type: 'openapi', spec: 'openapi.yaml' } }] }),
+      )
+    }
+    let app: Awaited<ReturnType<typeof buildApi>> | undefined
+    try {
+      await runRepoSyncPass({
+        deps: deps(fetchImpl),
+        graph,
+        project: 'default',
+        cloneRepo: clone,
+        extract: extractFromDirectory,
+        forceResync: true,
+        tmpRoot,
+        onPolicySources: (repo, sources) => store.set(repo, sources),
+        onBoundRepos: (repos) => store.retain(repos),
+      })
+      // The clone is gone.
+      expect(await readdir(tmpRoot)).toEqual([])
+      const projects = new Projects()
+      projects.set('default', { graph, paths: pathsForProject('default', tmpRoot) })
+      app = await buildApi({ projects, hostedPolicies: () => () => store.merged() })
+      const res = await app.inject({ method: 'GET', url: '/policies' })
+      expect(res.statusCode).toBe(200)
+      const { sources } = PoliciesResponseSchema.parse(res.json())
+      expect(sources.specs).toEqual([
+        { file: 'octo/app:openapi.yaml', policies: ['app-api'], loaded: true, operations: 1 },
+        { file: 'octo/app:docs/admin.yaml', policies: [], loaded: true, operations: 1 },
+        { file: 'octo/app:docs/old.yaml', policies: [], loaded: false },
+      ])
+      expect(sources.errors.map((e) => e.file)).toEqual(['octo/app:docs/old.yaml'])
+      expect(JSON.stringify(sources)).not.toContain(tmpRoot)
+    } finally {
+      await app?.close()
+      drainExtractionErrors()
       await rm(tmpRoot, { recursive: true, force: true })
     }
   })

@@ -1,14 +1,19 @@
 import {
+  NodeType,
   Provenance,
   UNCOVERED_LIST_CAP,
+  isPageRoute,
   parseEdgeId,
   type GateCoverageNote,
   type GraphEdge,
+  type RouteNode,
   type RunCoverage,
   type RunCoverageUnknownReason,
   type UncoveredEdge,
 } from '@neat.is/types'
 import { nodeScope, type NeatGraph } from './graph.js'
+import { normalizePathTemplate } from './identity/route.js'
+import { routeMatchesTemplate } from './ingest/route.js'
 import { envField, isRuntimeEdgeIn, resolveEnvironment } from './runtime-env.js'
 import { owningService } from './traffic-source.js'
 import { productionSet } from './production-edges.js'
@@ -27,6 +32,22 @@ export interface Exercised {
 }
 
 /**
+ * The run's nodes for a production target: the same id, and the declared page with the same template
+ * spelled another way (`/orders/[id]` a span minted, `/orders/:id` a page declares), so a graph
+ * stored before pages were declared still reads as the same route.
+ */
+function twinsOf(run: NeatGraph, project: NeatGraph, target: string): string[] {
+  const out = run.hasNode(target) ? [target] : []
+  const t = project.hasNode(target) ? (project.getNodeAttributes(target) as RouteNode) : null
+  if (t?.type !== NodeType.RouteNode || !t.pathTemplate) return out
+  const shape = normalizePathTemplate(t.pathTemplate)
+  run.forEachNode((id, a) => {
+    if (id !== target && isPageRoute(a) && routeMatchesTemplate(a as RouteNode, t.service, t.method, shape)) out.push(id)
+  })
+  return out
+}
+
+/**
  * Did the run exercise this production edge? Service grain on the source, the target and
  * type exact (recon-coverage.md section 2, recon-oracles.md section 3): any node in
  * `nodeScope(run, owningService(project, source))` with an OBSERVED edge of that type to
@@ -38,9 +59,10 @@ export function exercised(run: NeatGraph, project: NeatGraph, edgeId: string): E
   if (!p) return { hit: false, errors: 0 }
   let hit = false
   let errors = 0
+  const targets = twinsOf(run, project, p.target)
   for (const n of nodeScope(run, owningService(project, p.source))) {
-    if (!run.hasNode(n) || !run.hasNode(p.target)) continue
-    for (const id of run.outEdges(n, p.target)) {
+    if (!run.hasNode(n)) continue
+    for (const target of targets) for (const id of run.outEdges(n, target)) {
       const e = run.getEdgeAttributes(id) as GraphEdge
       if (e.type !== p.type || e.provenance !== Provenance.OBSERVED || !isRuntimeEdgeIn(e, RECON_ENV)) continue
       hit = true

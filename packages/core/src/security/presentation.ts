@@ -54,6 +54,18 @@ function verifyClause(card: Omit<SecurityCard, 'headline'>): string {
   return ` After applying, re-scan to confirm the advisory is cleared and run the tests covering ${where}; a fix can change behavior within the same major, so a cleared scan alone is not done.`
 }
 
+// An n8n advisory reached through the steps that use its node (security-card.md §2f).
+// Names come from the export, so they are quoted: a line break in one can't split the
+// headline.
+function workflowStepsClause(steps: NonNullable<SecurityCard['reachability']['workflowSteps']>['steps'], more: number): string {
+  const s = steps[0]!
+  const others = steps.length - 1 + more
+  return (
+    `workflow ${JSON.stringify(s.workflow)} uses the affected node in step ${JSON.stringify(s.step)} (${s.type}, ${s.file}:${s.line})` +
+    `${others > 0 ? `, and ${plural(others, 'more step uses', 'more steps use')} it` : ''}; the step's mode and options are not checked`
+  )
+}
+
 export function headlineFor(card: Omit<SecurityCard, 'headline'>): string {
   const { dependency: d, advisory: a, reachability: r, fix, coverage } = card
   const pkg = `${d.name} ${d.version}`
@@ -64,6 +76,7 @@ export function headlineFor(card: Omit<SecurityCard, 'headline'>): string {
   if ((r.level === 'reachable-static' || r.level === 'reachable-release-change') && r.path?.length) {
     const first = r.path[0]!
     const last = r.path[r.path.length - 1]!
+    const used = r.workflowSteps?.steps ?? []
     // A hop into a node with no symbols of its own (the Go stdlib) names its callee.
     const name = (h: typeof first) => h.callee ?? shortName(h.to)
     const chain = `${shortName(first.from)} calls ${name(first)}` + (r.path.length > 1 ? `, which reaches ${name(last)}` : '')
@@ -71,7 +84,9 @@ export function headlineFor(card: Omit<SecurityCard, 'headline'>): string {
     // The weaker step says what it is: the call lands on code the fix release
     // changed, with no fix commit to tie that code to this advisory (§2c).
     exposure =
-      r.level === 'reachable-release-change'
+      used.length > 0
+        ? `reachable from ${card.service}: ${workflowStepsClause(used, r.workflowSteps!.more)}`
+        : r.level === 'reachable-release-change'
         ? `called from ${card.service} into code changed in the fix release, fix commit unknown: ${chain} (${calls}; the release also carries changes unrelated to this advisory)`
         : `reachable from ${card.service}: ${chain}, ${
             r.grainSource === 'curated'

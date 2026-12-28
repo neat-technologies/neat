@@ -108,11 +108,29 @@ describe('every unknown carries a reason and a side (neat#2238)', () => {
     expectEveryUnknownHasAReason(unknowns)
   })
 
+  it('gives a provider that throws a NEAT-side reason, in applies or in run (neat#2293)', async () => {
+    const boom = (): never => { throw new Error('boom') }
+    const { evaluated } = await evaluateGateProviders(
+      [
+        { name: 'throws-in-applies', required: true, applies: boom, run: async () => ({ condition: { name: 'throws-in-applies', status: 'pass', detail: '' } }) },
+        { name: 'throws-in-run', required: true, run: async () => boom() },
+      ],
+      ctx(),
+    )
+    expect(evaluated.map((e) => [e.condition.name, e.condition.status, e.condition.reason])).toEqual([
+      ['throws-in-applies', 'unknown', 'sandbox-unavailable'],
+      ['throws-in-run', 'unknown', 'sandbox-unavailable'],
+    ])
+    for (const e of evaluated) expect(GATE_UNKNOWN_REASON_SIDE[e.condition.reason!]).toBe('neat')
+  })
+
   it('names a reason for every way a boot can fail', () => {
-    const all: BootFailure[] = ['no-docker', 'bad-qa-config', 'no-plan', 'no-start-command', 'context-failed', 'build-failed', 'build-timed-out', 'start-failed', 'app-exited', 'sandbox-failed', 'not-ready', 'port-guessed']
+    const all: BootFailure[] = ['no-docker', 'bad-qa-config', 'no-plan', 'no-start-command', 'context-failed', 'build-failed', 'build-timed-out', 'start-failed', 'app-exited', 'user-refused', 'sandbox-failed', 'not-ready', 'port-guessed', 'outside-repo']
     for (const f of all) expect(GATE_UNKNOWN_REASON_SIDE[bootFailureReason(f)], f).toBeDefined()
     // NEAT's own git listing of the checkout failing is NEAT's; no answer on NEAT's guessed port is the repo's to say (neat-c7).
     expect(GATE_UNKNOWN_REASON_SIDE[bootFailureReason('context-failed')]).toBe('neat')
-    expect(bootFailureReason('port-guessed')).toBe('no-runtime-plan')
+    expect(bootFailureReason('port-guessed')).toBe('sandbox-unavailable')
+    expect(bootFailureReason('outside-repo')).toBe('sandbox-unavailable')
+    expect(bootFailureReason('user-refused')).toBe('sandbox-unavailable')
   })
 })
