@@ -198,6 +198,13 @@ Read the answers this way:
 - Ask at service grain and you get file-grain answers: `expand`,
   `get_divergences` and `get_dependencies` reach through the files a service owns.
 - Blast-radius confidence says a dependent exists, not that it is healthy.
+- In a monorepo, blast radius follows an import into a sibling package when the
+  importer's manifest resolves the name to the local copy. A note that imports
+  couldn't be linked still means the radius may be larger.
+- A Django route under `include()` has its full path in its id
+  (`/up/databases`, not `/databases`) when NEAT can read the prefix. A prefix
+  from a setting or an f-string leaves the path its own file gives. Resolve a
+  route again with `ask` rather than reusing an id saved before an update.
 - A `staged, not settled` section lists edges Sniper or Recon proposed (FRONTIER),
   apart from the answer above it. They are not facts yet and never change the
   answer. Each graduates when its change merges or production traffic confirms
@@ -259,6 +266,17 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
 - **A skipped route isn't a passing route.** The `routes` check never calls a
   route whose path names a destructive action (`logout`, `delete`, `reset`, ...)
   or a word in base's `flows.deny`.
+- **A `routes` check that judged nothing is `unknown`, and it blocks.** The
+  reason is `nothing-judged`, and it has two causes. When every route NEAT
+  called answered 404 (one without a parameter among them), check first that
+  your change didn't move or unmount the routes: NEAT doesn't compare 404s with
+  base. If it didn't, NEAT likely started another service than the one with the
+  routes: set `app.start` in `.neat/qa.json`. When NEAT could call none of the
+  GET routes, the detail says why (a destructive name, or `routes.methods`).
+- **A route that serves every method is called with GET.** Next.js
+  `pages/api`, Django views and `app.all` handlers are `ALL` routes. NEAT calls
+  each once with GET, and a 4xx is still an answer. One the change adds never
+  fails the check.
 - **`ui` fails when a page that loaded on base breaks on head.** It names the
   page by route template or flow step: fix the page, not the test.
   `visual-unproven` is NEAT's gap, never the change's.
