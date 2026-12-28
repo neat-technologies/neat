@@ -1,4 +1,4 @@
-import { incidentKindOf } from '@neat.is/types'
+import { incidentKindOf, type RouteNode } from '@neat.is/types'
 import { computeDivergences, newDivergences } from '../divergences.js'
 import type { NeatGraph } from '../graph.js'
 import type { GateProviderResult } from '../gate-providers.js'
@@ -87,11 +87,23 @@ interface NewError {
   route?: string
 }
 
+/** `GET /x`, from the route node the checkout declares. Null for a route only the spans know (section 4). */
+function declaredName(side: ScratchSide, id: string | undefined): string | null {
+  if (id === undefined || !side.graph.hasNode(id)) return null
+  const { method, pathTemplate } = side.graph.getNodeAttributes(id) as RouteNode
+  return `${method} ${pathTemplate}`
+}
+
+// What `errors: ...` may take of the 200 characters a hosted run's coverage note has (recon-worker.md rule 6),
+// so the count of unattached services still fits after it.
+const ERRORS_NOTE_CHARS = 170
+
 /**
  * Head's errors on a route the base run saw working (section 3, "An error on a route that worked on base",
- * neat#2543), and how many of head's errors that base also has can't be compared by route.
+ * neat#2543); how many of head's errors that base also has can't be compared by route; and the routes that
+ * already failed on base and fail in another way on head, each as the checkout declares it or null.
  */
-function routeErrors(base: ScratchSide, head: ScratchSide): { found: Map<string, NewError>; perService: number } {
+function routeErrors(base: ScratchSide, head: ScratchSide): { found: Map<string, NewError>; perService: number; changed: (string | null)[] } {
   const old = new Map<string, { routes: Set<string>; unplaced: boolean }>()
   for (const e of base.incidents) {
     const at = old.get(errorKey(e)) ?? { routes: new Set<string>(), unplaced: false }
@@ -100,6 +112,8 @@ function routeErrors(base: ScratchSide, head: ScratchSide): { found: Map<string,
     else at.unplaced = true
     old.set(errorKey(e), at)
   }
+  const failedBefore = new Set([...base.requests.incidents.values()].map((route) => route.key))
+  const changed = new Map<string, string | null>()
   const found = new Map<string, NewError>()
   const uncompared = new Set<string>()
   for (const e of head.incidents) {
@@ -108,7 +122,8 @@ function routeErrors(base: ScratchSide, head: ScratchSide): { found: Map<string,
     const route = head.requests.incidents.get(e.id)
     if (route && before?.routes.has(route.key)) continue
     if (!route || before?.unplaced || !base.requests.worked.has(workedKey(route.key, route.needs))) {
-      if (before) uncompared.add(`${key}\u0000${route?.key ?? ''}`)
+      if (route && before && !before.unplaced && failedBefore.has(route.key)) changed.set(route.key, declaredName(head, route.declared))
+      else if (before) uncompared.add(`${key}\u0000${route?.key ?? ''}`)
       continue
     }
     found.set(`${key}\u0000${route.key}`, {
@@ -118,7 +133,7 @@ function routeErrors(base: ScratchSide, head: ScratchSide): { found: Map<string,
       ...(route.declared ? { route: route.declared } : {}),
     })
   }
-  return { found, perService: uncompared.size }
+  return { found, perService: uncompared.size, changed: [...changed].sort(([a], [b]) => a.localeCompare(b)).map(([, name]) => name) }
 }
 
 /** Whether `recon-errors` would pass by key alone, with an error on a route that worked on base: it needs a second attempt. */
@@ -147,7 +162,7 @@ export function reconErrors(base: ScratchSide, head: ScratchSide, second: Second
   }
   const newErrors = [...fresh.values()].sort((a, b) => errorKey(a as never).localeCompare(errorKey(b as never)))
   if (newErrors.length === 0) {
-    const { found, perService } = routeErrors(base, head)
+    const { found, perService, changed } = routeErrors(base, head)
     const why = 'why' in second ? second.why : noSpans(name, second.base, second.head)?.detail
     const again = 'why' in second || why ? new Map<string, NewError>() : routeErrors(second.base, second.head).found
     const both = [...found].filter(([k]) => again.has(k)).sort(([a], [b]) => a.localeCompare(b)).map(([, e]) => e)
@@ -162,12 +177,18 @@ export function reconErrors(base: ScratchSide, head: ScratchSide, second: Second
       }
     }
     const { line, observed } = saw(base, head)
-    const notes = [
-      ...(found.size > 0 ? [`${found.size} on a route that worked on base not counted: ${why ?? 'not seen again on a second run'}`] : []),
-      ...(perService > 0 ? [`${perService} that base has too counted per service, not by route`] : []),
-    ]
-    // In the coverage note too: a hosted run doesn't send the detail (recon-worker.md rule 6).
-    const coverage = notes.length > 0 ? { coverage: { note: `errors: ${notes.join('; ')}` } } : {}
+    const notCounted = found.size > 0 ? [`${found.size} on a route that worked on base not counted: ${why ?? 'not seen again on a second run'}`] : []
+    const one = changed.length === 1
+    const named = changed.filter((n): n is string => n !== null).slice(0, 3)
+    const more = changed.length - named.length
+    const count = `${changed.length} ${one ? 'route' : 'routes'} already failed, and ${one ? 'fails' : 'fail'} differently now`
+    const differently = changed.length === 0 ? [] : [named.length === 0 ? count : `${named.join(', ')}${more > 0 ? ` and ${more} more` : ''} already failed, and ${one ? 'fails' : 'fail'} differently now`]
+    const perKey = perService > 0 ? [`${perService} that base has too counted per service, not by route`] : []
+    const notes = [...notCounted, ...differently, ...perKey]
+    // In the coverage note too: a hosted run doesn't send the detail (recon-worker.md rule 6). The first that fits.
+    const shortKey = perService > 0 ? [`${perService} counted per service`] : []
+    const says = [notes, [...notCounted, ...differently, ...shortKey], [...notCounted, ...(changed.length > 0 ? [count] : []), ...shortKey], [...notCounted, ...(changed.length > 0 ? [count] : [])]].map((n) => `errors: ${n.join('; ')}`)
+    const coverage = notes.length > 0 ? { coverage: { note: says.find((n) => n.length <= ERRORS_NOTE_CHARS) ?? says[3]! } } : {}
     return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no error the base run did not raise${notes.map((n) => `; ${n}`).join('')} (${line})`, evidence: { observed }, ...coverage }, base, head)
   }
   const nodes = [...new Set(newErrors.map((e) => e.affectedNode))]

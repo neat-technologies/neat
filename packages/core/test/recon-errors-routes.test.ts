@@ -170,6 +170,32 @@ describe('what keeps the answer it had by key alone', () => {
     expect(twice(base, await side('both')).status).toBe('pass')
   })
 
+  describe('a route that already failed, and fails in another way now', () => {
+    // `/orders` fails on its own on both sides. Head's also fails at a database another route could not reach on base.
+    const other = (b: Body) => call(b, 'GET /old', true, '1'.repeat(16))
+    const changed = (b: Body) => { other(b); call(b, 'GET /orders/:id', true, '2'.repeat(16)) }
+    it('passes, and the note names it', async () => {
+      const [base, head] = [await side('both', other), await side('both', changed)]
+      expect(needsSecondAttempt(base, head)).toBe(false)
+      const r = twice(base, head)
+      expect(r).toMatchObject({ status: 'pass', coverage: { note: 'errors: GET /orders/:id already failed, and fails differently now' } })
+      expect(r.detail).toContain('GET /orders/:id already failed, and fails differently now')
+      expect(twice(base, base).coverage).toBeUndefined()
+    })
+    it('is only counted when the checkout does not declare it', async () => {
+      const g = extracted.copy() as NeatGraph
+      g.filterNodes((_id, a) => a.type === 'RouteNode').forEach((id) => g.dropNode(id))
+      const r = twice(await side('both', other, g), await side('both', changed, g))
+      expect(r.coverage?.note).toBe('errors: 1 route already failed, and fails differently now')
+      expect(JSON.stringify(r)).not.toContain('/orders')
+    })
+    it('is counted instead of named when its name is too long for the note', async () => {
+      const head = await side('both', changed)
+      head.graph.forEachNode((id, a) => { if (a.type === 'RouteNode') head.graph.setNodeAttribute(id, 'pathTemplate' as never, `/${'x'.repeat(200)}` as never) })
+      expect(twice(await side('both', other), head).coverage?.note).toBe('errors: 1 route already failed, and fails differently now')
+    })
+  })
+
   it('a head error outside a request', async () => {
     const orphan = (b: Body) => {
       const s = server(b, 'GET /old')
@@ -339,10 +365,12 @@ describe('the run makes the second attempt', () => {
     }
   })
   it('counts the unattached services when their names do not fit beside that', () => {
-    const errors = 'errors: 12 on a route that worked on base not counted: no spans from the base and head run; 12 that base has too counted per service, not by route; '
+    // The longest `errors` part reconErrors writes.
+    const errors = `errors: ${'x'.repeat(162)}; `
     const names = Array.from({ length: 12 }, (_, i) => `service-${i}`)
     expect(unattachedNote(names.slice(0, 2), 200)).toBe('unattached, so its calls are missing from the run graph: service-0, service-1')
-    expect(unattachedNote(names.slice(0, 2), 200 - errors.length)).toBe('not traced: service-0, service-1')
+    expect(unattachedNote(names.slice(0, 2), 200 - errors.length)).toBe('2 services not traced')
+    expect(unattachedNote(names.slice(0, 2), 40)).toBe('not traced: service-0, service-1')
     expect(unattachedNote(names, 200 - errors.length)).toBe('12 services not traced')
     expect((errors + unattachedNote(names, 200 - errors.length)).length).toBeLessThanOrEqual(200)
   })
