@@ -715,11 +715,11 @@ export async function resolveAcrossPackages(
 
 // ── producer ───────────────────────────────────────────────────────────────
 
+// `scanPath` is the scan root: imports between packages are linked only inside it (neat#2482). Without it, none are.
 export async function addImports(
   graph: NeatGraph,
   services: DiscoveredService[],
-  // The scan root: imports between packages are linked only inside it (neat#2482). Without it, none are.
-  scanRoot?: string,
+  scanPath?: string,
 ): Promise<{ nodesAdded: number; edgesAdded: number }> {
   const jsParser = makeJsParser()
   const pyParser = makePyParser()
@@ -731,7 +731,7 @@ export async function addImports(
   // nowhere inside its own package.
   let workspace: WorkspaceIndex | null = null
   for (const service of services) {
-    const tsPaths = await loadTsPathConfig(service.dir, scanRoot)
+    const tsPaths = await loadTsPathConfig(service.dir, scanPath)
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
 
     for (const file of files) {
@@ -820,8 +820,8 @@ export async function addImports(
       for (const imp of jsImports) {
         const resolved = await resolveJsImport(imp.specifier, path.dirname(file.path), service.dir, tsPaths)
         if (!resolved) {
-          if (!scanRoot) continue
-          const across = await resolveAcrossPackages(imp.specifier, service, tsPaths, (workspace ??= await buildWorkspaceIndex(services, scanRoot)))
+          if (!scanPath) continue
+          const across = await resolveAcrossPackages(imp.specifier, service, tsPaths, (workspace ??= await buildWorkspaceIndex(services, scanPath)))
           if (across) edgesAdded += emitImportEdge(graph, service.pkg.name, importerFileId, relFile, across.rel, imp.line, imp.snippet, across.service)
           continue
         }
