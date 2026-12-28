@@ -7877,16 +7877,18 @@ describe('Publish system contract (ADR-052)', () => {
 
   it('the image ships each package\'s own dependencies and is checked before it is pushed (#2509)', () => {
     const df = readFileSync(join(REPO_ROOT, 'Dockerfile'), 'utf8')
-    const img = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
     const shipped = [...df.matchAll(/^COPY --from=builder \/repo\/packages\/([\w-]+)\/dist /gm)].map((m) => m[1])
     expect(shipped).toContain('core')
     for (const p of shipped) {
       expect(df).toContain(`COPY --from=builder /repo/packages/${p}/node_modules ./packages/${p}/node_modules`)
       expect(df).toMatch(new RegExp(`mkdir -p[^&]*packages/${p}/node_modules`))
     }
-    const check = img.indexOf('scripts/check-image.mjs neat-image-check')
-    expect(check).toBeGreaterThan(-1)
-    expect(check).toBeLessThan(img.indexOf('push-by-digest=true'))
+    for (const [workflow, push] of [['container-image.yml', 'push=true'], ['release-finish.yml', 'push: true']] as const) {
+      const yml = readFileSync(join(REPO_ROOT, '.github/workflows', workflow), 'utf8')
+      const check = yml.indexOf('scripts/check-image.mjs neat-image-check')
+      expect(check, workflow).toBeGreaterThan(-1)
+      expect(check, workflow).toBeLessThan(yml.indexOf(push))
+    }
   })
 
   it('publish workflow runs an auth smoke against the published image (ADR-073 §3 + container-publish)', () => {

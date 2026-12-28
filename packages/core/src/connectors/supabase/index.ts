@@ -80,6 +80,10 @@ function postgresFailureReason(err: unknown): string {
       return 'database not found'
     case '57014':
       return 'the database took too long to answer'
+    case 'SELF_SIGNED_CERT_IN_CHAIN':
+    case 'DEPTH_ZERO_SELF_SIGNED_CERT':
+    case 'UNABLE_TO_VERIFY_LEAF_SIGNATURE':
+      return 'the database\'s TLS certificate is not from an authority this machine trusts'
     default: {
       if (err instanceof DbJunctionTimeoutError) return err.message
       const name = err instanceof Error && err.name ? err.name : 'Error'

@@ -189,7 +189,7 @@ If the plugin ever needs a tagged release independent of `main`, `claude plugin 
 - **Registry manifest name ↔ marker (ADR-153)**: `server.json` `name` equals `packages/mcp/package.json` `mcpName`, and both start with `io.github.`.
 - **Registry manifest lockstep (ADR-153)**: `server.json` `version` and `packages[0].version` match the six-package lockstep version, and `packages[0].identifier` is `@neat.is/mcp`.
 - **Registry publish is additive + OIDC (ADR-153)**: `publish.yml` carries an `mcp_registry` job that `needs` the release job and uses `mcp-publisher login github-oidc` + `publish`.
-- **Image check before the push**: `container-image.yml` runs `scripts/check-image.mjs` before the step that pushes, and the Dockerfile copies the own `node_modules` of every package it ships.
+- **Image check before the push**: `container-image.yml` and `release-finish.yml` run `scripts/check-image.mjs` before the step that pushes, and the Dockerfile copies the own `node_modules` of every package it ships.
 - **Native per-arch image, then Release**: `container-image.yml` is a `workflow_call` workflow that builds on `ubuntu-24.04-arm` and `ubuntu-latest` without QEMU and merges the digests with `docker buildx imagetools create`; `publish.yml` calls it, and its `release` job `needs: image`.
 
 Documented invariants without mechanized tests (policy, not code):

@@ -59,6 +59,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The same check container-image.yml runs before it pushes, on the half this
+      # runner can start. The script comes from the commit this workflow runs at:
+      # an older tag being rebuilt doesn't have it.
+      - uses: actions/checkout@v4
+        with:
+          path: .image-check
+          sparse-checkout: scripts/check-image.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Build amd64 for the check
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: neat-image-check:latest
+
+      - name: Start everything the image ships
+        timeout-minutes: 5
+        run: node .image-check/scripts/check-image.mjs neat-image-check:latest
+
       # The arm64 half builds under emulation and its install step alone has
       # taken 18 minutes, so this step gets a longer cap than the publish
       # workflow gives it.

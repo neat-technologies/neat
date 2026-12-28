@@ -75,7 +75,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # The script comes from the commit this workflow runs at, not from the tag:
-      # an older tag has no such script, and rebuilding it still has to pass.
+      # an older tag being rebuilt doesn't have it.
       - uses: actions/checkout@v4
         with:
           path: .image-check
