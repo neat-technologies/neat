@@ -61,7 +61,7 @@ import {
   type BlastRadiusCeiling,
   type NoRegressionGateVerdict,
 } from '@neat.is/types'
-import { defaultCloneCommit, scrubCloneToken, type CloneCommit } from './connectors/hosted-repos.js'
+import { commitParents, defaultCloneCommit, scrubCloneToken, type CloneCommit } from './connectors/hosted-repos.js'
 import { computeDivergences, newDivergences } from './divergences.js'
 import { divergenceFindingId, vulnerabilityFindingId, vulnerabilityTarget } from './findings-ledger.js'
 import { scanDiffGraphs } from './security-diff.js'
@@ -101,6 +101,8 @@ export interface PrVerdictRequest {
   name: string
   baseSha: string
   headSha: string
+  /** The test merge of `headSha` into `baseSha`, read in place of the head when sent (action-hosted-seam.md §4). */
+  mergeSha?: string
   /** `https://x-access-token:<token>@github.com/<owner>/<name>.git`. Used for the two clones, then gone. */
   cloneUrl: string
   /**
@@ -118,6 +120,8 @@ export interface PrVerdictResult {
   body: string
   base: { sha: string; nodes: number; edges: number }
   head: { sha: string; nodes: number; edges: number }
+  /** Set when the head was read combined with the base. Absent: the head was read by itself. */
+  merge?: { sha: string }
   changedFiles: number
   observedBreaks: number
   divergences: number
@@ -194,6 +198,7 @@ export function parsePrVerdictRequest(body: unknown): PrVerdictRequest {
 export interface PrVerdictDeps {
   /** Test seam: the single-commit clone (defaults to isomorphic-git). */
   cloneCommit?: CloneCommit
+  commitParents?: (dir: string, sha: string) => Promise<string[]>
   /** Test seam: the extractor (defaults to extractFromDirectory). */
   extract?: typeof extractFromDirectory
   /** Root the temp clone dirs are made under (default os.tmpdir()). */
@@ -365,7 +370,15 @@ async function computePrVerdict(
     await fs.mkdir(baseDir, { recursive: true })
     await fs.mkdir(headDir, { recursive: true })
     await stage('clone-base', () => cloneCommit(req.cloneUrl, req.baseSha, baseDir))
-    await stage('clone-head', () => cloneCommit(req.cloneUrl, req.headSha, headDir))
+    await stage('clone-head', async () => {
+      await cloneCommit(req.cloneUrl, req.mergeSha ?? req.headSha, headDir)
+      if (req.mergeSha === undefined) return
+      // A test merge made from an older head or another base would answer for a change nobody asked about.
+      const parents = await (deps.commitParents ?? commitParents)(headDir, req.mergeSha)
+      if (parents.length !== 2 || parents[0] !== req.baseSha || parents[1] !== req.headSha) {
+        throw new Error(`${req.mergeSha} is not the merge of ${req.headSha} into ${req.baseSha}`)
+      }
+    })
 
     // One scratch graph per commit. Neither is registered under a project name, so nothing that serves the
     // project — REST, MCP, the persist loop, the event bus — can reach them.
@@ -487,6 +500,7 @@ async function computePrVerdict(
       body,
       base: { sha: req.baseSha, nodes: baseGraph.order, edges: baseGraph.size },
       head: { sha: req.headSha, nodes: headGraph.order, edges: headGraph.size },
+      ...(req.mergeSha !== undefined ? { merge: { sha: req.mergeSha } } : {}),
       changedFiles: changedFiles.length,
       observedBreaks: observedBreaks.length,
       divergences: divergences.length,

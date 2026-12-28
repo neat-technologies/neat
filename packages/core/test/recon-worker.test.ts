@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { GateRunRecord } from '@neat.is/types'
 import { advisoryConditionNames } from '../src/pr-verdict.js'
+import { commitParents } from '../src/connectors/hosted-repos.js'
 import { reconFindingId } from '../src/sandbox/recon-repro.js'
-import { CONDITIONS_DROPPED, FINDINGS_MAX_BYTES, findingOutcomesOf, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, uiFlowsOf, runReconWorker, runReconWorkerCommand, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
+import { CONDITIONS_DROPPED, FINDINGS_MAX_BYTES, findingOutcomesOf, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, uiFlowsOf, mergesExactly, runReconWorker, runReconWorkerCommand, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
 
 const HEAD = 'a'.repeat(40)
 const BASE = 'b'.repeat(40)
@@ -926,5 +928,72 @@ describe('findingOutcomesOf (recon-worker.md rule 12)', () => {
     const r = record({ sandbox: { 'recon-repro': { findings: [{ id: 'finding:aaaaaaaaaaaa', outcome: 'refused' }, { id: 'finding:bbbbbbbbbbbb', outcome: 'flaky' }] } } })
     expect(findingOutcomesOf(r, new Set(['finding:aaaaaaaaaaaa', 'finding:bbbbbbbbbbbb']))).toEqual([{ id: 'finding:aaaaaaaaaaaa', outcome: 'refused' }])
     expect(findingOutcomesOf(record(), new Set(['finding:aaaaaaaaaaaa']))).toEqual([])
+  })
+})
+
+describe('a run on the test merge of its commit into its base (rule 3)', () => {
+  const MERGE = 'c'.repeat(40)
+  const raw = (...parents: string[]) => `tree ${'e'.repeat(40)}\n${parents.map((p) => `parent ${p}\n`).join('')}author A <a@b.test> 0 +0000\n\nparent ${HEAD}\n`
+  const runOn = async (over: Partial<ReconDispatch>, commit: string) => {
+    const seen: Array<{ cmd: string; args: readonly string[] }> = []
+    const inner = gitAndGate({ stdout: JSON.stringify(record()) }, seen)
+    const cp = fakeCp()
+    await runReconWorker(dispatch(over), 't', {
+      fetch: cp.doFetch, now: () => T0, cliEntry: '/cli.js', err: () => undefined,
+      readSubject: async () => ({ commit: over.mergeCommit ?? HEAD, subjectDigest: 'sha256:dig' }) as never,
+      exec: async (cmd, args, o) => (cmd === 'git' && args[0] === 'cat-file' ? { code: 0, stdout: commit, timedOut: false } : inner(cmd, args, o)),
+    })
+    return { gate: seen.find((c) => c.args.includes('gate'))?.args, fetched: seen.find((c) => c.args.includes('fetch'))?.args, last: cp.callbacks().at(-1) }
+  }
+
+  it('fetches and gates the merge against the base', async () => {
+    const { gate, fetched } = await runOn({ mergeCommit: MERGE }, raw(BASE, HEAD))
+    expect(fetched?.slice(-2)).toEqual([MERGE, BASE])
+    expect(gate?.join(' ')).toContain(`--base ${BASE} --head ${MERGE}`)
+  })
+
+  it('gates the head when the dispatch names no merge', async () => {
+    expect((await runOn({}, '')).gate?.join(' ')).toContain(`--base ${BASE} --head ${HEAD}`)
+  })
+
+  it('is unknown, and never gates, on a merge of anything else or with no base to hold it to', async () => {
+    for (const [over, commit] of [
+      [{ mergeCommit: MERGE }, raw(BASE, 'd'.repeat(40))],
+      [{ mergeCommit: MERGE }, raw('d'.repeat(40), HEAD)],
+      [{ mergeCommit: MERGE }, ''],
+      [{ mergeCommit: MERGE, baseCommit: undefined }, raw(BASE, HEAD)],
+    ] as [Partial<ReconDispatch>, string][]) {
+      const { gate, last } = await runOn(over, commit)
+      expect(gate).toBeUndefined()
+      expect(last.conditions).toEqual([{ name: 'subject', status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }])
+    }
+  })
+
+  it("reads a real merge's parents from a depth-1 fetch, never from its message", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-merge-'))
+    try {
+      const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.test', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' }).trim()
+      const src = path.join(dir, 'src')
+      await fs.mkdir(src)
+      git(src, 'init', '-q', '-b', 'main')
+      const commit = async (f: string) => { await fs.writeFile(path.join(src, f), f); git(src, 'add', '.'); git(src, 'commit', '-qm', f); return git(src, 'rev-parse', 'HEAD') }
+      await commit('a')
+      git(src, 'checkout', '-qb', 'change')
+      const head = await commit('b')
+      git(src, 'checkout', '-q', 'main')
+      const base = await commit('c')
+      git(src, 'merge', '-q', '--no-ff', '-m', `parent ${head}`, 'change')
+      const merge = git(src, 'rev-parse', 'HEAD')
+      const shallow = path.join(dir, 'shallow')
+      await fs.mkdir(shallow)
+      git(shallow, 'init', '-q')
+      git(shallow, 'fetch', '-q', '--depth=1', `file://${src}`, merge, base)
+      const text = git(shallow, 'cat-file', 'commit', merge)
+      expect(mergesExactly(text, base, head)).toBe(true)
+      expect(mergesExactly(text, head, base)).toBe(false)
+      expect(await commitParents(shallow, merge)).toEqual([base, head])
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
   })
 })

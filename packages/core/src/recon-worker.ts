@@ -489,14 +489,16 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const cloneUrl = await resolveCloneUrl(dispatch, auth, doFetch)
     const git = (args: string[], timeoutMs = Math.min(300_000, Math.max(1, left() - CALLBACK_RESERVE_MS))) => exec('git', args, { cwd: repo, timeoutMs, env: gitEnv() })
     await fs.mkdir(repo, { recursive: true })
-    const wants = dispatch.baseCommit ? [dispatch.commit, dispatch.baseCommit] : [dispatch.commit]
+    // The test merge stands in for the head when the dispatch names one (rule 3); the run stays about the head.
+    const head = dispatch.mergeCommit ?? dispatch.commit
+    const wants = dispatch.baseCommit ? [head, dispatch.baseCommit] : [head]
     const source = splitCloneUrl(cloneUrl)
     // The credential reaches this one fetch through the environment, never argv or the repo's config.
     const fetchEnv = { ...gitEnv(), ...(source.header ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: source.key!, GIT_CONFIG_VALUE_0: source.header } : {}) }
     const cloned =
       (await git(['init', '--quiet'])).code === 0 &&
       (await exec('git', ['-c', 'protocol.version=2', 'fetch', '--quiet', '--no-tags', `--depth=${dispatch.baseCommit ? 1 : 2}`, source.url, ...wants], { cwd: repo, timeoutMs: Math.min(300_000, Math.max(1, left() - CALLBACK_RESERVE_MS)), env: fetchEnv })).code === 0 &&
-      (await git(['checkout', '--quiet', '--detach', dispatch.commit])).code === 0
+      (await git(['checkout', '--quiet', '--detach', head])).code === 0
     // FETCH_HEAD names the remote it came from; nothing of the fetch stays in the checkout the gate reads.
     await fs.rm(path.join(repo, '.git', 'FETCH_HEAD'), { force: true }).catch(() => undefined)
     if (!cloned) {
@@ -508,7 +510,8 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     // The run is bound to one subject (recon-runs rule 1): a checkout whose digest differs from the
     // dispatched one is not the subject, so nothing is reported against it.
     const subject = await (deps.readSubject ?? readSubjectDefault)(repo).catch(() => null)
-    if (!subject || subject.commit !== dispatch.commit || subject.subjectDigest !== dispatch.subjectDigest) {
+    const combined = dispatch.mergeCommit === undefined || mergesExactly((await git(['cat-file', 'commit', head])).stdout, dispatch.baseCommit, dispatch.commit)
+    if (!combined || !subject || subject.commit !== head || subject.subjectDigest !== dispatch.subjectDigest) {
       err('neat recon worker: the checkout is not the dispatched subject\n')
       return finish({ completed: true, conditions: [{ name: 'subject', status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }] })
     }
@@ -583,7 +586,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       ...(dispatch.blastRadius?.maxFiles !== undefined ? ['--max-files', String(dispatch.blastRadius.maxFiles)] : []),
       ...(dispatch.blastRadius?.maxServices !== undefined ? ['--max-services', String(dispatch.blastRadius.maxServices)] : []),
     ]
-    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, ...ceilings, ...findingsArgs, '--json'], {
+    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', head, ...ceilings, ...findingsArgs, '--json'], {
       cwd: repo,
       timeoutMs: budget,
       env,
@@ -703,6 +706,12 @@ export function progressWatch(opts: {
       await chain
     },
   }
+}
+
+/** Whether a raw commit is the merge of `head` into `base` and nothing else. Its own text says so, at any fetch depth. */
+export function mergesExactly(raw: string, base: string | undefined, head: string): boolean {
+  const parents = (raw.split('\n\n', 1)[0] ?? '').split('\n').flatMap((l) => (l.startsWith('parent ') ? [l.slice(7)] : []))
+  return base !== undefined && parents.length === 2 && parents[0] === base && parents[1] === head
 }
 
 /**

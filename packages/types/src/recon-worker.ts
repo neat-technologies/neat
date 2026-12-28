@@ -15,6 +15,8 @@ export const ReconWorkerDispatchSchema = z.object({
   commit: sha,
   subjectDigest: z.string().min(1),
   baseCommit: sha.optional(),
+  /** The test merge of `commit` into `baseCommit`, checked out in place of `commit` when sent (recon-worker.md rule 3). */
+  mergeCommit: sha.optional(),
   scope: z.enum(['blast-radius', 'full']),
   budgets: z.object({ deadlineAt: z.string().refine((s) => Number.isFinite(Date.parse(s))) }),
   secrets: z.boolean(),

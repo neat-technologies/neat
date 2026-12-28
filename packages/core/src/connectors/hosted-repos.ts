@@ -155,6 +155,12 @@ export const defaultCloneRepo: CloneRepo = async (cloneUrl, ref, destDir) => {
  */
 export type CloneCommit = (cloneUrl: string, sha: string, destDir: string) => Promise<void>
 
+/** The commit's parents as it records them, which a depth-1 clone still holds though it fetched neither. */
+export async function commitParents(dir: string, sha: string): Promise<string[]> {
+  const [{ default: git }, fs] = await Promise.all([import('isomorphic-git'), import('node:fs')])
+  return (await git.readCommit({ fs, dir, oid: sha })).commit.parent
+}
+
 export const defaultCloneCommit: CloneCommit = async (cloneUrl, sha, destDir) => {
   const [{ default: git }, { cloneHttp }, fs] = await Promise.all([import('isomorphic-git'), import('./clone-http.js'), import('node:fs')])
   // A transport that fails a short answer as `aborted`, never as a missing commit (neat#2486).
