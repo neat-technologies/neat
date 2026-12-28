@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import path from 'node:path'
 import { killGroup, sandboxStopping, watchChild } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
 
@@ -23,12 +24,14 @@ export interface ExecResult {
 // request container's `json` answers, app.ts).
 // `keepTail`: past the cap, keep the last `outputCap` characters as well as the first, joined by a
 // marker line, so a run's closing summary survives a chatty run (the tests check reads it).
-export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string; outputCap?: number; keepTail?: boolean }) => Promise<ExecResult>
+// `stopAtCap`: end the process once `outputCap` characters of stdout are there, for a caller that needs only
+// the start of what it would write.
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string; outputCap?: number; keepTail?: boolean; stopAtCap?: boolean }) => Promise<ExecResult>
 
 // Enough to read an exit summary, small enough that a chatty test run cannot fill memory.
 const OUTPUT_CAP = 64 * 1024
 
-export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPUT_CAP, keepTail = false }) =>
+export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPUT_CAP, keepTail = false, stopAtCap = false }) =>
   new Promise((resolve) => {
     // Once a stop signal has arrived nothing new is started and no call returns (cleanup.ts):
     // the run stays where it is while everything it made is removed, and the process then
@@ -69,6 +72,7 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPU
       const text = chunk.toString('utf8')
       const room = outputCap - stdout.length
       if (room > 0) stdout += text.slice(0, room)
+      if (stopAtCap && stdout.length >= outputCap) killGroup(child)
       if (keepTail && text.length > Math.max(room, 0)) stdoutTail = (stdoutTail + text.slice(Math.max(room, 0))).slice(-outputCap)
     })
     child.stderr!.on('data', (chunk: Buffer) => {
@@ -453,17 +457,101 @@ export async function imageUser(exec: Exec, image: string, name: string, id: str
 // What a program says when it was refused something root would have been allowed.
 const REFUSED = /\bEACCES\b|\bEPERM\b|permission denied|operation not permitted|must be (?:run|started|executed) (?:as|by) root/i
 
+/** What NEAT says of an image it forced to UNPRIVILEGED_USER that stopped before it was ready (sandbox-qa.md section 3). */
+export const FORCED_USER_MAY_BE_WHY = 'NEAT runs this image as an unprivileged user, not the one it asks for; that may be why it stopped.'
+
+interface TarEntry { type: string; mode: number; uid: number; gid: number; body: string }
+
+// The first file or folder of a tar stream, past any extended header before it.
+function firstTarEntry(tar: string): TarEntry | null {
+  for (let at = 0; at + 512 <= tar.length; ) {
+    const field = (from: number, to: number) => tar.slice(at + from, at + to).replace(/[\0 ]+$/, '')
+    if (field(257, 262) !== 'ustar') return null
+    const [mode, uid, gid, size] = [field(100, 108), field(108, 116), field(116, 124), field(124, 136)].map((n) => parseInt(n, 8))
+    if ([mode, uid, gid, size].some((n) => !Number.isFinite(n))) return null
+    const type = field(156, 157)
+    if (type !== 'x' && type !== 'g') return { type, mode: mode!, uid: uid!, gid: gid!, body: tar.slice(at + 512, at + 512 + size!) }
+    at += 512 + Math.ceil(size! / 512) * 512
+  }
+  return null
+}
+
+type Entries = (file: string, bytes?: number) => Promise<TarEntry | null>
+
+// The question is asked once a run, and all of it together may take this long.
+const ENTRIES_TIMEOUT_MS = 15_000
+// Room for a file's header and an extended one before it.
+const HEADER_BYTES = 8 * 1024
+
+// Read out of the stopped container by Docker itself, so nothing of the image's runs. A folder comes with all that
+// is in it, so the copy ends once its header is there. Each is read once, and never kept past the question.
+function entriesOf(exec: Exec, container: string): Entries {
+  const deadline = Date.now() + ENTRIES_TIMEOUT_MS
+  const read = new Map<string, Promise<TarEntry | null>>()
+  const ask = async (file: string, bytes: number): Promise<TarEntry | null> => {
+    const timeoutMs = deadline - Date.now()
+    if (timeoutMs <= 0) return null
+    return firstTarEntry((await exec('docker', ['cp', `${container}:${file}`, '-'], { timeoutMs, outputCap: bytes, stopAtCap: true })).stdout)
+  }
+  return (file, bytes = HEADER_BYTES) => {
+    const known = read.get(file) ?? ask(file, bytes)
+    read.set(file, known)
+    return known
+  }
+}
+
+/** The home folder of the user an image asks for: its own passwd entry, else root's usual one. Null when it can't be told. */
+async function homeOfImageUser(exec: Exec, entryIn: Entries, image: string): Promise<string | null> {
+  const inspected = await exec('docker', ['image', 'inspect', '--format', '{{.Config.User}}', image], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  const user = inspected.stdout.trim().split(':')[0] || '0'
+  const passwd = (await entryIn('/etc/passwd', OUTPUT_CAP))?.body ?? ''
+  const row = passwd.split('\n').map((l) => l.split(':')).find((f) => f[0] === user || (/^\d+$/.test(user) && f[2] === String(Number(user))))
+  const home = row?.[5] ?? (user === 'root' || Number(user) === 0 ? '/root' : '')
+  return home.length <= MAX_PATH_CHARS && /^\/[\w.-][\w./-]*$/.test(home) && !home.includes('..') ? home.replace(/\/+$/, '') : null
+}
+
+const MAX_NAMED_PATHS = 5
+// The passwd file and the output are the repository's. A longer path than this is skipped.
+const MAX_PATH_CHARS = 300
+
+/** Whether the output names something in the image user's home folder that is there and that NEAT's user can't read. */
+async function namesUnreadableHomePath(exec: Exec, container: string, image: string, output: string): Promise<boolean> {
+  const entryIn = entriesOf(exec, container)
+  const home = await homeOfImageUser(exec, entryIn, image)
+  if (!home) return false
+  const [forcedUid, forcedGid] = UNPRIVILEGED_USER.split(':').map(Number)
+  const closed = (e: TarEntry): boolean => {
+    const bits = e.uid === forcedUid ? e.mode >> 6 : e.gid === forcedGid ? e.mode >> 3 : e.mode
+    // A folder has to be entered, a file read. A link says nothing of what it points at.
+    return e.type === '5' ? (bits & 1) === 0 : e.type === '0' || e.type === '' ? (bits & 4) === 0 : false
+  }
+  const escaped = home.replace(/[.]/g, '\\$&')
+  const named = [...output.matchAll(new RegExp(`(?<![\\w./-])${escaped}(?:/[\\w.@+-]+)+`, 'g'))].filter((m) => m[0].length <= MAX_PATH_CHARS).map((m) => m[0].replace(/\.+$/, ''))
+  for (const file of [...new Set(named)].filter((f) => !f.split('/').includes('..')).slice(0, MAX_NAMED_PATHS)) {
+    const entry = await entryIn(file)
+    if (!entry) continue
+    if (closed(entry)) return true
+    for (let dir = path.posix.dirname(file); dir.length >= home.length; dir = path.posix.dirname(dir)) {
+      const above = await entryIn(dir)
+      if (above && closed(above)) return true
+    }
+  }
+  return false
+}
+
 /**
  * Whether a container NEAT forced to UNPRIVILEGED_USER exited over that (sandbox-qa.md section 3):
- * its output shows a refused permission. Read here, never kept.
+ * its output shows a refused permission, or names something in the image user's home folder that NEAT's
+ * user can't read. Read here, never kept.
  */
-export async function exitedOverForcedUser(exec: Exec, container: string): Promise<boolean> {
+export async function exitedOverForcedUser(exec: Exec, container: string, image: string): Promise<boolean> {
   // 126: the command can't be executed, almost always a script without its executable bit, which root
   // couldn't run either. The repo's (sandbox-qa.md section 3).
   const exit = await exec('docker', ['inspect', '--format', '{{.State.ExitCode}}', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
   if (exit.stdout.trim() === '126') return false
   const logs = await exec('docker', ['logs', '--tail', '200', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
-  return REFUSED.test(`${logs.stdout}\n${logs.stderr}`)
+  const output = `${logs.stdout}\n${logs.stderr}`
+  return REFUSED.test(output) || (await namesUnreadableHomePath(exec, container, image, output))
 }
 
 /**

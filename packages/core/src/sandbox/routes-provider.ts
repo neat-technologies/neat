@@ -5,6 +5,7 @@ import type { NeatGraph } from '../graph.js'
 import { normalizePathTemplate } from '../identity/route.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type AppStatus, type BootedApp, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
+import { withWhy } from './compose-run.js'
 import { startedServices } from './started-service.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
@@ -328,8 +329,8 @@ async function sendPastSlash(app: BootedApp, calls: readonly RouteCall[], stopAt
 interface HeadRun {
   responses: AppResponse[] | null
   bootMs: number
-  base?: { ok: true; value: AppStatus[] | null } | { ok: false; failure: BootFailure }
-  again?: { late: 'not-started' | 'cut-short' } | { refused: { failure: BootFailure; detail: string } } | { statuses: AppStatus[] | null }
+  base?: { ok: true; value: AppStatus[] | null } | { ok: false; failure: BootFailure; mayBeWhy?: string }
+  again?: { late: 'not-started' | 'cut-short' } | { refused: { failure: BootFailure; detail: string; mayBeWhy?: string } } | { statuses: AppStatus[] | null }
 }
 
 export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateConditionProvider {
@@ -413,7 +414,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         })
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure }, bootFailureReason(ran.failure))
+          return withWhy(result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure }, bootFailureReason(ran.failure)), ran.mayBeWhy)
         }
         const { responses: answers, bootMs, base, again }: HeadRun = ran.value
         if (answers === null) {
@@ -519,13 +520,13 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
 
         if (!base) throw new Error('routes: head has errors and base was not asked')
         if (!base.ok) {
-          return result('unknown', `${onHead.length} of ${total} routes error on head, and base could not be booted to compare`, {
+          return withWhy(result('unknown', `${onHead.length} of ${total} routes error on head, and base could not be booted to compare${base.mayBeWhy ? `. ${base.mayBeWhy}` : ''}`, {
             ...counts,
             errored: [],
             alreadyErroring: 0,
             outcome: 'base-not-bootable',
             baseFailure: base.failure,
-          }, bootFailureReason(base.failure))
+          }, bootFailureReason(base.failure)), base.mayBeWhy)
         }
         const baseStatuses = base.value
         if (baseStatuses === null) {
@@ -569,7 +570,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           return result('unknown', `${newly}; ${why}`, { ...evidence, outcome: 'no-time-to-rerun' }, 'budget')
         }
         if (again && 'refused' in again) {
-          return result('unknown', `${newly}; head's app could not be started a second time to check: ${again.refused.detail}`, { ...evidence, outcome: again.refused.failure }, bootFailureReason(again.refused.failure))
+          return withWhy(result('unknown', `${newly}; head's app could not be started a second time to check: ${again.refused.detail}`, { ...evidence, outcome: again.refused.failure }, bootFailureReason(again.refused.failure)), again.refused.mayBeWhy)
         }
         if (second === null) {
           return result('unknown', `${newly}; the calls could not be made a second time to check`, { ...evidence, outcome: 'rerun-calls-failed' }, 'sandbox-unavailable')

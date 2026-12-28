@@ -37,9 +37,12 @@ export const SERVICE_STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUn
   'port-guessed': 'sandbox-unavailable',
 }
 
-/** An unknown over a service that stopped, with what may be why as its coverage note: a hosted run sends that, never the detail. */
+/**
+ * An unknown over an app or service that stopped, with what may be why first in its coverage note: a hosted run
+ * sends that, never the detail, and drops a note over 200 characters whole (recon-worker.md rule 6).
+ */
 export const withWhy = (r: GateProviderResult, mayBeWhy?: string): GateProviderResult =>
-  mayBeWhy ? ({ ...r, coverage: { note: mayBeWhy } } as GateProviderResult) : r
+  mayBeWhy ? ({ ...r, coverage: { ...r.coverage, note: r.coverage && mayBeWhy.length + r.coverage.note.length + 2 <= 200 ? `${mayBeWhy}; ${r.coverage.note}` : mayBeWhy } } as GateProviderResult) : r
 
 /** Where one request can go: a sender, or why the target can't be judged. */
 export type ComposeTarget =

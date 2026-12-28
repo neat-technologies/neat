@@ -8,6 +8,7 @@ import { resolveOnViolation } from '../policy.js'
 import { OPENAPI_CHECKS } from '../spec-divergences.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppResponse, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
+import { withWhy } from './compose-run.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { buildOpenApiRequest } from './openapi-request.js'
 import { OpenApiResponseJudge, type OpenApiProblem } from './openapi-validate.js'
@@ -255,7 +256,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         }))
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...base, called: 0, calledWithStandIns: 0, outcome: ran.failure }, { reason: bootFailureReason(ran.failure) })
+          return withWhy(result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...base, called: 0, calledWithStandIns: 0, outcome: ran.failure }, { reason: bootFailureReason(ran.failure) }), ran.mayBeWhy)
         }
         const { responses, bootMs } = ran.value
         base.bootMs = bootMs
@@ -295,7 +296,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         const baseRan = await withSandboxedApp(ctx.baseDir, appOptions, (app) => sendAll(app, onHead.map((v) => requests[v.index]!.request)))
         for (const n of baseRan.notes) notes.add(n)
         if (!baseRan.ok) {
-          return result('unknown', `${onHead.length} of ${planned.length} operations violate their spec on head, and base could not be booted to compare`, { ...base, outcome: 'base-not-bootable', baseFailure: baseRan.failure }, { note, reason: bootFailureReason(baseRan.failure) })
+          return withWhy(result('unknown', `${onHead.length} of ${planned.length} operations violate their spec on head, and base could not be booted to compare${baseRan.mayBeWhy ? `. ${baseRan.mayBeWhy}` : ''}`, { ...base, outcome: 'base-not-bootable', baseFailure: baseRan.failure }, { note, reason: bootFailureReason(baseRan.failure) }), baseRan.mayBeWhy)
         }
         if (baseRan.value === null) {
           return result('unknown', `${onHead.length} of ${planned.length} operations violate their spec on head, and the calls to base could not be made`, { ...base, outcome: 'base-calls-failed' }, { note, reason: 'sandbox-unavailable' })

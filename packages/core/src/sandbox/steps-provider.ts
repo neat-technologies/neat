@@ -227,7 +227,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
         )
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
+          return withWhy(result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure }), ran.mayBeWhy)
         }
         const { responses, bootMs } = ran.value
         if (responses === null) {

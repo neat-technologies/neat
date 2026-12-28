@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DRIVER_IMAGE } from './app.js'
 import { copyBuildContext, envNote, lookInCopy } from './context.js'
-import { buildImage, buildImageRetryingFetch, createInternalNetwork, exitedOverForcedUser, exitedOverNeatFiles, imageRunsAsRoot, imageUser, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
+import { buildImage, buildImageRetryingFetch, createInternalNetwork, exitedOverForcedUser, exitedOverNeatFiles, FORCED_USER_MAY_BE_WHY, imageRunsAsRoot, imageUser, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
 import { planImage, toolsLayerFailed, withBuildStep } from './runtime.js'
@@ -34,6 +34,14 @@ export const OUTSIDE_REPO = 'a build folder or Dockerfile it needs points outsid
 /** What a check says of a service that isn't ready: its state, for `outside-repo` the plain reason, and what may be why. */
 export const notReadyText = (name: string, state?: ServiceState, mayBeWhy?: string): string =>
   `${name} is not ready${state === undefined ? '' : state === 'outside-repo' ? `: ${OUTSIDE_REPO}` : ` (${state})`}${mayBeWhy ? `: ${mayBeWhy}` : ''}`
+
+/** What NEAT changed that may be why a service stopped, the user it forced first. At most 170 characters, so a check can add its own words. */
+export function whyItStopped(name: string, forcedUser: boolean, hadVolumes: boolean): string | undefined {
+  if (!forcedUser) return hadVolumes ? `${name.slice(0, 100)} stopped, and NEAT doesn't provide compose volumes, which may be why` : undefined
+  const rest = hadVolumes ? "; its compose volumes aren't provided either)" : ')'
+  const start = `${FORCED_USER_MAY_BE_WHY} (`
+  return `${start}${name.slice(0, 170 - start.length - rest.length)}${rest}`
+}
 
 export interface BootedService {
   name: string
@@ -366,9 +374,9 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
         }
       }
     }
-    if (state === 'service-exited' && asRoot && (await exitedOverForcedUser(exec, container))) state = 'user-refused'
+    if (state === 'service-exited' && asRoot && (await exitedOverForcedUser(exec, container, image))) state = 'user-refused'
     if (state === 'service-exited' && attached.has(s.name) && o.attach?.folder && (await exitedOverNeatFiles(exec, container, o.attach.folder))) state = 'setup-failed'
-    const mayBeWhy = s.hadVolumes && (state === 'service-exited' || state === 'user-refused') ? `${s.name.slice(0, 100)} stopped, and NEAT doesn't provide compose volumes, which may be why` : undefined
+    const mayBeWhy = state === 'service-exited' || state === 'user-refused' ? whyItStopped(s.name, asRoot, s.hadVolumes === true) : undefined
     states.set(s.name, state)
     out.push({ name: s.name, container, state, ...(mayBeWhy ? { mayBeWhy } : {}), ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(attached.has(s.name) ? { attached: true } : {}) })
   }

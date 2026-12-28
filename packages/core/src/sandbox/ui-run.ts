@@ -19,6 +19,7 @@ import {
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { gateDeadlineFromEnv } from '../gate-progress.js'
 import { bootFailureReason, DRIVER_IMAGE, withSandboxedApp, type AppResponse, type BootedApp } from './app.js'
+import { withWhy } from './compose-run.js'
 import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { copyBuildContext } from './context.js'
 import { parseFlowStepName, planQaSteps } from './flow-steps.js'
@@ -210,6 +211,8 @@ export interface UiRunOptions {
 
 interface SideRun {
   side: UiSideResult | UiUnavailable
+  /** AppRunResult's, when the app didn't start. */
+  mayBeWhy?: string
   shotsDir: string | null
   planned: Partial<Record<UiPlatform, number>>
   pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>>
@@ -448,7 +451,7 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
   })
   if (!ran.ok) {
     await removeShotsDir(shotsDir)
-    return { side: { reason: bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}` }, shotsDir: null, planned: pagesFrom?.planned ?? {}, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
+    return { side: { reason: bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}` }, ...(ran.mayBeWhy ? { mayBeWhy: ran.mayBeWhy } : {}), shotsDir: null, planned: pagesFrom?.planned ?? {}, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
   }
   return ran.value
 }
@@ -583,8 +586,12 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
     provenEngines: options.provenEngines ?? UI_PROVEN_ENGINES,
   })
   if (!out) return null
+  // The app stopped, maybe over the user NEAT forced: said first in both notes (sandbox-qa.md section 3).
+  const mayBeWhy = head.mayBeWhy ?? base?.mayBeWhy
   // The declared pages are said in ui's result and never change its status (recon-ui.md section 6).
   out.ui.result = withDeclaredPages(out.ui.result, head.declared?.pages ?? [], head.declared?.outcomes ?? null, base?.declared?.outcomes ?? null)
+  if (out.ui.result.status === 'unknown') out.ui.result = withWhy(out.ui.result, mayBeWhy)
+  if (out.visual.result.status === 'unknown' && out.visual.result.reason !== 'visual-unproven') out.visual.result = withWhy(out.visual.result, mayBeWhy)
   if (compareFailed && out.visual.result.reason !== 'visual-unproven') {
     return { ui: out.ui.result, visual: { name: 'visual', status: 'unknown', reason: 'sandbox-unavailable', detail: "the screenshot comparison couldn't run", ...(out.visual.result.coverage ? { coverage: out.visual.result.coverage } : {}), required: out.visual.required } }
   }

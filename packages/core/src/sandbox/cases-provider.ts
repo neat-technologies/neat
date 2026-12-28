@@ -9,7 +9,7 @@ import type { NeatGraph } from '../graph.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
 import { bootCompose, notReadyText, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
-import { COMPOSE_OUTSIDE_REPO, driverSend } from './compose-run.js'
+import { COMPOSE_OUTSIDE_REPO, driverSend, withWhy } from './compose-run.js'
 import { leavesRepository } from './context.js'
 import { caseFlow } from './case-flow.js'
 import { faultsServed, gradeCase, type CaseResult } from './cases-grade.js'
@@ -278,7 +278,7 @@ function summarize(judged: readonly JudgedCase[], hosts: SandboxCasesEvidence['h
   if (unknown.length > 0) {
     const reason = unknown.find((r) => r.reason)?.reason ?? 'sandbox-unavailable'
     const mayBeWhy = unknown.find((r) => r.mayBeWhy)?.mayBeWhy
-    return { name: 'cases', status: 'unknown', detail, reason, coverage: mayBeWhy ? { ...coverage, note: `${coverage.note}; ${mayBeWhy}` } : coverage, evidence }
+    return withWhy({ name: 'cases', status: 'unknown', detail, reason, coverage, evidence }, mayBeWhy)
   }
   return { name: 'cases', status: 'pass', judged: true, detail, coverage, evidence }
 }
@@ -491,7 +491,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           return results
         })
         if (!ran.ok) {
-          return stop({ status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}`, evidence: none(ran.failure === 'no-docker' ? 'no-docker' : 'boot-failed') })
+          return stop({ status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}`, evidence: none(ran.failure === 'no-docker' ? 'no-docker' : 'boot-failed'), ...(ran.mayBeWhy ? { coverage: { note: ran.mayBeWhy } } : {}) })
         }
         return withN8n(ran.value, hosts)
       } finally {

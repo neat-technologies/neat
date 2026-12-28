@@ -319,7 +319,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     return readSink(exec, sinkName!, work)
   })
   if (!ran.ok) {
-    return { ok: false, result: { status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the ${which} app could not be booted in the sandbox: ${ran.detail}` } }
+    return { ok: false, result: { status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the ${which} app could not be booted in the sandbox: ${ran.detail}`, ...(ran.mayBeWhy ? { coverage: { note: ran.mayBeWhy } } : {}) } }
   }
   if (ran.value === null) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
   const side = await buildScratchGraph({

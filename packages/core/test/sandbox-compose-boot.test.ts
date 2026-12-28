@@ -436,7 +436,12 @@ describe('bootCompose with a fake exec', () => {
         for (const volumes of [undefined, []]) expect((await boot({ running: 'false', volumes, ...image })).said.join()).not.toContain('volumes')
       }
       const forced = await boot({ running: 'false', image: 'acme/api:1', user: 'app', logs: 'permission denied' })
-      expect(forced.said[0]).toBe(`api is not ready (user-refused): ${why}`)
+      const user = "NEAT runs this image as an unprivileged user, not the one it asks for; that may be why it stopped. (api; its compose volumes aren't provided either)"
+      expect(forced.said).toEqual([`api is not ready (user-refused): ${user}`, `web is not ready (user-refused): ${user}`])
+      const quiet = await boot({ running: 'false', image: 'acme/api:1', user: 'app', logs: 'no config', volumes: [] })
+      expect(quiet.said[0]).toBe('api is not ready (service-exited): NEAT runs this image as an unprivileged user, not the one it asks for; that may be why it stopped. (api)')
+      // The image's own numeric user, and one NEAT planned: NEAT changed nothing.
+      for (const own of [{ image: 'acme/api:1', user: '1000' }, {}]) expect((await boot({ running: 'false', logs: 'permission denied', volumes: [], ...own })).said[0]).toBe('api is not ready (service-exited)')
     })
 
     it("says an exit is NEAT's only when a file in NEAT's own folder was missing", async () => {
@@ -450,13 +455,14 @@ describe('bootCompose with a fake exec', () => {
     })
   })
 
-  it('keeps what it says of a dropped volume short enough for a coverage note, however long the name', async () => {
+  it.each(['1000', ''])('keeps what it says of a service that stopped short enough for a coverage note, however long the name (user "%s")', async (user) => {
     const name = 'a'.repeat(150)
-    const exec: Exec = async (_cmd, args) => (args[0] === 'image' ? ok({ stdout: args.includes('{{.Config.User}}') ? '1000\n' : 'null|null\n' }) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
+    const exec: Exec = async (_cmd, args) => (args[0] === 'image' ? ok({ stdout: args.includes('{{.Config.User}}') ? `${user}\n` : 'null|null\n' }) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
     const plan = planComposeBoot({ services: svcs({ [name]: { image: 'a', volumes: ['d:/d'] } as ComposeService }) })
     if (!plan.ok) throw new Error('plan')
     const boot = await bootCompose({ exec, checkout: os.tmpdir(), services: plan.services, sleep: async () => {} })
-    expect(`external hosts stubbed; ${boot.services[0]!.mayBeWhy}`.length).toBeLessThanOrEqual(200)
+    expect(`${boot.services[0]!.mayBeWhy}; external hosts stubbed`.length).toBeLessThanOrEqual(200)
+    if (user === '') expect(boot.services[0]!.mayBeWhy).toMatch(/^NEAT runs this image as an unprivileged user, not the one it asks for; that may be why it stopped\. \(a+; its compose volumes aren't provided either\)$/)
   })
 
   it('keeps two services whose names differ only in case apart', async () => {
