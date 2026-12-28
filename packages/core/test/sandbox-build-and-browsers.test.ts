@@ -135,12 +135,15 @@ describe('browsers for tests that drive one', () => {
       [
         'FROM node:22-slim',
         'USER root',
-        'RUN test ! -e /opt/neat-playwright && install -d -o root -g root -m 0755 /opt/neat-playwright && cd /opt/neat-playwright && : > /opt/neat-playwright/.npm-globalconfig && npm install --no-save --no-package-lock --no-audit --no-fund --prefix /opt/neat-playwright --userconfig=/dev/null --globalconfig=/opt/neat-playwright/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null --ignore-scripts playwright-core@1.50.0 && node /opt/neat-playwright/node_modules/playwright-core/cli.js install-deps chromium && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright node /opt/neat-playwright/node_modules/playwright-core/cli.js install chromium && rm -rf /opt/neat-playwright && chmod -R a+rX /ms-playwright',
+        // Its own Node: on 26, an older playwright-core never finishes unpacking (neat#2498).
+        'COPY --from=node:24-slim /usr/local/bin/node /opt/neat-node',
+        'RUN test ! -e /opt/neat-playwright && install -d -o root -g root -m 0755 /opt/neat-playwright && cd /opt/neat-playwright && : > /opt/neat-playwright/.npm-globalconfig && npm install --no-save --no-package-lock --no-audit --no-fund --prefix /opt/neat-playwright --userconfig=/dev/null --globalconfig=/opt/neat-playwright/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null --ignore-scripts playwright-core@1.50.0 && /opt/neat-node /opt/neat-playwright/node_modules/playwright-core/cli.js install-deps chromium && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright /opt/neat-node /opt/neat-playwright/node_modules/playwright-core/cli.js install chromium && rm -rf /opt/neat-playwright /opt/neat-node && chmod -R a+rX /ms-playwright',
         'ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright',
         '',
       ].join('\n'),
     )
-    expect(text).not.toContain('COPY')
+    // Nothing of the repo's: the one COPY is from the official Node image.
+    expect(text.match(/^COPY .*/gm)).toEqual(['COPY --from=node:24-slim /usr/local/bin/node /opt/neat-node'])
     expect(text).not.toContain('/tmp')
   })
 
