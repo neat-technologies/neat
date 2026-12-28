@@ -25,7 +25,7 @@ import { holdResources, type SandboxResources } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
 import { monorepoGlobs } from './test-scope.js'
 import { BuildContextError, copyBuildContext, envNote, leavesRepository } from './context.js'
-import { readQaConfig } from './qa-config.js'
+import { readAppConfig } from './qa-config.js'
 import { planImage, toolsLayerFailed, withBuildStep, type PlanOptions } from './runtime.js'
 
 // Boots a checkout's app in the sandbox and calls it (#1777). The app runs on a Docker network
@@ -77,6 +77,8 @@ export interface BootedApp {
   call(requests: AppRequest[], timeoutMs?: number): Promise<AppStatus[] | null>
   // The same calls, with the answer to each request's `contains` question.
   send(requests: AppRequest[], timeoutMs?: number): Promise<AppResponse[] | null>
+  // Whether the app still answers, asked at the path it was ready on.
+  alive(timeoutMs?: number): Promise<boolean>
   // End the app's container and keep its image, for `restart`.
   stop(): Promise<void>
   // Start the app again in a fresh container from the same image, and wait until it answers.
@@ -183,6 +185,8 @@ export interface AppOptions extends PlanOptions {
   exec: Exec
   limits: SandboxLimits
   beforeStart?: BeforeStart
+  /** Base's checkout, whose `app.start` starts both sides. Absent when there is only the one checkout. */
+  configDir?: string
 }
 
 // Requests go to the request container a few at a time, so one call's arguments stay small.
@@ -332,9 +336,9 @@ export async function withSandboxedApp<T>(
   const fail = (failure: BootFailure, detail: string): AppRunResult<T> => ({ ok: false, failure, detail, notes })
 
   if (!(await dockerAvailable(exec))) return fail('no-docker', 'Docker is not available')
-  const qa = await readQaConfig(dir)
+  const qa = await readAppConfig(dir, options.configDir)
   if (!qa.ok) return fail('bad-qa-config', qa.reason)
-  const appConfig = qa.config.app ?? {}
+  const appConfig = qa.app
 
   const planned = await planImage(dir, options)
   const repoDockerfile = path.join(dir, 'Dockerfile')
@@ -535,6 +539,7 @@ export async function withSandboxedApp<T>(
     const app: BootedApp = {
       send: (requests, timeoutMs) => send(requests, timeoutMs),
       call: async (requests, timeoutMs) => (await send(requests, timeoutMs))?.map((response) => response.status) ?? null,
+      alive: async (timeoutMs) => ((await send([{ method: 'GET', path: readyPath }], timeoutMs))?.[0]?.status ?? null) !== null,
       stop: () => removeContainer(exec, appName),
       restart: async (timeoutMs) => {
         await removeContainer(exec, appName)

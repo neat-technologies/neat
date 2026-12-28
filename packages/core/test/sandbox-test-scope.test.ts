@@ -66,7 +66,7 @@ describe('which workspaces a blast-radius run tests', () => {
 
   it('builds each script through the package manager, runs every test, and fails when any did', () => {
     const scope = { kind: 'workspaces' as const, test: ['@x/mcp', 'neat.is'], build: ['@x/types'], total: 4 }
-    expect(scopedTestCommand('npm', scope)).toEqual(['sh', '-c', 'status=0\nnpm run build -w @x/types || exit 1\nnpm run test -w @x/mcp || status=1\nnpm run test -w neat.is || status=1\nexit $status'])
+    expect(scopedTestCommand('npm', scope)).toEqual(['sh', '-c', 'status=0\nnpm run build -w @x/types || exit 1\necho \'neat: tests of workspace @x/mcp\'; echo \'neat: tests of workspace @x/mcp\' >&2\nnpm run test -w @x/mcp || status=1\necho \'neat: tests of workspace neat.is\'; echo \'neat: tests of workspace neat.is\' >&2\nnpm run test -w neat.is || status=1\nexit $status'])
     expect(scopedTestCommand('pnpm', scope)[2]).toContain('pnpm --filter @x/mcp run test || status=1')
     expect(scopedTestCommand('yarn', scope)[2]).toContain('yarn workspace @x/types run build || exit 1')
   })
@@ -109,7 +109,7 @@ describe("reading a checkout's workspaces", () => {
     expect(compiled.filter((w) => w.builtByRoot).map((w) => w.name)).toEqual(['b'])
     const scope = scopeWorkspaces(compiled, ['packages/b/x.ts'])
     expect(scope).toMatchObject({ kind: 'workspaces', test: ['b'], rootBuild: true })
-    expect(scope.kind === 'workspaces' && scopedTestCommand('npm', scope)[2]).toBe('status=0\nnpm run build || exit 1\nnpm run test -w b || status=1\nexit $status')
+    expect(scope.kind === 'workspaces' && scopedTestCommand('npm', scope)[2]).toBe('status=0\nnpm run build || exit 1\necho \'neat: tests of workspace b\'; echo \'neat: tests of workspace b\' >&2\nnpm run test -w b || status=1\nexit $status')
     expect(scopeWorkspaces(compiled, ['packages/c/x.ts'])).not.toHaveProperty('rootBuild')
     // A source entry named without its extension is there.
     await write('packages/b/package.json', { name: 'b', main: './src/index', scripts: { test: 'vitest' } })
