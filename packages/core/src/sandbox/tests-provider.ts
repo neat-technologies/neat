@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import {
   DEFAULT_LIMITS,
   buildImage,
@@ -28,6 +28,7 @@ import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, t
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
 import { commandsNotFound, missingCommandNote } from './missing-command.js'
+import { ignoresTests, testsRan, type TestsRan } from './tests-ran.js'
 import { rerunFailed, RERUN_RESERVE_MS, type KeptRun, type TestsRerun } from './tests-rerun.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
@@ -83,12 +84,14 @@ export interface SandboxTestsEvidence {
   exitCode: number | null
   buildMs: number | null
   runMs: number | null
+  // Whether any test ran, as far as the runner's own summary says (tests-ran.ts), once there was a run to read.
+  testsRan?: TestsRan['ran']
   // The tests head's output names as failed, when it names any (failed-tests.ts).
   failedTests?: FailedTests
   // Head's second run, only when the check was about to be a fail.
   rerun?: TestsRerun
-  // Base's run, only when head's tests failed and base was run to compare (neat#2214).
-  base?: { outcome: SandboxTestsOutcome; exitCode: number | null }
+  // Base's run, only when head's tests failed or none ran, and base was run to compare (neat#2214, neat#2461).
+  base?: { outcome: SandboxTestsOutcome; exitCode: number | null; testsRan?: TestsRan['ran'] }
   // What ran under the run's scope (neat#2217): the workspaces a blast-radius run tested and the ones it left out, or why it ran full.
   scope?: { kind: 'full'; why?: string } | { kind: 'workspaces'; workspaces: string[]; of: number; skipped: SkippedWorkspace[]; skippedLeftOut?: number }
 }
@@ -237,6 +240,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       let sized: SandboxLimits | undefined
       // Head's image outlives a failed run until base has answered and the re-run is done.
       const kept: { head?: KeptRun } = {}
+      let runner: GateTestRunner | null = null
       // The commands each side's run says weren't found, and how to ask head's image which it lacks.
       const notFound = { head: [] as string[], base: [] as string[] }
       let probe: { lacks(names: string[], timeoutMs: number): Promise<ReadonlySet<string>>; stop(): Promise<void> } | undefined
@@ -378,7 +382,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           const output = `${run.stdout}\n${run.stderr}`
           notFound[onBase ? 'base' : 'head'] = commandsNotFound(output)
           const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
-          const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs }
+          const count = testsRan(run.stdout, run.stderr, run.code)
+          const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs, testsRan: count.ran }
+          runner ??= plan.testRunner
           if (run.timedOut) {
             return result('unknown', `the tests did not finish within ${seconds(limits.runTimeoutMs)}`, {
               ...ran,
@@ -394,11 +400,11 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           }
           const noneRan = plan.runtime === 'python' && (run.code === PYTHON_NO_TESTS_EXIT || (run.code === 0 && plan.testRunner === 'unittest' && ranNoTests(output)))
           if (run.code === 0 && !noneRan) {
-            return result('judged', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`, {
-              ...(scoped ? { scope: scoped } : {}),
-              ...ran,
-              outcome: 'passed',
-            }, scopeCoverage(scoped))
+            const how = `(${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`
+            const evidence: SandboxTestsEvidence = { ...(scoped ? { scope: scoped } : {}), ...ran, outcome: 'passed' }
+            if (count.ran === 'none') return emptyPass('tests', `the test command passed in the sandbox ${how}, but no test ran`, { note: 'no test ran', empty: 'nothing-to-check' }, { evidence })
+            const passed = result('judged', `tests passed in the sandbox ${how}${count.ran === 'unknown' ? "; NEAT couldn't see how many tests ran" : ''}`, evidence, scopeCoverage(scoped))
+            return count.without.length > 0 ? alsoSaying(passed, noneIn(count.without)) : passed
           }
           if (run.code === null) {
             return result('unknown', 'the test run did not report an exit code', { ...ran, outcome: 'timed-out' })
@@ -423,7 +429,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             }
           }
           const failed = namesOf(output)
-          return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})`, {
+          const without = count.without.length > 0 ? `; ${noneIn(count.without)}` : ''
+          return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})${without}`, {
             ...(scoped ? { scope: scoped } : {}),
             ...ran,
             ...(failed ? { failedTests: failed } : {}),
@@ -434,7 +441,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         }
       }
       try {
-        const compared = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
+        const compared = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true), () => runner)
         const leftMs = options.deadline === undefined ? Infinity : options.deadline - Date.now()
         const judged = await rerunFailed(compared, kept.head, { leftMs, runTimeoutMs: (sized ?? { ...DEFAULT_LIMITS, ...options.limits }).runTimeoutMs, reasons: TESTS_UNKNOWN_REASON, namesOf })
         // The verdict is settled. The note is only added to it, and only in time nothing else needs.
@@ -453,7 +460,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
                 return missingCommandNote({ notFound: notFound.head, onBase: notFound.base, headDir: ctx.headDir, baseDir: ctx.baseDir, packageDirs, lacks })
               })
             : null
-        const out = missing ? withNote(judged, missing) : judged
+        const noted = missing ? withNote(judged, missing) : judged
+        const maybeLeftOut = noted.status === 'pass' || noted.reason === 'no-tests-ran'
+        const out = maybeLeftOut && (await ignoresTests(ctx.headDir)) ? alsoSaying(noted, IGNORED_TESTS) : noted
         // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
         // without stage labels).
         return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
@@ -484,6 +493,22 @@ function withNote(fail: GateProviderResult, note: string): GateProviderResult {
   const { note: before, ...measure } = fail.coverage ?? { note: '' }
   const both = before === '' ? note : `${note}; ${before}`
   return { ...fail, detail: `${fail.detail}; ${note}`, coverage: { note: both.length <= COVERAGE_NOTE_CHARS ? both : note, ...measure } } as GateProviderResult
+}
+
+const IGNORED_TESTS = "test files the repo's .dockerignore names did not run"
+const NAMED_WITHOUT = 3
+
+/** Which workspaces ran no test. Their names are plain package names or folders (tests-ran.ts). */
+function noneIn(without: readonly string[]): string {
+  const more = without.length - NAMED_WITHOUT
+  return `no test ran in ${without.slice(0, NAMED_WITHOUT).map((n) => `\`${n.slice(0, 40)}\``).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+}
+
+/** An answer with one more thing to say, after what its coverage note says already and only when it fits. */
+function alsoSaying(r: GateProviderResult, more: string): GateProviderResult {
+  const { note: before, ...measure } = r.coverage ?? { note: '' }
+  const both = before === '' ? more : `${before}; ${more}`
+  return { ...r, detail: `${r.detail}; ${more}`, coverage: { note: both.length <= COVERAGE_NOTE_CHARS ? both : before, ...measure } } as GateProviderResult
 }
 
 /** Under blast-radius on a workspace monorepo, the workspaces to test; otherwise full, with why. */
@@ -523,14 +548,25 @@ function scopeNote(scope: SandboxTestsEvidence['scope']): string {
  * A suite that fails on base too, the same way or not, says nothing about this change: that is
  * `unknown`, already failing, never a fail on head. A base that can't be run to a result leaves
  * the failure unattributed, so it is `unknown` as well. Only a base that passes makes head's
- * failure a `fail`. Head's own pass and unknowns are returned as they are, and base never runs.
+ * failure a `fail`. Head's own pass and unknowns are returned as they are, and base never runs,
+ * but for a pass in which no test ran: base then says whether the change took them away (neat#2461).
  */
-export async function compareWithBase(head: GateProviderResult, runBase: () => Promise<GateProviderResult>): Promise<GateProviderResult> {
-  if (head.status !== 'fail') return head
+export async function compareWithBase(head: GateProviderResult, runBase: () => Promise<GateProviderResult>, runner: () => GateTestRunner | null = () => null): Promise<GateProviderResult> {
   const h = head.evidence as SandboxTestsEvidence
+  const noneRan = head.status !== 'unknown' && h.testsRan === 'none'
+  if (head.status !== 'fail' && !noneRan) return head
   const base = await runBase()
   const b = base.evidence as SandboxTestsEvidence | undefined
-  const evidence: SandboxTestsEvidence = { ...h, base: { outcome: b?.outcome ?? 'no-plan', exitCode: b?.exitCode ?? null } }
+  const evidence: SandboxTestsEvidence = { ...h, base: { outcome: b?.outcome ?? 'no-plan', exitCode: b?.exitCode ?? null, ...(noneRan && b?.testsRan ? { testsRan: b.testsRan } : {}) } }
+  if (noneRan) {
+    const none = (detail: string, note: string): GateProviderResult => {
+      const testRunner = runner()
+      return { name: head.name, status: 'unknown', reason: 'no-tests-ran', detail, evidence: { ...evidence, outcome: 'no-tests-ran' }, coverage: { note }, ...(testRunner ? { testRunner } : {}) }
+    }
+    if (b?.testsRan === 'some') return none("this change leaves no test to run: tests ran on base, and none did with it", 'this change leaves no test to run')
+    if (head.status === 'pass') return { ...head, evidence }
+    if (base.status === 'fail' && b?.testsRan === 'none') return none(`no tests were found, on this change or on base (exit ${h.exitCode ?? '?'} and ${b.exitCode ?? '?'})`, 'no tests were found')
+  }
   if (base.status === 'pass') {
     // Head's failures are the sandbox's missing database, not the change (ruled by the orchestrator,
     // 2026-12-24): unknown on NEAT's side, never a fail and never a pass. Failures that aren't the

@@ -456,7 +456,7 @@ describe('the scope (neat#2217)', () => {
     }
     const r = await sandboxTestsProvider({ exec, scope: 'blast-radius' }).run({ ...ctx(), changedPaths: ['packages/a/src/x.ts'] })
     expect(r.status).toBe('pass')
-    expect(runCommand(calls)[0]).toBe('status=0\nnpm run build -w a || exit 1\nnpm run test -w a || status=1\nnpm run test -w b || status=1\nexit $status')
+    expect(runCommand(calls)[0]).toBe('status=0\nnpm run build -w a || exit 1\necho \'neat: tests of workspace a\'; echo \'neat: tests of workspace a\' >&2\nnpm run test -w a || status=1\necho \'neat: tests of workspace b\'; echo \'neat: tests of workspace b\' >&2\nnpm run test -w b || status=1\nexit $status')
     expect(r.detail).toMatch(/blast-radius: 2 of 3 workspaces with tests: a, b; skipped c \(the change doesn't reach it\)/)
     expect((r.evidence as SandboxTestsEvidence).scope).toEqual({ kind: 'workspaces', workspaces: ['a', 'b'], of: 3, skipped: [{ name: 'c', why: 'not-reached' }] })
     expect(r.coverage).toMatchObject({ covered: 2, total: 3, note: expect.stringMatching(/1 skipped/) })
@@ -483,3 +483,72 @@ describe('the scope (neat#2217)', () => {
   })
 })
 
+// What the check answers when no test ran (sandbox-qa.md section 5, neat#2461).
+describe('a run in which no test ran', () => {
+  const NONE = ok({ stdout: 'ℹ tests 0\nℹ pass 0\nℹ fail 0\nℹ skipped 0\n' })
+  const SKIPPED = ok({ stdout: 'ℹ tests 2\nℹ pass 0\nℹ fail 0\nℹ skipped 2\n' })
+  const SOME = ok({ stdout: 'ℹ tests 2\nℹ pass 2\nℹ fail 0\nℹ skipped 0\n' })
+  const NONE_FOUND = ok({ code: 1, stdout: 'No tests found, exiting with code 1\n' })
+  const ONE_FAILS = ok({ code: 1, stderr: 'Tests:       1 failed, 1 total\n' })
+  const PRINTS = ok({ stdout: 'no tests yet\n' })
+  async function sides(...runs: ExecResult[]) {
+    let n = 0
+    const exec: Exec = async (_cmd, args) => (args[0] === 'run' ? runs[n++]! : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
+    const r = await sandboxTestsProvider({ exec }).run(ctx())
+    return { r, runs: n }
+  }
+  const EMPTY = { note: 'no test ran', empty: 'nothing-to-check' }
+  const GONE = { status: 'unknown', reason: 'no-tests-ran', testRunner: 'npm-test', coverage: { note: 'this change leaves no test to run' } }
+  beforeEach(nodeApp)
+
+  it('is a pass that checked nothing when base ran none either, or none NEAT can count', async () => {
+    for (const head of [NONE, SKIPPED]) {
+      for (const base of [NONE, SKIPPED, NONE_FOUND, PRINTS]) {
+        const { r, runs } = await sides(head, base)
+        expect(r).toMatchObject({ status: 'pass', coverage: EMPTY })
+        expect('judged' in r).toBe(false)
+        expect(r.detail).toContain('no test ran')
+        expect(runs).toBe(2)
+      }
+    }
+  })
+  it('is never a pass or a fail when base ran some', async () => {
+    for (const head of [NONE, SKIPPED, NONE_FOUND]) for (const base of [SOME, ONE_FAILS]) expect((await sides(head, base)).r).toMatchObject(GONE)
+  })
+  it('is not a failure of base when neither side has any', async () => {
+    const { r } = await sides(NONE_FOUND, NONE_FOUND)
+    expect(r).toMatchObject({ status: 'unknown', reason: 'no-tests-ran', testRunner: 'npm-test', coverage: { note: 'no tests were found' } })
+    expect(r.detail).not.toContain('fail')
+  })
+  it('leaves a run with tests as it was, and base is not run for it', async () => {
+    const { r, runs } = await sides(SOME)
+    expect(r).toMatchObject({ status: 'pass', judged: true })
+    expect(r.detail).not.toMatch(/no test|how many/)
+    expect(r.coverage).toBeUndefined()
+    expect(runs).toBe(1)
+    expect((await sides(ONE_FAILS, SOME, ONE_FAILS)).r.status).toBe('fail')
+    expect((await sides(ONE_FAILS, ONE_FAILS)).r).toMatchObject({ status: 'unknown', reason: 'failing-on-base' })
+  })
+  it('says so when it cannot count them', async () => {
+    const { r, runs } = await sides(PRINTS)
+    expect(r).toMatchObject({ status: 'pass', judged: true })
+    expect(r.detail).toContain("NEAT couldn't see how many tests ran")
+    expect(runs).toBe(1)
+  })
+  it('names the workspaces without', async () => {
+    const both = ok({ stdout: `> a@1.0.0 test\n${SOME.stdout}> b@1.0.0 test\n${NONE.stdout}` })
+    const { r } = await sides(both)
+    expect(r).toMatchObject({ status: 'pass', judged: true, coverage: { note: 'no test ran in `b`' } })
+    expect(r.detail).toContain('no test ran in `b`')
+  })
+  it('says which tests a .dockerignore kept from running', async () => {
+    const SAID = "test files the repo's .dockerignore names did not run"
+    await write('.dockerignore', 'node_modules\n**/*.test.js\n')
+    expect((await sides(NONE, NONE)).r.coverage).toEqual({ ...EMPTY, note: `no test ran; ${SAID}` })
+    expect((await sides(SOME)).r).toMatchObject({ status: 'pass', judged: true, coverage: { note: SAID } })
+    expect((await sides(NONE_FOUND, NONE_FOUND)).r.coverage?.note).toBe(`no tests were found; ${SAID}`)
+    expect((await sides(ONE_FAILS, SOME, ONE_FAILS)).r.detail).not.toContain(SAID)
+    await write('.dockerignore', 'node_modules\n')
+    expect((await sides(SOME)).r.coverage).toBeUndefined()
+  })
+})
