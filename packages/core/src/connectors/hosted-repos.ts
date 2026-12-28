@@ -17,6 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
 import type { NeatGraph } from '../graph.js'
+import { forgetTree, keepLinksInside, linksNote, treeLinksLeftOut } from '../copy-links.js'
 import { cpuHold } from '../cpu-hold.js'
 import { extractFromDirectory } from '../extract.js'
 import { invalidateSourceBaseline, retainSourceBaselines } from '../extract/source-baseline.js'
@@ -109,7 +110,7 @@ async function cpPostStatus(
  */
 export type CloneRepo = (cloneUrl: string, ref: string | undefined, destDir: string) => Promise<void | string>
 
-const defaultCloneRepo: CloneRepo = async (cloneUrl, ref, destDir) => {
+export const defaultCloneRepo: CloneRepo = async (cloneUrl, ref, destDir) => {
   const [{ default: git }, httpMod, fs] = await Promise.all([
     import('isomorphic-git'),
     import('isomorphic-git/http/node'),
@@ -139,6 +140,7 @@ const defaultCloneRepo: CloneRepo = async (cloneUrl, ref, destDir) => {
   })
   try {
     await Promise.race([clone, timeout])
+    await keepLinksInside(destDir)
     return await git.resolveRef({ fs, dir: destDir, ref: 'HEAD' })
   } finally {
     if (timer) clearTimeout(timer)
@@ -194,6 +196,7 @@ export const defaultCloneCommit: CloneCommit = async (cloneUrl, sha, destDir) =>
   })
   try {
     await Promise.race([clone, timeout])
+    await keepLinksInside(destDir)
   } finally {
     if (timer) clearTimeout(timer)
   }
@@ -308,11 +311,13 @@ async function syncOneRepo(r: RepoToSync, input: RepoSyncInput): Promise<boolean
     // "queued for sync" — the CP merges `detail` only when we send it.
     const nodes = extracted?.nodesAdded ?? 0
     const edges = extracted?.edgesAdded ?? 0
+    const links = linksNote(treeLinksLeftOut(dir))
     await cpPostStatus(deps, r.owner, r.name, {
       syncStatus: 'synced',
       detail:
         `extracted ${nodes} node${nodes === 1 ? '' : 's'}, ${edges} edge${edges === 1 ? '' : 's'}` +
-        (incomplete ? ` (incomplete: ${errors} errors, ${skipped} skipped files)` : ''),
+        (incomplete ? ` (incomplete: ${errors} errors, ${skipped} skipped files)` : '') +
+        (links ? `; ${links}` : '').slice(0, 300),
       lastSyncAt: new Date(input.now?.() ?? Date.now()).toISOString(),
     })
     return true
@@ -326,6 +331,7 @@ async function syncOneRepo(r: RepoToSync, input: RepoSyncInput): Promise<boolean
     }).catch(() => {})
     return false
   } finally {
+    if (dir) forgetTree(dir)
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
   }
 }

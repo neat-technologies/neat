@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parseAllDocuments } from 'yaml'
+import { parseAllYamlDocuments, TextLimitError } from '../../safe-parse.js'
+import { recordExtractionError } from '../errors.js'
 import { EdgeType, serviceId } from '@neat.is/types'
 import type { InfraNode, ServiceNode } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
@@ -77,8 +78,9 @@ export async function addK8sResources(
     const content = await fs.readFile(file, 'utf8')
     let docs: K8sDoc[]
     try {
-      docs = parseAllDocuments(content).map((d) => d.toJSON() as K8sDoc)
-    } catch {
+      docs = parseAllYamlDocuments(content).map((d) => d.toJSON() as K8sDoc)
+    } catch (err) {
+      if (err instanceof TextLimitError) recordExtractionError('infra k8s', path.relative(scanPath, file), err)
       continue
     }
     const relFile = toPosix(path.relative(scanPath, file))

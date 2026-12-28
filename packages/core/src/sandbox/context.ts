@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { gitRootAbove, isInside, linksNote, linkStaysInside, removeLinksLeaving, treeRootOf, treeLinksLeftOut } from '../copy-links.js'
 import { decide, isIgnored, loadIgnoreChain, extendIgnoreChain, type IgnoreChain } from '../extract/gitignore.js'
 
 // What a sandbox image build may read from a checkout (#1777). The build has network, so what
@@ -26,35 +27,51 @@ const isEnvFile = (name: string): boolean => name === '.env' || name.startsWith(
 // `.env` kept with the tests are real env files, so they stay out.
 const isExampleEnv = (name: string): boolean => /^\.env(?:\.[\w-]+)*[.-](?:example|sample|template|dist)$/i.test(name)
 
-// Directories the gate wrote from git's tree objects: no `.git` in them, and every file is tracked.
-const writtenFromTree = new Set<string>()
-export function markWrittenFromTree(dir: string): void {
-  writtenFromTree.add(path.resolve(dir))
-}
-/** The marked directory `dir` is or sits in, or null. */
-function treeRootOf(dir: string): string | null {
-  for (let current = path.resolve(dir); ; current = path.dirname(current)) {
-    if (writtenFromTree.has(current)) return current
-    if (path.dirname(current) === current) return null
-  }
-}
+export { leavesRepository, markWrittenFromTree } from '../copy-links.js'
 
 /** The copy could not be made safely. The message is fit to show in a condition's detail. */
 export class BuildContextError extends Error {}
 
-/** Whether `dir` sits in a git checkout: it or a directory above it holds a `.git` entry. */
-async function inGitCheckout(dir: string): Promise<boolean> {
-  let current = path.resolve(dir)
-  for (;;) {
-    try {
-      await fs.lstat(path.join(current, '.git'))
-      return true
-    } catch {
-      const parent = path.dirname(current)
-      if (parent === current) return false
-      current = parent
+// A path the repo names (a compose build context, a Dockerfile) is looked up here, in the build's copy, before anything
+// reads or builds it.
+// The copy holds no link that leaves it, and `leadsOutside` says which ones it had, so a path that led outside is told
+// apart from one that was never there. The copy is NEAT's own and no repo code runs between the copy and the build,
+// so what this answers is what the build then reads.
+
+// As many as the system itself follows before it calls a path a loop.
+const MAX_LINK_HOPS = 40
+
+export type InCopy = { at: 'inside'; real: string; kind: 'file' | 'dir' } | { at: 'missing' } | { at: 'outside' }
+
+/** Where `rel`, a path the repo names, leads in the build's copy: inside (its real path), nowhere, or outside the copy. */
+export async function lookInCopy(copy: string, leadsOutside: readonly string[], rel: string): Promise<InCopy> {
+  const wanted = path.normalize(rel)
+  if (path.isAbsolute(wanted) || wanted === '..' || wanted.startsWith(`..${path.sep}`)) return { at: 'outside' }
+  const root = await fs.realpath(copy).catch(() => null)
+  if (root === null) return { at: 'missing' }
+  const left = new Set(leadsOutside.map((l) => path.join(root, ...l.split('/'))))
+  // Each link is followed by hand, one step at a time, so a chain that ends at a link the copy left out is outside too.
+  const steps = (p: string) => p.split(path.sep).filter((s) => s !== '' && s !== '.')
+  const ahead = steps(wanted)
+  let real = root
+  for (let hops = 0; ahead.length > 0; ) {
+    const part = ahead.shift()!
+    const next = part === '..' ? path.dirname(real) : path.join(real, part)
+    if (left.has(next) || !isInside(root, next)) return { at: 'outside' }
+    const entry = await fs.lstat(next).catch(() => null)
+    if (entry === null) return { at: 'missing' }
+    if (!entry.isSymbolicLink()) {
+      real = next
+      continue
     }
+    const target = await fs.readlink(next)
+    if (path.isAbsolute(target)) return { at: 'outside' }
+    if (++hops > MAX_LINK_HOPS) return { at: 'missing' }
+    ahead.unshift(...steps(target))
   }
+  const stat = await fs.stat(real).catch(() => null)
+  if (stat?.isDirectory()) return { at: 'inside', real, kind: 'dir' }
+  return stat?.isFile() ? { at: 'inside', real, kind: 'file' } : { at: 'missing' }
 }
 
 /**
@@ -65,7 +82,7 @@ async function inGitCheckout(dir: string): Promise<boolean> {
  * image, so the copy is not made at all.
  */
 export async function gitIgnoredPaths(dir: string): Promise<Set<string> | null> {
-  if (!(await inGitCheckout(dir))) return null
+  if ((await gitRootAbove(dir)) === null) return null
   return new Promise((resolve, reject) => {
     execFile(
       'git',
@@ -85,7 +102,7 @@ export async function gitIgnoredPaths(dir: string): Promise<Set<string> | null> 
 
 /** The env files git tracks under `dir`, relative to it. None outside a git checkout. */
 async function trackedEnvFiles(dir: string): Promise<Set<string>> {
-  if (!(await inGitCheckout(dir))) return new Set()
+  if ((await gitRootAbove(dir)) === null) return new Set()
   return new Promise((resolve, reject) => {
     execFile('git', ['-C', dir, 'ls-files', '-z'], { maxBuffer: 256 * 1024 * 1024 }, (err, stdout) => {
       if (err) return reject(new BuildContextError('git could not say which files are tracked'))
@@ -94,20 +111,24 @@ async function trackedEnvFiles(dir: string): Promise<Set<string>> {
   })
 }
 
-/** The env files a repo's CI has: which the copy took, and which it left out. */
+/** The env files a repo's CI has, which the copy took and which it left out, and the links it left out. */
 export interface BuildContextReport {
   /** Tracked example env files the copy holds, relative to the checkout. */
   envCopied: string[]
   /** Every other tracked env file, relative to the checkout. */
   envLeftOut: string[]
+  /** Symbolic links that lead out of the checkout, relative to it. Never where they lead. */
+  linksLeftOut: string[]
+  /** Those, and the ones a copy written from git never had: what `lookInCopy` reads as leading outside. */
+  leadsOutside: string[]
 }
 
 const ENV_NAMED = 5
-/** What a check's detail says about them, or null: paths only, never contents. */
+/** What a check's detail says about what the copy took and left out, or null: paths only, never contents. */
 export function envNote(report: BuildContextReport): string | null {
   const say = (files: string[], kind: string, where: string): string[] =>
     files.length === 0 ? [] : [`${files.length} committed ${kind}${files.length === 1 ? '' : 's'} ${where} the sandbox: ${files.slice(0, ENV_NAMED).join(', ')}${files.length > ENV_NAMED ? ', ...' : ''}`]
-  return [...say(report.envCopied, 'example env file', 'used in'), ...say(report.envLeftOut, 'env file', 'left out of')].join('; ') || null
+  return [...say(report.envCopied, 'example env file', 'used in'), ...say(report.envLeftOut, 'env file', 'left out of'), ...[linksNote(report.linksLeftOut) ?? []].flat()].join('; ') || null
 }
 
 const envNotes = new AsyncLocalStorage<Set<string>>()
@@ -124,8 +145,8 @@ export async function sayingEnvFiles<R extends { detail: string }>(run: () => Pr
 
 /**
  * Copy the checkout at `dir` into `dest`, leaving out everything a build must not read.
- * Symbolic links are copied as links and never followed, so a link cannot pull in a file from
- * outside the checkout. Throws a BuildContextError when the checkout is a git checkout and git
+ * A symbolic link is copied as a link and never followed, and only when it stays inside the copy
+ * (copy-links.ts), so nothing that reads the copy can be led out of it. Throws a BuildContextError when the checkout is a git checkout and git
  * cannot be asked what it ignores.
  */
 export async function copyBuildContext(dir: string, dest: string): Promise<BuildContextReport> {
@@ -135,6 +156,8 @@ export async function copyBuildContext(dir: string, dest: string): Promise<Build
   const tracked = treeRoot === null ? await trackedEnvFiles(dir) : null
   const envCopied: string[] = []
   const envLeftOut: string[] = []
+  const links: string[] = []
+  const linksLeftOut: string[] = []
   const ignoredByGit = (from: string): boolean =>
     gitIgnored !== null && gitIgnored.has(path.relative(dir, from).split(path.sep).join('/'))
   async function walk(current: string, target: string, inherited: IgnoreChain): Promise<void> {
@@ -162,13 +185,25 @@ export async function copyBuildContext(dir: string, dest: string): Promise<Build
           envCopied.push(rel)
           // A tracked file is in CI's checkout even when an ignore rule matches it, so env files are asked first.
         } else if (ignoredByGit(from) || isIgnored(chain, from, false)) continue
-        if (entry.isSymbolicLink()) await fs.symlink(await fs.readlink(from), to)
-        else await fs.copyFile(from, to)
+        if (entry.isSymbolicLink()) {
+          const rel = path.relative(dir, from).split(path.sep).join('/')
+          const leadsTo = await fs.readlink(from)
+          if (linkStaysInside(rel, leadsTo)) {
+            await fs.symlink(leadsTo, to)
+            links.push(rel)
+          } else linksLeftOut.push(rel)
+        } else await fs.copyFile(from, to)
       }
     }
   }
   await walk(dir, dest, rootChain.filter((layer) => path.resolve(layer.dir) !== path.resolve(dir)))
-  const report = { envCopied: envCopied.sort(), envLeftOut: envLeftOut.sort() }
+  linksLeftOut.push(...(await removeLinksLeaving(dest, links)))
+  linksLeftOut.sort()
+  // A copy written from git already lacks its own such links: they count when a path is looked up, and the gate has
+  // named them, so the note doesn't.
+  const under = treeRoot === null ? '' : path.relative(treeRoot, path.resolve(dir)).split(path.sep).join('/')
+  const fromTree = treeRoot === null ? [] : treeLinksLeftOut(treeRoot).flatMap((l) => (under === '' ? [l] : l.startsWith(`${under}/`) ? [l.slice(under.length + 1)] : []))
+  const report = { envCopied: envCopied.sort(), envLeftOut: envLeftOut.sort(), linksLeftOut, leadsOutside: [...linksLeftOut, ...fromTree] }
   const note = envNote(report)
   if (note) envNotes.getStore()?.add(note)
   return report

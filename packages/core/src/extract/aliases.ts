@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
-import { parseAllDocuments } from 'yaml'
+import { parseAllYamlDocuments, TextLimitError } from '../safe-parse.js'
 import type { ServiceNode } from '@neat.is/types'
 import { NodeType } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
@@ -212,8 +212,9 @@ async function collectK8sAliases(
     const content = await fs.readFile(file, 'utf8')
     let docs: K8sDoc[]
     try {
-      docs = parseAllDocuments(content).map((d) => d.toJSON() as K8sDoc)
-    } catch {
+      docs = parseAllYamlDocuments(content).map((d) => d.toJSON() as K8sDoc)
+    } catch (err) {
+      if (err instanceof TextLimitError) recordExtractionError('aliases k8s', path.relative(scanPath, file), err)
       continue
     }
     for (const doc of docs) {

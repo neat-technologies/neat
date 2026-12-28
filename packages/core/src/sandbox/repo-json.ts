@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { leavesRepository, notReadText } from '../copy-links.js'
 import type { ZodIssue, ZodType, ZodTypeDef } from 'zod'
 
 // One reader for the JSON files a repo keeps under `.neat/` for the sandbox (sandbox-qa.md §4,
@@ -30,6 +31,7 @@ export async function readRepoJson<T>(
   relPath: string,
   schema: ZodType<T, ZodTypeDef, unknown>,
 ): Promise<RepoJsonRead<T>> {
+  if (await leavesRepository(dir, path.join(dir, relPath))) return { found: true, ok: false, reason: notReadText(relPath) }
   let raw: string
   try {
     raw = await fs.readFile(path.join(dir, relPath), 'utf8')

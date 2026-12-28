@@ -86,7 +86,7 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | `GET /projects/:project` | singular project lookup | `{ project: RegistryEntry }` |
 | `GET /api/config` | daemon auth-mode negotiation (ADR-073 §3a); always unauthenticated | `{ publicRead: boolean, authProxy: boolean }` |
 
-On main, the root `/health` returns `{ ok, uptimeMs, project?, projects: [{ name, nodeCount, edgeCount, status?, elapsedMs? }], incidentSink }`, with `project` only on a per-project daemon (packages/core/src/api.ts:2086). The `/projects/:project/health` mount returns `{ ok, project, uptimeMs, uptime, nodeCount, edgeCount, lastUpdated, coverage?, incidentSink }` (packages/core/src/api.ts:545).
+On main, the root `/health` returns `{ ok, uptimeMs, project?, projects: [{ name, nodeCount, edgeCount, status?, elapsedMs? }], incidentSink, otlpLimits }`, with `project` only on a per-project daemon (packages/core/src/api.ts:2086). `otlpLimits` is `{ fieldsCut, charactersLeftOut, exceptionEventsDropped, spansRefused }` (`otel-ingest.md` §Ingest caps the size of a text field and the exception events on a span). The `/projects/:project/health` mount returns `{ ok, project, uptimeMs, uptime, nodeCount, edgeCount, lastUpdated, coverage?, incidentSink }` (packages/core/src/api.ts:545).
 
 **Graph size, one breakdown (#2327).** Every place NEAT reports a graph's size (the first-run summary, `ask`'s overview, `neat doctor`, and both `/health` mounts) reports the same three parts from one helper (`graph-size.ts`), so the same project gives the same numbers on every surface. **Your code** is every node that isn't in the dependency layer (`isDependencyNodeId`), the agent-session layer, or seen only at runtime. **Dependency code** is the dependency layer: the packages from the lockfiles and the code the dependency-code loop reads from the advisory-matched ones, marked *still reading* until that loop's first pass for the project finishes. **Seen at runtime** is a node every edge of which is runtime evidence (OBSERVED, INFERRED or STALE), none of it EXTRACTED. Each `/health` project carries it as an optional `size: { yourCode, dependencyCode, runtime, dependencyCodeReading }` beside the unchanged `nodeCount` and `edgeCount`, which stay the whole graph (ADR-031, additive).
 
@@ -152,7 +152,7 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 
 On a durable hosted tenant, `POST /snapshot`, `POST /graph/scan`, `POST /recon/external-runs` and the three proposal routes below answer only after the snapshot sidecar has committed the graph they produced, and answer `503` with `Retry-After` when it hasn't ([`persistence.md`](./persistence.md) §Durable hosted tenants, ADR-302).
 
-On main, the `/graph/scan` route returns `{ project, scanned, nodesAdded, edgesAdded, nodeCount, edgeCount }` and answers `409` when the project has no scan path (packages/core/src/api.ts:1544).
+On main, the `/graph/scan` route returns `{ project, scanned, nodesAdded, edgesAdded, nodeCount, edgeCount }`, with `refusedFiles` naming each YAML file nested past the reading limit when there is one, and answers `409` when the project has no scan path (packages/core/src/api.ts:1544).
 
 ## `/extend` endpoints (ADR-081, ADR-086)
 

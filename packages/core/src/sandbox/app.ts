@@ -23,7 +23,7 @@ import {
 import { holdResources, type SandboxResources } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
 import { monorepoGlobs } from './test-scope.js'
-import { BuildContextError, copyBuildContext, envNote } from './context.js'
+import { BuildContextError, copyBuildContext, envNote, leavesRepository } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, toolsLayerFailed, withBuildStep, type PlanOptions } from './runtime.js'
 
@@ -95,6 +95,8 @@ export type BootFailure =
   | 'no-plan'
   | 'no-start-command'
   | 'context-failed'
+  // The repo's Dockerfile is a link out of the repository, which NEAT never follows.
+  | 'outside-repo'
   | 'build-failed'
   | 'build-timed-out'
   | 'start-failed'
@@ -112,7 +114,7 @@ export type BootFailure =
  * The gate's reason for a boot that failed, where one fits (no-regression-gate.md section 5):
  * no Docker, a sandbox network or sidecar that couldn't start, a container Docker couldn't start
  * and a build context NEAT couldn't copy are NEAT's `sandbox-unavailable`, and so are NEAT's own
- * tools layer failing to build, no answer on the port NEAT guessed, and an exit over the user NEAT
+ * tools layer failing to build, a Dockerfile NEAT wouldn't follow out of the repository, no answer on the port NEAT guessed, and an exit over the user NEAT
  * forced (neat#2457). The rest are the repo's: a failed or timed-out build, an app that never
  * answered on its declared port (`repo-timeout`), a missing plan or start command or a malformed
  * .neat/qa.json (`no-runtime-plan`), and an app that exits before it answers (`service-exited`,
@@ -126,6 +128,7 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason {
     case 'start-failed':
     case 'user-refused':
     case 'port-guessed':
+    case 'outside-repo':
       return 'sandbox-unavailable'
     case 'build-failed':
       return 'build-failed'
@@ -358,6 +361,9 @@ export async function withSandboxedApp<T>(
     return fail('no-start-command', 'no start command was found (.neat/qa.json, a start script, or a Dockerfile)')
   }
 
+  // The repo's own Dockerfile is read from the checkout, so one git ignores is still used, but never through a link
+  // out of the repository (context.ts).
+  if (useRepoDockerfile && (await leavesRepository(dir, repoDockerfile))) return fail('outside-repo', "the repo's Dockerfile points outside the repository, so NEAT did not build from it")
   const declaredPort = appConfig.port ?? (useRepoDockerfile ? await exposedPort(repoDockerfile) : null)
   const port = declaredPort ?? DEFAULT_PORT
   const readyPath = appConfig.ready?.path ?? '/'

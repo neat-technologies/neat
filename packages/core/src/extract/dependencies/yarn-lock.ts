@@ -1,4 +1,4 @@
-import { parse as parseYaml } from 'yaml'
+import { parseYaml } from '../../safe-parse.js'
 import type { ServiceManifest } from './npm-lock.js'
 import { TreeFold, type ServiceInventory } from './resolved.js'
 

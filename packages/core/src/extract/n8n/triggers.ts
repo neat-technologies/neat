@@ -228,7 +228,7 @@ function num(value: unknown, fallback: number): number {
 
 // Five or six space-separated fields of digits, `* / , - ? L W #` and three-letter month or
 // day names. Anything else (free text, a pasted value) is a shape, never recorded.
-const CRON_ATOM = '(?:\\d+|[*/,?#LW-]|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|SUN|MON|TUE|WED|THU|FRI|SAT)'
+const CRON_ATOM = '(?:\\d|[*/,?#LW-]|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|SUN|MON|TUE|WED|THU|FRI|SAT)'
 const CRON = new RegExp(`^${CRON_ATOM}+(?: +${CRON_ATOM}+){4,5}$`, 'i')
 
 function cronExpression(value: unknown): string {

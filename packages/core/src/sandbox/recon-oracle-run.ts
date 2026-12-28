@@ -8,9 +8,10 @@ import type { NeatGraph } from '../graph.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type BeforeStart } from './app.js'
 import { buildImageRetryingFetch, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
-import { bootCompose, type ServiceState } from './compose-boot.js'
+import { bootCompose, notReadyText, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
-import { driverSend } from './compose-run.js'
+import { COMPOSE_OUTSIDE_REPO, driverSend } from './compose-run.js'
+import { leavesRepository } from './context.js'
 import { planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
@@ -149,12 +150,13 @@ export const OTEL_PREFIX = '/home/node/.neat-otel'
  * unprivileged user, never root: the image already holds the repo's code, and no root step runs
  * after that (sandbox-qa.md section 1). otel-node goes into a directory of its own, never the app's
  * node_modules (npm in a pnpm or Yarn tree re-resolves and rebuilds the app's own dependencies,
- * neat#2375), fetched with no user, project or global npm config, from the public registry.
+ * neat#2375), fetched with no user, project or global npm config, from the public registry. Node 26's image
+ * keeps the home folder to its owner, and a compose service runs as another user, so others may pass through it.
  */
 export function attachDockerfile(image: string): string {
   return [
     `FROM ${image}`,
-    `RUN test ! -e ${OTEL_PREFIX} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && : > ${OTEL_PREFIX}/.npm-globalconfig && npm install ${neatFetchFlags(OTEL_PREFIX)} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
+    `RUN test ! -e ${OTEL_PREFIX} && chmod o+x ${path.posix.dirname(OTEL_PREFIX)} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && : > ${OTEL_PREFIX}/.npm-globalconfig && npm install ${neatFetchFlags(OTEL_PREFIX)} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
     '',
   ].join('\n')
 }
@@ -189,6 +191,7 @@ type SideRun =
 const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'sandbox-unavailable' | 'repo-timeout' | 'service-exited'> = {
   'build-failed': 'build-failed',
   'layer-failed': 'sandbox-unavailable',
+  'outside-repo': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
   'user-refused': 'sandbox-unavailable',
@@ -211,6 +214,7 @@ async function runComposeSide(
   const exec = options.exec ?? spawnExec
   const dir = which === 'base' ? ctx.baseDir : ctx.headDir
   const extracted = which === 'base' ? ctx.baseGraph : ctx.headGraph
+  if (await leavesRepository(dir, composeFile)) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `${which}: ${COMPOSE_OUTSIDE_REPO}` } }
   const services = await readComposeServices(composeFile).catch(() => null)
   if (!services) return { ok: false, result: { status: 'unknown', reason: 'no-runtime-plan', detail: `the ${which} compose file could not be read` } }
   const plan = planComposeBoot({ services })
@@ -235,7 +239,8 @@ async function runComposeSide(
       // A state says whose; with none, a root the boot never started is NEAT's, and one with no port to reach is the repo's.
       const reason = state ? STATE_REASON[state] : !target ? 'sandbox-unavailable' : 'no-runtime-plan'
       // NEAT's own layer for it didn't build: said in the single app's words (neat#2448).
-      const detail = state === 'layer-failed' ? `the ${which} root service ${root.name} is not ready: ${LAYER_FAILED}` : `the ${which} root service ${root.name} is not ready`
+      const detail = state === 'layer-failed' ? `the ${which} root service ${root.name} is not ready: ${LAYER_FAILED}`
+        : state === 'outside-repo' ? notReadyText(`the ${which} root service ${root.name}`, state) : `the ${which} root service ${root.name} is not ready`
       return { ok: false, result: { status: 'unknown', reason, detail } }
     }
     // Each request to the service its step names, else the root, as the steps check sends it.
