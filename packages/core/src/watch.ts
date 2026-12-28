@@ -10,6 +10,7 @@ import { ensureCompatLoaded } from './compat.js'
 import { discoverServices, addServiceNodes } from './extract/services.js'
 import { isComposeFileName, isContainerFile } from './extract/shared.js'
 import { addServiceAliases } from './extract/aliases.js'
+import { readK8sManifests } from './extract/k8s-manifests.js'
 import { addFiles } from './extract/files.js'
 import { addSymbols } from './extract/symbols.js'
 import { addImports } from './extract/imports.js'
@@ -276,8 +277,10 @@ export async function runExtractPhases(
   if (phases.has('services')) {
     nodesAdded += addServiceNodes(graph, services)
   }
+  // Parsed once here for the alias and the infra phase.
+  const manifests = phases.has('aliases') || phases.has('infra') ? await readK8sManifests(scanPath) : undefined
   if (phases.has('aliases')) {
-    await addServiceAliases(graph, scanPath, services)
+    await addServiceAliases(graph, scanPath, services, manifests)
   }
   // Phase 1 — file enumeration runs before imports/calls (file-awareness.md §1).
   // Both of those producers originate edges from FileNodes; a re-extract driven
@@ -352,7 +355,7 @@ export async function runExtractPhases(
     edgesAdded += r.edgesAdded
   }
   if (phases.has('infra')) {
-    const r = await addInfra(graph, scanPath, services)
+    const r = await addInfra(graph, scanPath, services, manifests)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
   }

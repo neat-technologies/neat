@@ -4,6 +4,7 @@ import { addComposeInfra } from './docker-compose.js'
 import { addDockerfileRuntimes } from './dockerfile.js'
 import { addTerraformResources } from './terraform.js'
 import { addK8sResources } from './k8s.js'
+import type { K8sManifestFile } from '../k8s-manifests.js'
 import { addCloudflareWorkers } from './cloudflare.js'
 import { addVercelServices } from './vercel.js'
 import { addRailwayServices } from './railway.js'
@@ -26,11 +27,12 @@ export async function addInfra(
   graph: NeatGraph,
   scanPath: string,
   services: DiscoveredService[],
+  manifests?: readonly K8sManifestFile[],
 ): Promise<InfraExtractResult> {
   const compose = await addComposeInfra(graph, scanPath, services)
   const dockerfile = await addDockerfileRuntimes(graph, services, scanPath)
   const terraform = await addTerraformResources(graph, scanPath)
-  const k8s = await addK8sResources(graph, scanPath)
+  const k8s = await addK8sResources(graph, scanPath, manifests)
   const cloudflare = await addCloudflareWorkers(graph, services, scanPath)
   const vercel = await addVercelServices(graph, services, scanPath)
   const railway = await addRailwayServices(graph, services, scanPath)

@@ -22,6 +22,7 @@ import { countGraphDrops, type DropCounter } from './drop-count.js'
 import { emitNeatEvent } from '../events.js'
 import { addServiceNodes, discoverServices } from './services.js'
 import { addServiceAliases } from './aliases.js'
+import { readK8sManifests } from './k8s-manifests.js'
 import { addFiles } from './files.js'
 import { addSymbols } from './symbols.js'
 import { addSymbolEdges } from './symbol-edges.js'
@@ -238,7 +239,9 @@ async function runCountedExtractionPass(
   const services = await discoverServices(scanPath)
 
   const phase1Nodes = addServiceNodes(graph, services)
-  await addServiceAliases(graph, scanPath, services)
+  // Both the alias and the infra phase read Kubernetes manifests; the files are parsed once for both.
+  const manifests = await readK8sManifests(scanPath)
+  await addServiceAliases(graph, scanPath, services, manifests)
   const fileEnum = await addFiles(graph, services)
   // Symbol nodes under files (ADR-158). Runs after addFiles so the FileNodes it
   // hangs symbols off already exist; before calls so a future Phase-2 symbol→
@@ -314,7 +317,7 @@ async function runCountedExtractionPass(
   // A security pass still reads each service's Dockerfile, one file per service: its
   // image is the service's target OS, which an OS-limited advisory is graded against
   // (security-card.md §2e).
-  const phase5 = securityOnly ? await addDockerfileRuntimes(graph, services, scanPath) : await addInfra(graph, scanPath, services)
+  const phase5 = securityOnly ? await addDockerfileRuntimes(graph, services, scanPath) : await addInfra(graph, scanPath, services, manifests)
   // Zod declared shapes (ADR-170). A standalone, self-contained phase (it reads
   // its own files, gated per service on the `zod` dep) minting an
   // `infra:zod-schema:<name>` InfraNode + EXTRACTED columns per top-level
