@@ -305,6 +305,11 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   `testData.seed: <file>.sql`) in base's `recon.yml`, Recon's cases get a Postgres
   filled from that file. It's read from base only, so a change can't reseed its
   own test, and only cases get it.
+- **An app that ran out of memory is `unknown`, NEAT's side.** When Docker
+  confirms the sandbox's memory cap killed the app, the check reads
+  `sandbox-unavailable`, never a fail. If the note says only the changed
+  version ran out and base stayed within it, look at what the change does to
+  memory; otherwise a re-run can pass.
 - **`test-data-unavailable` blocks.** The database didn't start or the seed
   didn't load (missing, outside the checkout, over 1 MB, or psql failed). The
   case is unknown, never run without data. Check `testData.seed`, then run again.
