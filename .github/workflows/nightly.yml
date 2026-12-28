@@ -57,7 +57,9 @@ jobs:
       - name: Prove the Dockerfile start path in real images
         run: ./e2e/start-path-images/run.sh
 
-      # The sandbox's own real-image tests run in docker-tests.yml, which doesn't publish (#2531).
+      # The sandbox's own real-image tests run in docker-tests.yml, not here (#2531). This workflow is
+      # switched off in GitHub's settings. Before it is switched on again, make the publish below wait
+      # for docker-tests.yml to pass on the same commit: nothing here tests the sandbox in real images.
 
       - name: Publish the lockstep packages under @nightly
         env:

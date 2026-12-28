@@ -1,9 +1,9 @@
 name: Docker tests
 
 # The tests that build and run real images. A normal `npx turbo test` skips them, because they
-# need Docker, network for the builds, and minutes each. They run here every night and on demand,
-# one machine per file. This workflow never publishes. A failed night opens an issue, or comments
-# on the one already open (#2531).
+# need Docker, network for the builds, and minutes each. They run here every night, on demand and on
+# pull requests that touch the sandbox, one machine per file. This workflow never publishes. A failed
+# night opens an issue, or comments on the one already open (#2531).
 #
 # A test file joins by reading NEAT_DOCKER_E2E: the list is made from the files themselves, so a
 # new one can't be left out.
@@ -12,9 +12,11 @@ on:
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
-  # A change to this file runs it too, so it is proven before it merges.
+  # A change to the sandbox, to these tests or to this file runs it before the merge.
   pull_request:
     paths:
+      - packages/core/src/sandbox/**
+      - packages/core/test/sandbox-*-e2e.test.ts
       - .github/workflows/docker-tests.yml
       - scripts/docker-test-result.mjs
 
