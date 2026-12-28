@@ -5,6 +5,9 @@ import path from 'node:path'
 import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
+import { extractFromDirectory } from '../src/extract.js'
+import { sandboxCasesProvider } from '../src/sandbox/cases-provider.js'
+import { runReconOracles } from '../src/sandbox/recon-oracle-run.js'
 import { sendToSide, withComposeTopology } from '../src/sandbox/compose-run.js'
 import { sandboxStepsProvider, type SandboxStepsEvidence } from '../src/sandbox/steps-provider.js'
 
@@ -78,6 +81,29 @@ describe('withComposeTopology', () => {
     expect(v.admin).toMatchObject({ ok: false, reason: 'no-runtime-plan', detail: expect.stringContaining("compose profile NEAT doesn't start (ops)") })
     expect(v.ghost).toMatchObject({ ok: false, reason: 'no-runtime-plan', detail: 'ghost is not a service in the compose topology' })
     expect(v.worker).toMatchObject({ ok: false, reason: 'build-failed' })
+  })
+
+  it('says in steps, replay, cases and the Recon checks that a dropped volume may be why a service stopped', async () => {
+    const dir = await checkout({ steps: [{ name: 'home', request: { path: '/' } }] })
+    await fs.writeFile(path.join(dir, 'compose.yaml'), 'services:\n  api:\n    build: .\n    expose: ["3000"]\n    volumes: ["data:/data"]\nvolumes:\n  data:\n')
+    const d = docker()
+    const exec: Exec = async (cmd, args, o) => {
+      if (args[0] === 'cp') await fs.writeFile(args.at(-1)!, '')
+      return args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : args[0] === 'run' && args[1] === '--rm' && !args.includes('/usr/bin/id') ? ok({ code: 1 }) : d.exec(cmd, args, o)
+    }
+    const why = "api is not ready (service-exited): api stopped, and NEAT doesn't provide compose volumes, which may be why"
+    const step = await sandboxStepsProvider({ exec }).run({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
+    expect(step).toMatchObject({ status: 'unknown', reason: 'service-exited', detail: expect.stringContaining(why) })
+    const replay = await sendToSide(exec, dir, [{ method: 'GET', path: '/a' }], { exec, limits: { memoryMb: 512, cpus: 1, pids: 256, timeoutSeconds: 60 } as never })
+    expect(replay).toMatchObject({ ok: false, reason: 'service-exited', detail: why })
+
+    await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ cases: [{ name: 'home', request: { method: 'GET', path: '/' }, expect: { status: 200 } }] }))
+    const graph = makeGraph()
+    await extractFromDirectory(graph, dir, { announce: false })
+    const cases = await sandboxCasesProvider({ exec }).run({ baseDir: dir, headDir: dir, baseGraph: graph, headGraph: graph, changedPaths: [] })
+    expect(JSON.stringify(cases)).toContain(why)
+    const recon = await runReconOracles({ baseDir: dir, headDir: dir, baseGraph: graph, headGraph: graph, changedPaths: [] }, { exec })
+    expect(recon['recon-errors']).toMatchObject({ status: 'unknown', reason: 'service-exited', detail: expect.stringContaining("NEAT doesn't provide compose volumes") })
   })
 
   it('sends replay traffic to the root service', async () => {

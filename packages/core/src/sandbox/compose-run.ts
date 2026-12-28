@@ -107,7 +107,7 @@ export async function withComposeTopology<T>(
         const state = b && b.state !== 'ready' ? b.state : undefined
         // A state says whose; with none, a service the boot never started is NEAT's, one with no port the repo's.
         const reason = state ? SERVICE_STATE_REASON[state] : !b ? 'sandbox-unavailable' : 'no-runtime-plan'
-        t = { ok: false, service: name, reason, detail: notReadyText(name, state) }
+        t = { ok: false, service: name, reason, detail: notReadyText(name, state, b?.mayBeWhy) }
       } else {
         t = { ok: true, service: name, send: driverSend(exec, network, `http://${planned.aliases[0]}:${b.port}`, id) }
       }

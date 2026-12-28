@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ComposeService } from '../src/extract/shared.js'
 import { composeArgv, isImageReference, literalEnv, planComposeBoot, type PlannedService } from '../src/sandbox/compose-plan.js'
-import { bootCompose, serviceRunArgs } from '../src/sandbox/compose-boot.js'
+import { bootCompose, notReadyText, serviceRunArgs } from '../src/sandbox/compose-boot.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 
 // Booting a compose topology (sandbox-qa.md section 7). The planner is pure; the boot runs
@@ -97,7 +97,7 @@ describe('serviceRunArgs', () => {
   })
 })
 
-/** NEAT asking a planned image which uid it runs as. */
+/** NEAT asking a planned image which uid or gid it runs as. */
 const asksUid = (args: string[]) => args.includes('/usr/bin/id')
 
 describe('bootCompose with a fake exec', () => {
@@ -369,7 +369,7 @@ describe('bootCompose with a fake exec', () => {
   })
 
   describe('the user a service runs as (neat#2533)', () => {
-    const boot = async (o: { uid?: ExecResult; dockerfile?: string; user?: string; running?: string; logs?: string; attach?: boolean }) => {
+    const boot = async (o: { uid?: ExecResult; gid?: ExecResult; image?: string; volumes?: unknown; dockerfile?: string; user?: string; running?: string; logs?: string; attach?: boolean }) => {
       const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
       dirs.push(checkout)
       await fs.mkdir(path.join(checkout, 'api'))
@@ -378,7 +378,7 @@ describe('bootCompose with a fake exec', () => {
       const calls: string[][] = []
       const exec: Exec = async (_cmd, args) => {
         calls.push(args)
-        if (asksUid(args)) return o.uid ?? ok({ stdout: '1000\n' })
+        if (asksUid(args)) return (args.at(-1) === '-g' ? o.gid : o.uid) ?? ok({ stdout: args.at(-1) === '-g' ? '1001\n' : '1000\n' })
         if (args[0] === 'image' && args.includes('{{.Config.User}}')) return ok({ stdout: `${o.user ?? 'node'}\n` })
         if (args[0] === 'image') return ok({ stdout: 'null|null\n' })
         if (args[0] === 'run' && args[1] === '--rm') return ok({ code: o.running === 'false' ? 1 : 0 })
@@ -386,18 +386,20 @@ describe('bootCompose with a fake exec', () => {
         if (args[0] === 'logs') return ok({ stderr: o.logs ?? '' })
         return ok()
       }
-      const plan = planComposeBoot({ services: svcs({ api: { build: './api', expose: ['3000'], volumes: ['data:/data'] } as ComposeService, web: { image: 'web:1', depends_on: ['api'] } }) })
+      const plan = planComposeBoot({ services: svcs({ api: { ...(o.image ? { image: o.image } : { build: './api' }), expose: ['3000'], ...('volumes' in o ? { volumes: o.volumes } : { volumes: ['data:/data'] }) } as ComposeService, web: { image: 'web:1', depends_on: ['api'] } }) })
       if (!plan.ok) throw new Error('plan')
       const attach = { dockerfile: (image: string) => `FROM ${image}\n`, env: () => ({}), folder: '/neat' }
       const booted = await bootCompose({ exec, checkout, services: plan.services, ...(o.attach ? { attach } : {}), sleep: async () => {} })
       const runs = calls.filter((c) => c[0] === 'run' && c[1] === '--detach')
-      return { calls, runs, api: runs.find((c) => c.some((a) => a.endsWith('-api'))), state: booted.services.find((s) => s.name === 'api')!.state, web: booted.services.find((s) => s.name === 'web')!.state }
+      return { calls, runs, api: runs.find((c) => c.some((a) => a.endsWith('-api'))), state: booted.services.find((s) => s.name === 'api')!.state, web: booted.services.find((s) => s.name === 'web')!.state, said: booted.services.map((s) => notReadyText(s.name, s.state === 'ready' ? undefined : s.state, s.mayBeWhy)) }
     }
 
-    it("runs a planned image as its own user, with the rest of the lockdown and no mount", async () => {
+    it("runs a planned image as its own user, by number, with the rest of the lockdown and no mount", async () => {
       const r = await boot({})
       expect(r.state).toBe('ready')
-      expect(r.api).not.toContain('--user')
+      expect(r.api!.filter((a) => a === '--user')).toHaveLength(1)
+      expect(r.api![r.api!.indexOf('--user') + 1]).toBe('1000:1001')
+      expect(r.api).not.toContain('--group-add')
       for (const pair of [['--cap-drop', 'ALL'], ['--security-opt', 'no-new-privileges'], ['--pids-limit', '512'], ['--memory', '2048m'], ['--memory-swap', '2048m']]) {
         expect(r.api!.slice(r.api!.indexOf(pair[0]!)).slice(0, 2)).toEqual(pair)
       }
@@ -407,10 +409,11 @@ describe('bootCompose with a fake exec', () => {
       expect(asked).toEqual(expect.arrayContaining(['--rm', '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges']))
     })
 
-    it("doesn't start a planned image that runs as uid 0 or doesn't say, nor what depends on it: NEAT's side", async () => {
+    it("doesn't start a planned image unless its uid and gid are each one number above 0, nor what depends on it: NEAT's side", async () => {
       const { SERVICE_STATE_REASON } = await import('../src/sandbox/compose-run.js')
-      for (const uid of [ok({ stdout: '0\n' }), ok({ stdout: '' }), ok({ code: 125 })]) {
-        const r = await boot({ uid })
+      const answers = ['0\n', '', '1000\n0\n', 'uid=1000', '-1', '00', '1e3'].map((stdout) => ok({ stdout }))
+      for (const answer of [...answers, ok({ code: 125, stdout: '1000\n' })]) for (const which of ['uid', 'gid']) {
+        const r = await boot({ [which]: answer })
         expect([r.state, r.web]).toEqual(['setup-failed', 'setup-failed'])
         expect(r.runs).toEqual([])
       }
@@ -421,6 +424,19 @@ describe('bootCompose with a fake exec', () => {
       const r = await boot({ dockerfile: 'FROM node:22-slim\nLABEL planned=neat\nUSER node\n' })
       expect(r.api![r.api!.indexOf('--user') + 1]).toBe('65534:65534')
       expect(r.calls.some(asksUid)).toBe(false)
+    })
+
+    it("says a dropped volume may be why a service stopped, in the same words for every image, and of what waits on it", async () => {
+      const why = "api stopped, and NEAT doesn't provide compose volumes, which may be why"
+      const dockerfile = 'FROM node:22-slim\nUSER 1000\n'
+      for (const image of [{}, { dockerfile, user: '1000' }, { image: 'acme/api:1', user: '1000' }]) {
+        expect((await boot({ running: 'false', ...image })).said).toEqual([`api is not ready (service-exited): ${why}`, `web is not ready (service-exited): ${why}`])
+        // One that runs, and one that had no volumes.
+        expect((await boot(image)).said.join()).not.toContain('volumes')
+        for (const volumes of [undefined, []]) expect((await boot({ running: 'false', volumes, ...image })).said.join()).not.toContain('volumes')
+      }
+      const forced = await boot({ running: 'false', image: 'acme/api:1', user: 'app', logs: 'permission denied' })
+      expect(forced.said[0]).toBe(`api is not ready (user-refused): ${why}`)
     })
 
     it("says an exit is NEAT's only when a file in NEAT's own folder was missing", async () => {

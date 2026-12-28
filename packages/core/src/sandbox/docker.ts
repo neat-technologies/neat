@@ -425,18 +425,29 @@ export async function imageRunsAsRoot(exec: Exec, image: string): Promise<boolea
   }
 }
 
+/** How long the question below may take. */
+const IMAGE_USER_TIMEOUT_MS = 20_000
+
 /**
- * The uid an image's own user has inside it, or null when it doesn't say (sandbox-qa.md section 1). `id` by
- * its full path, in a container with no network and the run's lockdown.
+ * The user an image runs as, by number (`uid:gid`), for `--user` (sandbox-qa.md section 1). Null when either
+ * is 0 or isn't one plain number. The container that answers has no network and the sandbox's lockdown.
+ * A caller starts the image with these numbers, never with the image's own user.
  */
-export async function imageUid(exec: Exec, image: string, name: string, id: string): Promise<number | null> {
-  const r = await exec(
-    'docker',
-    ['run', '--rm', '--name', name, '--label', `${SANDBOX_LABEL}=${id}`, '--network', 'none', '--memory', '128m', '--pids-limit', '64', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', '/usr/bin/id', image, '-u'],
-    { timeoutMs: 60_000 },
-  )
-  const uid = r.stdout.trim()
-  return r.code === 0 && /^\d+$/.test(uid) ? Number(uid) : null
+export async function imageUser(exec: Exec, image: string, name: string, id: string): Promise<string | null> {
+  const numbers: string[] = []
+  for (const flag of ['-u', '-g']) {
+    const container = `${name}${flag}`
+    const r = await exec(
+      'docker',
+      ['run', '--rm', '--name', container, '--label', `${SANDBOX_LABEL}=${id}`, '--network', 'none', '--memory', '128m', '--memory-swap', '128m', '--cpus', '1', '--pids-limit', '64', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', '/usr/bin/id', image, flag],
+      { timeoutMs: IMAGE_USER_TIMEOUT_MS },
+    )
+    if (r.timedOut) await removeContainer(exec, container)
+    const answer = r.stdout.trim()
+    if (r.code !== 0 || !/^[1-9]\d{0,9}$/.test(answer)) return null
+    numbers.push(answer)
+  }
+  return numbers.join(':')
 }
 
 // What a program says when it was refused something root would have been allowed.

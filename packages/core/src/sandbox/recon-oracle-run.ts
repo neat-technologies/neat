@@ -240,7 +240,7 @@ async function runComposeSide(
       const reason = state ? STATE_REASON[state] : !target ? 'sandbox-unavailable' : 'no-runtime-plan'
       // NEAT's own layer for it didn't build: said in the single app's words (neat#2448).
       const detail = state === 'layer-failed' ? `the ${which} root service ${root.name} is not ready: ${LAYER_FAILED}`
-        : state === 'outside-repo' ? notReadyText(`the ${which} root service ${root.name}`, state) : `the ${which} root service ${root.name} is not ready`
+        : state === 'outside-repo' ? notReadyText(`the ${which} root service ${root.name}`, state) : notReadyText(`the ${which} root service ${root.name}`, undefined, target?.mayBeWhy)
       return { ok: false, result: { status: 'unknown', reason, detail } }
     }
     // Each request to the service its step names, else the root, as the steps check sends it.

@@ -432,7 +432,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
                 const state = s && s.state !== 'ready' ? s.state : undefined
                 // A state says whose; with none, a service the boot never started is NEAT's, one with no port the repo's.
                 const reason = state ? STATE_REASON[state] : !s ? 'sandbox-unavailable' : 'no-runtime-plan'
-                results.push({ name: c.name, status: 'unknown', reason, detail: notReadyText(s?.name ?? c.service ?? root, state) })
+                results.push({ name: c.name, status: 'unknown', reason, detail: notReadyText(s?.name ?? c.service ?? root, state, s?.mayBeWhy) })
                 continue
               }
               const alias = plan.services.find((s) => s.name === target.name)!.aliases[0]!

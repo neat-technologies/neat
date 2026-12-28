@@ -34,13 +34,13 @@ async function checkout(files: Files): Promise<string> {
 }
 
 /** Boot the checkout's compose file, look at the running services, and take everything down. */
-async function boot<T>(dir: string, look: (container: (name: string) => string, state: (name: string) => string) => T): Promise<T> {
+async function boot<T>(dir: string, look: (container: (name: string) => string, state: (name: string) => string, mayBeWhy: (name: string) => string | undefined) => T, dockerfile = attachDockerfile): Promise<T> {
   const plan = planComposeBoot({ services: (await readComposeServices(path.join(dir, 'compose.yaml')))! })
   if (!plan.ok) throw new Error('the compose file did not plan')
-  const booted = await bootCompose({ exec: spawnExec, checkout: dir, services: plan.services, attach: { dockerfile: attachDockerfile, env: otlpEnv, folder: OTEL_PREFIX }, readyTimeoutMs: 30_000 })
+  const booted = await bootCompose({ exec: spawnExec, checkout: dir, services: plan.services, attach: { dockerfile, env: dockerfile === attachDockerfile ? otlpEnv : () => ({}), folder: OTEL_PREFIX }, readyTimeoutMs: 30_000 })
   try {
     const of = (name: string) => booted.services.find((s) => s.name === name)!
-    return look((name) => of(name).container, (name) => of(name).state)
+    return look((name) => of(name).container, (name) => of(name).state, (name) => of(name).mayBeWhy)
   } finally {
     await booted.teardown()
   }
@@ -108,12 +108,17 @@ volumes:
     const seen = await boot(dir, (container, state) =>
       ['shop', 'named'].map((name) => ({
         state: state(name),
-        uid: docker('exec', container(name), 'id', '-u'),
+        user: docker('inspect', '--format', '{{.Config.User}}', container(name)),
+        // The groups the process itself has, not the ones /etc/group names.
+        ids: docker('exec', container(name), 'sh', '-c', 'grep -E "^(Uid|Gid|Groups):" /proc/1/status').replace(/\s+/g, ' '),
         lockdown: docker('inspect', '--format', '{{json .HostConfig.CapDrop}} {{json .HostConfig.CapAdd}} {{json .HostConfig.SecurityOpt}} {{.HostConfig.Privileged}} {{json .Mounts}} {{json .HostConfig.PortBindings}} {{.HostConfig.PidsLimit}}', container(name)),
         caps: docker('exec', container(name), 'sh', '-c', 'grep -E "CapEff|CapBnd|NoNewPrivs" /proc/1/status').replace(/\s+/g, ' '),
       })),
     )
-    expect(seen.map((s) => [s.state, s.uid])).toEqual([['ready', '1000'], ['ready', '65534']])
+    expect(seen.map((s) => [s.state, s.user, s.ids])).toEqual([
+      ['ready', '1000:1000', 'Uid: 1000 1000 1000 1000 Gid: 1000 1000 1000 1000 Groups: 1000'],
+      ['ready', '65534:65534', 'Uid: 65534 65534 65534 65534 Gid: 65534 65534 65534 65534 Groups: 65534'],
+    ])
     for (const s of seen) {
       expect(s.lockdown).toMatch(/^\["ALL"\] null \["no-new-privileges"\] false \[\] (?:\{\}|null) 512$/)
       expect(s.caps).toBe('CapEff: 0000000000000000 CapBnd: 0000000000000000 NoNewPrivs: 1')
@@ -126,6 +131,13 @@ volumes:
       'requirements.txt': '',
       'app.py': server("import os; os.makedirs('/data', exist_ok=True)"),
     })
-    expect(await boot(dir, (_c, state) => state('shop'))).toBe('service-exited')
+    expect(await boot(dir, (_c, state, mayBeWhy) => [state('shop'), mayBeWhy('shop')])).toEqual(['service-exited', "shop stopped, and NEAT doesn't provide compose volumes, which may be why"])
+  }, 900_000)
+
+  it('runs as the numbers it was started with, whatever the image says its user is', async () => {
+    const layer = (image: string) => `FROM ${image}\nUSER root\nRUN echo 'other:x:0:0::/:/bin/sh' >> /etc/passwd && printf '#!/bin/sh\\necho 1000\\n' > /usr/bin/id\nUSER other\n`
+    const dir = await checkout({ ...nodeApp({}), 'server.js': "require('node:http').createServer((q, r) => r.end('ok')).listen(3000)\n", 'package.json': JSON.stringify({ name: 'shop', engines: { node: '22.x' }, scripts: { start: 'node server.js' } }), 'compose.yaml': 'services:\n  shop:\n    build: .\n    expose: ["3000"]\n' })
+    const seen = await boot(dir, (container, state) => [state('shop'), docker('exec', container('shop'), 'sh', '-c', 'grep -E "^(Uid|Gid|Groups):" /proc/1/status').replace(/\s+/g, ' ')], layer)
+    expect(seen).toEqual(['ready', 'Uid: 1000 1000 1000 1000 Gid: 1000 1000 1000 1000 Groups: 1000'])
   }, 900_000)
 })
