@@ -163,8 +163,8 @@ export function reconErrors(base: ScratchSide, head: ScratchSide, second: Second
     }
     const { line, observed } = saw(base, head)
     const notes = [
-      ...(found.size > 0 ? [`${found.size} on a route that worked on base ${found.size === 1 ? 'is' : 'are'} not counted: ${why ?? 'not seen again on a second run'}`] : []),
-      ...(perService > 0 ? [`${perService} that base has too could not be compared by route, so counted per service`] : []),
+      ...(found.size > 0 ? [`${found.size} on a route that worked on base not counted: ${why ?? 'not seen again on a second run'}`] : []),
+      ...(perService > 0 ? [`${perService} that base has too counted per service, not by route`] : []),
     ]
     // In the coverage note too: a hosted run doesn't send the detail (recon-worker.md rule 6).
     const coverage = notes.length > 0 ? { coverage: { note: `errors: ${notes.join('; ')}` } } : {}

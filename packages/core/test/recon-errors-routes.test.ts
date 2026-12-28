@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import os from 'node:os'
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
@@ -6,7 +6,8 @@ import { extractFromDirectory } from '../src/extract.js'
 import { makeGraph, type NeatGraph } from '../src/graph.js'
 import { buildScratchGraph, readSinkBodies, type ScratchSide } from '../src/sandbox/recon-scratch.js'
 import { needsSecondAttempt, reconErrors } from '../src/sandbox/recon-oracles.js'
-import { runReconOracles } from '../src/sandbox/recon-oracle-run.js'
+import { reconOracleProviders, runReconOracles, unattachedNote } from '../src/sandbox/recon-oracle-run.js'
+import { evaluateGateProviders } from '../src/gate-providers.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 
 // recon-errors by route (recon-oracles.md section 3, "An error on a route that worked on base",
@@ -150,7 +151,7 @@ describe('what keeps the answer it had by key alone', () => {
   it('a route base never served', async () => {
     const without = (b: Body) => b.resourceSpans.forEach((r) => r.scopeSpans.forEach((x) => (x.spans = x.spans.filter((s) => !s.name.includes('/orders')))))
     const r = twice(await side('old', without), await side('both'))
-    expect(r).toMatchObject({ status: 'pass', detail: expect.stringContaining('1 that base has too could not be compared by route, so counted per service'), coverage: { note: 'errors: 1 that base has too could not be compared by route, so counted per service' } })
+    expect(r).toMatchObject({ status: 'pass', detail: expect.stringContaining('1 that base has too counted per service, not by route'), coverage: { note: 'errors: 1 that base has too counted per service, not by route' } })
   })
 
   it('a route base cut off before it answered', async () => {
@@ -188,13 +189,13 @@ describe('the second run decides', () => {
   })
   it('an error that did not come back passes, and says so', async () => {
     const r = reconErrors(base, head, { base, head: await side('old') })
-    expect(r).toMatchObject({ status: 'pass', detail: expect.stringContaining('1 on a route that worked on base is not counted: not seen again on a second run') })
+    expect(r).toMatchObject({ status: 'pass', detail: expect.stringContaining('1 on a route that worked on base not counted: not seen again on a second run') })
   })
   it('an error base raised too the second time passes: the route fails now and then', async () => {
     expect(reconErrors(base, head, { base: await side('both'), head }).status).toBe('pass')
   })
   it('a second run that could not be made passes, with the reason', () => {
-    expect(reconErrors(base, head, { why: 'no time was left for a second run' })).toMatchObject({ status: 'pass', detail: expect.stringContaining('no time was left for a second run') })
+    expect(reconErrors(base, head, { why: 'no time for a second run' })).toMatchObject({ status: 'pass', detail: expect.stringContaining('no time for a second run') })
     expect(reconErrors(base, head, { base, head: { ...head, spans: 0 } }).status).toBe('pass')
   })
 })
@@ -224,7 +225,7 @@ describe('a call the route makes', () => {
 describe('the run makes the second attempt', () => {
   const ok = (stdout = '', code = 0): ExecResult => ({ code, timedOut: false, stdout, stderr: '', durationMs: 1 })
   /** Docker as a script: each side's sink holds the next capture; a missing one is a sink that can't be read. */
-  const run = async (sinks: string[], deadline?: number) => {
+  const script = async (sinks: string[]) => {
     let read = 0
     const booted: string[] = []
     const heads = path.join(dir, `head-${n++}`)
@@ -252,9 +253,60 @@ describe('the run makes the second attempt', () => {
       return ok()
     }
     const ctx = { baseDir: app, headDir: heads, baseGraph: extracted, headGraph: extracted, changedPaths: [] } as never
-    const r = await runReconOracles(ctx, { exec, sleep: async () => {}, ...(deadline !== undefined ? { deadline } : {}) })
-    return { r: r['recon-errors'], sides: read, booted }
+    return { ctx, exec, booted, sides: () => read }
   }
+  const run = async (sinks: string[], deadline?: number) => {
+    const { ctx, exec, booted, sides } = await script(sinks)
+    const r = await runReconOracles(ctx, { exec, sleep: async () => {}, ...(deadline !== undefined ? { deadline } : {}) })
+    return { r: r['recon-errors'], sides: sides(), booted }
+  }
+  /** The three checks as the gate runs them, with a second run whose `hangs` commands end only when they are stopped. */
+  const gate = async (hangs: (args: string[]) => boolean) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { ctx, exec: docker } = await script(['old', 'both'])
+      let networks = 0
+      let hanging = 0
+      const alive = new Set<string>()
+      const exec: Exec = async (cmd, args, opts) => {
+        if (args[0] === 'network' && args[1] === 'create') networks++
+        // The third network is the second run's first side.
+        if (networks > 2 && hangs(args)) {
+          hanging++
+          await new Promise((r) => setTimeout(r, opts.timeoutMs))
+          hanging--
+          return { ...ok('', 0), code: null, timedOut: true }
+        }
+        const r = await docker(cmd, args, opts)
+        if (args[0] === 'run' && args.includes('--detach')) alive.add(args[args.indexOf('--name') + 1]!)
+        if (args[0] === 'rm') for (const a of args) alive.delete(a)
+        return r
+      }
+      const deadline = Date.now() + 600_000
+      let done: Awaited<ReturnType<typeof evaluateGateProviders>> | undefined
+      const work = evaluateGateProviders(reconOracleProviders({ exec, sleep: async () => {}, deadline }), ctx, { deadline }).then((r) => (done = r))
+      while (!done) {
+        // The clock moves only during the second run, and fast only while a command hangs: the files the run really reads take almost none of it.
+        await vi.advanceTimersByTimeAsync(networks < 3 || deadline - Date.now() <= 70_000 ? 0 : hanging > 0 ? 1_000 : 50)
+        await new Promise((r) => setImmediate(r))
+      }
+      await work
+      return { conditions: done.evaluated.map((e) => e.condition), leftMs: deadline - Date.now(), alive }
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+  it.each<[string, (args: string[]) => boolean, number, string]>([
+    ['its app never answers', (a) => a[0] === 'run' && a.some((x) => x.startsWith('neat-sandbox-driver-')), 100_000, 'a second run could not be made'],
+    ['its build never ends', (a) => a[0] === 'build', 100_000, 'the second run was cut short'],
+    ['its containers are never removed either', (a) => a[0] === 'build' || a[0] === 'rm' || a[0] === 'rmi', 60_000, 'the second run was cut short'],
+  ])('keeps all three first answers when %s', async (_what, hangs, atLeast, why) => {
+    const { conditions, leftMs, alive } = await gate(hangs)
+    expect(conditions.map((c) => [c.name, c.status])).toEqual([['recon-errors', 'pass'], ['recon-divergences', 'pass'], ['recon-observed-breaks', 'pass']])
+    expect(conditions[0]!.coverage?.note).toBe(`errors: 1 on a route that worked on base not counted: ${why}`)
+    expect(leftMs).toBeGreaterThanOrEqual(atLeast)
+    if (atLeast > 60_000) expect([...alive]).toEqual([])
+  })
 
   it('starts both sides again and fails on what comes back', async () => {
     const { r, booted } = await run(['old', 'both', 'old', 'both'])
@@ -269,7 +321,7 @@ describe('the run makes the second attempt', () => {
     expect(await run(['old', 'old'])).toMatchObject({ r: { status: 'pass' }, sides: 2 })
   })
   it('is not started when it would not end in time', async () => {
-    expect(await run(['old', 'both'], Date.now() + 1000)).toMatchObject({ r: { status: 'pass', detail: expect.stringContaining('no time was left for a second run'), coverage: { note: 'errors: 1 on a route that worked on base is not counted: no time was left for a second run' } }, sides: 2 })
+    expect(await run(['old', 'both'], Date.now() + 1000)).toMatchObject({ r: { status: 'pass', detail: expect.stringContaining('no time for a second run'), coverage: { note: 'errors: 1 on a route that worked on base not counted: no time for a second run' } }, sides: 2 })
   })
   it('notes a side it could not attach to beside that', async () => {
     // A repo's own Dockerfile is never attached to.
@@ -280,11 +332,19 @@ describe('the run makes the second attempt', () => {
     await fs.writeFile(start, JSON.stringify({ ...JSON.parse(pkg), scripts: {} }))
     try {
       const { r } = await run(['old', 'both'], Date.now() + 1000)
-      expect(r.coverage?.note).toMatch(/no time was left for a second run; unattached, so its calls are missing/)
+      expect(r.coverage?.note).toMatch(/no time for a second run; unattached, so its calls are missing/)
     } finally {
       await fs.rm(image)
       await fs.writeFile(start, pkg)
     }
+  })
+  it('counts the unattached services when their names do not fit beside that', () => {
+    const errors = 'errors: 12 on a route that worked on base not counted: no spans from the base and head run; 12 that base has too counted per service, not by route; '
+    const names = Array.from({ length: 12 }, (_, i) => `service-${i}`)
+    expect(unattachedNote(names.slice(0, 2), 200)).toBe('unattached, so its calls are missing from the run graph: service-0, service-1')
+    expect(unattachedNote(names.slice(0, 2), 200 - errors.length)).toBe('not traced: service-0, service-1')
+    expect(unattachedNote(names, 200 - errors.length)).toBe('12 services not traced')
+    expect((errors + unattachedNote(names, 200 - errors.length)).length).toBeLessThanOrEqual(200)
   })
   it('keeps the first answer when it cannot be made', async () => {
     expect((await run(['old', 'both', 'old'])).r).toMatchObject({ status: 'pass', detail: expect.stringContaining('a second run could not be made') })

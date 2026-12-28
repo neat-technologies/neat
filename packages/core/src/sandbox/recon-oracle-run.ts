@@ -19,7 +19,7 @@ import { needsSecondAttempt, reconDivergences, reconErrors, reconObservedBreaks,
 import { routeCalls, SAFE_METHODS } from './routes-provider.js'
 import { readSink, SINK_ALIAS, SINK_PORT, startSink } from './sink.js'
 import { toRequest } from './steps-provider.js'
-import { RERUN_RESERVE_MS } from './tests-rerun.js'
+import { markDeadlineOverrun, MIN_CHECK_START_MS } from '../gate-progress.js'
 
 // Recon's oracles in a real `neat gate --sandbox` (recon-oracles.md sections 1 to 3, neat#1982
 // D1b). Each side boots on its own internal network beside its own neat-sink. A planned Node
@@ -33,6 +33,12 @@ import { RERUN_RESERVE_MS } from './tests-rerun.js'
 export const OTEL_NODE_VERSION = '0.14.0'
 /** Wait after the last request so the batch processors flush (recon-oracles.md section 2). */
 const FLUSH_MS = 2000
+// The second attempt's end: its commands stop with a check's start and a minute left, and that minute is for
+// removing its containers. With a check's start and ten seconds left the run goes on without it.
+const SECOND_STOP_MS = MIN_CHECK_START_MS + 60_000
+const SECOND_LEAVE_MS = MIN_CHECK_START_MS + 10_000
+/** The longest coverage note a hosted run takes (recon-worker.md rule 6): it drops a longer one whole. */
+const NOTE_CHARS = 200
 
 export interface ReconOracleOptions {
   exec?: Exec
@@ -336,21 +342,56 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   return { ok: true, side: { ...side, ownOtelNode: await declaresOtelNode(dir, starts) }, unattached }
 }
 
+/** `exec` until `stopAt`: a command is cut there and none starts after it, but for those that remove or list what there is to remove. */
+function until(exec: Exec, stopAt: number): Exec {
+  return (cmd, args, opts) => {
+    if (['rm', 'rmi', 'ps', 'images'].includes(args[0]!) || (args[0] === 'network' && args[1] === 'rm')) return exec(cmd, args, opts)
+    const leftMs = stopAt - Date.now()
+    if (leftMs <= 0) return Promise.resolve({ code: null, timedOut: true, stdout: '', stderr: '', durationMs: 0 })
+    return exec(cmd, args, { ...opts, timeoutMs: Math.min(opts.timeoutMs, leftMs) })
+  }
+}
+
 /**
  * Both sides started again, for an error on a route that worked on base (recon-oracles.md section 3,
- * neat#2543). It never costs the run the answer it already has: whatever goes wrong here is a reason.
+ * neat#2543). It never costs the run the answers it already has: whatever goes wrong here is a reason, and it
+ * ends while the checks after it can still start.
  */
 async function secondAttempt(ctx: GateContext, traffic: TrafficRequest[], options: ReconOracleOptions, work: string, tookMs: number): Promise<SecondAttempt> {
-  if ((options.deadline ?? Infinity) - RERUN_RESERVE_MS - Date.now() < tookMs * 1.1) return { why: 'no time was left for a second run' }
-  try {
-    const again = path.join(work, 'again')
-    await fs.mkdir(again)
-    const base = await runSide(ctx, 'base', traffic, options, again)
-    const head = base.ok ? await runSide(ctx, 'head', traffic, options, again) : base
-    return base.ok && head.ok ? { base: base.side, head: head.side } : { why: 'a second run could not be made' }
-  } catch {
-    return { why: 'a second run could not be made' }
+  const deadline = options.deadline ?? Infinity
+  const stopAt = deadline - SECOND_STOP_MS
+  if (stopAt - Date.now() < tookMs * 1.1) return { why: 'no time for a second run' }
+  const exec = until(options.exec ?? spawnExec, stopAt)
+  const attempt = async (): Promise<SecondAttempt> => {
+    try {
+      const again = path.join(work, 'again')
+      await fs.mkdir(again)
+      const base = await runSide(ctx, 'base', traffic, { ...options, exec }, again)
+      const head = base.ok ? await runSide(ctx, 'head', traffic, { ...options, exec }, again) : base
+      if (base.ok && head.ok) return { base: base.side, head: head.side }
+    } catch {
+      // The same answer as a side that didn't run.
+    }
+    return { why: Date.now() >= stopAt ? 'the second run was cut short' : 'a second run could not be made' }
   }
+  if (deadline === Infinity) return attempt()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const leave = new Promise<SecondAttempt>((resolve) => {
+    timer = setTimeout(() => {
+      // Its removal is still going: the gate finishes that before it exits.
+      markDeadlineOverrun()
+      resolve({ why: 'the second run was cut short' })
+    }, deadline - SECOND_LEAVE_MS - Date.now())
+  })
+  return Promise.race([attempt(), leave]).finally(() => clearTimeout(timer))
+}
+
+/** Which services' calls are missing, in the words that fit in `room`. */
+export function unattachedNote(names: readonly string[], room: number): string {
+  const list = names.join(', ')
+  const short = `not traced: ${list}`
+  const count = `${names.length} ${names.length === 1 ? 'service' : 'services'} not traced`
+  return [`unattached, so its calls are missing from the run graph: ${list}`, short].find((n) => n.length <= room) ?? count
 }
 
 const ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const
@@ -371,11 +412,13 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
     const head = await runSide(ctx, 'head', traffic, options, work)
     if (!head.ok) return all(head.result)
     const second = needsSecondAttempt(base.side, head.side) ? await secondAttempt(ctx, traffic, options, work, Date.now() - started) : undefined
-    const unattached = [...new Set([base.unattached, head.unattached].filter((s): s is string => s !== null))]
-    const note = unattached.length > 0 ? { note: `unattached, so its calls are missing from the run graph: ${unattached.join(', ')}` } : null
+    const unattached = [...new Set([base.unattached, head.unattached].flatMap((s) => s?.split(', ') ?? []))]
     // Beside a note on what recon-errors compared, never beside an empty pass's note.
-    const withNote = (r: GateProviderResult): GateProviderResult =>
-      note && !r.coverage?.empty ? ({ ...r, coverage: r.coverage ? { ...r.coverage, note: `${r.coverage.note}; ${note.note}` } : note } as GateProviderResult) : r
+    const withNote = (r: GateProviderResult): GateProviderResult => {
+      if (unattached.length === 0 || r.coverage?.empty) return r
+      const before = r.coverage ? `${r.coverage.note}; ` : ''
+      return { ...r, coverage: { ...r.coverage, note: before + unattachedNote(unattached, NOTE_CHARS - before.length) } } as GateProviderResult
+    }
     return {
       'recon-errors': withNote(reconErrors(base.side, head.side, second)),
       'recon-divergences': withNote(reconDivergences(base.side, head.side)),
