@@ -1,0 +1,33 @@
+
+
+  1) top fails
+  cart
+    ✔ totals
+    2) rounds
+    tax
+      3) is added
+
+
+  1 passing (4ms)
+  3 failing
+
+  1) top fails:
+     Error: boom the message
+      at Context.<anonymous> (mo/a.js:2:27)
+      at process.processImmediate (node:internal/timers:483:21)
+
+  2) cart
+       rounds:
+     Error: x
+      at Context.<anonymous> (mo/a.js:3:65)
+      at process.processImmediate (node:internal/timers:483:21)
+
+  3) cart
+       tax
+         is added:
+     Error: boom the message
+      at Context.<anonymous> (mo/a.js:3:127)
+      at process.processImmediate (node:internal/timers:483:21)
+
+
+

@@ -50,7 +50,7 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true })
 })
 
-// Head's run first, then base's (neat#2214): answer each test run in turn.
+// Head's run first, then base's (neat#2214), then head's again when base passes (neat#2465): answer each test run in turn.
 function runsInTurn(codes: number[], over: Partial<Record<string, ExecResult>> = {}) {
   const calls: string[][] = []
   let n = 0
@@ -80,9 +80,9 @@ describe('the sandboxed tests provider', () => {
   })
 
 
-  it('fails when the tests exit non-zero on head and pass on base', async () => {
+  it('fails when the tests exit non-zero on head, twice, and pass on base', async () => {
     await nodeApp()
-    const docker = runsInTurn([1, 0])
+    const docker = runsInTurn([1, 0, 1])
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
     expect(r.status).toBe('fail')
     expect(r.detail).toContain('exit 1')
@@ -155,7 +155,7 @@ describe('the sandboxed tests provider', () => {
   // sandbox's missing database (unknown, NEAT's side).
   const headThenBase = (head: Partial<ExecResult>): Exec => {
     let runs = 0
-    return async (_cmd, args) => (args[0] === 'run' ? (++runs === 1 ? ok({ code: 1, ...head }) : ok()) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
+    return async (_cmd, args) => (args[0] === 'run' ? (++runs === 2 ? ok() : ok({ code: 1, ...head })) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
   }
   const DB_ERROR = 'ERROR tests/test_orders.py::test_orders - psycopg.OperationalError: [Errno -2] Name or service not known'
   // pytest's summary as it prints it: the header, the lines, and the closing totals.
@@ -415,6 +415,9 @@ describe('the reason on each unknown (neat#2214)', () => {
       'failing-on-base': 'failing-on-base',
       'needs-database': 'tests-need-database',
       'browser-unavailable': 'sandbox-unavailable',
+      quarantined: 'quarantined',
+      'no-time-to-rerun': 'budget',
+      'rerun-unstarted': 'sandbox-unavailable',
     })
   })
 
@@ -470,11 +473,11 @@ describe('the scope (neat#2217)', () => {
 
   it('runs the same workspaces on base when head fails', async () => {
     await monorepo()
-    const docker = runsInTurn([1, 0])
+    const docker = runsInTurn([1, 0, 1])
     const r = await sandboxTestsProvider({ exec: docker.exec, scope: 'blast-radius' }).run({ ...ctx(), changedPaths: ['packages/c/x.ts'] })
     expect(r.status).toBe('fail')
     const runs = docker.calls.filter((c) => c[1] === 'run').map((c) => c[c.length - 1])
-    expect(runs).toEqual([runs[0], runs[0]])
+    expect(runs).toEqual([runs[0], runs[0], runs[0]])
     expect(runs[0]).toContain('npm run test -w c')
   })
 })

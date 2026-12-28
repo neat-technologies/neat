@@ -539,6 +539,21 @@ describe('recon worker (recon-worker.md)', () => {
       expect(Number(env.NEAT_GATE_DEADLINE)).toBe(T0 + 30 * 60_000 - CALLBACK_RESERVE_MS - GATE_STOP_MARGIN_MS)
     })
 
+    it('lets the gate relax from base only with a named base and no suiteFrom (neat#2477)', async () => {
+      const envFor = async (over: Record<string, unknown>) => {
+        const seen: Array<{ env?: NodeJS.ProcessEnv }> = []
+        await runReconWorker(dispatch(over as never), 't', { ...base, fetch: fakeCp().doFetch, exec: gateWithLines([], seen) })
+        return seen[0]!.env!.NEAT_GATE_SUITE_FROM
+      }
+      expect(await envFor({})).toBe('base')
+      expect(await envFor({ baseCommit: undefined })).toBe('none')
+      expect(await envFor({ suiteFrom: 'none' })).toBe('none')
+      // A value this worker doesn't know still parses, and relaxes nothing.
+      expect(await envFor({ suiteFrom: 'something-new' })).toBe('none')
+      const { ReconDispatchSchema } = await import('../src/recon-worker.js')
+      expect(ReconDispatchSchema.parse({ ...dispatch(), suiteFrom: 'something-new' }).suiteFrom).toBe('something-new')
+    })
+
     it('sends a progress callback on each change of stage, with counts only when both are sound', async () => {
       const cp = fakeCp()
       const lines = [
@@ -733,6 +748,68 @@ describe('an agent pass\'s findings on a hosted run (recon-worker.md rule 12, ne
     expect(seen.args).not.toContain('--findings')
     const { ReconDispatchSchema } = await import('../src/recon-worker.js')
     expect(ReconDispatchSchema.parse({ ...dispatch(), findings: { count: 3, url: FINDINGS_URL } }).findings).toEqual({ count: 3, url: FINDINGS_URL })
+  })
+
+  describe("base's recon-repro: warn (neat#2475)", () => {
+    // blast-radius carries a coverage note, which only the conditions-alone fallback strips, so "the rest, whole" shows.
+    const advisoryRun = (advisory: string[], findings = [{ id: orders!, outcome: 'regressed' }]) => {
+      const run = withRepro(findings)
+      const conditions = run.verdict.conditions.map((c) => (c.name === 'blast-radius' ? { ...c, coverage: { note: '3 of 3 files' } } : c))
+      return { ...run, verdict: { ...run.verdict, conditions }, advisory } as GateRunRecord
+    }
+
+    it('sends findingsAdvisory beside the outcomes only when the gate ran recon-repro as advisory', async () => {
+      for (const [advisory, expected] of [[['recon-agent', 'recon-repro'], true], [['recon-agent'], undefined], [[], undefined]] as const) {
+        const cp = fakeCp((c) => (c.url === FINDINGS_URL ? { status: 200, body: pass } : { status: 200, body: {} }))
+        await runReconWorker(dispatch({ findings: { count: 2, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(advisoryRun([...advisory]), {}) })
+        const terminal = cp.callbacks().at(-1)
+        expect(terminal.findings, String(advisory)).toHaveLength(1)
+        expect(terminal.findingsAdvisory, String(advisory)).toBe(expected)
+        expect(terminal.conditions.map((c: { name: string }) => c.name)).toEqual(['blast-radius'])
+      }
+    })
+
+    it('never sends it when the dispatch names no base', async () => {
+      const cp = fakeCp((c) => (c.url === FINDINGS_URL ? { status: 200, body: pass } : { status: 200, body: {} }))
+      await runReconWorker(dispatch({ baseCommit: undefined, findings: { count: 2, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(advisoryRun(['recon-repro']), {}) })
+      const terminal = cp.callbacks().at(-1)
+      expect(terminal.findings).toHaveLength(1)
+      expect(terminal).not.toHaveProperty('findingsAdvisory')
+    })
+
+    it('never sends it without outcomes', async () => {
+      const cp = fakeCp((c) => (c.url === FINDINGS_URL ? { status: 200, body: pass } : { status: 200, body: {} }))
+      await runReconWorker(dispatch({ findings: { count: 2, url: FINDINGS_URL } }), 't', { ...base, fetch: cp.doFetch, exec: gateReadingFindings(advisoryRun(['recon-repro'], []), {}) })
+      const terminal = cp.callbacks().at(-1)
+      expect(terminal).not.toHaveProperty('findings')
+      expect(terminal).not.toHaveProperty('findingsAdvisory')
+    })
+
+    it('drops it first on a 400, keeps the rest whole, and no later fallback carries it', async () => {
+      // An older control plane: refuses the new field, takes everything else.
+      const older = fakeCp((c) => {
+        if (c.url === FINDINGS_URL) return { status: 200, body: pass }
+        if (c.url.endsWith('rcn_abc') && c.body.includes('"findingsAdvisory"')) return { status: 400, body: {} }
+        return { status: 200, body: {} }
+      })
+      expect(await runReconWorker(dispatch({ findings: { count: 2, url: FINDINGS_URL } }), 't', { ...base, fetch: older.doFetch, exec: gateReadingFindings(advisoryRun(['recon-repro']), {}) })).toBe(0)
+      const sent = older.callbacks().filter((b) => b.completed)
+      expect(sent).toHaveLength(2)
+      expect(sent[0].findingsAdvisory).toBe(true)
+      const { findingsAdvisory: _dropped, ...rest } = sent[0]
+      expect(sent[1]).toEqual(rest)
+      expect(sent[1].conditions[0].coverage).toEqual({ note: '3 of 3 files' })
+      // A control plane that refuses more: every fallback after the first goes without it.
+      const strict = fakeCp((c) => {
+        if (c.url === FINDINGS_URL) return { status: 200, body: pass }
+        if (c.url.endsWith('rcn_abc') && c.body.includes('"completed"') && !c.body.includes('"findings"')) return { status: 200, body: {} }
+        return c.url.endsWith('rcn_abc') && c.body.includes('"completed"') ? { status: 400, body: {} } : { status: 200, body: {} }
+      })
+      await runReconWorker(dispatch({ findings: { count: 2, url: FINDINGS_URL } }), 't', { ...base, fetch: strict.doFetch, exec: gateReadingFindings(advisoryRun(['recon-repro']), {}) })
+      const tries = strict.callbacks().filter((b) => b.completed)
+      expect(tries.length).toBeGreaterThan(2)
+      for (const t of tries.slice(1)) expect(t).not.toHaveProperty('findingsAdvisory')
+    })
   })
 
   it('resends the verdict without the outcomes when the control plane answers 400 to them', async () => {

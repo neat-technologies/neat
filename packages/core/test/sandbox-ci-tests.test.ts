@@ -98,7 +98,7 @@ describe("the tests condition by the repo's own CI", () => {
 
   it('fails a change that breaks them, held against base', async () => {
     await both({ 'package.json': app(), ...LOCK, [CI]: ci('npm run test:unit') })
-    const r = await go(docker((_r, n) => ({ code: n === 1 ? 1 : 0 })).exec)
+    const r = await go(docker((_r, n) => ({ code: n === 2 ? 0 : 1 })).exec)
     expect(r.status).toBe('fail')
     expect(evidence(r).base).toEqual({ outcome: 'passed', exitCode: 0 })
   })
@@ -106,7 +106,7 @@ describe("the tests condition by the repo's own CI", () => {
   it("runs base's commands when head's CI drops them, never head's, and never passes a break", async () => {
     await both({ 'package.json': app(), ...LOCK, [CI]: ci('npm run test:unit') })
     await put(head, { [CI]: ci('echo fine') })
-    const d = docker((_r, n) => ({ code: n === 1 ? 1 : 0 }))
+    const d = docker((_r, n) => ({ code: n === 2 ? 0 : 1 }))
     const r = await go(d.exec)
     expect(r).toMatchObject({ status: 'unknown', reason: 'no-test-command' })
     expect(d.runs.map((x) => x.side)).toEqual(['ci', 'ci'])
@@ -118,7 +118,66 @@ describe("the tests condition by the repo's own CI", () => {
   it("a test script renamed in the package and in CI isn't a break", async () => {
     await both({ 'package.json': app(), ...LOCK, [CI]: ci('npm run test:unit') })
     await put(head, { 'package.json': JSON.stringify({ scripts: { unit: 'vitest run' } }), [CI]: ci('npm run unit') })
-    expect((await go(docker((_r, n) => ({ code: n === 1 ? 1 : 0 })).exec)).status).toBe('unknown')
+    expect((await go(docker((_r, n) => ({ code: n === 2 ? 0 : 1 })).exec)).status).toBe('unknown')
+  })
+
+  describe("a fail by CI's commands is run once more, in CI's own time", () => {
+    const files = { 'package.json': app(), ...LOCK, [CI]: ci('npm run test:unit') }
+    const FAILED = { code: 1, stdout: "TAP version 13\n# Subtest: adds\nnot ok 1 - adds\n  ---\n  error: 'boom'\n  ...\n" }
+
+    it('failing again is a fail, and the failed tests are named as anywhere else', async () => {
+      await both(files)
+      const r = await go(docker((_r, n) => (n === 2 ? {} : FAILED)).exec)
+      expect(r.status).toBe('fail')
+      expect(r.detail).toContain('and fail again on a second run (exit 1). Failed both times: `adds`; commands from .github/workflows/ci.yml, job unit')
+      expect(evidence(r)).toMatchObject({ failedTests: { names: ['adds'] }, rerun: { outcome: 'failed' }, ci: { used: true } })
+    })
+    it('passing the second time is quarantined', async () => {
+      await both(files)
+      const d = docker((_r, n) => (n === 1 ? FAILED : {}))
+      const r = await go(d.exec)
+      expect(r).toMatchObject({ status: 'unknown', reason: 'quarantined' })
+      expect(d.runs).toHaveLength(3)
+      expect(d.files).toHaveLength(2)
+    })
+    it.each([
+      ['is not started', 70_000, 'unstarted'],
+      ['is cut short', 62_000, 'cut'],
+    ])("a second run that doesn't fit %s, with an hour left for the whole run", async (_name, took, how) => {
+      await both(files)
+      let clock = 1_000_000
+      const deadline = clock + 60 * 60_000
+      const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+      try {
+        let n = 0
+        const caps: number[] = []
+        const d = docker((_r, i) => (i === 2 ? {} : FAILED))
+        const slow: Exec = async (cmd, args, opts) => {
+          const r = await d.exec(cmd, args, opts)
+          if (args[0] !== 'build' && args[0] !== 'run') return r
+          if (args[0] === 'run' && ++n === 3) {
+            caps.push(opts.timeoutMs)
+            clock += opts.timeoutMs
+            return { ...r, code: null, timedOut: true, durationMs: opts.timeoutMs }
+          }
+          clock += took
+          return { ...r, durationMs: args[0] === 'run' && how === 'cut' ? 10_000 : took }
+        }
+        const r = await go(slow, [], undefined, deadline)
+        expect(r).toMatchObject({ status: 'unknown', reason: 'no-test-command' })
+        expect(r.detail).toContain("a second run didn't fit in the 300s they may all take, so NEAT can't say they fail every time. Failed the first time: `adds`")
+        expect(caps).toEqual(how === 'cut' ? [32_000] : [])
+      } finally {
+        spy.mockRestore()
+      }
+    })
+    it("NEAT's own tests out of time for theirs stay budget, and don't lead to CI", async () => {
+      await both({ ...files, 'package.json': app('node --test') })
+      const d = docker((_r, n) => (n === 2 ? {} : FAILED))
+      const r = await go(d.exec, [], undefined, Date.now() + 5_000)
+      expect(r).toMatchObject({ status: 'unknown', reason: 'budget' })
+      expect(d.runs.map((x) => x.side)).toEqual(['today', 'today'])
+    })
   })
 
   it("doesn't follow CI a change adds", async () => {
@@ -134,7 +193,8 @@ describe("the tests condition by the repo's own CI", () => {
 
     it.each([
       ['pass', [0]],
-      ['fail', [1, 0]],
+      ['fail', [1, 0, 1]],
+      ['unknown', [1, 0, 0]],
       ['unknown', [1, 1]],
     ])("their %s is the answer, word for word, and CI's commands aren't run", async (status, codes) => {
       await both(files)
@@ -237,7 +297,7 @@ describe("the tests condition by the repo's own CI", () => {
     })
     it('a break is not held against a base that ran none', async () => {
       await both({ 'package.json': app(), ...LOCK, [CI]: ci('npm test --workspaces --if-present') })
-      expect((await go(docker((_r, n) => ({ code: n === 1 ? 1 : 0 })).exec)).status).toBe('unknown')
+      expect((await go(docker((_r, n) => ({ code: n === 2 ? 0 : 1 })).exec)).status).toBe('unknown')
     })
     it('reads megabytes of output at once', () => {
       const t = Date.now()
@@ -317,7 +377,7 @@ describe("the tests condition by the repo's own CI", () => {
     const api = (dir: string) => `  api:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n        working-directory: ${dir}\n`
     it('another job, on a pass and on a fail', async () => {
       await both({ 'package.json': app(), ...LOCK, [CI]: ci('npm run test:unit') + api('api') })
-      for (const codes of [[0], [1, 0]]) {
+      for (const codes of [[0], [1, 0, 1]]) {
         const r = await go(docker((_r, n) => ({ code: codes[n - 1]! })).exec)
         expect(r.status).toBe(codes.length === 1 ? 'pass' : 'fail')
         expect(r.detail).toContain("only part of the repo's tests: 1 other test job in CI not run")

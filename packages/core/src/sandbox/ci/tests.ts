@@ -2,6 +2,7 @@ import type { GateProviderResult } from '../../gate-providers.js'
 import { planTests } from '../runtime.js'
 import { readWorkspaces } from '../test-scope.js'
 import type { Exec } from '../docker.js'
+import { namedFailures, type FailedTests } from '../failed-tests.js'
 import { planFromCi } from './image.js'
 import { CI_UNREAD_TEXT, type CiJobPlan, type CiRead, type CiService, type CiTestsEvidence, type CiUnread } from './plan.js'
 import { chooseCiJob, readCi, type CiChoice } from './read.js'
@@ -87,6 +88,8 @@ export interface CiRuns {
   ci(side: 'head' | 'base', job: CiJobPlan, within: (exec: Exec) => Exec): Promise<GateProviderResult>
   /** Head's result held against base's (neat#2214). */
   compare(head: GateProviderResult, base: () => Promise<GateProviderResult>): Promise<GateProviderResult>
+  /** Head's one second run when the result is a fail (neat#2465), in at most the time left. */
+  rerun(first: GateProviderResult, leftMs: number): Promise<GateProviderResult>
   /** The run's deadline, epoch ms. */
   deadline?: number
   now?: () => number
@@ -111,22 +114,27 @@ async function takeTurn(today: GateProviderResult, turn: CiTurn, runs: CiRuns): 
   const ms = ciTurnMs(runs.deadline, now())
   if (ms === 0) return keep("wasn't tried, so the other checks keep their time")
   const end = now() + ms
+  const limit = `${Math.round(ms / 1000)}s`
   const within = (exec: Exec): Exec => (cmd, args, opts) =>
     exec(cmd, args, args[0] === 'build' || args[0] === 'run' ? { ...opts, timeoutMs: Math.max(1000, Math.min(opts.timeoutMs, end - now())) } : opts)
   const head = await runs.ci('head', job, within)
   if (judged(head)) return tellCi(head, turn)
   if (head.status === 'pass') return keep('was tried next, and its commands ran no tests')
-  if (head.status === 'unknown') return end - now() < 1000 ? keep(`was tried next, and didn't finish in the ${Math.round(ms / 1000)}s it may take`) : tellCi(head, turn)
+  if (head.status === 'unknown') return end - now() < 1000 ? keep(`was tried next, and didn't finish in the ${limit} it may take`) : tellCi(head, turn)
   if (end - now() < MIN_SIDE_MS) return keep("was tried next. Its commands fail on this change, and there was no time left to try them on the base branch, so NEAT can't say this change broke them")
   const base = await runs.ci('base', job, within)
-  if (base.status === 'unknown' && end - now() < 1000) return keep(`was tried next. Its commands fail on this change, and the base branch's didn't finish in the ${Math.round(ms / 1000)}s both sides may take, so NEAT can't say this change broke them`)
+  if (base.status === 'unknown' && end - now() < 1000) return keep(`was tried next. Its commands fail on this change, and the base branch's didn't finish in the ${limit} both sides may take, so NEAT can't say this change broke them`)
   if (base.status === 'pass' && !judged(base)) return keep('was tried next. Its commands fail on this change and run no tests on the base branch')
   // Base's commands, held against a change to those commands: a renamed script or a newer runtime
   // fails them without breaking anything.
   if (judged(base) && turn.changedOnHead) {
     return withEvidence(keep("was tried next. The base branch's commands pass there and fail on this change, which also changes what CI runs, so NEAT can't say it broke them"), job, turn.read, false, true)
   }
-  return tellCi(await runs.compare(head, async () => base), turn)
+  // A fail is run once more like any other (section 5, Flakes), inside CI's own time.
+  const out = await runs.rerun(await runs.compare(head, async () => base), end - now())
+  if (outcome(out) !== 'no-time-to-rerun') return tellCi(out, turn)
+  const names = namedFailures((head.evidence as { failedTests?: FailedTests } | undefined)?.failedTests)
+  return keep(`was tried next. Its commands fail on this change and pass on the base branch, and a second run didn't fit in the ${limit} they may all take, so NEAT can't say they fail every time${names ? `. Failed the first time: ${names}` : ''}`)
 }
 
 /** Which job, in words fit for a public pull request. */
