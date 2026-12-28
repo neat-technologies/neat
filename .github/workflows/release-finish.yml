@@ -25,124 +25,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  image:
+  # The same build, check and push as a release: both architectures are checked,
+  # and only then does the tag move to them.
+  image_build:
     if: inputs.image
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
     permissions:
       contents: read
       packages: write
-    steps:
-      - name: Check the tag exists
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::not a release tag: $TAG"; exit 1 ;; esac
-          gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" > /dev/null
+    uses: ./.github/workflows/image-build.yml
+    with:
+      tag: ${{ inputs.tag }}
+      push: true
 
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag }}
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to ghcr.io
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # The same check container-image.yml runs before it pushes, on the half this
-      # runner can start. The script comes from the commit this workflow runs at:
-      # an older tag being rebuilt doesn't have it.
-      - uses: actions/checkout@v4
-        with:
-          path: .image-check
-          sparse-checkout: scripts/check-image.mjs
-          sparse-checkout-cone-mode: false
-
-      - name: Build amd64 for the check
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          platforms: linux/amd64
-          load: true
-          tags: neat-image-check:latest
-
-      - name: Start everything the image ships
-        timeout-minutes: 5
-        run: node .image-check/scripts/check-image.mjs neat-image-check:latest
-
-      # The arm64 half builds under emulation and its install step alone has
-      # taken 18 minutes, so this step gets a longer cap than the publish
-      # workflow gives it.
-      - name: Build and push container image
-        timeout-minutes: 120
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: |
-            ghcr.io/neat-technologies/neat:${{ inputs.tag }}
-            ghcr.io/neat-technologies/neat:latest
-
-      - name: Container auth smoke (ADR-073 §3)
-        run: |
-          set -euo pipefail
-          image="ghcr.io/neat-technologies/neat:${{ inputs.tag }}"
-          token="ci-smoke-$(openssl rand -hex 8)"
-          cid=$(docker run --rm -d -e NEAT_AUTH_TOKEN="$token" -p 18080:8080 "$image")
-          echo "  container started, id=$cid"
-
-          # Wait up to 30s for the REST surface to bind. The image ships a
-          # default project pointed at /workspace so `neatd start` reaches
-          # 'active' immediately on a bare `docker run` - no volume mount,
-          # no NEAT_HOME, no registry seeding. /health is bearer-gated when
-          # NEAT_AUTH_TOKEN is set, so the probe carries the bearer too.
-          ready=
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-            if curl -sf -o /dev/null --max-time 2 \
-              -H "Authorization: Bearer $token" \
-              http://localhost:18080/health; then
-              ready=yes
-              echo "  REST :8080 reachable after ~$((i * 2))s"
-              break
-            fi
-            sleep 2
-          done
-          if [ -z "$ready" ]; then
-            echo "::error::container REST surface never bound on :8080 within 30s"
-            docker logs "$cid" || true
-            docker kill "$cid" >/dev/null 2>&1 || true
-            exit 1
-          fi
-
-          unauth=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:18080/graph)
-          if [ "$unauth" != "401" ]; then
-            echo "::error::ADR-073 §3 violation: /graph returned $unauth without bearer (expected 401)"
-            docker logs "$cid" || true
-            docker kill "$cid" >/dev/null 2>&1 || true
-            exit 1
-          fi
-
-          auth=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" http://localhost:18080/graph)
-          if [ "$auth" != "200" ]; then
-            echo "::error::ADR-073 §3 violation: /graph returned $auth with bearer (expected 200)"
-            docker logs "$cid" || true
-            docker kill "$cid" >/dev/null 2>&1 || true
-            exit 1
-          fi
-
-          echo "Container auth smoke passed - 401 without bearer, 200 with bearer."
-          docker kill "$cid" >/dev/null 2>&1 || true
+  image:
+    needs: image_build
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/container-image.yml
+    with:
+      tag: ${{ inputs.tag }}
+      latest: true
 
   mcp_registry:
     if: inputs.registry
