@@ -22,7 +22,7 @@ import {
 import { holdResources, type SandboxResources } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
 import { monorepoGlobs } from './test-scope.js'
-import { BuildContextError, copyBuildContext, envLeftOutNote } from './context.js'
+import { BuildContextError, copyBuildContext, envNote } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, toolsLayerFailed, withBuildStep, type PlanOptions } from './runtime.js'
 
@@ -414,7 +414,7 @@ export async function withSandboxedApp<T>(
     // Dockerfile sits outside that copy, the repo's own included.
     const contextDir = path.join(scratch, 'context')
     try {
-      const left = envLeftOutNote(await copyBuildContext(dir, contextDir))
+      const left = envNote(await copyBuildContext(dir, contextDir))
       if (left) notes.push(left)
     } catch (err) {
       if (err instanceof BuildContextError) return fail('context-failed', err.message)
@@ -468,10 +468,9 @@ export async function withSandboxedApp<T>(
     const imageBy = useRepoDockerfile ? "the repo's own Dockerfile" : buildFirst && planned.ok && planned.plan.buildCommand ? "NEAT's planned image, built with the package's build script" : "NEAT's planned image"
     // 126 and 127 are Docker saying the image's command can't be run or isn't there: the repo's
     // image, so the repo's side (service-exited). Any other refusal is the sandbox's.
-    const overUser = async (said?: string): Promise<boolean> => user !== undefined && (await exitedOverForcedUser(exec, appName, said))
+    const overUser = async (): Promise<boolean> => user !== undefined && (await exitedOverForcedUser(exec, appName))
     const refused = `the app was refused something its image's own user is allowed, because the sandbox runs it as an unprivileged user (${startedBy})`
     if (start.code === 126 || start.code === 127) {
-      if (await overUser(start.stderr)) return fail('user-refused', refused)
       return fail('app-exited', `the app's command could not be run in its image (docker exit ${start.code}; ${startedBy}, in ${imageBy})`)
     }
     if (start.code !== 0) return fail('start-failed', `the app container did not start (${startedBy})`)

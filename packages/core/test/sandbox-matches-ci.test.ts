@@ -216,5 +216,7 @@ describe('an exit over the user NEAT forced', () => {
       expect(await exitedOverForcedUser(logs(line), 'c')).toBe(true)
     }
     expect(await exitedOverForcedUser(logs('Error: no config'), 'c')).toBe(false)
+    const notExecutable: Exec = async (_c, args) => ok(args[0] === 'inspect' ? { stdout: '126\n' } : { stderr: 'sh: 1: ./start.sh: Permission denied' })
+    expect(await exitedOverForcedUser(notExecutable, 'c')).toBe(false)
   })
 })

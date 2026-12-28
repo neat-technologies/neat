@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -9,7 +10,7 @@ import { decide, isIgnored, loadIgnoreChain, extendIgnoreChain, type IgnoreChain
 // A build never reads the checkout itself. It reads a filtered copy, so what is left out does
 // not depend on which Docker builder runs or on what the repo's own `.dockerignore` says. Left
 // out of the copy: version control, installed dependencies, virtual environments, env files other
-// than committed examples and test fixtures, and every path git ignores. In a git checkout git
+// than committed examples, and every path git ignores. In a git checkout git
 // itself is asked, so `.git/info/exclude`
 // and the user's global excludes file count the same as a `.gitignore`, and if git cannot
 // answer there is no copy and no build. The `.gitignore`
@@ -21,14 +22,9 @@ import { decide, isIgnored, loadIgnoreChain, extendIgnoreChain, type IgnoreChain
 const EXCLUDED_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__'])
 const isEnvFile = (name: string): boolean => name === '.env' || name.startsWith('.env.')
 
-// A committed env file CI has and a test may read (neat#2457): an example or template by name, or
-// one kept with the tests.
-const EXAMPLE_ENV_NAME = /[._-](?:example|sample|template|test)/i
-const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'fixtures', 'testdata'])
-const isExampleEnv = (rel: string): boolean => {
-  const parts = rel.split('/')
-  return EXAMPLE_ENV_NAME.test(parts.pop()!) || parts.some((p) => TEST_DIRS.has(p))
-}
+// A committed example of the settings, by its last word (`.env.example`, `.env.local.sample`). `.env.test` and a
+// `.env` kept with the tests are real env files, so they stay out.
+const isExampleEnv = (name: string): boolean => /^\.env(?:\.[\w-]+)*[.-](?:example|sample|template|dist)$/i.test(name)
 
 // Directories the gate wrote from git's tree objects: no `.git` in them, and every file is tracked.
 const writtenFromTree = new Set<string>()
@@ -98,19 +94,32 @@ async function trackedEnvFiles(dir: string): Promise<Set<string>> {
   })
 }
 
-/** What the copy left out that a repo's CI would have had. */
+/** The env files a repo's CI has: which the copy took, and which it left out. */
 export interface BuildContextReport {
-  /** Tracked env files that are neither an example nor a test fixture, relative to the checkout. */
+  /** Tracked example env files the copy holds, relative to the checkout. */
+  envCopied: string[]
+  /** Every other tracked env file, relative to the checkout. */
   envLeftOut: string[]
 }
 
 const ENV_NAMED = 5
-/** The line a check's detail carries for them, or null: paths only, never contents. */
-export function envLeftOutNote(report: BuildContextReport): string | null {
-  const files = report.envLeftOut
-  if (files.length === 0) return null
-  const named = files.slice(0, ENV_NAMED).join(', ')
-  return `${files.length} committed env file${files.length === 1 ? '' : 's'} left out of the sandbox: ${named}${files.length > ENV_NAMED ? ', ...' : ''}`
+/** What a check's detail says about them, or null: paths only, never contents. */
+export function envNote(report: BuildContextReport): string | null {
+  const say = (files: string[], kind: string, where: string): string[] =>
+    files.length === 0 ? [] : [`${files.length} committed ${kind}${files.length === 1 ? '' : 's'} ${where} the sandbox: ${files.slice(0, ENV_NAMED).join(', ')}${files.length > ENV_NAMED ? ', ...' : ''}`]
+  return [...say(report.envCopied, 'example env file', 'used in'), ...say(report.envLeftOut, 'env file', 'left out of')].join('; ') || null
+}
+
+const envNotes = new AsyncLocalStorage<Set<string>>()
+/**
+ * One check's run, with what its builds did about env files added to its detail when the check didn't
+ * say it (sandbox-qa.md section 1). The gate runs every check through this, so none has to remember.
+ */
+export async function sayingEnvFiles<R extends { detail: string }>(run: () => Promise<R>): Promise<R> {
+  const notes = new Set<string>()
+  const result = await envNotes.run(notes, run)
+  const unsaid = [...notes].filter((n) => !result.detail.includes(n))
+  return unsaid.length === 0 ? result : { ...result, detail: [result.detail, ...unsaid].join('; ') }
 }
 
 /**
@@ -124,16 +133,8 @@ export async function copyBuildContext(dir: string, dest: string): Promise<Build
   const gitIgnored = await gitIgnoredPaths(dir)
   const treeRoot = treeRootOf(dir)
   const tracked = treeRoot === null ? await trackedEnvFiles(dir) : null
+  const envCopied: string[] = []
   const envLeftOut: string[] = []
-  // Whether an env file is copied. Named from the checkout's root, so a copy of a subdirectory
-  // still sees the test directory it sits in.
-  const takesEnv = (from: string): boolean => {
-    const rel = path.relative(dir, from).split(path.sep).join('/')
-    if (tracked !== null && !tracked.has(rel)) return false
-    if (isExampleEnv(treeRoot === null ? rel : path.relative(treeRoot, from).split(path.sep).join('/'))) return true
-    envLeftOut.push(rel)
-    return false
-  }
   const ignoredByGit = (from: string): boolean =>
     gitIgnored !== null && gitIgnored.has(path.relative(dir, from).split(path.sep).join('/'))
   async function walk(current: string, target: string, inherited: IgnoreChain): Promise<void> {
@@ -149,9 +150,17 @@ export async function copyBuildContext(dir: string, dest: string): Promise<Build
         if (verdict.ignored) continue
         await walk(from, to, verdict.subtree)
       } else if (entry.isFile() || entry.isSymbolicLink()) {
-        // A tracked file is in CI's checkout even when an ignore rule matches it, so env files are asked first.
+        // `.git` is a file in a linked worktree or a submodule: it names a host path, and git refuses it in the image.
+        if (entry.name === '.git') continue
         if (isEnvFile(entry.name)) {
-          if (!takesEnv(from)) continue
+          const rel = path.relative(dir, from).split(path.sep).join('/')
+          if (tracked !== null && !tracked.has(rel)) continue
+          if (!isExampleEnv(entry.name) || !entry.isFile()) {
+            envLeftOut.push(rel)
+            continue
+          }
+          envCopied.push(rel)
+          // A tracked file is in CI's checkout even when an ignore rule matches it, so env files are asked first.
         } else if (ignoredByGit(from) || isIgnored(chain, from, false)) continue
         if (entry.isSymbolicLink()) await fs.symlink(await fs.readlink(from), to)
         else await fs.copyFile(from, to)
@@ -159,5 +168,8 @@ export async function copyBuildContext(dir: string, dest: string): Promise<Build
     }
   }
   await walk(dir, dest, rootChain.filter((layer) => path.resolve(layer.dir) !== path.resolve(dir)))
-  return { envLeftOut: envLeftOut.sort() }
+  const report = { envCopied: envCopied.sort(), envLeftOut: envLeftOut.sort() }
+  const note = envNote(report)
+  if (note) envNotes.getStore()?.add(note)
+  return report
 }

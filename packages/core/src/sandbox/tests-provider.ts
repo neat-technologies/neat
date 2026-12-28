@@ -1,6 +1,6 @@
 import type { GateCoverageNote, GateTestRunner, GateUnknownReason } from '@neat.is/types'
 import { holdResources } from './cleanup.js'
-import { BuildContextError, copyBuildContext, envLeftOutNote } from './context.js'
+import { BuildContextError, copyBuildContext, envNote } from './context.js'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -257,7 +257,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           await fs.writeFile(dockerfile, labelled.dockerfile)
           const contextDir = path.join(scratch, 'context')
           try {
-            const left = envLeftOutNote(await copyBuildContext(dir, contextDir))
+            const left = envNote(await copyBuildContext(dir, contextDir))
             if (left) notes.add(left)
           } catch (err) {
             if (!(err instanceof BuildContextError)) throw err

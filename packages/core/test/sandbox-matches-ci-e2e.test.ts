@@ -70,7 +70,7 @@ const BROKEN_ESM: Files = { 'lib.js': 'export const add = (a, b) => a - b\n' }
 
 const FIXTURES: Array<{ name: string; files: Files; broken?: Files; limits?: Partial<SandboxLimits>; says?: RegExp }> = [
   {
-    name: 'a suite that reads committed example and fixture env files',
+    name: 'a suite that reads a committed example env file',
     files: {
       'package.json': json({ name: 'env-files', scripts: { test: 'node --test' } }),
       '.env': 'REAL=1\n',
@@ -79,10 +79,10 @@ const FIXTURES: Array<{ name: string; files: Files; broken?: Files; limits?: Par
       'lib.js': LIB,
       'lib.test.js': LIB_TEST,
       'env.test.js': nodeTest(
-        "const fs = require('node:fs')\ntest('reads them', () => {\n  assert.match(fs.readFileSync('.env.example', 'utf8'), /PORT/)\n  assert.match(fs.readFileSync('test/fixtures/.env', 'utf8'), /fixture/)\n})",
+        "const fs = require('node:fs')\ntest('has the example and no real one', () => {\n  assert.match(fs.readFileSync('.env.example', 'utf8'), /PORT/)\n  for (const f of ['.env', 'test/fixtures/.env']) assert.equal(fs.existsSync(f), false)\n})",
       ),
     },
-    says: /1 committed env file left out of the sandbox: \.env$/,
+    says: /1 committed example env file used in the sandbox: \.env\.example; 2 committed env files left out of the sandbox: \.env, test\/fixtures\/\.env$/,
   },
   {
     name: 'a suite that asks git about its checkout, on install too, with a native module',
@@ -219,6 +219,12 @@ describe.skipIf(!run)('whose side a boot that failed is, in the real sandbox', (
 
   it("stays the repo's when the app exits for a reason of its own", async () => {
     expect(await reasonFor(image("throw new Error('no config')\n"))).toBe('service-exited')
+  }, 300_000)
+
+  it("stays the repo's when its start script isn't executable, which root couldn't run either", async () => {
+    for (const start of ['ENTRYPOINT ["./start.sh"]', 'CMD ./start.sh']) {
+      expect(await reasonFor({ Dockerfile: `FROM node:22-slim\nWORKDIR /app\nCOPY start.sh .\nEXPOSE 3000\n${start}\n`, 'start.sh': '#!/bin/sh\nexec node -e 1\n' }), start).toBe('service-exited')
+    }
   }, 300_000)
 
   it("is NEAT's when the app listens on a port nothing declared", async () => {

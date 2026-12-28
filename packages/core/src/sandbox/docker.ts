@@ -413,10 +413,13 @@ const REFUSED = /\bEACCES\b|\bEPERM\b|permission denied|operation not permitted|
 
 /**
  * Whether a container NEAT forced to UNPRIVILEGED_USER exited over that (sandbox-qa.md section 3):
- * its output, or `said` (docker's own error), shows a refused permission. Read here, never kept.
+ * its output shows a refused permission. Read here, never kept.
  */
-export async function exitedOverForcedUser(exec: Exec, container: string, said = ''): Promise<boolean> {
-  if (REFUSED.test(said)) return true
+export async function exitedOverForcedUser(exec: Exec, container: string): Promise<boolean> {
+  // 126: the command can't be executed, almost always a script without its executable bit, which root
+  // couldn't run either. The repo's (sandbox-qa.md section 3).
+  const exit = await exec('docker', ['inspect', '--format', '{{.State.ExitCode}}', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  if (exit.stdout.trim() === '126') return false
   const logs = await exec('docker', ['logs', '--tail', '200', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
   return REFUSED.test(`${logs.stdout}\n${logs.stderr}`)
 }

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DRIVER_IMAGE } from './app.js'
-import { copyBuildContext, envLeftOutNote } from './context.js'
+import { copyBuildContext, envNote } from './context.js'
 import { buildImage, buildImageRetryingFetch, createInternalNetwork, exitedOverForcedUser, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
@@ -197,7 +197,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       if (!copied) {
         copied = path.join(scratch, 'checkout')
         const report = await copyBuildContext(o.checkout, copied).catch(() => undefined)
-        const left = report && envLeftOutNote(report)
+        const left = report && envNote(report)
         if (left) notes.push(left)
       }
       const ctx = path.resolve(copied, s.source.build.context)
@@ -334,7 +334,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
         }
       }
     }
-    if (state === 'service-exited' && asRoot && (await exitedOverForcedUser(exec, container, started.stderr))) state = 'user-refused'
+    if (state === 'service-exited' && asRoot && (await exitedOverForcedUser(exec, container))) state = 'user-refused'
     states.set(s.name, state)
     out.push({ name: s.name, container, state, ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(attached.has(s.name) ? { attached: true } : {}) })
   }
