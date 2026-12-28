@@ -134,7 +134,7 @@ describe('a workspace root with no test script', () => {
   it("runs every workspace's own tests, after a build of what they depend on", async () => {
     const p = await planTests(dir)
     expect(p).toMatchObject({ ok: true, plan: { testRunner: 'npm-test', testWorkspaces: ['api', 'web'] } })
-    expect(p.ok && p.plan.testCommand[2]).toBe('status=0\nnpm run build -w lib || exit 1\nnpm run test -w api || status=1\nnpm run test -w web || status=1\nexit $status')
+    expect(p.ok && p.plan.testCommand[2]).toBe('status=0\nnpm run build -w lib || exit 1\necho \'neat: tests of workspace api\'; echo \'neat: tests of workspace api\' >&2\nnpm run test -w api || status=1\necho \'neat: tests of workspace web\'; echo \'neat: tests of workspace web\' >&2\nnpm run test -w web || status=1\nexit $status')
     expect((await readWorkspaces(dir))!.map((w) => w.name)).not.toContain('old')
   })
 
@@ -149,7 +149,7 @@ describe('a workspace root with no test script', () => {
     const narrowed = await sandboxTestsProvider({ exec, scope: 'blast-radius' }).run(ctx(['packages/web/index.js']))
     expect(narrowed.status).toBe('pass')
     expect(narrowed.detail).not.toContain('the root has no test script')
-    expect(ran[1]).toBe('status=0\nnpm run test -w web || status=1\nexit $status')
+    expect(ran[1]).toBe('status=0\necho \'neat: tests of workspace web\'; echo \'neat: tests of workspace web\' >&2\nnpm run test -w web || status=1\nexit $status')
   })
 
   it('still has no test command when no workspace has tests either', async () => {

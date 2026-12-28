@@ -165,27 +165,30 @@ describe('one app, with Docker scripted', () => {
   })
 
   it('compares nothing when one side ran attached and the other did not', async () => {
-    const started = await run('python main.py', 'python migrate.py && python main.py')
-    const built = await run('python main.py', 'python main.py', (nth) => nth === 1)
-    for (const { results } of [started, built]) {
-      for (const name of ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const) {
-        expect(results[name]).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
-      }
-      expect(results['recon-connectors'].status).toBe('pass')
+    const { results } = await run('python main.py', 'python main.py', (nth) => nth === 1)
+    for (const name of ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const) {
+      expect(results[name]).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
     }
+    expect(results['recon-connectors'].status).toBe('pass')
+  })
+
+  it("starts both sides by base's app.start, so a change to it can't leave one side unattached (neat#2548)", async () => {
+    const { starts, results } = await run('python main.py', 'python migrate.py && python main.py')
+    expect(starts).toEqual(['opentelemetry-instrument python main.py', 'opentelemetry-instrument python main.py'])
+    expect(results['recon-errors'].status).toBe('pass')
   })
 
   describe('when it does not start under the wrapper', () => {
     const WRAPPED = 'opentelemetry-instrument python main.py'
     /** An app that exits (or never listens) when `dies` says so of its start command, on one app or a compose topology. */
-    async function starts(dies: (start: string, nth: number) => boolean, o: { compose?: boolean; hangs?: boolean } = {}) {
-      const make = () => o.compose
+    async function starts(dies: (start: string, nth: number) => boolean, o: { compose?: boolean; hangs?: boolean } = {}, of?: () => Promise<string>) {
+      const make = of ?? (() => o.compose
         ? checkout({
             'api/requirements.txt': 'flask\n',
             'compose.yaml': JSON.stringify({ services: { api: { build: './api', command: ['sh', '-c', 'python main.py'], expose: ['3000'] } } }),
             '.neat/qa.json': JSON.stringify({ steps: [{ name: 'pay', request: { path: '/pay' } }] }),
           })
-        : app('python main.py')
+        : app('python main.py'))
       const [baseDir, headDir] = [await make(), await make()]
       const started: string[] = []
       const sinks: string[] = []
@@ -242,6 +245,20 @@ describe('one app, with Docker scripted', () => {
         expect(results['recon-errors']).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
       })
     }
+
+    it('boots only the part that failed again when app.start runs beside a compose file (neat#2548)', async () => {
+      const make = () => checkout({
+        'requirements.txt': 'flask\n',
+        'api/requirements.txt': 'flask\n',
+        'compose.yaml': JSON.stringify({ services: { api: { build: './api', command: ['sh', '-c', 'python api_main.py'], expose: ['3000'] } } }),
+        '.neat/qa.json': JSON.stringify({ app: { start: 'python main.py' }, steps: [{ name: 'pay', request: { path: '/pay' } }, { name: 'api', service: 'api', request: { path: '/' } }] }),
+      })
+      const { started, results } = await starts((start) => wrapped(start) && start.includes('api_main'), {}, make)
+      const side = [WRAPPED, 'opentelemetry-instrument python api_main.py', 'python api_main.py']
+      expect(started).toEqual([...side, ...side])
+      expect(results['recon-errors'].coverage?.note).toContain('api (it did not start with neat-otel attached)')
+      expect(results['recon-errors'].status).toBe('pass')
+    })
 
     it('does the same for one that never gets ready', async () => {
       const { started, results } = await starts(wrapped, { compose: true, hangs: true })

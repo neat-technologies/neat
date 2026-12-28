@@ -214,6 +214,28 @@ describe('the stub in the oracle run, with Docker scripted', () => {
     expect(d.calls.some((c) => c.some((a) => a.includes('neat-stub') || a.includes('-trust')))).toBe(false)
   })
 
+  it('with app.start beside a compose file, reads the calls of the app and of the services as one side (neat#2548)', async () => {
+    for (const d of [base, head]) {
+      await fs.writeFile(path.join(d, 'docker-compose.yml'), 'services:\n  web:\n    build: .\n  mailer:\n    image: acme/mailer:1\n    expose: ["8025"]\n')
+      await fs.mkdir(path.join(d, '.neat'), { recursive: true })
+      await fs.writeFile(path.join(d, '.neat/qa.json'), JSON.stringify({ app: { start: 'node server.js' }, steps: [{ name: 'home', request: { path: '/' } }, { name: 'mail', service: 'mailer', request: { path: '/send' } }] }))
+    }
+    const c = (): GateContext => ({ ...ctx(), headGraph: graph({ declared: [PAY], services: ['shop', 'mailer', 'web'] }) })
+    // One log for each boot, in order: base's app, base's services, head's app, head's services.
+    const go = (logs: Array<StubLogRow[] | null>) => runReconOracles(c(), { exec: docker(logs).exec, sleep: async () => {} })
+    const call = [row(PAY, 'POST', '172.20.0.9')]
+    expect((await go([[], [], [], []]))['recon-connectors'].status).toBe('pass')
+    expect((await go([[], [], [], call]))['recon-connectors']).toMatchObject({ status: 'fail', evidence: { newHosts: [{ host: PAY, services: [serviceId('mailer')] }] } })
+    // The same call from the app, which declares it in head's graph.
+    expect((await go([[], [], call, []]))['recon-connectors'].status).toBe('pass')
+    // Base's app already called the host, so the services calling it on head isn't new.
+    expect((await go([call, [], [], call]))['recon-connectors'].status).toBe('pass')
+    for (const at of [0, 1, 2, 3]) {
+      const logs = [0, 1, 2, 3].map((i) => (i === at ? null : []))
+      expect((await go(logs))['recon-connectors']).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    }
+  })
+
   it('on a compose topology, puts a new call to the service whose address made it', async () => {
     for (const d of [base, head]) {
       await fs.writeFile(path.join(d, 'docker-compose.yml'), 'services:\n  web:\n    build: .\n  mailer:\n    image: acme/mailer:1\n    expose: ["8025"]\n')

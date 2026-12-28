@@ -14,7 +14,7 @@ import { caseFlow } from './case-flow.js'
 import { faultsServed, gradeCase, type CaseResult } from './cases-grade.js'
 import { rowsSnapshot, rowsWritten, type CaseDatabase, type RowCount } from './case-rows.js'
 import { createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
-import { readQaConfig } from './qa-config.js'
+import { namesAppStart, namesCompose, readQaConfig } from './qa-config.js'
 import { overlappingFaults, planStub, serviceIds } from './stub-plan.js'
 import { buildTrustLayer, readStubLog, startStub, stubControlArgs } from './stub-container.js'
 import type { StubLogRow } from './stub-server.js'
@@ -311,11 +311,33 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
       )
   }
 
+  /** One side's cases: with base's `app.start`, the ones that name no compose service go to that app (section 5, neat#2548). */
+  async function runSide(ctx: GateContext, which: 'base' | 'head', cases: readonly QaCase[]): Promise<SideRun> {
+    if (!(await namesAppStart(ctx.baseDir))) return runPart(ctx, which, cases, false)
+    const compose = await findComposeFile(which === 'base' ? ctx.baseDir : ctx.headDir)
+    const onCompose = compose ? cases.filter((c) => !isN8nCase(c) && namesCompose(c)) : []
+    const onApp = cases.filter((c) => !onCompose.includes(c))
+    if (onCompose.length === 0) return runPart(ctx, which, onApp, true)
+    if (onApp.length === 0) return runPart(ctx, which, onCompose, false)
+    const app = await runPart(ctx, which, onApp, true)
+    const services = await runPart(ctx, which, onCompose, false)
+    if (!app.ok && !services.ok) return app
+    // A part that couldn't start leaves its own cases unknown, so a fail in the other still counts.
+    const judged = new Map([[app, onApp], [services, onCompose]].flatMap(([part, list]) => {
+      const run = part as SideRun
+      if (run.ok) return run.judged.map((j) => [j.kase, j] as const)
+      const { reason, detail } = withCasesReason(run.result)
+      return (list as QaCase[]).map((kase) => [kase, { kase, result: { name: kase.name, status: 'unknown' as const, ...(reason ? { reason } : {}), detail: detail ?? '' } }] as const)
+    }))
+    const hosts = (k: 'served' | 'unservable'): number => Math.max(app.ok ? app.hosts[k] : 0, services.ok ? services.hosts[k] : 0)
+    return { ok: true, judged: cases.map((c) => judged.get(c)!), hosts: { served: hosts('served'), unservable: hosts('unservable') } }
+  }
+
   /**
    * Run `cases` on one side's checkout and graph. The stub's fixtures and the seed are the same on
    * both sides (sandbox-qa.md sections 8 and 10), so the sides differ only in the code under test.
    */
-  async function runSide(ctx: GateContext, which: 'base' | 'head', cases: readonly QaCase[]): Promise<SideRun> {
+  async function runPart(ctx: GateContext, which: 'base' | 'head', cases: readonly QaCase[], asApp: boolean): Promise<SideRun> {
       const none = noEvidence
       const dir = which === 'base' ? ctx.baseDir : ctx.headDir
       const graph = which === 'base' ? ctx.baseGraph : ctx.headGraph
@@ -368,7 +390,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           judged: [...beside(n8nCases, n8nResults), ...beside(appCases, results)],
           hosts: { served: hosts.served + n8nHosts.served, unservable: hosts.unservable + n8nHosts.unservable },
         })
-        const compose = await findComposeFile(dir)
+        const compose = asApp ? null : await findComposeFile(dir)
         if (compose) {
           // A compose topology (section 7).
           if (await leavesRepository(dir, compose)) return stop({ status: 'unknown', reason: 'sandbox-unavailable', detail: COMPOSE_OUTSIDE_REPO, evidence: none('boot-failed') })
@@ -470,7 +492,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           }
           return { image: tag, teardown: async () => { await removeBuild(x, tag, appId); await removeBuild(x, stub.image, appId); await dropDatabase() } }
         }
-        const ran = await withSandboxedApp(dir, { exec, limits, beforeStart }, async (app) => {
+        const ran = await withSandboxedApp(dir, { exec, limits, beforeStart, configDir: ctx.baseDir }, async (app) => {
           if (databaseFailed) return noDatabase(appCases, databaseFailed)
           const results: CaseResult[] = []
           for (const c of appCases) results.push(await runCase(exec, stubName!, c, async (r) => (await app.send([r]))?.[0] ?? null, undefined, undefined, rowsIn))

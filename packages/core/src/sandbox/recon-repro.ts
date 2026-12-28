@@ -198,7 +198,7 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
         let headAnswers: AppResponse[] = []
         let finished = replayed.length
         if (requests.length > 0) {
-          const appOptions = { exec, limits, installScripts: options.installScripts }
+          const appOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
           const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => sendUntil(reporting(app), requests, baseStopAt, now))
           for (const n of base.notes) notes.add(n)
           if (!base.ok) {
