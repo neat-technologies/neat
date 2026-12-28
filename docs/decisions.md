@@ -8383,7 +8383,7 @@ The verdict already has a way to show a condition without letting it decide: a n
 
 ### Status
 
-Accepted. Ruled by the owner on 2026-12-27 (neat#2485): example settings and an empty throwaway database are allowed. Real `.env` files, real secrets and customer databases are not. The orchestrator settled three choices on 2026-12-28: a change that adds a required setting passes with a note, a change that adds a key NEAT won't make up is `unknown`, and settings are tried only when neither side works without them. Not built yet.
+Accepted. Ruled by the owner on 2026-12-27 (neat#2485): example settings and an empty throwaway database are allowed. Real `.env` files, real secrets and customer databases are not. The orchestrator settled three choices on 2026-12-28: a change that adds a required setting passes with a note, an app that can't start without a key the change adds and NEAT won't make up is `unknown`, and settings are tried only when neither side works without them. Not built yet.
 
 ### Contracts
 
@@ -8412,7 +8412,7 @@ Five of the eight need both settings and a database. Four of those five also nee
 
 1. **What may be used.** A committed example file, literals and defaults in the compose file, an empty database NEAT starts beside the app, and made-up values for the app's own blank secrets. Never a real `.env`, a secret, a database outside the run, or a made-up key to an outside service. The repo's code gets no route out.
 2. **Only where there is no answer today.** Settings and a database are tried when neither base nor head works without them. Both sides then run again the same way.
-3. **One exception: a setting the change adds.** When base works, head doesn't, and the change adds names to the example file, head runs once more with them. If everything passes, the check passes and says "needs `NEW_KEY` set before you deploy". A setting head needs and its example doesn't name stays a failure. A key to an outside service that the change adds, and that head can't run without, makes the check `unknown`: nothing shows the change works, and nothing shows it is broken.
+3. **One exception: a setting the change adds.** When base works, head doesn't, and the change adds names to the example file, head runs once more with them. If everything passes, the check passes and says "needs `NEW_KEY` set before you deploy". A setting head needs and its example doesn't name stays a failure. A key to an outside service that the change adds is never made up. An app that can't start without it is `unknown`: nothing shows the change works, and nothing shows it is broken. Failing tests stay a failure that names the key, because their output can't prove it is the only cause.
 4. **The repo's own migrations and seed** fill the database. Migrations that work on base and fail on head are the change's failure.
 5. **The run says what it used**, by name and never by value, in the note a hosted run keeps.
 6. **Order.** Settings with Postgres and migrations, then the repo's seed, then MongoDB and MySQL.
