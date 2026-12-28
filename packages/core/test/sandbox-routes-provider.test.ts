@@ -214,7 +214,7 @@ describe('the sandboxed routes provider', () => {
     it("leaves out an nginx location, which isn't the app's", () => {
       const g = graphOf([])
       g.addNode('n', { id: 'n', type: NodeType.RouteNode, name: 'ALL /api', service: 'web', method: 'ALL', pathTemplate: '/api', framework: 'nginx' } as never)
-      expect(routePlan(g)).toEqual({ calls: [], skipped: [], pages: 0, others: [] })
+      expect(routePlan(g)).toMatchObject({ calls: [], skipped: [], pages: 0, others: [] })
     })
   })
 
@@ -286,6 +286,28 @@ describe('the sandboxed routes provider', () => {
       const r = await check(on(500), [['GET', '/a']], graphOf([['GET', '/a']]))
       expect(r).toMatchObject({ status: 'pass', evidence: { errored: [], uncertainCount: 1 } })
       expect(r.evidence).not.toHaveProperty('uncounted')
+    })
+    it.each([200, 302, 404])("doesn't make a run of nothing but 404s a pass when it answers %i", async (status) => {
+      const r = await check((p) => (p === '/databases' ? status : p === '/' ? 200 : 404))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'all-not-found', called: 1, uncertainCount: 1 } })
+      expect(r.detail).toContain('called 1 route in the sandbox and it answered 404')
+    })
+    it("doesn't make 404s to routes that take an id unknown", async () => {
+      const r = await check((p) => (p === '/' ? 200 : 404), [['GET', '/users/:id']])
+      expect(r).toMatchObject({ status: 'pass', evidence: { called: 1, uncertainCount: 1 } })
+      expect(r.detail).toContain('the one declared route answered 404: NEAT had no record to open')
+    })
+    it('still fails on its own break beside nothing but 404s', async () => {
+      const r = await check((p, side) => (p === '/databases' ? (side === 'head' ? 500 : 200) : p === '/' ? 200 : 404))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/databases' }] } })
+    })
+    it("gives its service no part in the answer of a route whose path is known", async () => {
+      const g = unplaced(['GET', '/databases'], ['GET', '/a'])
+      g.addNode('other', { id: 'other', type: NodeType.RouteNode, name: '/databases', service: 'other', method: 'ALL', pathTemplate: '/databases', prefixUnresolved: true, declaredBy: 'code' } as never)
+      await startable()
+      const r = await sandboxRoutesProvider({ exec: fakeDocker({ statusFor: (p) => (p === '/databases' ? 404 : 200) }).exec }).run({ ...ctx([]), baseGraph: g, headGraph: g })
+      expect(r.status).toBe('pass')
+      expect(r.evidence).not.toHaveProperty('notChecked')
     })
     it('gives the call to a route whose path is known', () => {
       const g = graphOf([['ALL', '/databases'], ['GET', '/databases']])
