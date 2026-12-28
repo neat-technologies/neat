@@ -117,7 +117,8 @@ jobs:
             echo
             echo "To run one by hand: \`NEAT_DOCKER_E2E=1 npx vitest run test/<name>.test.ts\` in \`packages/core\`, after \`npx turbo build\`."
           } > body.md
-          open="$(gh issue list --state open --author 'app/github-actions' --limit 200 --json number,title \
+          # Found by its exact title, whoever opened it.
+          open="$(gh issue list --state open --limit 1000 --json number,title \
             --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')"
           if [ -n "$open" ]; then
             gh issue comment "$open" --body-file body.md
