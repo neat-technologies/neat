@@ -274,6 +274,20 @@ describe('the sandboxed routes provider', () => {
       expect(r.status).toBe('fail')
       expect((r.evidence as SandboxRoutesEvidence).errored.map((e) => e.pathTemplate)).toEqual(['/a'])
     })
+    it("fails on a new GET at the same path under another parameter name", async () => {
+      await startable()
+      const docker = fakeDocker({ statusFor: (p, side) => (p === '/' ? 200 : side === 'base' ? 404 : 500) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/users/:id'], ['GET', '/users/:userId']]))
+      expect(r.status).toBe('fail')
+    })
+    it('is called last, so one that takes the app down leaves the other answers standing', async () => {
+      await startable()
+      let down = false
+      const docker = fakeDocker({ statusFor: (p) => (p === '/api/hook' && (down = true), down ? null : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/hook'], ['ALL', '/api/orders'], ['GET', '/z']], [['ALL', '/api/orders'], ['GET', '/z']]))
+      expect(docker.driven().filter((c) => c !== 'GET /')).toEqual(['GET /api/orders', 'GET /z', 'GET /api/hook'])
+      expect(r).toMatchObject({ status: 'pass', judged: true, evidence: { uncounted: [{ pathTemplate: '/api/hook', status: null }] } })
+    })
     it.each<[string, Array<[string, string]>, Array<[string, string]>]>([
       ['a GET declared beside it', [['ALL', '/api/hook'], ['GET', '/api/hook']], []],
       ['a GET at the path on base', [['ALL', '/api/hook']], [['GET', '/api/hook']]],

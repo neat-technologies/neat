@@ -183,7 +183,7 @@ export function routePlan(
   const others: Array<{ method: string; pathTemplate: string }> = []
   const declaredGets = new Set<string>()
   graph.forEachNode((_id, attrs) => {
-    if (attrs.type === NodeType.RouteNode && !isPageRoute(attrs) && (attrs as RouteNode).method.toUpperCase() === 'GET') declaredGets.add((attrs as RouteNode).pathTemplate)
+    if (attrs.type === NodeType.RouteNode && !isPageRoute(attrs) && (attrs as RouteNode).method.toUpperCase() === 'GET') declaredGets.add(normalizePathTemplate((attrs as RouteNode).pathTemplate))
   })
   let pages = 0
   graph.forEachNode((_id, attrs) => {
@@ -197,7 +197,7 @@ export function routePlan(
     if (route.framework === 'nginx') return
     const declared = route.method.toUpperCase()
     const method = declared === 'ALL' ? 'GET' : declared
-    const every = declared === 'ALL' && !declaredGets.has(route.pathTemplate) ? { everyMethod: true as const } : {}
+    const every = declared === 'ALL' && !declaredGets.has(normalizePathTemplate(route.pathTemplate)) ? { everyMethod: true as const } : {}
     const key = `${method} ${route.pathTemplate}`
     if (seen.has(key)) return
     seen.add(key)
@@ -312,7 +312,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       const notes = new Set<string>()
       const out = await (async (): Promise<GateProviderResult> => {
         const plan = routePlan(ctx.headGraph, options.methods, options.denyWords)
-        const calls = plan.calls
+        const isNew = newEveryMethod(ctx.baseGraph)
+        const calls = [...plan.calls.filter((c) => !isNew(c)), ...plan.calls.filter(isNew)]
         if (plan.pages > 0) notes.add(`${plan.pages} ${plan.pages === 1 ? 'page' : 'pages'} left to the ui check`)
         const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length, ...(plan.others.length > 0 ? { otherMethodCount: plan.others.length } : {}) }
         const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null, ...skips }
@@ -333,7 +334,6 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'no-routes' } })
         }
         const appOptions = { exec, limits, installScripts: options.installScripts }
-        const isNew = newEveryMethod(ctx.baseGraph)
         const isError = (status: number | null): boolean => status === null || status >= 500
 
         const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => {
