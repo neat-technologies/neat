@@ -8,8 +8,12 @@ import { extractFromDirectory } from '../src/extract.js'
 import { makeGraph, resetGraph, getGraph, type NeatGraph } from '../src/graph.js'
 import { Projects, pathsForProject } from '../src/projects.js'
 import { buildApi } from '../src/api.js'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { defaultCloneCommit } from '../src/connectors/hosted-repos.js'
 import {
   changedPathsBetween,
+  cloneFailureOf,
   createPrVerdictRunner,
   prVerdictTimeoutFromEnv,
   DEFAULT_PR_VERDICT_TIMEOUT_MS,
@@ -327,6 +331,85 @@ describe('createPrVerdictRunner', () => {
     expect(err.message).not.toContain('ghs_secret123')
     expect(err.message).toContain('x-access-token:***@')
   })
+
+  it('says why a clone failed beside the unchanged text, and only for a clone (neat#2486)', async () => {
+    const failing = (thrown: unknown) =>
+      createPrVerdictRunner({
+        cloneCommit: async () => {
+          throw thrown
+        },
+      })
+    const err = (await failing(new Error('Request timed out'))(request(), { liveGraph: makeGraph() }).catch((e) => e)) as PrVerdictError
+    expect(err).toMatchObject({ status: 422, stage: 'clone-base', cloneFailure: 'timeout', message: 'clone-base failed: Request timed out' })
+    const refused = Object.assign(new Error('HTTP Error: 401 Unauthorized'), { code: 'HttpError', data: { statusCode: 401 } })
+    expect(((await failing(refused)(request(), { liveGraph: makeGraph() }).catch((e) => e)) as PrVerdictError).cloneFailure).toBe('no-access')
+    // An extraction that fails is not a clone, so it carries no reason.
+    const extracting = createPrVerdictRunner({ cloneCommit: async () => {}, extract: async () => { throw new Error('boom') } })
+    const ex = (await extracting(request(), { liveGraph: makeGraph() }).catch((e) => e)) as PrVerdictError
+    expect(ex).toMatchObject({ status: 422, stage: 'extract-base' })
+    expect(ex.cloneFailure).toBeUndefined()
+  })
+})
+
+describe('cloneFailureOf (neat#2486)', () => {
+  const http = (statusCode: number) => Object.assign(new Error(`HTTP Error: ${statusCode}`), { code: 'HttpError', data: { statusCode } })
+  const coded = (code: string, message = code) => Object.assign(new Error(message), { code })
+  it.each([
+    // The shapes isomorphic-git and Node give, as captured against GitHub and local servers.
+    ['Request timed out', new Error('Request timed out'), 'timeout'],
+    ['the clone ceiling', new Error('clone timed out after 300000ms'), 'timeout'],
+    ['ETIMEDOUT', coded('ETIMEDOUT', 'connect ETIMEDOUT 1.2.3.4:443'), 'timeout'],
+    ['aborted', new Error('aborted'), 'aborted'],
+    ['ECONNRESET', coded('ECONNRESET', 'read ECONNRESET'), 'aborted'],
+    ['socket hang up', new Error('socket hang up'), 'aborted'],
+    ['ENOTFOUND', coded('ENOTFOUND', 'getaddrinfo ENOTFOUND github.com'), 'aborted'],
+    ['a 503', http(503), 'aborted'],
+    ['a 429', http(429), 'aborted'],
+    ['a 401 (GitHub, for a repo that is missing or private)', http(401), 'no-access'],
+    ['a 403', http(403), 'no-access'],
+    ['a 404', http(404), 'not-found'],
+    ['a commit not fetched', coded('CommitNotFetchedError', 'Failed to checkout "bbb" because commit bbb is not available locally.'), 'not-found'],
+    ['not our ref', new Error('upload-pack: not our ref bbbb'), 'not-found'],
+    ['a malformed ref', coded('InvalidRefNameError'), 'bad-ref'],
+    ['a malformed oid', coded('InvalidOidError'), 'bad-ref'],
+    ['a 400', http(400), 'other'],
+    ['anything else', new Error('something new'), 'other'],
+    ['not an error', 'oops', 'other'],
+  ])('%s is %s', (_label, err, want) => {
+    expect(cloneFailureOf(err)).toBe(want)
+  })
+})
+
+describe("a real clone's failure reason, through defaultCloneCommit (neat#2486)", () => {
+  const servers: Server[] = []
+  afterEach(async () => {
+    for (const s of servers.splice(0)) await new Promise<void>((r) => s.close(() => r()))
+  })
+  async function serve(handler: Parameters<typeof createServer>[1]): Promise<string> {
+    const server = createServer(handler)
+    servers.push(server)
+    server.on('connection', (socket) => server.once('close', () => socket.destroy()))
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}/acme/repo.git`
+  }
+  const runWith = (url: string) =>
+    createPrVerdictRunner({ cloneCommit: (_u, sha, dest) => defaultCloneCommit(url, sha, dest) })(request(), { liveGraph: makeGraph() }).catch((e) => e) as Promise<PrVerdictError>
+
+  it('a server that sends nothing is a timeout, with the text hosted runs log today', async () => {
+    const url = await serve(() => {})
+    const err = await runWith(url)
+    expect(err).toMatchObject({ status: 422, stage: 'clone-base', cloneFailure: 'timeout', message: 'clone-base failed: Request timed out' })
+  }, 20_000)
+
+  it('a server that drops the connection mid-answer is aborted', async () => {
+    const url = await serve((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement' })
+      res.write('001e# service=git-upload-pack\n')
+      setTimeout(() => res.socket?.destroy(), 50)
+    })
+    const err = await runWith(url)
+    expect(err).toMatchObject({ status: 422, stage: 'clone-base', cloneFailure: 'aborted' })
+  }, 20_000)
 })
 
 describe('parsePrVerdictRequest', () => {
@@ -430,9 +513,22 @@ describe('POST /pr-verdict', () => {
       const res = await a.inject({ method: 'POST', url: '/projects/shop/pr-verdict', payload: request() })
       expect(res.statusCode).toBe(s)
       if (s === 422) expect(res.json()).toMatchObject({ stage: 'extract-head', project: 'shop' })
+      if (s === 422) expect(res.json()).not.toHaveProperty('cloneFailure')
       if (s === 429) expect(res.headers['retry-after']).toBe('30')
       await a.close()
     }
+  })
+
+  it("sends a failed clone's reason beside the unchanged text (neat#2486)", async () => {
+    const a = await app({
+      prVerdict: async () => {
+        throw new PrVerdictError('clone-base failed: Request timed out', 422, 'clone-base', undefined, 'timeout')
+      },
+    })
+    const res = await a.inject({ method: 'POST', url: '/projects/shop/pr-verdict', payload: request() })
+    expect(res.statusCode).toBe(422)
+    expect(res.json()).toEqual({ error: 'clone-base failed: Request timed out', project: 'shop', stage: 'clone-base', cloneFailure: 'timeout' })
+    await a.close()
   })
 
   it('is 400 for a bad body, 404 for a project it doesn’t host, 401 without the token', async () => {
