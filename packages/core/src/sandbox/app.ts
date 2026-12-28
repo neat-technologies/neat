@@ -85,6 +85,8 @@ export interface BootedApp {
   // It stops waiting after `timeoutMs`, when that is less than the app's own ready time.
   restart(timeoutMs?: number): Promise<{ failure: BootFailure; detail: string } | null>
   bootMs: number
+  // That and its empty database, when it has one: what `restart` takes.
+  startMs: number
   // The app's internal Docker network and its address on it, for a second container that drives
   // it from the same network (the UI driver, recon-ui.md section 2). Never reachable from outside.
   network: string
@@ -496,12 +498,21 @@ export async function withSandboxedApp<T>(
     if (!(await createInternalNetwork(exec, network))) return fail('sandbox-failed', 'the sandbox network could not be created')
     // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
     const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
-    if (way && settings?.database) {
-      database = await way.database({ exec, dir, settings: { ...settings, database: settings.database }, run: way, image, limits, network, ...(user ? { user } : {}), hold: (kind, name) => void (kind === 'container' ? resources.containers : resources.networks).push(name) })
-      if (!database.ok && database.why === 'database') return fail('database-failed', database.unfinished ? `the repo's own ${database.unfinished} did not run to an end in the sandbox` : "the run's empty database did not become ready")
-      if (!database.ok) return fail('migrations-failed', `the repo's own ${database.why === 'seed' ? 'seed' : 'migrations'} failed on an empty database`)
+    let databaseMs = 0
+    // A new, empty one with the repo's migrations and seed, for each start of the app.
+    const newDatabase = async (withinMs = Infinity): Promise<{ failure: BootFailure; detail: string } | null> => {
+      if (!way || !settings?.database) return null
+      const began = Date.now()
+      await database?.teardown()
+      database = await way.database({ exec, dir, settings: { ...settings, database: settings.database }, run: way, image, limits: { ...limits, runTimeoutMs: Math.min(limits.runTimeoutMs, withinMs) }, network, ...(user ? { user } : {}), hold: (kind, name) => void (kind === 'container' ? resources.containers : resources.networks).push(name) })
+      databaseMs = Date.now() - began
+      if (!database.ok && database.why === 'database') return { failure: 'database-failed', detail: database.unfinished ? `the repo's own ${database.unfinished} did not run to an end in the sandbox` : "the run's empty database did not become ready" }
+      if (!database.ok) return { failure: 'migrations-failed', detail: `the repo's own ${database.why === 'seed' ? 'seed' : 'migrations'} failed on an empty database` }
       host = database.container
+      return null
     }
+    const noDatabase = await newDatabase()
+    if (noDatabase) return fail(noDatabase.failure, noDatabase.detail)
     let runImage = image
     let extraEnv: Record<string, string> = {}
     if (options.beforeStart) {
@@ -577,12 +588,16 @@ export async function withSandboxedApp<T>(
       call: async (requests, timeoutMs) => (await send(requests, timeoutMs))?.map((response) => response.status) ?? null,
       stop: () => removeContainer(exec, appName),
       restart: async (timeoutMs) => {
+        const began = Date.now()
         await removeContainer(exec, appName)
-        return boot(timeoutMs)
+        return (await newDatabase(timeoutMs)) ?? boot(timeoutMs === undefined ? undefined : Math.max(1, timeoutMs - (Date.now() - began)))
       },
       bootMs,
+      startMs: databaseMs + bootMs,
       network,
-      url: `http://${host}:${port}`,
+      get url() {
+        return `http://${host}:${port}`
+      },
     }
     return { ok: true, value: await use(app), notes }
   } finally {

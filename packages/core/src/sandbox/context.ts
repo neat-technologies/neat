@@ -133,9 +133,9 @@ async function kindAt(root: string, rel: string): Promise<'file' | 'none' | 'oth
 /** Whether `rel` is a plain file under plain folders that the commit at `dir` holds. */
 export const isCommittedFile = async (dir: string, rel: string): Promise<boolean> => (await kindAt(dir, rel)) === 'file' && isCommitted(dir, rel)
 
-/** A file of a build's copy, or null when it isn't a plain file: the copy keeps the repo's links, and one can lead anywhere on this machine. */
-export async function readInCopy(copy: string, rel: string): Promise<string | null> {
-  return (await kindAt(copy, rel)) === 'file' ? fs.readFile(path.join(copy, rel), 'utf8').catch(() => null) : null
+/** A file of a checkout or of its copy, or null when it isn't a plain file under plain folders: a link can lead anywhere on this machine. */
+export async function readPlainFile(root: string, rel: string): Promise<string | null> {
+  return (await kindAt(root, rel)) === 'file' ? fs.readFile(path.join(root, rel), 'utf8').catch(() => null) : null
 }
 
 /**

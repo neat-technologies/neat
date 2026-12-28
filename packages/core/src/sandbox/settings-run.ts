@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { GateProviderResult } from '../gate-providers.js'
-import { readInCopy, writeInCopy } from './context.js'
+import { readPlainFile, writeInCopy } from './context.js'
 import type { Exec, SandboxLimits } from './docker.js'
 
 // What a check's second way runs with (sandbox-qa.md section 11, neat#2485). The sandbox reads it where
@@ -104,7 +104,7 @@ const TEST_FILES = ['test', 'tests', 'e2e', '__tests__'].flatMap((d) => [`**/${d
 /** Write the settings' `.env` into the image's copy of the checkout, and keep the repo's `.dockerignore` from dropping it. */
 export async function writeSettings(contextDir: string, settings: Settings, tests: boolean): Promise<void> {
   if (settings.file !== null) await writeInCopy(contextDir, '.env', settings.file)
-  const text = await readInCopy(contextDir, '.dockerignore')
+  const text = await readPlainFile(contextDir, '.dockerignore')
   if (text === null) return
   const back = [...(settings.file === null ? [] : ['.env']), ...(tests ? TEST_FILES : [])]
   await writeInCopy(contextDir, '.dockerignore', `${text.replace(/\n*$/, '\n')}${back.map((p) => `!${p}\n`).join('')}`)
@@ -123,7 +123,7 @@ export function withoutSchemaCommands(script: string): string | null {
 
 /** Take the schema commands out of the `build` script in the image's copy. Whether there were any. */
 export async function leaveSchemaOut(contextDir: string): Promise<boolean> {
-  const text = await readInCopy(contextDir, 'package.json')
+  const text = await readPlainFile(contextDir, 'package.json')
   let pkg: { scripts?: Record<string, unknown> } | null
   try {
     pkg = JSON.parse(text ?? 'null') as typeof pkg

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { parseYaml } from '../safe-parse.js'
 import { findComposeFile, type ComposeService } from '../extract/shared.js'
-import { isCommitted, isCommittedFile } from './context.js'
+import { isCommitted, isCommittedFile, readPlainFile } from './context.js'
 import { withoutOutsideDatabases } from './outside-address.js'
 import { QA_CONFIG_PATH, readQaConfig } from './qa-config.js'
 import { isOfficialPostgres, SEEDED_DB } from './seeded-postgres.js'
@@ -22,9 +22,9 @@ const own = (o: object, k: string): boolean => Object.hasOwn(o, k)
 // `.env.example`, `.env.local.sample`, `env-example`, `env-example-relational`, `example.env`.
 const EXAMPLE_NAME = /^(?:\.env(?:\.[\w-]+)*[.-](?:example|sample|template|dist)|\.?env[.-](?:example|sample|template|dist)(?:[.-][\w-]+)*|(?:example|sample|template)\.env)$/i
 
-async function readFileCapped(file: string): Promise<string | null> {
-  const st = await fs.lstat(file).catch(() => null)
-  return st?.isFile() && st.size <= FILE_BYTES ? fs.readFile(file, 'utf8').catch(() => null) : null
+async function readFileCapped(dir: string, rel: string): Promise<string | null> {
+  const st = await fs.lstat(path.join(dir, rel)).catch(() => null)
+  return st?.isFile() && st.size <= FILE_BYTES ? readPlainFile(dir, rel) : null
 }
 
 /** An env file's settings: `export`, quotes and trailing comments as dotenv reads them. */
@@ -140,7 +140,7 @@ function useDatabase(values: Values, repo: { postgres: boolean; aliases: string[
 /** The compose file's services with every `${NAME:-default}` replaced by the example's value or the default. */
 async function readCompose(dir: string): Promise<Record<string, ComposeService>> {
   const file = await findComposeFile(dir)
-  const text = file && (await isCommitted(dir, path.basename(file))) ? await readFileCapped(file) : null
+  const text = file && (await isCommitted(dir, path.basename(file))) ? await readFileCapped(dir, path.basename(file)) : null
   if (text === null) return {}
   try {
     const read = parseYaml(text) as { services?: unknown } | null
@@ -172,10 +172,10 @@ function composeEnv(services: Record<string, ComposeService>, dir: string, examp
 async function repoDatabase(dir: string, services: Record<string, ComposeService>): Promise<{ postgres: boolean; aliases: string[]; other: string[] }> {
   const image = (s: ComposeService): string => (s && typeof s === 'object' && typeof s.image === 'string' ? s.image : '')
   const aliases = Object.keys(services).filter((n) => isOfficialPostgres(image(services[n]!)) && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(n))
-  const prisma = [await readFileCapped(path.join(dir, 'prisma', 'schema.prisma')), await readFileCapped(path.join(dir, 'schema.prisma'))].find((t) => t !== null) ?? ''
+  const prisma = [await readFileCapped(dir, 'prisma/schema.prisma'), await readFileCapped(dir, 'schema.prisma')].find((t) => t !== null) ?? ''
   const provider = /datasource\s+\w+\s*\{[^}]*?\bprovider\s*=\s*"(\w+)"/s.exec(prisma)?.[1]
   let drizzle = ''
-  for (const ext of ['ts', 'mts', 'js', 'mjs', 'cjs']) drizzle += (await readFileCapped(path.join(dir, `drizzle.config.${ext}`))) ?? ''
+  for (const ext of ['ts', 'mts', 'js', 'mjs', 'cjs']) drizzle += (await readFileCapped(dir, `drizzle.config.${ext}`)) ?? ''
   const postgres = aliases.length > 0 || provider === 'postgresql' || /dialect:\s*['"]postgresql['"]|driver:\s*['"]pg['"]/.test(drizzle)
   return { postgres, aliases, other: provider === 'mysql' ? ['MySQL'] : provider === 'mongodb' ? ['MongoDB'] : [] }
 }
@@ -231,7 +231,7 @@ async function readExample(dir: string, same?: string | null): Promise<{ file: s
   const names = (await fs.readdir(dir).catch(() => [])).filter((n) => EXAMPLE_NAME.test(n)).sort()
   const read: Array<{ file: string; values: Values }> = []
   for (const file of names) {
-    const text = (await isCommitted(dir, file)) ? await readFileCapped(path.join(dir, file)) : null
+    const text = (await isCommitted(dir, file)) ? await readFileCapped(dir, file) : null
     if (text !== null) read.push({ file, values: parseEnvFile(text) })
   }
   const postgres = (r: { values: Values }): boolean => useDatabase({ ...r.values }, { postgres: false, aliases: [] }) !== null

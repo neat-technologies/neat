@@ -3,10 +3,12 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { withSandboxedApp } from './app.js'
+import { readPlainFile } from './context.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { emptyDatabase } from './empty-database.js'
 import { readAddedSettings, readSettings, type AddedSettings } from './example-settings.js'
 import { settingsRun, withSettingsRun, type PrintedLine, type Settings, type SettingsRun } from './settings-run.js'
+import type { SandboxRoutesEvidence } from './routes-provider.js'
 import type { SandboxTestsEvidence } from './tests-provider.js'
 
 // A check's second way: the repo's example settings and an empty database (sandbox-qa.md section 11,
@@ -25,10 +27,13 @@ const NOT_BOOTED: ReadonlySet<GateUnknownReason> = new Set(['service-exited', 'b
 // The longest coverage note the control plane takes (recon-worker.md rule 6).
 const NOTE_CHARS = 200
 
+/** Head's app started and called, and something came up only then: not a head that doesn't start. */
+const startedOnce = (r: GateProviderResult): boolean => ((r.evidence as Partial<SandboxRoutesEvidence> | undefined)?.unconfirmed ?? []).length > 0
+
 export function exampleSettingsWay(options: SecondWayOptions = {}): (p: GateConditionProvider, ctx: GateContext, first: GateProviderResult) => Promise<GateProviderResult | null> {
   return async (p, ctx, first) => {
     if (p.name === 'tests') return testsAgain(p, ctx, first)
-    if (APP_CHECKS.has(p.name) && first.status === 'unknown' && first.reason !== undefined && NOT_BOOTED.has(first.reason)) return appAgain(p, ctx, first, options)
+    if (APP_CHECKS.has(p.name) && first.status === 'unknown' && first.reason !== undefined && NOT_BOOTED.has(first.reason) && !startedOnce(first)) return appAgain(p, ctx, first, options)
     return null
   }
 }
@@ -83,7 +88,7 @@ async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateP
     if (!(await boots(onBase))) return tried(first, settings, onBase, ctx.baseDir)
     const run = newRun(ctx, () => settings)
     head = await checkWith(p, ctx, run)
-    if (head.status !== 'unknown') return noted(head, { settings, run })
+    if (head.status !== 'unknown' || startedOnce(head)) return noted(head, { settings, run })
     const step = run.failed.get(ctx.headDir)
     if (step) return failed(first, `the repo's own ${step} ${step === 'seed' ? 'fails' : 'fail'} on an empty database with this change, and ${step === 'seed' ? 'works' : 'work'} on base`, { settings, run })
     if (head.reason === undefined || !NOT_BOOTED.has(head.reason)) return tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's gave no answer")
@@ -99,7 +104,7 @@ async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateP
   const result = await checkWith(p, ctx, run)
   if (result.status === 'pass') return noted(result, { settings: added.settings, run, set: added.added })
   if (result.status === 'fail') return { ...result, detail: `${result.detail}; ran with ${code(added.added)}, which this change adds to its example settings` }
-  if (added.noValue.length === 0 || result.reason === undefined || !NOT_BOOTED.has(result.reason)) return stillFailing(first, added)
+  if (added.noValue.length === 0 || startedOnce(result) || result.reason === undefined || !NOT_BOOTED.has(result.reason)) return stillFailing(first, added)
   const exited = run.exited.get(ctx.headDir)
   if (exited?.whole && stoppedByKeyAlone(exited.lines, added.noValue)) {
     return withNote({ ...first, reason: 'service-exited', detail: `${first.detail}; it needs ${code(added.noValue)}, which this change adds, and ${NOT_MADE_UP}` } as GateProviderResult, fitted(added.noValue, (list) => `needs ${list} to start: ${NOT_MADE_UP}`))
@@ -280,10 +285,9 @@ async function newlyRead(ctx: GateContext): Promise<string[]> {
     const out = new Set<string>()
     for (const rel of ctx.changedPaths.slice(0, FILES_READ)) {
       if (!/\.(?:[cm]?[jt]sx?|py)$/.test(rel)) continue
-      const file = path.join(dir, rel)
-      const st = await fs.lstat(file).catch(() => null)
+      const st = await fs.lstat(path.join(dir, rel)).catch(() => null)
       if (!st?.isFile() || st.size > FILE_BYTES) continue
-      for (const m of (await fs.readFile(file, 'utf8').catch(() => '')).matchAll(READS)) out.add((m[1] ?? m[2] ?? m[3] ?? m[4])!)
+      for (const m of ((await readPlainFile(dir, rel)) ?? '').matchAll(READS)) out.add((m[1] ?? m[2] ?? m[3] ?? m[4])!)
     }
     return out
   }

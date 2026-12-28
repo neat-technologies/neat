@@ -243,7 +243,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => {
           const sentAt = Date.now()
           const responses = await app.send(wire(calls))
-          const tookMs = app.bootMs + (Date.now() - sentAt)
+          const tookMs = app.startMs + (Date.now() - sentAt)
           const first = { responses, bootMs: app.bootMs }
           const failing = calls.filter((_call, i) => responses !== null && isError(responses[i]?.status ?? null))
           if (failing.length === 0) return first

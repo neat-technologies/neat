@@ -9,7 +9,8 @@ import { evaluateGateProviders, type GateConditionProvider, type GateContext, ty
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 import { inOrder } from '../src/sandbox/app.js'
-import { readInCopy, writeInCopy } from '../src/sandbox/context.js'
+import { readPlainFile, writeInCopy } from '../src/sandbox/context.js'
+import { planMigrations } from '../src/sandbox/empty-database.js'
 import { exampleSettingsWay, stoppedByKeyAlone } from '../src/sandbox/second-way.js'
 import { withoutSchemaCommands } from '../src/sandbox/settings-run.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
@@ -373,12 +374,12 @@ describe('what the review of the second way found (neat#2496)', () => {
     dirs.push(copy)
     await fs.symlink(file, path.join(copy, '.env'))
     await fs.symlink(path.dirname(file), path.join(copy, 'dir'))
-    expect(await readInCopy(copy, '.env')).toBeNull()
-    expect(await readInCopy(copy, 'dir/file')).toBeNull()
+    expect(await readPlainFile(copy, '.env')).toBeNull()
+    expect(await readPlainFile(copy, 'dir/file')).toBeNull()
     await writeInCopy(copy, '.env', 'A=1\n')
-    expect(await readInCopy(copy, '.env')).toBe('A=1\n')
+    expect(await readPlainFile(copy, '.env')).toBe('A=1\n')
     await writeInCopy(copy, 'new/folder/x', 'x')
-    expect(await readInCopy(copy, 'new/folder/x')).toBe('x')
+    expect(await readPlainFile(copy, 'new/folder/x')).toBe('x')
     for (const rel of ['dir/file', 'dir/new', '../x', 'new']) await expect(writeInCopy(copy, rel, 'x'), rel).rejects.toThrow('could not be written')
     expect(await fs.readFile(file, 'utf8')).toBe('HOST FILE\n')
     expect(await fs.readdir(path.dirname(file))).toEqual(['file'])
@@ -494,4 +495,60 @@ describe('a build script without its schema commands', () => {
     ['drizzle-kit push', 'true'],
   ])('%s', (from, to) => expect(withoutSchemaCommands(from)).toBe(to))
   it.each(['next build', 'prisma db push || true && next build', 'prisma db push; next build', 'node x.js $(prisma db push)', 'prisma db push & next build'])('leaves %s as it is', (s) => expect(withoutSchemaCommands(s)).toBeNull())
+})
+
+describe('head started a second time in routes, with settings (neat#2510)', () => {
+  /** `/x` answers these in turn: head, base, head again. With `dies`, head's app exits at its second start. */
+  const answers = (statuses: number[], dies = false): Wrap => {
+    let asked = 0
+    return (exec) => async (c, a, o) => {
+      const last = a[a.length - 1]!
+      if (a[0] === 'run' && last.startsWith('[') && last.includes('"/x"')) return ok({ stdout: JSON.stringify([{ status: statuses[asked++] }]) })
+      if (dies && asked === 2 && a[0] === 'inspect' && !a.join(' ').includes('OOMKilled')) return ok({ stdout: 'false 1\n' })
+      return exec(c, a, o)
+    }
+  }
+  const side: Side = { example: EXAMPLE, needs: ['MODE'], database: true }
+
+  it('gives the second start a new database, and fails a route that errors both times', async () => {
+    const r = await gate('routes', side, side, [], { wrap: answers([500, 200, 500]) })
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.detail).toContain('errored again on a second start: GET /x')
+    expect(r.coverage?.note).toContain('ran with .env.example and an empty Postgres')
+    // Base to see whether it starts, head, base, head again.
+    expect(r.log.filter((l) => l === 'database')).toHaveLength(4)
+    expect(r.log.filter((l) => l === 'migrations')).toHaveLength(4)
+    expect(r.log.slice(-3)).toEqual(['database', 'migrations', 'app with settings on a database: true'])
+  })
+
+  it('keeps what routes says of an error that did not come again', async () => {
+    const r = await gate('routes', side, side, [], { wrap: answers([500, 200, 200]) })
+    expect(r).toMatchObject({ status: 'unknown', reason: 'quarantined' })
+    expect(r.detail).toContain('GET /x')
+    expect(r.coverage?.note).toContain('ran with .env.example and an empty Postgres')
+  })
+
+  it.each<[string, Side, Side]>([
+    ['with settings', side, { ...side, example: `${EXAMPLE}NEW_MODE=fast\nMAIL_API_KEY=\n` }],
+    ['without any', { example: 'A=1\n' }, { example: 'A=1\nNEW_MODE=fast\nMAIL_API_KEY=\n' }],
+  ])('never reads a head whose second start fails as one that does not start, %s', async (_what, base, head) => {
+    const r = await gate('routes', base, head, [], { wrap: answers([500, 200], true) })
+    expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
+    expect(r.detail).toContain("GET /x; head's app could not be started a second time")
+    expect(r.detail).not.toMatch(/does not$|NEW_MODE|MAIL_API_KEY/)
+    // Nothing more was started after it.
+    expect(r.log.filter((l) => l.startsWith('app'))).toHaveLength(base === side ? 6 : 3)
+  })
+})
+
+it('reads no schema or migrations through a linked folder', async () => {
+  const away = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-outside-'))
+  const dir = await checkout({ scripts: { 'db:migrate': 'prisma migrate dev' } })
+  dirs.push(away)
+  await fs.writeFile(path.join(away, 'schema.prisma'), 'datasource db {\n provider = "postgresql"\n}\n')
+  await fs.symlink(away, path.join(dir, 'prisma'))
+  expect(await planMigrations(dir)).toBeNull()
+  await fs.unlink(path.join(dir, 'prisma'))
+  await fs.cp(away, path.join(dir, 'prisma'), { recursive: true })
+  expect(await planMigrations(dir)).toEqual(['node_modules/.bin/prisma', 'db', 'push'])
 })
