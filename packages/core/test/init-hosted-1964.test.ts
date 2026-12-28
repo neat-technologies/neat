@@ -39,8 +39,11 @@ async function backend(envNeat?: string): Promise<string> {
   const dir = await tmp('neat-1964-svc-')
   await fs.writeFile(
     path.join(dir, 'package.json'),
-    JSON.stringify({ name: 'backend', version: '1.0.0', type: 'module', main: 'server.js', dependencies: { fastify: '^4.0.0', zod: '^3.0.0' } }, null, 2) + '\n',
+    JSON.stringify({ name: 'backend', version: '1.0.0', type: 'module', main: 'server.js', scripts: { start: 'node server.js' }, dependencies: { fastify: '^4.0.0', zod: '^3.0.0' } }, null, 2) + '\n',
   )
+  // A piped Procfile start stays unplaced, so .env.neat keeps NODE_OPTIONS
+  // as the fallback and an older file is still checked against it.
+  await fs.writeFile(path.join(dir, 'Procfile'), 'web: node server.js | tee app.log\n')
   await fs.writeFile(path.join(dir, 'server.js'), "import Fastify from 'fastify'\nFastify().listen({ port: 3000 })\n")
   if (envNeat !== undefined) await fs.writeFile(path.join(dir, '.env.neat'), envNeat)
   return dir

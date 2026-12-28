@@ -1,4 +1,4 @@
-import { isAgentSessionNodeId, isDependencyNodeId, NodeType, type GraphEdge, type GraphNode } from '@neat.is/types'
+import { isAgentSessionNodeId, isDependencyNodeId, NodeType, policyNodeType, type GraphEdge, type GraphNode } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 
 // Turns NEAT graphs into Lean data (ADR-281). Node ids, node types, edge types,
@@ -82,7 +82,7 @@ export function leanGraph(t: Tables, g: NeatGraph, opts: EncodeOptions = {}): st
   g.forEachNode((id, attrs) => {
     const a = attrs as GraphNode & Record<string, unknown>
     const n = t.nodes.of(id)
-    const ty = t.types.of(String(a.type))
+    const ty = t.types.of(policyNodeType(a))
     if (!byType.has(ty)) byType.set(ty, [])
     byType.get(ty)!.push(n)
     if (a.type === NodeType.FrontierNode) frontier.push(n)

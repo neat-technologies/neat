@@ -40,7 +40,10 @@ and confidence; an unseen path is not proof that it never runs.
   left in place.
 
 The server also reports instrumentation gaps and, when hosted control-plane
-access is configured, manages supported provider connections. The table below is
+access is configured, manages supported provider connections. The four connector
+tools register only once `NEAT_CP_URL` and `NEAT_API_KEY` are set (or when
+`NEAT_MCP_TOOLS` names `connectors`), so a session without them won't list them.
+The table below is
 generated from the registered tool descriptions, so its inventory follows the
 shipped server.
 
@@ -58,7 +61,7 @@ shipped server.
 | `list_nodes` | What's in this system? List the graph's services (or the nodes of another kind) with how each was found, EXTRACTED from source, OBSERVED at runtime, or both, and how many nodes of every kind the graph holds. The whole list, not a search: use it for "what services does this project have" before semantic_search or blast radius. |
 | `get_graph_diff` | What changed since a known-good point? Compare a saved snapshot with the live graph. Returns added, removed, and changed nodes and edges plus both timestamps, so architecture drift and regressions are visible beyond a file diff. |
 | `get_recent_stale_edges` | What traffic or integration went quiet? List recent OBSERVED → STALE edge transitions — the edges that stopped being seen, and when. Quiet is a signal to investigate, not proof the dependency is healthy or removed. |
-| `check_policies` | The one policy tool. With no argument, the current policy violations and a status line per policy. Before an edit, pass applicableTo to see which architectural policies govern its node; before a proposed action, pass hypotheticalAction to dry-run its policy effect; pass authored: true to read the authored policy set (policy.json) and its sources (the OpenAPI specs its rules name, and any that failed to load). Covers structure, compatibility, provenance, ownership, blast radius, OpenAPI and standing conditions. Policies inform the agent; this tool does not block changes. |
+| `check_policies` | The one policy tool. With no argument, the current policy violations and a status line per policy. Before an edit, pass applicableTo to see which architectural policies govern its node; before a proposed action, pass hypotheticalAction to dry-run its policy effect; pass authored: true to read the authored policy set (policy.json) and its sources (the OpenAPI specs its rules name or extraction discovered, and any that failed to load). Covers structure, compatibility, provenance, ownership, blast radius, OpenAPI and standing conditions. Policies inform the agent; this tool does not block changes. |
 | `get_divergences` | Where do the code and what's actually running disagree? Return ranked divergences between declared code/config and observed behavior: missing edges, version or host mismatches, compatibility violations, symbol/field mismatches, and observed failures. Each carries confidence and severity; use it for a broad audit before choosing a specific failing node. A service as node covers the files it owns. |
 | `expand` | Walk one evidence-bearing hop from a node after investigate or an incident card points to a locus. "up" finds callers/dependents and "down" finds callees/dependencies; each neighbor is classified primary-failure, symptom-only, or unrelated so you can separate cause from downstream symptoms. On a service it steps through the files the service owns, and a neighbor reached from one names that file ("from <file>"). |
 | `relate` | Are these two nodes cause and symptom? Test a suspected cause-and-symptom pair. Returns a bounded connecting path, direction, per-hop provenance, and whether error/latency signal carries end to end, judged on runtime hops only, so a service-to-file CONTAINS hop neither breaks nor makes it. It prefers a path whose runtime hops carry the failure. No path within the bound is reported as such, not as proof the nodes are unrelated. |

@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { PolicyFileSchema, type Policy } from '@neat.is/types'
+import { leavesRepository, notReadText } from './copy-links.js'
 import { loadOpenApiSpec, normalizeSpecPath, type OpenApiSpec, type OpenApiSpecError } from './openapi.js'
 
 /** The specs a set of policies name, as read: the ones that loaded, and what failed. */
@@ -56,6 +57,7 @@ export type DirectoryPolicySources =
  */
 export async function readDirectoryPolicySources(root: string): Promise<DirectoryPolicySources> {
   const scrub = (s: string): string => s.split(root).join('.')
+  if (await leavesRepository(root, path.join(root, 'policy.json'))) return { status: 'invalid', error: notReadText('policy.json') }
   let raw: string
   try {
     raw = await fs.readFile(path.join(root, 'policy.json'), 'utf8')

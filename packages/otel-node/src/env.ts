@@ -2,7 +2,7 @@
 // started (installers/templates.ts — OTEL_OTLP_HEADERS_JS, OTEL_OTLP_PROTOCOL_JS,
 // OTEL_ENDPOINT_RESOLVER_*). Attachment has no generated init, so the preload
 // applies them itself, before NodeSDK reads the environment.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
@@ -41,12 +41,193 @@ export function endpointFromDaemonRecord(
   return undefined
 }
 
+interface PackageFile {
+  dir: string
+  name: string
+  workspaceRoot: boolean
+}
+
+interface FsLike {
+  readFile: (file: string, enc: 'utf8') => string
+  exists: (file: string) => boolean
+}
+
+const realFs: FsLike = { readFile: readFileSync, exists: existsSync }
+
+// The nearest package.json at or above `start`, skipping every directory inside
+// a node_modules tree (a dependency's manifest never names the app). Its name is
+// the package's `name`, else the directory's, as the installer names the service.
+export function nearestPackage(start: string, fs: FsLike = realFs): PackageFile | undefined {
+  let dir = path.resolve(start)
+  for (let i = 0; i < 64; i++) {
+    if (!dir.split(path.sep).includes('node_modules')) {
+      try {
+        const pkg = JSON.parse(fs.readFile(path.join(dir, 'package.json'), 'utf8')) as { name?: unknown; workspaces?: unknown }
+        if (pkg && typeof pkg === 'object') {
+          return {
+            dir,
+            name: typeof pkg.name === 'string' && pkg.name.trim() ? pkg.name.trim() : path.basename(dir),
+            workspaceRoot: pkg.workspaces !== undefined || fs.exists(path.join(dir, 'pnpm-workspace.yaml')),
+          }
+        }
+      } catch {
+        // No readable package.json here; keep walking.
+      }
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+export interface NeatServiceRecord {
+  name?: string
+  instrumentations?: string[]
+}
+
+function asRecord(raw: unknown): NeatServiceRecord | undefined {
+  // An entry is `{ name, instrumentations?, nxProject? }`; a bare string is read as its name.
+  if (typeof raw === 'string') return raw.trim() ? { name: raw.trim() } : undefined
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as { name?: unknown; instrumentations?: unknown }
+  const out: NeatServiceRecord = {}
+  if (typeof rec.name === 'string' && rec.name.trim()) out.name = rec.name.trim()
+  if (Array.isArray(rec.instrumentations)) {
+    const list = rec.instrumentations.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    if (list.length > 0) out.instrumentations = list.map((x) => x.trim())
+  }
+  return out.name || out.instrumentations ? out : undefined
+}
+
+interface ServiceMap {
+  root: string
+  entries: Record<string, unknown>
+}
+
+const inNodeModules = (p: string): boolean => p.split(path.sep).includes('node_modules')
+
+// The repo's `.neat/services.json` (shared by the Node and Python installers),
+// nearest at or above `start`, never inside node_modules.
+export function findServiceMap(start: string, fs: FsLike = realFs): ServiceMap | undefined {
+  let dir = path.resolve(start)
+  for (let i = 0; i < 64; i++) {
+    if (!inNodeModules(dir)) {
+      try {
+        const doc = JSON.parse(fs.readFile(path.join(dir, '.neat', 'services.json'), 'utf8')) as unknown
+        if (doc && typeof doc === 'object' && !Array.isArray(doc)) return { root: dir, entries: doc as Record<string, unknown> }
+      } catch {
+        // None here; keep walking.
+      }
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+// The entry whose key (a repo-relative directory, `.` for the root) is the
+// deepest one containing `target`.
+function deepestEntry(map: ServiceMap, target: string): unknown {
+  const t = path.resolve(target)
+  let best: { len: number; value: unknown } | undefined
+  for (const [key, value] of Object.entries(map.entries)) {
+    const dir = path.resolve(map.root, key === '.' ? '' : key)
+    if (t !== dir && !t.startsWith(dir + path.sep)) continue
+    if (!best || dir.length > best.len) best = { len: dir.length, value }
+  }
+  return best?.value
+}
+
+// The service's own entry. Under Nx the app runs from the workspace root
+// through Nx's own shim, so neither cwd nor the main module points at the
+// project; Nx sets NX_TASK_TARGET_PROJECT and NX_WORKSPACE_ROOT in the task's
+// environment (nx/src/tasks-runner/task-env.js) and @nx/js:node forks the app
+// with it, so the entry whose `nxProject` matches wins. Otherwise the deepest
+// key containing the main module's directory (unless the main module is a
+// runner's file inside node_modules), then the working directory's.
+export function neatServiceRecord(
+  cwd: string,
+  mainModule: string | undefined,
+  fs: FsLike = realFs,
+  env: Env = {},
+): NeatServiceRecord | undefined {
+  const maps: ServiceMap[] = []
+  for (const start of [env.NX_WORKSPACE_ROOT, mainModule ? path.dirname(mainModule) : undefined, cwd]) {
+    if (!start) continue
+    const m = findServiceMap(start, fs)
+    if (m && !maps.some((x) => x.root === m.root)) maps.push(m)
+  }
+  const project = env.NX_TASK_TARGET_PROJECT
+  if (project) {
+    for (const m of maps) {
+      for (const key of Object.keys(m.entries).sort()) {
+        const v = m.entries[key] as { nxProject?: unknown } | undefined
+        if (v && typeof v === 'object' && v.nxProject === project) {
+          const rec = asRecord(v)
+          if (rec) return rec
+        }
+      }
+    }
+  }
+  const targets = [mainModule && !inNodeModules(mainModule) ? path.dirname(mainModule) : undefined, cwd]
+  for (const target of targets) {
+    if (!target) continue
+    for (const m of maps) {
+      const rec = asRecord(deepestEntry(m, target))
+      if (rec) return rec
+    }
+  }
+  return undefined
+}
+
+// ADR-322: a start NEAT placed runs with nothing sourced, so there is no
+// OTEL_SERVICE_NAME, and spans would land as `unknown_service:node` and never
+// fuse with the extracted service. The name must equal the extracted one or the
+// graph splits (#1707), so the installer writes it to the repo's
+// `.neat/services.json` and that wins (see neatServiceRecord). Without an
+// entry, fall back to the way the installer
+// names a service: the nearest package.json to the working directory. Under a workspace root the
+// main module is the better signal, so its nearest package.json wins when it
+// is a different one. Explicit env always wins.
+export function serviceNameFromPackage(
+  env: Env,
+  cwd: string,
+  mainModule: string | undefined,
+  fs: FsLike = realFs,
+): string | undefined {
+  if (env.OTEL_SERVICE_NAME && env.OTEL_SERVICE_NAME.trim()) return undefined
+  if (/(?:^|,)\s*service\.name\s*=/.test(env.OTEL_RESOURCE_ATTRIBUTES ?? '')) return undefined
+  const written = neatServiceRecord(cwd, mainModule, fs, env)?.name
+  if (written) return written
+  // Never a workspace root's name: under one, only the main module's own
+  // package names the service, and otherwise the name stays unset.
+  const atCwd = nearestPackage(cwd, fs)
+  const atMain = mainModule ? nearestPackage(path.dirname(mainModule), fs) : undefined
+  const usable = (p: PackageFile | undefined): p is PackageFile => p !== undefined && !p.workspaceRoot
+  if (usable(atCwd)) return atCwd.name
+  return usable(atMain) ? atMain.name : undefined
+}
+
 // Precedence matches the generated init: an explicit endpoint wins (a platform
 // or collector owns the target); then the project daemon's own record; then the
 // canonical 4318 route for the project `.env.neat` names. Never throws — this
 // runs inside the user's app before it boots.
-export function applyNeatEnv(env: Env = process.env, cwd: string = process.cwd()): void {
+export function applyNeatEnv(
+  env: Env = process.env,
+  cwd: string = process.cwd(),
+  mainModule: string | undefined = process.argv[1],
+): void {
   try {
+    const name = serviceNameFromPackage(env, cwd, mainModule)
+    if (name) env.OTEL_SERVICE_NAME = name
+    // ADR-322: the non-bundled instrumentations (Prisma, Nest 11) the installer
+    // named, for a start with nothing sourced. Explicit env wins.
+    if (!env.NEAT_OTEL_INSTRUMENTATIONS || !env.NEAT_OTEL_INSTRUMENTATIONS.trim()) {
+      const listed = neatServiceRecord(cwd, mainModule, realFs, env)?.instrumentations
+      if (listed && listed.length > 0) env.NEAT_OTEL_INSTRUMENTATIONS = listed.join(',')
+    }
     if (env.NEAT_OTEL_TOKEN && !env.OTEL_EXPORTER_OTLP_HEADERS) {
       // URL-encoded per the OTLP exporter spec, as core's otlpBearerHeader prints it (#1339).
       env.OTEL_EXPORTER_OTLP_HEADERS = 'Authorization=Bearer%20' + encodeURIComponent(env.NEAT_OTEL_TOKEN)

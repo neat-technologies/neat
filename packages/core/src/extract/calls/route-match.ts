@@ -7,6 +7,7 @@ import {
   NodeType,
   Provenance,
   confidenceForExtracted,
+  isPageRoute,
   passesExtractedFloor,
   serviceId,
 } from '@neat.is/types'
@@ -334,7 +335,8 @@ function buildRouteIndex(graph: NeatGraph): Map<string, RouteEntry[]> {
   const index = new Map<string, RouteEntry[]>()
   graph.forEachNode((_id, attrs) => {
     const node = attrs as unknown as { type?: string }
-    if (node.type !== NodeType.RouteNode) return
+    // A declared page is no API client's target (static-extraction.md, neat#2452).
+    if (node.type !== NodeType.RouteNode || isPageRoute(attrs)) return
     const route = attrs as unknown as RouteNode
     const owner = serviceId(route.service)
     const entry: RouteEntry = {

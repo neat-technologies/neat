@@ -1,6 +1,6 @@
 {
   "name": "@neat.is/core",
-  "version": "0.13.6",
+  "version": "0.14.4",
   "description": "NEAT graph engine: tree-sitter extraction, OTel ingest, REST API",
   "license": "Apache-2.0",
   "homepage": "https://neat.is",
@@ -84,7 +84,7 @@
     "@fastify/cors": "^10.0.0",
     "@grpc/grpc-js": "^1.14.3",
     "@grpc/proto-loader": "^0.8.0",
-    "@neat.is/types": "^0.13.6",
+    "@neat.is/types": "0.14.4",
     "ajv": "^8.20.0",
     "ajv-draft-04": "^1.0.0",
     "ajv-formats": "^3.0.1",
@@ -112,7 +112,7 @@
     "tree-sitter-ruby": "0.21.0",
     "tree-sitter-rust": "0.21.0",
     "tree-sitter-typescript": "^0.21.2",
-    "yaml": "^2.5.0",
+    "yaml": "2.8.3",
     "zod": "^3.23.8"
   },
   "devDependencies": {

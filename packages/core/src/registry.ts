@@ -496,12 +496,10 @@ export function lockHolderMessage(holder: LockHolder, lockPath: string, timeoutM
  * symlinked paths land on the same canonical entry too.
  */
 export async function normalizeProjectPath(input: string): Promise<string> {
-  const resolved = path.resolve(input)
-  try {
-    return await fs.realpath(resolved)
-  } catch {
-    return resolved
-  }
+  // The on-disk case on a case-insensitive filesystem (macOS): `/Users/me/newdryve`
+  // typed at a prompt and `/Users/me/Newdryve` from CLAUDE_PROJECT_DIR are one
+  // directory and one key (ADR-321). `fs.promises.realpath` has no `.native`.
+  return canonicalPathSync(input)
 }
 
 /**
@@ -777,16 +775,24 @@ export async function findProjectByPath(dir: string): Promise<RegistryEntry | un
   return best
 }
 
+/**
+ * A path as one key: resolved, symlinks followed, and in its on-disk case, so the
+ * same directory typed in a different case on a case-insensitive filesystem (macOS)
+ * is the same project (ADR-321). `realpathSync` keeps the typed case; `.native`
+ * does not.
+ */
+export function canonicalPathSync(input: string): string {
+  const resolved = path.resolve(input)
+  try {
+    return realpathSync.native(resolved)
+  } catch {
+    return resolved
+  }
+}
+
 /** `findProjectByPath` without awaiting: the nearest registered project at or above `dir`. */
 export function findProjectByPathSync(dir: string): RegistryEntry | undefined {
-  const normalize = (input: string): string => {
-    const resolved = path.resolve(input)
-    try {
-      return realpathSync(resolved)
-    } catch {
-      return resolved
-    }
-  }
+  const normalize = canonicalPathSync
   const here = normalize(dir)
   let best: RegistryEntry | undefined
   for (const entry of readRegistrySync().projects) {
@@ -805,14 +811,7 @@ export function registeredDaemonForPathSync(dir: string): {
   registered: boolean
   restPort?: number
 } {
-  const normalize = (input: string): string => {
-    const resolved = path.resolve(input)
-    try {
-      return realpathSync(resolved)
-    } catch {
-      return resolved
-    }
-  }
+  const normalize = canonicalPathSync
   let raw: string
   try {
     raw = readFileSync(registryPath(), 'utf8')

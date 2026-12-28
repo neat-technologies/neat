@@ -22,6 +22,7 @@ import { countGraphDrops, type DropCounter } from './drop-count.js'
 import { emitNeatEvent } from '../events.js'
 import { addServiceNodes, discoverServices } from './services.js'
 import { addServiceAliases } from './aliases.js'
+import { withSharedManifests } from './k8s-manifests.js'
 import { addFiles } from './files.js'
 import { addSymbols } from './symbols.js'
 import { addSymbolEdges } from './symbol-edges.js'
@@ -40,7 +41,7 @@ import { addCsharpRoutes } from './csharp-routes.js'
 import { addGatewayRoutes } from './java-gateway.js'
 import { addGrpcMethods } from './proto.js'
 import { discoverOpenApiSpecs } from './openapi.js'
-import { addN8nWorkflows } from './n8n/index.js'
+import { addN8nWorkflowSteps, addN8nWorkflows } from './n8n/index.js'
 import { addCallEdges } from './calls/index.js'
 import { addJavaCallEdges } from './java-calls.js'
 import { addCsharpCallEdges } from './csharp-calls.js'
@@ -53,12 +54,15 @@ import { addDependencies } from './dependencies/index.js'
 import { addDependencyImports } from './dependencies/imports-to-deps.js'
 import {
   drainExtractionErrors,
+  refusedFilesOf,
   writeExtractionErrors,
   writeExtractionHealth,
   extractionHealthPathFor,
   drainDroppedExtracted,
   drainSkippedFiles,
+  drainUnresolvedRoutePrefixes,
   type SkippedSourceFile,
+  type UnresolvedRoutePrefixNote,
   isRejectedLogEnabled,
   writeRejectedExtracted,
   type ExtractionError,
@@ -74,6 +78,7 @@ import {
   invalidateSourceBaseline,
   type SourceCommit,
 } from './source-baseline.js'
+import { noteRefusedFiles } from './scan-guard.js'
 
 export interface ExtractResult {
   nodesAdded: number
@@ -85,6 +90,9 @@ export interface ExtractResult {
   // present on every pass (zero is observable as a positive signal).
   extractionErrors: number
   errorEntries: ExtractionError[]
+  // The files among them that were past a limit in safe-parse.ts, relative to the scan. What they
+  // declare is missing from the graph, so a check over it can't pass (no-regression-gate.md §3).
+  refusedFiles: string[]
   // #140 — count of EXTRACTED edges retired this pass because their
   // evidence.file no longer exists on disk. Zero on a clean pass; non-zero
   // means the snapshot was carrying ghosts from deleted source.
@@ -101,6 +109,9 @@ export interface ExtractResult {
   // NEAT_EXTRACTED_REJECTED_LOG=1.
   extractedDropped: number
   droppedEntries: DroppedExtractedEdge[]
+  // #2270: FastAPI / Flask mount prefixes left unresolved this pass, each with
+  // its reason. The routes under them keep the per-file prefix.
+  unresolvedRoutePrefixes: UnresolvedRoutePrefixNote[]
 }
 
 export interface ExtractOptions {
@@ -142,8 +153,8 @@ export interface ExtractOptions {
   announce?: boolean
   // What the pass extracts. 'full' (the default) runs every phase. 'security'
   // runs only what the security engine reads (security-card.md): services, files,
-  // symbols, imports, symbol edges, dependencies and dependency imports. It skips
-  // routes, call edges, data axes, configs, infra and the rest, which a security
+  // symbols, imports, symbol edges, dependencies, dependency imports and n8n workflow
+  // steps. It skips routes, call edges, data axes, configs, infra and the rest, which a security
   // scan never consults and which are most of a large repo's parsing (#1822).
   scope?: 'full' | 'security'
 }
@@ -194,7 +205,7 @@ async function runExtractionPass(
   // where every write lands, and always detached, even when the pass throws.
   const drops = countGraphDrops(liveGraph)
   try {
-    return await runCountedExtractionPass(liveGraph, scanPath, opts, drops)
+    return await withSharedManifests(() => runCountedExtractionPass(liveGraph, scanPath, opts, drops))
   } finally {
     drops.stop()
   }
@@ -217,6 +228,7 @@ async function runCountedExtractionPass(
   // again at the end to capture this pass's failures.
   drainExtractionErrors()
   drainSkippedFiles()
+  drainUnresolvedRoutePrefixes()
   // Pass-scoped, like the error and skipped-file sinks above: every FileNode
   // this pass mints is stamped with it, and it is cleared before returning so a
   // later pass that names no source can't inherit this one's (ADR-233).
@@ -233,7 +245,7 @@ async function runCountedExtractionPass(
   // hangs symbols off already exist; before calls so a future Phase-2 symbol→
   // symbol CALLS producer has the symbol inventory to resolve against.
   const symbolEnum = await addSymbols(graph, services)
-  const importGraph = await addImports(graph, services)
+  const importGraph = await addImports(graph, services, scanPath)
   // Static symbol edges (ADR-158 §3). Runs after addSymbols (the inventory it
   // resolves targets against) and after addImports (so the import graph is in
   // place). Confident heritage + call edges only, symbol→symbol, never guessed.
@@ -279,10 +291,10 @@ async function runCountedExtractionPass(
   // methods fuse.
   // n8n workflow exports (ADR-293): workflows, their steps and the CALLS between
   // them. After routes and before calls, so later pieces' webhook routes exist
-  // when the cross-service matcher runs.
-  const n8nPhase = securityOnly
-    ? { ...SKIPPED, workflows: 0, rootOwned: false }
-    : await addN8nWorkflows(graph, services, scanPath)
+  // when the cross-service matcher runs. A security pass reads the workflows and their
+  // steps only, since an n8n advisory's card names the steps that use its node
+  // (security-card.md §2f).
+  const n8nPhase = await (securityOnly ? addN8nWorkflowSteps : addN8nWorkflows)(graph, services, scanPath)
   const grpcPhase = securityOnly ? SKIPPED : await addGrpcMethods(graph, services, scanPath)
   // OpenAPI spec discovery (ADR-297): the repo's 3.0 and 3.1 specs, read as data
   // into the project's policy-source state, keyed on the live graph and this
@@ -365,6 +377,9 @@ async function runCountedExtractionPass(
   // If a sidecar path was supplied, append the entries; otherwise return them
   // for the caller to surface.
   const errorEntries = drainExtractionErrors()
+  const refusedFiles = refusedFilesOf(errorEntries, scanPath)
+  noteRefusedFiles(refusedFiles)
+  const routePrefixGaps = drainUnresolvedRoutePrefixes()
   if (opts.errorsPath && errorEntries.length > 0) {
     try {
       await writeExtractionErrors(errorEntries, opts.errorsPath)
@@ -380,7 +395,12 @@ async function runCountedExtractionPass(
   // complete?"; this can. Best-effort — a failed write never fails extraction.
   if (opts.errorsPath) {
     try {
-      await writeExtractionHealth(errorEntries, extractionHealthPathFor(opts.errorsPath))
+      await writeExtractionHealth(
+        errorEntries,
+        extractionHealthPathFor(opts.errorsPath),
+        undefined,
+        routePrefixGaps,
+      )
     } catch (err) {
       console.warn(
         `[neat] failed to write extraction health sidecar: ${(err as Error).message}`,
@@ -475,11 +495,13 @@ async function runCountedExtractionPass(
     frontiersPromoted,
     extractionErrors: errorEntries.length,
     errorEntries,
+    refusedFiles,
     ghostsRetired,
     extractedDropped: droppedEntries.length,
     droppedEntries,
     skippedFiles: skippedEntries.length,
     skippedEntries,
+    unresolvedRoutePrefixes: routePrefixGaps,
   }
 
   // extraction-complete (ADR-051). fileCount is the number of services

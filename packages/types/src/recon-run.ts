@@ -3,7 +3,7 @@
 // and `neat recon` render the same thing wherever the run happened.
 
 import { z } from 'zod'
-import { GateUnknownReasonSchema, ReconScopeSchema, ReconSubjectKeySchema } from './gate.js'
+import { GateCoverageEmptySchema, GateUnknownReasonSchema, ReconScopeSchema, ReconSubjectKeySchema } from './gate.js'
 import { ReconDirectiveSchema } from './recon-directive.js'
 import { ReconSuiteSchema } from './recon.js'
 
@@ -25,8 +25,11 @@ export const ReconRunConditionSchema = z
     // `oracle` conditions decide the verdict; `agent` ones are advisory (recon-runs.md rule 7).
     source: z.enum(['oracle', 'agent']),
     reason: GateUnknownReasonSchema.optional(),
+    // Only on a pass that checked nothing (no-regression-gate.md section 5, neat-infra#757).
+    empty: GateCoverageEmptySchema.optional(),
   })
   .strict()
+  .refine((c) => c.empty === undefined || c.status === 'pass', { message: 'empty is only set on a pass', path: ['empty'] })
 export type ReconRunCondition = z.infer<typeof ReconRunConditionSchema>
 
 export const ReconRunViewSchema = z

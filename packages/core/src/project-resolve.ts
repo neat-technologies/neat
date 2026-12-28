@@ -12,7 +12,7 @@ import {
   type ProjectIdentity,
   type ResolvedIdentity,
 } from './project-identity.js'
-import { discoverDaemonsSync, findProjectByPathSync, readRegistrySync, type DiscoveredDaemon } from './registry.js'
+import { canonicalPathSync, discoverDaemonsSync, findProjectByPathSync, readRegistrySync, type DiscoveredDaemon } from './registry.js'
 import { getActiveProfileSync, resolveProfileSync, type Profile } from './profiles.js'
 import { neatCommand } from './invocation.js'
 
@@ -216,7 +216,7 @@ function localDaemonFor(p: ResolvedProject): DiscoveredDaemon | undefined {
   const live = liveDaemons()
   return (
     (p.projectId ? live.find((d) => d.record.projectId === p.projectId) : undefined) ??
-    live.find((d) => p.root !== undefined && path.resolve(d.record.projectPath) === path.resolve(p.root)) ??
+    live.find((d) => p.root !== undefined && canonicalPathSync(d.record.projectPath) === canonicalPathSync(p.root)) ??
     (p.legacy ? live.find((d) => d.record.project === p.name) : undefined)
   )
 }

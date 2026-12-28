@@ -52,6 +52,12 @@ describe('planQaSteps', () => {
   const names = (plan: ReturnType<typeof planQaSteps>) => (plan.ok ? plan.run.map((x) => x.step.name) : plan.reason)
   const set = [s('login', 'base'), s(`${A} 2/2 GET /b`, 'base'), s(`${A} 1/2 GET /a`, 'base'), s('health'), s(`${B} 1/2 GET /c`), s(`${B} 2/2 GET /d`)]
 
+  it("leaves out what the suite's flows.skip names, a flow whole, and lists it", () => {
+    const plan = planQaSteps(set, { accepted: [A, B], skip: [A, 'step:health'] })
+    expect(names(plan)).toEqual(['login', `${B} 1/2 GET /c`, `${B} 2/2 GET /d`])
+    expect(plan).toMatchObject({ ranFlows: [B], denied: [{ ref: A, reason: 'suite-skip', steps: 2 }, { ref: 'step:health', reason: 'suite-skip', steps: 1 }] })
+  })
+
   it('with no selection runs every accepted flow, each as a block in n/k order where it first stands', () => {
     const plan = planQaSteps(set, { accepted: [A, B] })
     expect(names(plan)).toEqual(['login', `${A} 1/2 GET /a`, `${A} 2/2 GET /b`, 'health', `${B} 1/2 GET /c`, `${B} 2/2 GET /d`])

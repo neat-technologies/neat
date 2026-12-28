@@ -74,10 +74,10 @@ export interface SourcedStep<From extends string = string> {
   from: From
 }
 
-/** A flow or step the deny list skipped at run time: `flow:<id>`, or `step:<name>` for a step not named after a flow. */
+/** A flow or step the deny list, or base's `flows.skip` (`suite-skip`), left out at run time: `flow:<id>`, or `step:<name>` for a step not named after a flow. */
 export interface DeniedStep {
   ref: string
-  reason: 'destructive-get'
+  reason: 'destructive-get' | 'suite-skip'
   /** How many steps it covers: a flow's `k`, or 1 for a plain step. */
   steps: number
 }
@@ -141,11 +141,14 @@ export function checkFlowSteps<From extends string>(
  * with any step that `isDeniedStep` matches is skipped whole, never cut, and a step not named
  * after a flow is skipped alone. Each is listed in `denied`; neither is malformed.
  *
+ * Base's `flows.skip` (`skip`, recon-suite.md section 3) leaves out the flows and steps it names,
+ * listed the same way as `suite-skip`.
+ *
  * A malformed file (checkFlowSteps) comes back as `ok: false` with its reason.
  */
 export function planQaSteps<From extends string>(
   sourced: readonly SourcedStep<From>[],
-  flows: { accepted: readonly string[]; selected?: readonly string[] },
+  flows: { accepted: readonly string[]; selected?: readonly string[]; skip?: readonly string[] },
   denyWords: readonly string[] = [],
 ): QaStepPlan<From> {
   const checked = checkFlowSteps(sourced, flows.accepted)
@@ -154,20 +157,23 @@ export function planQaSteps<From extends string>(
   const accepted = new Set(flows.accepted)
   const selected = (ref: string) => flows.selected === undefined || flows.selected.includes(ref)
   const deniedFlow = (ref: string) => byFlow.get(ref)!.some((x) => isDeniedStep(x.s.step, denyWords))
+  const skip = new Set(flows.skip ?? [])
   const run: SourcedStep<From>[] = []
   const denied: DeniedStep[] = []
   const placed = new Set<string>()
   for (const s of sourced) {
     const named = parseFlowStepName(s.step.name)
     if (!named) {
-      if (isDeniedStep(s.step, denyWords)) denied.push({ ref: `step:${s.step.name}`, reason: 'destructive-get', steps: 1 })
+      if (skip.has(`step:${s.step.name}`)) denied.push({ ref: `step:${s.step.name}`, reason: 'suite-skip', steps: 1 })
+      else if (isDeniedStep(s.step, denyWords)) denied.push({ ref: `step:${s.step.name}`, reason: 'destructive-get', steps: 1 })
       else run.push(s)
       continue
     }
     if (placed.has(named.ref) || !selected(named.ref)) continue
     placed.add(named.ref)
-    if (deniedFlow(named.ref)) {
-      denied.push({ ref: named.ref, reason: 'destructive-get', steps: byFlow.get(named.ref)!.length })
+    const skipped = skip.has(named.ref)
+    if (skipped || deniedFlow(named.ref)) {
+      denied.push({ ref: named.ref, reason: skipped ? 'suite-skip' : 'destructive-get', steps: byFlow.get(named.ref)!.length })
       continue
     }
     run.push(...byFlow.get(named.ref)!.sort((a, b) => a.n - b.n).map((x) => x.s))
