@@ -1,6 +1,6 @@
 import type { GateCoverageNote, GateTestRunner, GateUnknownReason } from '@neat.is/types'
 import { holdResources } from './cleanup.js'
-import { BuildContextError, copyBuildContext } from './context.js'
+import { BuildContextError, copyBuildContext, envNote } from './context.js'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -16,12 +16,17 @@ import {
   removeBuild,
   runInSandbox,
   spawnExec,
+  testRunSize,
+  testWorkers,
+  workerEnv,
   type Exec,
   type SandboxLimits,
 } from './docker.js'
-import { browserDockerfile, fromImage, planTests, type SandboxRuntime } from './runtime.js'
+import { browserDockerfile, fromImage, planTests, toolsLayerFailed, type SandboxRuntime } from './runtime.js'
 import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
+import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
+import { rerunFailed, type KeptRun, type TestsRerun } from './tests-rerun.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
 // container (#1777). Dependencies install while the image builds, which is the only step with
@@ -39,6 +44,8 @@ export type SandboxTestsOutcome =
   | 'no-plan'
   | 'no-test-command'
   | 'build-failed'
+  // NEAT's own tools layer didn't build (runtime.ts).
+  | 'tools-failed'
   | 'context-failed'
   | 'build-timed-out'
   | 'timed-out'
@@ -53,9 +60,16 @@ export type SandboxTestsOutcome =
   // The browsers the tests drive could not be installed with the repo's own Playwright: NEAT's
   // image, so NEAT's side (sandbox-qa.md section 3).
   | 'browser-unavailable'
+  // Head's tests failed and base's passed, then head's passed when run again (tests-rerun.ts).
+  | 'quarantined'
+  // Head's tests failed and base's passed, with no time left to run head's again.
+  | 'no-time-to-rerun'
+  // Head's tests failed and base's passed, and Docker couldn't start head's again.
+  | 'rerun-unstarted'
 
-// What is stored with the gate run. Identifiers and numbers only, never test output: a
-// verdict is posted on public pull requests, and output can quote source or a secret.
+// What is stored with the gate run. Identifiers and numbers only, never test output beyond the
+// failed tests' names: a verdict is posted on public pull requests, and output can quote source
+// or a secret.
 export interface SandboxTestsEvidence {
   outcome: SandboxTestsOutcome
   // What the run's own output showed the tests couldn't reach: read inside the run, never kept.
@@ -67,6 +81,10 @@ export interface SandboxTestsEvidence {
   exitCode: number | null
   buildMs: number | null
   runMs: number | null
+  // The tests head's output names as failed, when it names any (failed-tests.ts).
+  failedTests?: FailedTests
+  // Head's second run, only when the check was about to be a fail.
+  rerun?: TestsRerun
   // Base's run, only when head's tests failed and base was run to compare (neat#2214).
   base?: { outcome: SandboxTestsOutcome; exitCode: number | null }
   // What ran under the run's scope (neat#2217): the workspaces a blast-radius run tested and the ones it left out, or why it ran full.
@@ -79,6 +97,10 @@ export interface SandboxTestsOptions {
   installScripts?: boolean
   /** The run's scope (NEAT_GATE_SCOPE, sandbox-qa.md section 5): blast-radius narrows a workspace monorepo's tests. Full when absent. */
   scope?: GateScope
+  /** When the run's time is up (epoch ms, NEAT_GATE_DEADLINE): a failing run is repeated only when it fits. */
+  deadline?: number
+  /** Whether the failed tests are named. NAME_FAILED_TESTS unless a test sets it. */
+  nameFailedTests?: boolean
 }
 
 // pytest and unittest (Python 3.12 on) both exit 5 when they collected nothing.
@@ -87,6 +109,8 @@ const PYTHON_NO_TESTS_EXIT = 5
 export function ranNoTests(output: string): boolean {
   return /^Ran 0 tests in /m.test(output) && !/^Ran [1-9]\d* tests? in /m.test(output)
 }
+// `docker run`'s own exit code for a container it couldn't start.
+const DOCKER_REFUSED = 125
 
 /** The reason each unknown outcome carries (no-regression-gate.md section 5). */
 export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnknownReason>> = {
@@ -97,12 +121,17 @@ export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnkno
   'build-failed': 'build-failed',
   // Only NEAT's own git listing of its checkout throws here (context.ts): NEAT's side (neat-c7's review).
   'context-failed': 'sandbox-unavailable',
+  'tools-failed': 'sandbox-unavailable',
   'build-timed-out': 'repo-timeout',
   'timed-out': 'repo-timeout',
-  'out-of-memory': 'capacity',
+  // The cap is NEAT's (neat#2457).
+  'out-of-memory': 'sandbox-unavailable',
   'failing-on-base': 'failing-on-base',
   'needs-database': 'tests-need-database',
   'browser-unavailable': 'sandbox-unavailable',
+  quarantined: 'quarantined',
+  'no-time-to-rerun': 'budget',
+  'rerun-unstarted': 'sandbox-unavailable',
 }
 
 const seconds = (ms: number): string => `${Math.max(1, Math.round(ms / 1000))}s`
@@ -170,11 +199,11 @@ const RUNNER_COMMAND: Record<GateTestRunner, string> = {
 }
 const NEEDS_DATABASE = "the tests need a database, and the sandbox's test run doesn't provide one"
 // Base's own reasons that are the repo's: head's fail with one of these on base reads base-unrun.
-const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran', 'no-test-command', 'no-runtime-plan', 'build-failed', 'repo-timeout', 'capacity'])
+const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran', 'no-test-command', 'no-runtime-plan', 'build-failed', 'repo-timeout'])
 
 export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
-  const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
+  const namesOf = (options.nameFailedTests ?? NAME_FAILED_TESTS) ? failedTests : () => undefined
 
   // Every unknown carries its reason from the closed list (no-regression-gate.md section 5), so a
   // host can show whose it is (neat#2214).
@@ -194,6 +223,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
     section: 'sandbox',
     async run(ctx) {
       const notes = new Set<string>()
+      let sized: SandboxLimits | undefined
+      // Head's image outlives a failed run until base has answered and the re-run is done.
+      const kept: { head?: KeptRun } = {}
       // One checkout's tests, to a result. Head always; base only when head's fail (below).
       // Under blast-radius, the workspaces the change reaches, read from head and used on both sides.
       const scope = await planScope(ctx, options.scope ?? 'full')
@@ -202,6 +234,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         if (!(await dockerAvailable(exec))) {
           return result('unknown', 'Docker is not available, so the tests could not run', { ...blank, outcome: 'no-docker' })
         }
+        const limits = (sized ??= { ...DEFAULT_LIMITS, ...(await testRunSize(exec)), ...options.limits })
         const planned = await planTests(dir, { installScripts: options.installScripts })
         if (!planned.ok) {
           return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: planned.noTests ? 'no-test-command' : 'no-plan' })
@@ -215,6 +248,13 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         // The image and the test container share the tag as their name.
         const resources = { containers: [tag], networks: [] as string[], images: [tag], labels: [id], dirs: [scratch] }
         const release = holdResources(resources)
+        const remove = async (): Promise<void> => {
+          // The tests image first: it is built FROM the browser base.
+          await removeBuild(exec, tag, id)
+          if (plan.browsers) await removeBuild(exec, `${tag}-browsers`, id)
+          await fs.rm(scratch, { recursive: true, force: true })
+          release()
+        }
         try {
           // The browsers the tests drive go into a base image of their own, built FROM the plain
           // runtime image before any of the repo enters (sandbox-qa.md sections 1 and 3), and the
@@ -252,7 +292,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           await fs.writeFile(dockerfile, labelled.dockerfile)
           const contextDir = path.join(scratch, 'context')
           try {
-            await copyBuildContext(dir, contextDir)
+            const left = envNote(await copyBuildContext(dir, contextDir))
+            if (left) notes.add(left)
           } catch (err) {
             if (!(err instanceof BuildContextError)) throw err
             return result('unknown', `the tests could not run: ${err.message}`, {
@@ -272,6 +313,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               outcome: 'build-timed-out',
             })
           }
+          if (build.code !== 0 && toolsLayerFailed(build)) {
+            return result('unknown', "NEAT's own build tools could not be installed in the sandbox image, so the tests could not run", { ...built, outcome: 'tools-failed' })
+          }
           if (build.code !== 0) {
             const step = failedPlannedStep(build, plan.dockerfile)
             return result('unknown', `the sandbox image did not build${step ? ` (${step})` : ''}, so the tests could not run`, {
@@ -281,6 +325,10 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           }
 
           let command = plan.testCommand
+          if (plan.testWorkspaces && scope.kind === 'full') {
+            const over = plan.testWorkspaces.length - SKIPPED_NAMED
+            notes.add(`the root has no test script, so each workspace's own ran: ${plan.testWorkspaces.slice(0, SKIPPED_NAMED).join(', ')}${over > 0 ? ` and ${over} more` : ''}`)
+          }
           let scoped: SandboxTestsEvidence['scope'] = scope.kind === 'full' ? { kind: 'full', ...(options.scope === 'blast-radius' ? { why: scope.why } : {}) } : undefined
           if (scope.kind === 'workspaces' && plan.runtime === 'node') {
             // Base runs the same set, less any workspace it doesn't have.
@@ -294,7 +342,21 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             scoped = { kind: 'workspaces', workspaces: set.test, of: set.total, skipped: set.skipped.slice(0, SKIPPED_KEPT), ...(over > 0 ? { skippedLeftOut: over } : {}) }
           }
           // The tail too: the runner's closing summary is what says which failures are the database's.
-          const run = await runInSandbox(exec, { image: tag, name: tag, command, limits, keepTail: true })
+          const attempt = async (workers: number, runTimeoutMs = limits.runTimeoutMs) => {
+            const opts = { image: tag, name: tag, command, limits: { ...limits, runTimeoutMs }, env: workerEnv(workers), keepTail: true }
+            const pinned = await runInSandbox(exec, { ...opts, pinCpus: workers })
+            // Docker wouldn't pin those CPUs: the run goes ahead on all of them.
+            return pinned.code === DOCKER_REFUSED ? runInSandbox(exec, opts) : pinned
+          }
+          let workers = testWorkers(limits)
+          let run = await attempt(workers)
+          // Killed at the cap: once more with half the workers.
+          const fewer = Math.floor(workers / 2)
+          if (run.outOfMemory && fewer >= 1) {
+            notes.add(`the tests ran out of memory on ${workers} CPUs, so they ran again on ${fewer}`)
+            workers = fewer
+            run = await attempt(workers)
+          }
           const output = `${run.stdout}\n${run.stderr}`
           const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
           const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs }
@@ -306,7 +368,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             })
           }
           if (run.outOfMemory) {
-            return result('unknown', `the tests were killed at the ${limits.memoryMb} MB memory cap`, {
+            return result('unknown', `the tests were killed at the ${limits.memoryMb} MB NEAT's sandbox gives them`, {
               ...ran,
               outcome: 'out-of-memory',
             })
@@ -328,23 +390,29 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             const r = result('unknown', `the test command ran${ranWhat}, but it collected no tests${why}`, { ...ran, outcome: 'no-tests-ran' })
             return { ...r, ...(plan.testRunner ? { testRunner: plan.testRunner } : {}), ...(ran.needs ? { testNeeds: ran.needs } : {}) }
           }
+          // The second run gets the CPUs and worker counts the first ended on.
+          if (!onBase) kept.head = { again: (runTimeoutMs) => attempt(workers, runTimeoutMs), remove }
+          const failed = namesOf(output)
           return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})`, {
             ...(scoped ? { scope: scoped } : {}),
             ...ran,
+            ...(failed ? { failedTests: failed } : {}),
             outcome: 'failed',
           }, scopeCoverage(scoped))
         } finally {
-          // The tests image first: it is built FROM the browser base.
-          await removeBuild(exec, tag, id)
-          if (plan.browsers) await removeBuild(exec, `${tag}-browsers`, id)
-          await fs.rm(scratch, { recursive: true, force: true })
-          release()
+          if (kept.head?.remove !== remove) await remove()
         }
       }
-      const out = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
-      // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
-      // without stage labels).
-      return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
+      try {
+        const compared = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
+        const leftMs = options.deadline === undefined ? Infinity : options.deadline - Date.now()
+        const out = await rerunFailed(compared, kept.head, { leftMs, runTimeoutMs: (sized ?? { ...DEFAULT_LIMITS, ...options.limits }).runTimeoutMs, reasons: TESTS_UNKNOWN_REASON, namesOf })
+        // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
+        // without stage labels).
+        return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
+      } finally {
+        await kept.head?.remove()
+      }
     },
   }
 }

@@ -32,8 +32,8 @@ async function checkout(files: Files): Promise<string> {
   return dir
 }
 
-async function judge(base: Files, change: Files) {
-  const r = await sandboxTestsProvider({ scope: 'blast-radius' }).run({
+async function judge(base: Files, change: Files, scope: 'blast-radius' | 'full' = 'blast-radius') {
+  const r = await sandboxTestsProvider({ scope }).run({
     baseDir: await checkout(base),
     headDir: await checkout({ ...base, ...change }),
     baseGraph: makeGraph(),
@@ -98,6 +98,21 @@ const FIXTURES: Array<{ name: string; files: Files; noop: Files; broken: Files }
     noop: { 'packages/lib/NOTES.txt': 'x\n' },
     broken: { 'packages/lib/src/index.js': 'exports.add = (a, b) => a - b\n' },
   },
+  {
+    // The packages have no build of their own: the root compiles them all.
+    name: 'a workspace monorepo compiled from the root, whose root has no test script',
+    files: {
+      'package.json': pkg({ name: 'root', private: true, engines: { node: '22.x' }, workspaces: ['packages/*'], scripts: { build: 'node build.js' } }),
+      'build.js': "const fs = require('node:fs')\nfor (const p of ['lib', 'api']) fs.cpSync(`packages/${p}/src`, `packages/${p}/dist`, { recursive: true })\n",
+      'packages/lib/package.json': pkg({ name: '@shop/lib', version: '1.0.0', exports: { '.': './dist/index.js' } }),
+      'packages/lib/src/index.js': 'exports.add = (a, b) => a + b\n',
+      'packages/api/package.json': pkg({ name: '@shop/api', version: '1.0.0', exports: './dist/index.js', scripts: { test: 'node --test' }, dependencies: { '@shop/lib': '*' } }),
+      'packages/api/src/index.js': "module.exports = require('@shop/lib')\n",
+      'packages/api/src/api.test.js': "require('node:test')('adds', () => require('node:assert').equal(require('./index.js').add(1, 2), 3))\n",
+    },
+    noop: { 'packages/lib/NOTES.txt': 'x\n' },
+    broken: { 'packages/lib/src/index.js': 'exports.add = (a, b) => a - b\n' },
+  },
 ]
 
 function UV_LOCK(): string {
@@ -132,11 +147,11 @@ test = [{ name = "iniconfig", specifier = "==2.0.0" }]
 describe.skipIf(!run)('repo shapes the tests sandbox runs, in real Docker', () => {
   for (const f of FIXTURES) {
     it(`${f.name}: the no-op pair passes`, async () => {
-      const r = await judge(f.files, f.noop)
+      const r = await judge(f.files, f.noop, f.name.includes('no test script') ? 'full' : 'blast-radius')
       expect(r.status, r.detail).toBe('pass')
     }, 900_000)
     it(`${f.name}: the broken pair fails`, async () => {
-      const r = await judge(f.files, f.broken)
+      const r = await judge(f.files, f.broken, f.name.includes('no test script') ? 'full' : 'blast-radius')
       expect(r.status, r.detail).toBe('fail')
     }, 900_000)
   }
