@@ -142,7 +142,7 @@ A check that needs more than the two graphs (running the repo's tests, booting t
 
   The five Recon run checks added (decided by the orchestrator, 2026-12-13, for Recon D1, D2 and D6):
   - `capacity` (repo): the app's services don't fit the run's 8 GB. A test run killed at the memory cap NEAT gave it is not this: it is `sandbox-unavailable`, NEAT's (neat#2457);
-  - `service-exited` (repo): a booted service on a case's flow exited before it was ready;
+  - `service-exited` (repo): a booted service on a case's flow exited before it was ready. **One that ran out of memory isn't this** (neat#2549, ruled by the orchestrator, 2026-12-28): when Docker confirms (`OOMKilled`) that an app or a service was killed at the memory cap NEAT gave it, the check is `unknown` with `sandbox-unavailable`, NEAT's, never a `fail`, also when it happened after the app had answered. The coverage note says "ran out of the memory NEAT gives it (N GB) while starting", "while building or starting" when the start command in `.neat/qa.json` builds first, or "while running". When base ran within it, the note adds that only the changed version ran out. Exit 137 without Docker's word stays `service-exited`, and the note says that it often means memory;
   - `no-run-spans` (NEAT): NEAT attached the instrumentation and got no spans from the run;
   - `sink-truncated` (NEAT): the run's span sink hit its cap, so the run's graph is incomplete;
   - `fault-unproven` (NEAT): an injected fault couldn't be shown to have taken effect, and the stub that injects it is NEAT's.

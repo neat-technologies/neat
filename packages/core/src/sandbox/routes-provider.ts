@@ -3,9 +3,10 @@ import { NodeType, isPageRoute, type RouteNode } from '@neat.is/types'
 import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { normalizePathTemplate } from '../identity/route.js'
-import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type AppStatus, type BootedApp, type BootFailure } from './app.js'
+import { bootFailureReason, bootFailureText, onlyHeadRanOut, withSandboxedApp, type AppRequest, type AppResponse, type AppStatus, type BootedApp, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
 import { startedServices } from './started-service.js'
+import { withWhy } from './compose-run.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
 import { RERUN_RESERVE_MS } from './tests-rerun.js'
@@ -328,7 +329,7 @@ async function sendPastSlash(app: BootedApp, calls: readonly RouteCall[], stopAt
 interface HeadRun {
   responses: AppResponse[] | null
   bootMs: number
-  base?: { ok: true; value: AppStatus[] | null } | { ok: false; failure: BootFailure }
+  base?: { ok: true; value: AppStatus[] | null } | { ok: false; failure: BootFailure; mayBeWhy?: string }
   again?: { late: 'not-started' | 'cut-short' } | { refused: { failure: BootFailure; detail: string } } | { statuses: AppStatus[] | null }
 }
 
@@ -389,6 +390,14 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }
         const isError = (status: number | null): boolean => status === null || status >= 500
 
+        // Whether base stays within the memory head ran out of, once it was asked the same calls (neat#2549).
+        let baseWithin: boolean | undefined
+        const askBase = async (list: readonly RouteCall[]) => {
+          const base = await withSandboxedApp(ctx.baseDir, appOptions, async (b) => (await ask(b, list))?.map((r) => r.status) ?? null)
+          for (const n of base.notes) notes.add(n)
+          return base
+        }
+
         const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => {
           const sentAt = Date.now()
           const responses = await ask(app, calls)
@@ -399,8 +408,9 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           // Something errors on head. Ask base the same calls to see which of them are new. Head's
           // app makes room for base's; its image is kept for the second start.
           await app.stop()
-          const base = await withSandboxedApp(ctx.baseDir, appOptions, async (b) => (await ask(b, failing))?.map((r) => r.status) ?? null)
-          for (const n of base.notes) notes.add(n)
+          if (app.outOfMemory()) return first
+          const base = await askBase(failing)
+          baseWithin = base.ok
           const answered = base.ok && base.value !== null && base.value.some((s) => !isError(s))
           if (!answered) return { ...first, base }
           // Some are. Head gets what base got, a fresh start and only those calls, before any is a fail.
@@ -413,7 +423,11 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         })
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure }, bootFailureReason(ran.failure))
+          // Base is asked the same calls, while there's time, only to say which version needs more memory.
+          if (ran.failure === 'out-of-memory' && baseWithin === undefined && Date.now() < (options.deadline ?? Infinity) - RERUN_RESERVE_MS) baseWithin = (await askBase(calls)).ok
+          const onlyHead = ran.failure === 'out-of-memory' && baseWithin === true
+          const why = ran.mayBeWhy && onlyHead ? onlyHeadRanOut(ran.mayBeWhy) : ran.mayBeWhy
+          return withWhy(result('unknown', onlyHead ? onlyHeadRanOut(bootFailureText(ran)) : bootFailureText(ran), { ...none, outcome: ran.failure }, bootFailureReason(ran.failure)), why)
         }
         const { responses: answers, bootMs, base, again }: HeadRun = ran.value
         if (answers === null) {
@@ -519,13 +533,13 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
 
         if (!base) throw new Error('routes: head has errors and base was not asked')
         if (!base.ok) {
-          return result('unknown', `${onHead.length} of ${total} routes error on head, and base could not be booted to compare`, {
+          return withWhy(result('unknown', `${onHead.length} of ${total} routes error on head, and base could not be ${base.failure === 'out-of-memory' ? 'compared: it ran out of memory' : 'booted to compare'}`, {
             ...counts,
             errored: [],
             alreadyErroring: 0,
             outcome: 'base-not-bootable',
             baseFailure: base.failure,
-          }, bootFailureReason(base.failure))
+          }, bootFailureReason(base.failure)), base.mayBeWhy)
         }
         const baseStatuses = base.value
         if (baseStatuses === null) {

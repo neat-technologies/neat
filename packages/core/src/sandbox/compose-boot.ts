@@ -2,9 +2,9 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { DRIVER_IMAGE } from './app.js'
+import { DRIVER_IMAGE, howItStopped, maybeMemoryText, outOfMemoryText } from './app.js'
 import { copyBuildContext, envNote, lookInCopy } from './context.js'
-import { buildImage, buildImageRetryingFetch, createInternalNetwork, exitedOverForcedUser, exitedOverNeatFiles, imageRunsAsRoot, imageUser, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
+import { buildImage, buildImageRetryingFetch, createInternalNetwork, DEFAULT_LIMITS, exitedOverForcedUser, exitedOverNeatFiles, imageRunsAsRoot, imageUser, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
 import { planImage, toolsLayerFailed, withBuildStep } from './runtime.js'
@@ -25,8 +25,9 @@ import { planImage, toolsLayerFailed, withBuildStep } from './runtime.js'
 // answered on PLANNED_PORT, which nothing declared. Both are NEAT's (neat#2457).
 // `setup-failed`: the image NEAT planned doesn't run as an unprivileged user, so it wasn't started, or it
 // exited over NEAT's own files in it. NEAT's too (neat#2533).
+// `out-of-memory`: Docker says it was killed at the memory cap NEAT gave it. NEAT's too (neat#2549).
 // `outside-repo`: its build folder or Dockerfile leads out of the checkout, so nothing was built (section 1).
-export type ServiceState = 'ready' | 'build-failed' | 'layer-failed' | 'outside-repo' | 'repo-timeout' | 'service-exited' | 'user-refused' | 'setup-failed' | 'port-guessed'
+export type ServiceState = 'ready' | 'build-failed' | 'layer-failed' | 'outside-repo' | 'repo-timeout' | 'service-exited' | 'user-refused' | 'setup-failed' | 'port-guessed' | 'out-of-memory'
 
 /** Why a service in state `outside-repo`, or one that depends on it, isn't ready. Never where the path leads. */
 export const OUTSIDE_REPO = 'a build folder or Dockerfile it needs points outside the checkout, so NEAT did not build it'
@@ -366,11 +367,25 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
         }
       }
     }
+    // Docker's own word first: a service killed at its memory cap is NEAT's, whatever it printed (neat#2549).
+    const how = state === 'service-exited' && started.code === 0 ? await howItStopped(exec, container) : null
+    if (how?.outOfMemory) state = 'out-of-memory'
     if (state === 'service-exited' && asRoot && (await exitedOverForcedUser(exec, container))) state = 'user-refused'
     if (state === 'service-exited' && attached.has(s.name) && o.attach?.folder && (await exitedOverNeatFiles(exec, container, o.attach.folder))) state = 'setup-failed'
-    const mayBeWhy = s.hadVolumes && (state === 'service-exited' || state === 'user-refused') ? `${s.name.slice(0, 100)} stopped, and NEAT doesn't provide compose volumes, which may be why` : undefined
+    const mayBeWhy = state === 'out-of-memory' ? outOfMemoryText(s.name.slice(0, 100), s.memoryMb, 'starting')
+      : state === 'service-exited' && how?.exitCode === '137' ? maybeMemoryText(s.name.slice(0, 80))
+      : s.hadVolumes && (state === 'service-exited' || state === 'user-refused') ? `${s.name.slice(0, 100)} stopped, and NEAT doesn't provide compose volumes, which may be why` : undefined
     states.set(s.name, state)
     out.push({ name: s.name, container, state, ...(mayBeWhy ? { mayBeWhy } : {}), ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(attached.has(s.name) ? { attached: true } : {}) })
   }
   return { network, services: out, notes, teardown }
+}
+
+/** The first ready service Docker says was killed at its memory cap since, as the report's sentence, or null (neat#2549). */
+export async function ranOutWhileRunning(exec: Exec, booted: readonly BootedService[], planned: readonly PlannedService[]): Promise<string | null> {
+  for (const s of booted) {
+    if (s.state !== 'ready' || !(await howItStopped(exec, s.container)).outOfMemory) continue
+    return outOfMemoryText(s.name.slice(0, 100), planned.find((p) => p.name === s.name)?.memoryMb ?? DEFAULT_LIMITS.memoryMb, 'running')
+  }
+  return null
 }

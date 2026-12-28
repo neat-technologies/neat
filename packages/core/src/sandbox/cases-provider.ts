@@ -6,8 +6,8 @@ import { NodeType, type CaseTarget, type CasesEvidence, type GateUnknownReason, 
 import type { GateConditionProvider, GateContext, GateProviderBody, GateProviderResult } from '../gate-providers.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import type { NeatGraph } from '../graph.js'
-import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
-import { bootCompose, notReadyText, type ServiceState } from './compose-boot.js'
+import { bootFailureReason, bootFailureText, withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
+import { bootCompose, notReadyText, ranOutWhileRunning, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
 import { COMPOSE_OUTSIDE_REPO, driverSend } from './compose-run.js'
 import { leavesRepository } from './context.js'
@@ -57,6 +57,7 @@ const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUnknownReason> = 
   'user-refused': 'sandbox-unavailable',
   'setup-failed': 'sandbox-unavailable',
   'port-guessed': 'sandbox-unavailable',
+  'out-of-memory': 'sandbox-unavailable',
 }
 
 /** Base's cases, then head's that differ, as the steps check reads steps. */
@@ -439,7 +440,10 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
               const alias = plan.services.find((s) => s.name === target.name)!.aliases[0]!
               results.push(await runCase(exec, stub.name, c, driverSend(exec, network, `http://${alias}:${target.port}`, id), undefined, undefined, rowsIn))
             }
-            return withN8n(results, hosts)
+            // Killed at its memory cap on the way: what failed says nothing about the change (neat#2549).
+            const ranOut = await ranOutWhileRunning(exec, boot.services, plan.services)
+            const kept = ranOut ? results.map((r): CaseResult => (r.status === 'fail' ? { name: r.name, status: 'unknown', reason: 'sandbox-unavailable', detail: ranOut, mayBeWhy: ranOut } : r)) : results
+            return withN8n(kept, hosts)
           } finally {
             await boot?.teardown()
             if (stub) await removeBuild(exec, stub.image, id)
@@ -491,7 +495,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           return results
         })
         if (!ran.ok) {
-          return stop({ status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}`, evidence: none(ran.failure === 'no-docker' ? 'no-docker' : 'boot-failed') })
+          return stop({ status: 'unknown', reason: bootFailureReason(ran.failure), detail: bootFailureText(ran), ...(ran.mayBeWhy ? { coverage: { note: ran.mayBeWhy } } : {}), evidence: none(ran.failure === 'no-docker' ? 'no-docker' : 'boot-failed') })
         }
         return withN8n(ran.value, hosts)
       } finally {

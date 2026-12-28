@@ -1,6 +1,6 @@
 import type { GateUnknownReason } from '@neat.is/types'
 import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
-import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
+import { bootFailureReason, bootFailureText, sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
 import { planQaSteps, type DeniedStep } from './flow-steps.js'
@@ -197,7 +197,8 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           })
           for (const n of ran.notes) notes.add(n)
           if (!ran.ok) {
-            return { ...result('unknown', `the compose topology could not be booted: ${ran.detail}`, { ...none, outcome: 'not-ready' }), ...(ran.reason ? { reason: ran.reason } : {}) }
+            const detail = ran.mayBeWhy ? ran.detail : `the compose topology could not be booted: ${ran.detail}`
+            return withWhy({ ...result('unknown', detail, { ...none, outcome: 'not-ready' }), ...(ran.reason ? { reason: ran.reason } : {}) }, ran.mayBeWhy)
           }
           const { graded, unjudged } = ran.value
           const evidence = { steps: graded, bootMs: null, ...flowsRun, ...(unjudged.length > 0 ? { unjudged: unjudged.map(({ name, service }) => ({ name, service })) } : {}) }
@@ -227,7 +228,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
         )
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
+          return withWhy(result('unknown', bootFailureText(ran), { ...none, outcome: ran.failure }), ran.mayBeWhy)
         }
         const { responses, bootMs } = ran.value
         if (responses === null) {
