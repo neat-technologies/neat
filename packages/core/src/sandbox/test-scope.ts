@@ -72,7 +72,11 @@ export async function monorepoGlobs(dir: string): Promise<string[] | null> {
   }
 }
 
-/** Whether a package's `main`, or the `.` of its `exports`, is a file inside it that isn't there. */
+/**
+ * Whether a package's `main`, or the `.` of its `exports`, is a file inside it that a build would make
+ * and isn't there. `npm init` writes `"main": "index.js"` whether or not there is one, so an entry in a
+ * folder the checkout has counts only with its TypeScript source beside it.
+ */
 async function entryMissing(dir: string, pkg: Record<string, unknown>): Promise<boolean> {
   let entry: unknown = pkg.exports ?? pkg.main
   for (let depth = 0; depth < 4 && entry && typeof entry === 'object' && !Array.isArray(entry); depth++) {
@@ -85,7 +89,11 @@ async function entryMissing(dir: string, pkg: Record<string, unknown>): Promise<
   for (const f of [file, ...['.js', '.cjs', '.mjs', '.json', '.ts', '.tsx'].flatMap((x) => [`${file}${x}`, path.join(file, `index${x}`)])]) {
     if (await fs.access(f).then(() => true, () => false)) return false
   }
-  return true
+  if (path.relative(dir, file).split(path.sep).includes('node_modules')) return false
+  if (await fs.access(path.dirname(file)).then(() => false, () => true)) return true
+  const stem = file.replace(/\.[cm]?js$/, '')
+  for (const x of ['.ts', '.tsx', '.mts', '.cts']) if (await fs.access(`${stem}${x}`).then(() => true, () => false)) return true
+  return false
 }
 
 /** Every workspace of a monorepo checkout, with its workspace dependencies. Null when it isn't one. */
