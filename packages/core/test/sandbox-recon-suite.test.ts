@@ -240,6 +240,19 @@ describe('isDestructiveGet decodes before it judges (recon-flows.md section 5)',
     expect(isDestructiveGet('/x/%61rchive', ['archive'])).toBe(true)
   })
 
+  it('reads a path the way a request carries it', () => {
+    for (const ch of ['\t', '\r', '\n']) {
+      expect(new URL(`http://app/re${ch}set`).pathname).toBe('/reset')
+      expect(isDestructiveGet(`/re${ch}set`)).toBe(true)
+      expect(isDestructiveGet(`/x/pur${ch}ge`)).toBe(true)
+    }
+    expect(isDestructiveGet('/log%09out')).toBe(true)
+    expect(isDestructiveGet('/log%0D%0Aout')).toBe(true)
+    expect(isDestructiveGet('/users/\t:id')).toBe(false)
+    expect(isDestructiveGet('/x%0Adelete')).toBe(true)
+    expect(isDestructiveGet('/list%0Dreset')).toBe(true)
+  })
+
   it('leaves a clean or harmlessly encoded path alone', () => {
     expect(isDestructiveGet('/users/:id')).toBe(false)
     expect(isDestructiveGet('/caf%C3%A9')).toBe(false)

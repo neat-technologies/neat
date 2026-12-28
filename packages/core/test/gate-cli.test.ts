@@ -5,9 +5,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import type { NoRegressionGateVerdict, SecurityDiff } from '@neat.is/types'
+import type { GateRunRecord, NoRegressionGateVerdict, SecurityDiff } from '@neat.is/types'
 import { runGateCommand, sandboxProviders } from '../src/gate-cli.js'
-import { gateFromCheckouts, type GateCheckoutsDeps } from '../src/pr-verdict.js'
+import { advisoryConditionNames, gateFromCheckouts, type GateCheckoutsDeps } from '../src/pr-verdict.js'
+import type { EvaluatedCondition } from '../src/gate-providers.js'
+import { findingsAdvisoryOf } from '../src/recon-worker.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -662,6 +664,26 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
       if (before === undefined) delete process.env.NEAT_GATE_SUITE_FROM
       else process.env.NEAT_GATE_SUITE_FROM = before
     }
+  })
+
+  it("only base's recon-repro: warn reaches a hosted callback as findingsAdvisory (recon-worker.md rule 12, neat#2475)", async () => {
+    // The real chain: the suite resolved from both checkouts, the gate's advisory list, then the worker's field.
+    const advisoryFor = async (base: string, head: string) => {
+      const providers = await sandboxProviders(base, head, undefined, { findings: [] })
+      const evaluated = providers.map((p) => ({ condition: { name: p.name, status: 'fail', detail: 'x' }, required: p.required })) as unknown as EvaluatedCondition[]
+      return findingsAdvisoryOf({ advisory: advisoryConditionNames(evaluated) } as unknown as GateRunRecord)
+    }
+    const plain = await side('repro-plain')
+    const warned = await side('repro-warn', 'version: 1\nchecks: { recon-repro: warn }\n')
+    expect(await advisoryFor(warned, warned)).toEqual({ findingsAdvisory: true })
+    // A head that adds the warn, or a base that has it while head puts it back to block, gets nothing.
+    expect(await advisoryFor(plain, warned)).toEqual({})
+    const block = await side('repro-block', 'version: 1\nchecks: { recon-repro: block }\n')
+    expect(await advisoryFor(warned, block)).toEqual({})
+    // A malformed base suite loosens nothing.
+    const bad = await side('repro-bad', 'version: 1\nchecks: { tests: warn, recon-repro: warn }\n')
+    expect(await advisoryFor(bad, bad)).toEqual({})
+    expect(await advisoryFor(plain, plain)).toEqual({})
   })
 
   it("a change can't warn a check for itself, and can put one back to block", async () => {

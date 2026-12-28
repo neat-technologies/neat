@@ -87,6 +87,8 @@ export interface TerminalCallback {
   uiFlows?: UiReplayEvidence
   /** Each fetched finding the gate replayed, with its outcome (recon-worker.md rule 12). */
   findings?: WorkerFindingOutcome[]
+  /** Base's suite set `recon-repro: warn`; only ever beside `findings`, and absent means required (recon-worker.md rule 12). */
+  findingsAdvisory?: true
 }
 
 export interface WorkerFindingOutcome {
@@ -429,7 +431,14 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
   const phase = (p: WorkerPhase) => callback({ phase: p })
   const finish = async (t: TerminalCallback): Promise<number> => {
     if (await callback(t as unknown as Record<string, unknown>)) return 0
-    // ui-replay's per-flow evidence is the newest thing a callback carries: a control plane that doesn't take it yet
+    // Base's `warn` is the newest field: a control plane that doesn't take it gets the rest whole, and files
+    // `recon-repro` required, as it did before. No later fallback carries it (recon-worker.md rule 12).
+    if (lastStatus === 400 && t.findingsAdvisory !== undefined) {
+      const { findingsAdvisory: _advisory, ...rest } = t
+      if (await callback(rest)) return 0
+      t = rest
+    }
+    // ui-replay's per-flow evidence is the next newest thing a callback carries: a control plane that doesn't take it yet
     // keeps the rest (neat-infra#701).
     if (lastStatus === 400 && t.uiFlows !== undefined) {
       const { uiFlows: _uiFlows, ...rest } = t
@@ -620,7 +629,8 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       ...(workflows.workflows ? { workflows: workflows.workflows } : {}),
       ...(cases.cases ? { cases: cases.cases } : {}),
       ...(uiFlows.uiFlows ? { uiFlows: uiFlows.uiFlows } : {}),
-      ...(findings.length > 0 ? { findings } : {}),
+      // A relaxation is taken only from a known base: one the dispatch names (rule 12).
+      ...(findings.length > 0 ? { findings, ...(dispatch.baseCommit ? findingsAdvisoryOf(parsed) : {}) } : {}),
     })
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
@@ -736,6 +746,11 @@ export async function fetchFindings(url: string, auth: Record<string, string>, d
   } catch {
     return 'the control plane could not be reached'
   }
+}
+
+/** `findingsAdvisory` when the gate ran `recon-repro` as advisory, which only base's suite can set (rule 12). */
+export function findingsAdvisoryOf(record: GateRunRecord): { findingsAdvisory?: true } {
+  return Array.isArray(record.advisory) && record.advisory.includes('recon-repro') ? { findingsAdvisory: true } : {}
 }
 
 /**
