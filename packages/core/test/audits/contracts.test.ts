@@ -7875,6 +7875,20 @@ describe('Publish system contract (ADR-052)', () => {
     expect(job(yml, 'release')).toMatch(/gh release create/)
   })
 
+  it('the image ships each package\'s own dependencies and is checked before it is pushed (#2509)', () => {
+    const df = readFileSync(join(REPO_ROOT, 'Dockerfile'), 'utf8')
+    const img = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
+    const shipped = [...df.matchAll(/^COPY --from=builder \/repo\/packages\/([\w-]+)\/dist /gm)].map((m) => m[1])
+    expect(shipped).toContain('core')
+    for (const p of shipped) {
+      expect(df).toContain(`COPY --from=builder /repo/packages/${p}/node_modules ./packages/${p}/node_modules`)
+      expect(df).toMatch(new RegExp(`mkdir -p[^&]*packages/${p}/node_modules`))
+    }
+    const check = img.indexOf('scripts/check-image.mjs neat-image-check')
+    expect(check).toBeGreaterThan(-1)
+    expect(check).toBeLessThan(img.indexOf('push-by-digest=true'))
+  })
+
   it('publish workflow runs an auth smoke against the published image (ADR-073 §3 + container-publish)', () => {
     const yml = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
     // The container smoke must boot the image with NEAT_AUTH_TOKEN set and

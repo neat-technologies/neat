@@ -31,6 +31,13 @@ RUN npm ci
 COPY packages packages
 RUN npx turbo run build --filter=@neat.is/core --filter=@neat.is/mcp
 
+# npm gives a package its own node_modules when the root already holds another
+# version of a dependency. Which packages have one changes with the lockfile, so
+# every shipped package gets a folder here, empty or not, and the copies below
+# never depend on it.
+RUN mkdir -p packages/types/node_modules packages/instrumentation-registry/node_modules \
+  packages/core/node_modules packages/mcp/node_modules
+
 FROM node:20-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
@@ -45,6 +52,12 @@ ENV PORT=8080
 ENV OTEL_PORT=4318
 
 COPY --from=builder /repo/node_modules ./node_modules
+# Each package's own dependencies. Without these a package loads the root's
+# version instead, or none: scripts/check-image.mjs checks both.
+COPY --from=builder /repo/packages/types/node_modules ./packages/types/node_modules
+COPY --from=builder /repo/packages/instrumentation-registry/node_modules ./packages/instrumentation-registry/node_modules
+COPY --from=builder /repo/packages/core/node_modules ./packages/core/node_modules
+COPY --from=builder /repo/packages/mcp/node_modules ./packages/mcp/node_modules
 COPY --from=builder /repo/packages/types/dist ./packages/types/dist
 COPY --from=builder /repo/packages/types/package.json ./packages/types/package.json
 # neatd requires @neat.is/instrumentation-registry at runtime; the node_modules

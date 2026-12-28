@@ -29,7 +29,7 @@ import { NEON_STATEMENTS_QUERY } from '../src/connectors/neon/client.js'
 import { STATEMENTS_QUERY as SUPABASE_STATEMENTS_QUERY } from '../src/connectors/supabase/postgres-client.js'
 
 describe('Neon pg_stat_statements client', () => {
-  it('uses a read-only session and a bounded statement query through the DB junction', async () => {
+  it('uses a read-only transaction, never a session setting, and a bounded statement query through the DB junction', async () => {
     const calls: Array<{ text: string; values?: unknown[] }> = []
     let ended = false
     const client: NeonPgClientLike = {
@@ -51,9 +51,14 @@ describe('Neon pg_stat_statements client', () => {
     )
 
     expect(rows).toHaveLength(1)
-    expect(calls[0]?.text).toBe('SET default_transaction_read_only = on')
-    expect(calls[1]?.text).toContain('from pg_stat_statements')
-    expect(calls[1]?.values).toEqual([25])
+    // A session setting would stay on a pooled connection for the app that gets it next (#2509).
+    expect(calls.map((c) => c.text)).toEqual([
+      'BEGIN READ ONLY',
+      'SET LOCAL statement_timeout = 8000',
+      NEON_STATEMENTS_QUERY,
+      'COMMIT',
+    ])
+    expect(calls[2]?.values).toEqual([25])
     expect(ended).toBe(true)
   })
 

@@ -74,6 +74,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The script comes from the commit this workflow runs at, not from the tag:
+      # an older tag has no such script, and rebuilding it still has to pass.
+      - uses: actions/checkout@v4
+        with:
+          path: .image-check
+          sparse-checkout: scripts/check-image.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Build ${{ matrix.arch }} for the check
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: neat-image-check:latest
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=image-${{ matrix.arch }}
+
+      # Nothing is pushed until every command the image ships has started and
+      # every package finds the dependency versions it declares. The build below
+      # reuses these layers.
+      - name: Start everything the image ships
+        timeout-minutes: 5
+        run: node .image-check/scripts/check-image.mjs neat-image-check:latest
+
       - name: Build and push ${{ matrix.arch }} by digest
         id: build
         uses: docker/build-push-action@v5

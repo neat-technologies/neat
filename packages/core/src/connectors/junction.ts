@@ -414,19 +414,15 @@ export interface DbJunctionPolicy {
 }
 
 /**
- * A `pg` query has no portable, version-safe cancel-on-timeout the way
- * `AbortController` gives `fetch` (node-postgres's own cancel path is a
- * separate wire message, not a drop-in `signal` option on `Client#query` for
- * the version range this workspace pins — see postgres-client.ts's header
- * comment on why `pg`'s default import is used at all). `dbJunction`'s
- * timeout is therefore "stop waiting and let the caller retry with a fresh
- * connection," not "cancel the in-flight query on the wire" — stated
- * honestly here rather than implying a cancellation guarantee this
- * dependency doesn't give.
+ * A `pg` query has no `signal` the way `fetch` does, so `dbJunction`'s own
+ * timeout only stops waiting and lets the caller retry on a fresh connection.
+ * Ending the abandoned read is the read's job: `postgres-read.ts` gives the
+ * statement a shorter limit in the database, and closes a socket that gets no
+ * answer.
  */
 export class DbJunctionTimeoutError extends Error {
   constructor(ms: number) {
-    super(`junction: db query exceeded its ${ms}ms timeout`)
+    super(`the database did not answer within ${ms / 1000} s`)
     this.name = 'DbJunctionTimeoutError'
   }
 }

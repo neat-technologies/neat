@@ -15,6 +15,7 @@
 
 import type { NeatGraph } from '../../graph.js'
 import type { ResolveConnectorTarget } from '../index.js'
+import { DbJunctionTimeoutError } from '../junction.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import { boundedSupabaseLogWindow, fetchSupabaseEdgeLogs } from './client.js'
 import { diffPgStatStatementsToSignals, mapEdgeLogRowsToSignals, type StatementBaseline } from './map.js'
@@ -77,7 +78,10 @@ function postgresFailureReason(err: unknown): string {
       return 'Postgres credential rejected'
     case '3D000':
       return 'database not found'
+    case '57014':
+      return 'the database took too long to answer'
     default: {
+      if (err instanceof DbJunctionTimeoutError) return err.message
       const name = err instanceof Error && err.name ? err.name : 'Error'
       return code ? `${name} ${code}` : name
     }
