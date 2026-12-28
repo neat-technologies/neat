@@ -11,9 +11,9 @@ import { conditionsOf } from '../src/recon-worker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 import { inOrder } from '../src/sandbox/app.js'
 import { readPlainFile, writeInCopy } from '../src/sandbox/context.js'
-import { planMigrations } from '../src/sandbox/empty-database.js'
+import { planMigrations, planSeed, seedFor } from '../src/sandbox/empty-database.js'
 import { exampleSettingsWay, stoppedByKeyAlone } from '../src/sandbox/second-way.js'
-import { currentSettingsRun, withoutSchemaCommands } from '../src/sandbox/settings-run.js'
+import { currentSettingsRun, portSetting, withoutSchemaCommands } from '../src/sandbox/settings-run.js'
 import { sandboxOpenApiProvider } from '../src/sandbox/openapi-provider.js'
 import { sandboxStepsProvider } from '../src/sandbox/steps-provider.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
@@ -39,6 +39,8 @@ interface Behaviour {
   says?: string
   /** What its app answers at `/x`. */
   answers?: number
+  /** The port its app listens on, itself or in a setting. Every port answers when it isn't set. */
+  listens?: number | string
   /** How its first runs of the tests, or starts of the app, end whatever else is set; then as the rest says. */
   turns?: Array<'works' | 'broken' | 'refused' | 'killed'>
 }
@@ -72,6 +74,8 @@ function docker() {
   const exited = new Map<string, { err: string; out?: string; code?: number }>()
   const turned = new Map<string, number>()
   let answering: Side = {}
+  let listening: number | undefined
+  const asked: number[] = []
   const log: string[] = []
   const exec: Exec = async (_cmd, args) => {
     const after = (flag: string): string => args[args.indexOf(flag) + 1]!
@@ -103,6 +107,11 @@ function docker() {
     if (!image) {
       if (args.some((a) => a.startsWith('postgres:'))) log.push('database')
       const requests = args[args.length - 1]!
+      if (requests.startsWith('[')) {
+        const port = Number(new URL(args[args.length - 2]!).port)
+        asked.push(port)
+        if (listening !== undefined && port !== listening) return ok({ stdout: JSON.stringify((JSON.parse(requests) as unknown[]).map(() => ({ status: null }))) })
+      }
       return ok({ stdout: requests.startsWith('[') ? JSON.stringify((JSON.parse(requests) as Array<{ path: string }>).map((q) => ({ status: q.path === '/x' ? (answering.answers ?? 200) : 200 }))) : '' })
     }
     const db = after('--network').startsWith('container:')
@@ -121,13 +130,18 @@ function docker() {
     const turn = image.side.turns?.[nth]
     if (turn === 'refused') return log.push(`${app ? 'app' : 'tests'}: refused`), ok({ code: 125 })
     const works = turn ? turn === 'works' : !image.side.broken && missing.length === 0 && (!image.side.database || db)
-    if (app) answering = image.side
+    if (app) {
+      answering = image.side
+      const { listens } = image.side
+      const given = (name: string): string | undefined => image.env[name] ?? args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1)
+      listening = typeof listens === 'string' ? Number(given(listens)) : listens
+    }
     log.push(`${app ? 'app' : 'tests'}${Object.keys(image.env).length > 0 ? ' with settings' : ''}${db ? ' on a database' : ''}: ${works}`)
     if (turn === 'killed') return app ? (exited.set(after('--name'), { err: '', code: 137 }), ok()) : ok({ code: 137 })
     if (app && !works) exited.set(after('--name'), missing.length > 0 && !image.side.broken ? { err: image.side.says ?? `Error: ${missing[0]} is required\n`, out: image.side.then } : { err: 'TypeError: x is not a function\n' })
     return ok({ code: app || works ? 0 : 1, stderr: !app && image.side.absent ? `sh: 1: ${image.side.absent}: not found\n` : '' })
   }
-  return { exec, log, images }
+  return { exec, log, images, asked }
 }
 
 const routes = (): GateContext['headGraph'] => {
@@ -149,7 +163,7 @@ const ASKED = {
   '.neat/qa.json': JSON.stringify({ steps: [{ name: 'reads x', request: { method: 'GET', path: '/x' }, expect: { status: 200 } }] }),
 }
 async function gate(check: Check, base: Side, head: Side, changedPaths: string[] = [], o: { wrap?: Wrap; prepare?: (ctx: GateContext) => Promise<void>; provider?: (exec: Exec) => GateConditionProvider } = {}) {
-  const { exec: plain, log, images } = docker()
+  const { exec: plain, log, images, asked } = docker()
   const exec = o.wrap ? o.wrap(plain) : plain
   const ctx = { baseDir: await checkout(base), headDir: await checkout(head), baseGraph: routes(), headGraph: routes(), changedPaths } as unknown as GateContext
   await o.prepare?.(ctx)
@@ -165,7 +179,7 @@ async function gate(check: Check, base: Side, head: Side, changedPaths: string[]
   expect(verdict.conditions[0]!.setBeforeDeploy).toEqual(c.setBeforeDeploy)
   const sent = conditionsOf({ verdict } as unknown as GateRunRecord)[0]!
   expect([sent.ranWith, sent.setBeforeDeploy]).toEqual([c.ranWith, c.setBeforeDeploy])
-  return { ...c, log, images }
+  return { ...c, log, images, asked }
 }
 
 const EXAMPLE = 'DATABASE_URL=postgres://<USER>:<PASS>@localhost:5432/<DB>\nMODE=dev\nAUTH_SECRET=\n'
@@ -878,4 +892,95 @@ it('reads no schema or migrations through a linked folder', async () => {
   await fs.unlink(path.join(dir, 'prisma'))
   await fs.cp(away, path.join(dir, 'prisma'), { recursive: true })
   expect(await planMigrations(dir)).toEqual(['node_modules/.bin/prisma', 'db', 'push'])
+})
+
+describe('the port an app takes from its example settings (section 11)', () => {
+  const side: Side = { example: 'APP_PORT=3001\nMODE=dev\n', needs: ['MODE'] }
+
+  it.each([
+    ['its own setting', 'APP_PORT', 3001],
+    ['the `PORT` NEAT gives it', 'PORT', 3001],
+    // Compose only publishes on APP_PORT, and the app has its own port written in.
+    ['its own code', 3000, 3000],
+  ] as const)('asks an app that takes its port from %s', async (_from, listens, answers) => {
+    const r = await gate('routes', { ...side, listens }, { ...side, listens })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.asked.at(-1)).toBe(answers)
+  })
+
+  it('still fails a break in an app on that port', async () => {
+    const r = await gate('routes', { ...side, listens: 'APP_PORT' }, { ...side, listens: 'APP_PORT', answers: 500 })
+    expect(r.status, r.detail).toBe('fail')
+  })
+
+  it('names the setting, never its value, when neither port answers', async () => {
+    const qa = { '.neat/qa.json': JSON.stringify({ app: { ready: { timeoutSeconds: 1 } } }) }
+    const r = await gate('routes', { ...side, listens: 9999, files: qa }, { ...side, listens: 9999, files: qa })
+    expect(r.status).toBe('unknown')
+    expect(r.asked).toContain(3000)
+    expect(r.detail).not.toContain('3001')
+    expect(r.coverage?.note ?? '').not.toContain('3001')
+  })
+
+  it('never asks another port than the one the repo declares', async () => {
+    const files = { '.neat/qa.json': JSON.stringify({ app: { port: 4000 } }) }
+    const r = await gate('routes', { ...side, listens: 4000, files }, { ...side, listens: 4000, files })
+    expect(r.status, r.detail).toBe('pass')
+    expect(new Set(r.asked)).toEqual(new Set([4000]))
+  })
+
+  it.each([
+    [{ APP_PORT: '3001' }, { name: 'APP_PORT', port: 3001 }],
+    [{ APP_PORT: '4000', API_PORT: '4000' }, { name: 'APP_PORT', port: 4000 }],
+    [{ API_PORT: '4000', WEB_PORT: '3000' }, null],
+    [{ APP_PORT: '' }, null],
+    [{ APP_PORT: '0' }, null],
+    [{ APP_PORT: '70000' }, null],
+    [{ APP_PORT: '3001:3000' }, null],
+    [{ REDIS_PORT: '6379', DB_PORT: '5432', SMTP_PORT: '25' }, null],
+  ])('reads %j as %j', (env, port) => expect(portSetting(env as Record<string, string>)).toEqual(port))
+})
+
+describe('Prisma’s own config file (section 11)', () => {
+  const PRISMA = 'node_modules/.bin/prisma'
+  const schema = { 'prisma/schema.prisma': 'datasource db {\n provider = "postgresql"\n}\n' }
+  const migrated = { ...schema, 'prisma/migrations/1_a/migration.sql': 'select 1;' }
+  const config = (seed = ''): string => `export default defineConfig({ schema: './schema.prisma', migrations: { path: './migrations'${seed} } })\n`
+  const SEED = ", seed: 'tsx prisma/seed.ts'"
+  const repo = (files: Record<string, string>, pkg: object = {}): Promise<string> => checkout({ files: { 'package.json': JSON.stringify({ name: 'made-up', ...pkg }), ...files } })
+
+  it('is passed when Prisma would not find it, and only then', async () => {
+    const inFolder = { 'prisma/prisma.config.ts': config() }
+    expect(await planMigrations(await repo({ ...migrated, ...inFolder }))).toEqual([PRISMA, 'migrate', 'deploy', '--config', 'prisma/prisma.config.ts'])
+    expect(await planMigrations(await repo({ ...schema, 'prisma/prisma.config.mjs': config() }))).toEqual([PRISMA, 'db', 'push', '--config', 'prisma/prisma.config.mjs'])
+    for (const found of ['prisma.config.ts', '.config/prisma.ts']) expect(await planMigrations(await repo({ ...migrated, ...inFolder, [found]: config() }))).toEqual([PRISMA, 'migrate', 'deploy'])
+    expect(await planMigrations(await repo(migrated))).toEqual([PRISMA, 'migrate', 'deploy'])
+  })
+
+  it('is passed to the seed only when the seed is in it', async () => {
+    const file = 'prisma/prisma.config.ts'
+    const inPackage = { prisma: { seed: 'tsx seed.ts' } }
+    expect(await planSeed(await repo({ [file]: config(SEED) }))).toEqual([PRISMA, 'db', 'seed', '--config', file])
+    expect(await planSeed(await repo({ 'prisma.config.ts': config(SEED) }))).toEqual([PRISMA, 'db', 'seed'])
+    // Given the file, Prisma would ignore the seed in package.json and still exit 0.
+    expect(await planSeed(await repo({ [file]: config() }, inPackage))).toEqual([PRISMA, 'db', 'seed'])
+    expect(await planSeed(await repo({ [file]: `// seed: 'x'\n/* seed: 'y' */\n${config()}` }))).toBeNull()
+  })
+
+  it('is each side’s own', async () => {
+    const base = await repo({ 'prisma/prisma.config.ts': config(SEED) })
+    expect(await seedFor(base, await repo({ 'prisma.config.ts': config(SEED) }))).toEqual([PRISMA, 'db', 'seed'])
+    expect(await seedFor(base, await repo({ 'prisma/prisma.config.js': config(SEED) }))).toEqual([PRISMA, 'db', 'seed', '--config', 'prisma/prisma.config.js'])
+    expect(await seedFor(base, await repo({}))).toBeNull()
+  })
+
+  it('is never read through a link out of the repository', async () => {
+    const away = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-outside-'))
+    dirs.push(away)
+    await fs.writeFile(path.join(away, 'c.ts'), config(SEED))
+    const dir = await repo(migrated)
+    await fs.symlink(path.join(away, 'c.ts'), path.join(dir, 'prisma/prisma.config.ts'))
+    expect(await planMigrations(dir)).toEqual([PRISMA, 'migrate', 'deploy'])
+    expect(await planSeed(dir)).toBeNull()
+  })
 })

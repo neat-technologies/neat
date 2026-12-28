@@ -28,6 +28,27 @@ const hasEntry = async (dir: string, folder: string, fits: (name: string) => boo
   !(await leavesRepository(dir, folder)) && (await fs.readdir(folder).then((names) => names.some(fits), () => false))
 
 const BIN = 'node_modules/.bin'
+const CONFIG_EXTS = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs']
+
+/** The repo's Prisma config file: whether Prisma needs its path (it looks only at the root and in `.config`), and whether it names a seed. */
+async function prismaConfig(dir: string): Promise<{ args: string[]; seed: boolean }> {
+  for (const [stem, found] of [['prisma.config', true], ['.config/prisma', true], ['prisma/prisma.config', false]] as const) {
+    for (const ext of CONFIG_EXTS) {
+      const text = await readPlainFile(dir, `${stem}.${ext}`)
+      if (text === null) continue
+      const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+      return { args: found ? [] : ['--config', `${stem}.${ext}`], seed: /(?:^|[\s{,])seed\s*:/.test(code) }
+    }
+  }
+  return { args: [], seed: false }
+}
+
+/** The repo's own Prisma seed. Given a config file, Prisma ignores a seed in `package.json`, so the file is passed only for its own. */
+async function prismaSeedOf(dir: string): Promise<string[] | null> {
+  const config = await prismaConfig(dir)
+  if (config.seed) return [`${BIN}/prisma`, 'db', 'seed', ...config.args]
+  return (await scriptsOf(dir)).prismaSeed ? [`${BIN}/prisma`, 'db', 'seed'] : null
+}
 
 /** The repo's own migrations or schema push, as one command, or null when it has none NEAT knows. */
 export async function planMigrations(dir: string): Promise<string[] | null> {
@@ -38,7 +59,7 @@ export async function planMigrations(dir: string): Promise<string[] | null> {
   for (const at of ['prisma/schema.prisma', 'schema.prisma']) {
     if ((await readPlainFile(dir, at)) === null) continue
     const migrations = await hasEntry(dir, path.join(dir, path.dirname(at), 'migrations'), (n) => n !== 'migration_lock.toml')
-    return [`${BIN}/prisma`, ...(migrations ? ['migrate', 'deploy'] : ['db', 'push'])]
+    return [`${BIN}/prisma`, ...(migrations ? ['migrate', 'deploy'] : ['db', 'push']), ...(await prismaConfig(dir)).args]
   }
   for (const ext of ['ts', 'mts', 'js', 'mjs', 'cjs']) {
     const config = await readPlainFile(dir, `drizzle.config.${ext}`)
@@ -57,17 +78,17 @@ export async function planMigrations(dir: string): Promise<string[] | null> {
 export async function seedFor(baseDir: string, dir: string): Promise<string[] | null> {
   const seed = await planSeed(baseDir)
   if (!seed || dir === baseDir) return seed
-  const { scripts, prismaSeed } = await scriptsOf(dir)
-  const has = seed[1] === 'run' ? typeof scripts[seed[2]!] === 'string' : prismaSeed
-  return has ? seed : planSeed(dir)
+  // Prisma's is one command, with each side's own config file.
+  if (seed[1] !== 'run') return (await prismaSeedOf(dir)) ?? planSeed(dir)
+  return typeof (await scriptsOf(dir)).scripts[seed[2]!] === 'string' ? seed : planSeed(dir)
 }
 
 /** A repo's own seed. */
 export async function planSeed(baseDir: string): Promise<string[] | null> {
-  const { scripts, prismaSeed } = await scriptsOf(baseDir)
+  const { scripts } = await scriptsOf(baseDir)
   const script = firstScript(scripts, ['db:seed', 'seed', 'seed:run'])
   if (script) return [await packageManagerOf(baseDir), 'run', script]
-  return prismaSeed ? [`${BIN}/prisma`, 'db', 'seed'] : null
+  return prismaSeedOf(baseDir)
 }
 
 /**

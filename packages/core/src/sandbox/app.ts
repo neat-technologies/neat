@@ -24,7 +24,7 @@ import {
 import { holdResources, type SandboxResources } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
 import { monorepoGlobs } from './test-scope.js'
-import { currentSettingsRun, leaveSchemaOut, withSettingsEnv, writeSettings, type EmptyDatabase, type PrintedLine } from './settings-run.js'
+import { currentSettingsRun, leaveSchemaOut, portSetting, withSettingsEnv, writeSettings, type EmptyDatabase, type PrintedLine } from './settings-run.js'
 import { BuildContextError, copyBuildContext, envNote, leavesRepository } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { withoutOutsideDatabases } from './outside-address.js'
@@ -405,7 +405,11 @@ export async function withSandboxedApp<T>(
   // out of the repository (context.ts).
   if (useRepoDockerfile && (await leavesRepository(dir, repoDockerfile))) return fail('outside-repo', "the repo's Dockerfile points outside the repository, so NEAT did not build from it")
   const declaredPort = appConfig.port ?? (useRepoDockerfile ? await exposedPort(repoDockerfile) : null)
-  const port = declaredPort ?? DEFAULT_PORT
+  // With no port declared, the app's own setting may say one (section 11). Compose may only publish on it, so NEAT's default is asked too.
+  const fromSettings = declaredPort === null && settings ? portSetting(settings.env) : null
+  const firstPort = declaredPort ?? fromSettings?.port ?? DEFAULT_PORT
+  const ports = fromSettings ? [...new Set([firstPort, DEFAULT_PORT])] : [firstPort]
+  let port = firstPort
   const readyPath = appConfig.ready?.path ?? '/'
   const readyMs = (appConfig.ready?.timeoutSeconds ?? DEFAULT_READY_SECONDS) * 1000
 
@@ -532,7 +536,7 @@ export async function withSandboxedApp<T>(
       neatFolder = before.folder
       extraEnv = before.env ?? {}
     }
-    const env = { PORT: String(port), ...(settings ? withoutOutsideDatabases(appConfig.env ?? {}).values : (appConfig.env ?? {})), ...(settings?.env ?? {}), ...extraEnv }
+    const env = { PORT: String(firstPort), ...(settings ? withoutOutsideDatabases(appConfig.env ?? {}).values : (appConfig.env ?? {})), ...(settings?.env ?? {}), ...extraEnv }
     // What started the app, for a reason that says exactly what ran (neat#2214): never the
     // command's text, which is the repo's, only where it came from and as whom.
     const startedBy = appConfig.start
@@ -570,15 +574,20 @@ export async function withSandboxedApp<T>(
           const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
           return refusal('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
         }
-        const probe = await drive([{ method: 'GET', path: readyPath }], Math.min(20_000, Math.max(1, withinMs - (Date.now() - started))))
-        if (probe && probe[0] && probe[0].status !== null) {
-          ready = true
-          break
+        for (const candidate of ports) {
+          port = candidate
+          const probe = await drive([{ method: 'GET', path: readyPath }], Math.min(20_000, Math.max(1, withinMs - (Date.now() - started))))
+          ready = probe?.[0] !== undefined && probe[0].status !== null
+          if (ready) break
         }
+        if (ready) break
         await sleep(READY_POLL_MS)
       }
       if (!ready) {
         // On NEAT's own guess at the port, the repo has a port to say, not an app that's too slow (neat-c7's review).
+        if (fromSettings) {
+          return refusal('port-guessed', `the app did not answer on the port ${fromSettings.name} names in its example settings, or on ${DEFAULT_PORT}, NEAT's default, within ${Math.round(readyMs / 1000)}s: set app.port in .neat/qa.json`)
+        }
         if (declaredPort === null) {
           return refusal('port-guessed', `the app did not answer on port ${port}, NEAT's default, within ${Math.round(readyMs / 1000)}s: set app.port in .neat/qa.json`)
         }

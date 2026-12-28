@@ -107,6 +107,15 @@ export function withSettingsEnv(dockerfile: string, env: Record<string, string>)
   return lines.length === 0 ? dockerfile : dockerfile.replace(/^COPY .*$/m, (copy) => [copy, ...lines].join('\n'))
 }
 
+const APP_PORT = /^(?:APP|SERVER|HTTP|API|WEB|BACKEND)_PORT$/
+/** The setting that says which port the app listens on, or null when none does or they don't agree. */
+export function portSetting(env: Record<string, string>): { name: string; port: number } | null {
+  const found = Object.entries(env).filter(([name]) => APP_PORT.test(name))
+  const [name, value = ''] = found[0] ?? []
+  if (!name || !/^[1-9]\d{0,4}$/.test(value) || Number(value) > 65535 || found.some(([, v]) => v !== value)) return null
+  return { name, port: Number(value) }
+}
+
 /** Write the settings' `.env` into the image's copy of the checkout, and keep the repo's `.dockerignore` from dropping it. */
 export async function writeSettings(contextDir: string, settings: Settings): Promise<void> {
   if (settings.file === null) return
