@@ -266,6 +266,21 @@ describe('a check that boots the app, with example settings (neat#2485)', () => 
     expect(r.coverage?.note).toContain('`MAIL_API_KEY`')
   })
 
+  it('never fails a change that does nothing, or that only names a key its app runs without', async () => {
+    const warns: Side = { example: 'A=1\n', needs: ['MAIL_API_KEY'], says: 'MAIL_API_KEY is not set\nlistening\n' }
+    expect((await gate('routes', warns, warns)).status).toBe('unknown')
+    const works: Side = { example: 'A=1\n' }
+    const named: Side = { example: 'A=1\nMAIL_API_KEY=\n' }
+    expect((await gate('routes', works, named)).status).toBe('pass')
+    // A machine too busy to start either app, once head has failed to start twice.
+    let boots = 0
+    const r = await gate('routes', works, { ...named, broken: true }, [], {
+      wrap: (exec) => async (c, a, o) => (a[0] === 'run' && a.includes('--detach') && !a.some((x) => x.startsWith('postgres:')) && ++boots === 4 ? ok({ code: 1 }) : exec(c, a, o)),
+    })
+    expect(boots).toBe(4)
+    expect(r.status, r.detail).toBe('unknown')
+  })
+
   it('stays as it is today when the example does not add the key', async () => {
     const r = await gate('routes', { example: 'A=1\nMAIL_API_KEY=\n' }, { example: 'A=1\nMAIL_API_KEY=\n', needs: ['MAIL_API_KEY'] })
     expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
@@ -273,6 +288,7 @@ describe('a check that boots the app, with example settings (neat#2485)', () => 
 })
 
 describe('an app that says what stopped it', () => {
+  const on = (text: string, stream: 'stdout' | 'stderr' = 'stderr', at = 0) => text.split('\n').slice(0, -1).map((l, i) => ({ text: l, at: at + i, stream }))
   it.each([
     'Error: NEW_KEY is required\n    at Object.<anonymous> (/app/s.js:3:9)\n\nNode.js v22.1.0\n',
     "> x@1.0.0 start\n> node s.js\n\n/app/s.js:1\nif (!process.env.NEW_KEY) throw new Error('NEW_KEY is required')\n                          ^\n\nError: NEW_KEY is required\n    at x (/app/s.js:1:33)\n\nNode.js v26.1.0\nnpm error Lifecycle script `start` failed with error:\nnpm error code 1\nnpm error path /app\nnpm error command failed\nnpm error command sh -c node s.js\n",
@@ -284,7 +300,15 @@ describe('an app that says what stopped it', () => {
     'Error: Please provide a valid NEW_KEY in the environment\n',
     'Missing NEW_KEY\n ELIFECYCLE  Command failed with exit code 1.\n',
     'Missing NEW_KEY\nerror Command failed with exit code 1.\ninfo Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.\n',
-  ])('is read as the key alone: %j', (out) => expect(stoppedByKeyAlone(out, ['NEW_KEY'])).toBe(true))
+  ])('is read as the key alone: %j', (out) => expect(stoppedByKeyAlone(on(out), ['NEW_KEY'])).toBe(true))
+
+  it('counts a line of the other stream too close to order as after the key', () => {
+    const key = on('NEW_KEY is not set\n', 'stderr', 1_000_000)
+    const said = (at: number) => on('starting\n', 'stdout', at)
+    expect(stoppedByKeyAlone([...said(900_000), ...key], ['NEW_KEY'])).toBe(true)
+    expect(stoppedByKeyAlone([...said(1_000_000), ...key], ['NEW_KEY'])).toBe(false)
+    expect(stoppedByKeyAlone([...said(995_000), ...key], ['NEW_KEY'])).toBe(false)
+  })
 
   it.each([
     'Error: MY_NEW_KEY is required\n',
@@ -301,12 +325,17 @@ describe('an app that says what stopped it', () => {
     'Missing NEW_KEY\nKilled\n',
     'NEW_KEY is not set\nDatabase schema is out of date\n',
     'NEW_KEY is not set\nlistening on 3000\n',
-  ])('is not: %j', (out) => expect(stoppedByKeyAlone(out, ['NEW_KEY'])).toBe(false))
+    // Brackets and frames that aren't part of that error.
+    'NEW_KEY is not set\n}\n',
+    'Invalid environment variables: {\n  NEW_KEY: [ "Required" ]\n}\n}\n',
+    'NEW_KEY is not set\nNode.js v26.1.0\n    at x (/app/s.js:1:33)\n',
+    'NEW_KEY is not set\nnpm error code 1\nNEW_KEY is not set\n',
+  ])('is not: %j', (out) => expect(stoppedByKeyAlone(on(out), ['NEW_KEY'])).toBe(false))
 })
 
 describe('what an app printed, in order', () => {
   it('joins the two streams by when Docker recorded each line', () => {
-    expect(inOrder('2026-01-01T00:00:01.5Z b\n2026-01-01T00:00:03Z d\n', '2026-01-01T00:00:01.25Z a\n2026-01-01T00:00:02.000000001Z   c\n')).toEqual(['a', 'b', '  c', 'd'])
+    expect(inOrder('2026-01-01T00:00:01.5Z b\n2026-01-01T00:00:03Z d\n', '2026-01-01T00:00:01.25Z a\n2026-01-01T00:00:02.000001Z   c\n')!.map((l) => l.text)).toEqual(['a', 'b', '  c', 'd'])
     expect(inOrder('', '')).toEqual([])
   })
   it('gives no answer for a line with no time', () => expect(inOrder('b\n', '2026-01-01T00:00:01Z a\n')).toBeNull())

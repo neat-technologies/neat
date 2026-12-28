@@ -23,7 +23,7 @@ import {
 import { holdResources, type SandboxResources } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
 import { monorepoGlobs } from './test-scope.js'
-import { currentSettingsRun, leaveSchemaOut, withSettingsEnv, writeSettings, type EmptyDatabase } from './settings-run.js'
+import { currentSettingsRun, leaveSchemaOut, withSettingsEnv, writeSettings, type EmptyDatabase, type PrintedLine } from './settings-run.js'
 import { BuildContextError, copyBuildContext, envNote } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { withoutOutsideDatabases } from './outside-address.js'
@@ -307,19 +307,25 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 const LOG_CAP = 256 * 1024
 /** All an exited app printed, and whether that is all of it. Read inside the run and never kept (section 11). */
-async function printed(exec: Exec, container: string): Promise<{ output: string; whole: boolean }> {
+async function printed(exec: Exec, container: string): Promise<{ lines: PrintedLine[]; whole: boolean }> {
   const r = await exec('docker', ['logs', '--timestamps', container], { timeoutMs: 10_000, outputCap: LOG_CAP })
   const lines = inOrder(r.stdout, r.stderr)
-  return { output: (lines ?? []).join('\n'), whole: lines !== null && r.code === 0 && !r.timedOut && r.stdout.length < LOG_CAP && r.stderr.length < LOG_CAP }
+  return { lines: lines ?? [], whole: lines !== null && r.code === 0 && !r.timedOut && r.stdout.length < LOG_CAP && r.stderr.length < LOG_CAP }
 }
 
-/** Two streams' lines in the order Docker recorded them, without their timestamps. Null when a line has none. */
-export function inOrder(stdout: string, stderr: string): string[] | null {
-  const read = `${stdout.replace(/\n$/, '')}\n${stderr.replace(/\n$/, '')}`.split('\n').filter((l) => l !== '')
-  const lines = read.map((l) => /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z ?(.*)$/s.exec(l))
-  if (lines.some((m) => m === null)) return null
-  // Fixed-width digits, so they sort as text. Equal times keep each stream's own order.
-  return lines.map((m) => ({ at: `${m![1]}.${(m![2] ?? '').padEnd(9, '0')}`, text: m![3]! })).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).map((l) => l.text)
+/** Two streams' lines by when Docker recorded each one. Null when a line has no time. */
+export function inOrder(stdout: string, stderr: string): PrintedLine[] | null {
+  const out: PrintedLine[] = []
+  for (const [stream, text] of [['stdout', stdout], ['stderr', stderr]] as const) {
+    for (const line of text.split('\n')) {
+      if (line === '') continue
+      const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z ?(.*)$/s.exec(line)
+      if (!m) return null
+      out.push({ text: m[3]!, at: Date.parse(`${m[1]}Z`) * 1000 + Number((m[2] ?? '').padEnd(6, '0').slice(0, 6)), stream })
+    }
+  }
+  // Equal times keep each stream's own order.
+  return out.sort((a, b) => a.at - b.at)
 }
 
 async function exposedPort(dockerfile: string): Promise<number | null> {

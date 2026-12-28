@@ -56,6 +56,13 @@ export interface EmptyDatabaseOptions {
   hold(kind: 'container' | 'network', name: string): void
 }
 
+/** One line an app printed: when Docker recorded it, in microseconds, and on which stream. */
+export interface PrintedLine {
+  text: string
+  at: number
+  stream: 'stdout' | 'stderr'
+}
+
 export interface SettingsRun {
   /** The settings one side runs with, or null for none. */
   forDir(dir: string): Settings | null
@@ -76,7 +83,7 @@ export interface SettingsRun {
   /** The build script ran without the part that needs a database. */
   schemaLeftOut: boolean
   /** Every side whose app exited before it answered, with what it printed. Never leaves the run. */
-  exited: Map<string, { output: string; whole: boolean }>
+  exited: Map<string, { lines: PrintedLine[]; whole: boolean }>
 }
 
 export const settingsRun = (o: Pick<SettingsRun, 'forDir' | 'baseDir' | 'database' | 'alone' | 'base' | 'baseNotFound'>): SettingsRun => ({ ...o, ran: new Set(), failed: new Map(), schemaLeftOut: false, exited: new Map() })

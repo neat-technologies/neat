@@ -6,7 +6,7 @@ import { withSandboxedApp } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { emptyDatabase } from './empty-database.js'
 import { readAddedSettings, readSettings, type AddedSettings } from './example-settings.js'
-import { settingsRun, withSettingsRun, type Settings, type SettingsRun } from './settings-run.js'
+import { settingsRun, withSettingsRun, type PrintedLine, type Settings, type SettingsRun } from './settings-run.js'
 import type { SandboxTestsEvidence } from './tests-provider.js'
 
 // A check's second way: the repo's example settings and an empty database (sandbox-qa.md section 11,
@@ -99,9 +99,11 @@ async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateP
   if (result.status === 'fail') return { ...result, detail: `${result.detail}; ran with ${code(added.added)}, which this change adds to its example settings` }
   if (added.noValue.length === 0 || result.reason === undefined || !NOT_BOOTED.has(result.reason)) return stillFailing(first, added)
   const exited = run.exited.get(ctx.headDir)
-  if (exited?.whole && stoppedByKeyAlone(exited.output, added.noValue)) {
+  if (exited?.whole && stoppedByKeyAlone(exited.lines, added.noValue)) {
     return withNote({ ...first, reason: 'service-exited', detail: `${first.detail}; it needs ${code(added.noValue)}, which this change adds, and ${NOT_MADE_UP}` } as GateProviderResult, fitted(added.noValue, (list) => `needs ${list} to start: ${NOT_MADE_UP}`))
   }
+  // Judged as any other failure: against base, which has to start again right after head failed twice.
+  if (!(await boots(newRun(ctx, () => base)))) return stillFailing(first, added)
   return failed(first, `the app starts on base and not with this change; it adds ${code(added.noValue)}, and ${NOT_MADE_UP}, so that may be why`, null, needsKey(added.noValue))
 }
 
@@ -111,11 +113,10 @@ const TROUBLE = /error|exception|fail|cannot|can't|could ?n[o']t|unable|missing|
 const ERRNO = /\bE[A-Z]{4,}\b/
 // What a runtime or a package manager prints around an error, and never the error itself.
 const AROUND = /^\s*(?:at .+|File ".+", line \d+.*|\^+|Node\.js v[\d.]+|Traceback \(most recent call last\):|throw .*|raise .*)\s*$/
-// The only text that may follow the line that names the key: the error's own stack frames, Node's
-// version, and the fixed lines npm, pnpm and Yarn print when a script fails.
+const FRAME = /^\s+at .+(?::\d+:\d+\)?|\((?:<anonymous>|native)\))$/
+// What may follow the line that names the key, besides its own stack frames and closing brackets:
+// Node's version, and the fixed lines npm, pnpm and Yarn print when a script fails.
 const FIXED = [
-  /^\s+at .+:\d+:\d+\)?$/,
-  /^\s+at .+\((?:<anonymous>|native)\)$/,
   /^Node\.js v\d+\.\d+\.\d+$/,
   /^npm (?:ERR!|error)(?: (?:code (?:1|ELIFECYCLE)|errno 1|path \/\S*|location \/\S*|workspace \S+|command failed|command sh -c .+|Lifecycle script `[\w:.-]+` failed with error:|\S+@\S+ [\w:.-]+: `.+`|Exit status 1|Failed at the \S+@\S+ [\w:.-]+ script\.|This is probably not a problem with npm\. There is likely additional logging output above\.|A complete log of this run can be found in:(?: \/\S+)?|\s*\/\S+\.log))?$/,
   /^\s?ELIFECYCLE\s+Command failed(?: with exit code 1)?\.$/,
@@ -137,29 +138,54 @@ const PLAIN_WORDS = new Set(
  * Whether an app's own startup output names one of `keys` as what stopped it, and says nothing else
  * went wrong. Strict on purpose: anything it can't read that way is a fail, never an `unknown`.
  */
-export function stoppedByKeyAlone(output: string, keys: readonly string[]): boolean {
-  const lines = output.split('\n')
+export function stoppedByKeyAlone(printed: readonly PrintedLine[], keys: readonly string[]): boolean {
+  const lines = printed.map((l) => l.text)
+  const names = (line: string): boolean => keys.some((k) => new RegExp(`(?<![A-Za-z0-9_])${k}(?![A-Za-z0-9_])`).test(line))
+  // Two streams' lines this close may have come in either order: the one beside the key's counts as after it.
+  const keyed = printed.filter((l) => names(l.text))
+  const beside = (l: PrintedLine): boolean => keyed.some((k) => k.stream !== l.stream && Math.abs(k.at - l.at) <= TOO_CLOSE_US)
+  if (printed.some((l) => l.text.trim() !== '' && !names(l.text) && beside(l) && !fixed(l.text))) return false
+
   let named = false
+  // Brackets the error opened and hasn't closed, and whether the line above is still its own print.
+  let open = 0
+  let own = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    if (!/[^\s{}[\](),;]/.test(line) || fixed(line)) continue
-    if (!named && AROUND.test(line)) continue
-    // Node quotes the line that threw, with a caret below it.
-    if (!named && /^\s*\^+\s*$/.test(lines[i + 1] ?? '')) continue
-    const own = keys.filter((k) => new RegExp(`(?<![A-Za-z0-9_])${k}(?![A-Za-z0-9_])`).test(line))
-    if (own.length === 0) {
-      // An app that warns about the key and carries on looks like one the key stopped.
-      if (named) return false
+    if (line.trim() === '') continue
+    if (!names(line)) {
+      if (named) {
+        // An app that warns about the key and carries on looks like one the key stopped.
+        const closes = /^[\s}\]),;]+$/.test(line) ? (line.match(/[}\])]/g) ?? []).length : 0
+        if (own && closes > 0 && closes <= open) open -= closes
+        else if (own && FRAME.test(line)) continue
+        else if (fixed(line)) own = false
+        else return false
+        continue
+      }
+      if (HEADING.test(line)) open = 0
+      open += depth(line)
+      if (AROUND.test(line) || fixed(line)) continue
+      // Node quotes the line that threw, with a caret below it.
+      if (/^\s*\^+\s*$/.test(lines[i + 1] ?? '')) continue
       if ((TROUBLE.test(line) || ERRNO.test(line)) && !HEADING.test(line)) return false
       continue
     }
+    if (!named && /^\s*\^+\s*$/.test(lines[i + 1] ?? '')) continue
+    if (named && !own) return false
     const words = keys.reduce((l, k) => l.replaceAll(k, ' '), line).match(/[A-Za-z0-9_']+/g) ?? []
     if (words.map((w) => w.toLowerCase().replaceAll("'", '')).some((w) => w !== '' && !PLAIN_WORDS.has(w))) return false
     // Naming the key is not enough: the line, or the heading above it, has to say it's wrong.
-    if (TROUBLE.test(line) || lines.slice(Math.max(0, i - 10), i).some((l) => HEADING.test(l))) named = true
+    const under = lines.slice(Math.max(0, i - 10), i).some((l) => HEADING.test(l))
+    if (!named && !under) open = 0
+    open = Math.max(0, open + depth(line))
+    if (TROUBLE.test(line) || under) named = own = true
   }
   return named
 }
+
+const TOO_CLOSE_US = 10_000
+const depth = (line: string): number => (line.match(/[{[(]/g) ?? []).length - (line.match(/[}\])]/g) ?? []).length
 
 const SAID = 3
 /** Setting names, each in a code span. They are plain identifiers, so nothing in one can end it. */
