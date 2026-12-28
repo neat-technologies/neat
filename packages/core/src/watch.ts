@@ -10,6 +10,7 @@ import { ensureCompatLoaded } from './compat.js'
 import { discoverServices, addServiceNodes } from './extract/services.js'
 import { isComposeFileName, isContainerFile } from './extract/shared.js'
 import { addServiceAliases } from './extract/aliases.js'
+import { withSharedManifests } from './extract/k8s-manifests.js'
 import { addFiles } from './extract/files.js'
 import { addSymbols } from './extract/symbols.js'
 import { addImports } from './extract/imports.js'
@@ -253,7 +254,12 @@ interface RunPhasesResult {
   durationMs: number
 }
 
-export async function runExtractPhases(
+/** Re-run the given extraction phases, as one pass. */
+export function runExtractPhases(...args: Parameters<typeof runPhases>): Promise<RunPhasesResult> {
+  return withSharedManifests(() => runPhases(...args))
+}
+
+async function runPhases(
   graph: NeatGraph,
   scanPath: string,
   phases: Set<ExtractPhase>,
@@ -299,7 +305,7 @@ export async function runExtractPhases(
     edgesAdded += r.edgesAdded
   }
   if (phases.has('imports')) {
-    const r = await addImports(graph, services)
+    const r = await addImports(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
     // The edited file's package imports were retired with its other edges.
