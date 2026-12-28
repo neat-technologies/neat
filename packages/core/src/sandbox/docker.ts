@@ -24,12 +24,14 @@ export interface ExecResult {
 // request container's `json` answers, app.ts).
 // `keepTail`: past the cap, keep the last `outputCap` characters as well as the first, joined by a
 // marker line, so a run's closing summary survives a chatty run (the tests check reads it).
-export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string; outputCap?: number; keepTail?: boolean }) => Promise<ExecResult>
+// `stopAtCap`: end the process once `outputCap` characters of stdout are there, for a caller that needs only
+// the start of what it would write.
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string; outputCap?: number; keepTail?: boolean; stopAtCap?: boolean }) => Promise<ExecResult>
 
 // Enough to read an exit summary, small enough that a chatty test run cannot fill memory.
 const OUTPUT_CAP = 64 * 1024
 
-export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPUT_CAP, keepTail = false }) =>
+export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPUT_CAP, keepTail = false, stopAtCap = false }) =>
   new Promise((resolve) => {
     // Once a stop signal has arrived nothing new is started and no call returns (cleanup.ts):
     // the run stays where it is while everything it made is removed, and the process then
@@ -70,6 +72,7 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPU
       const text = chunk.toString('utf8')
       const room = outputCap - stdout.length
       if (room > 0) stdout += text.slice(0, room)
+      if (stopAtCap && stdout.length >= outputCap) killGroup(child)
       if (keepTail && text.length > Math.max(room, 0)) stdoutTail = (stdoutTail + text.slice(Math.max(room, 0))).slice(-outputCap)
     })
     child.stderr!.on('data', (chunk: Buffer) => {
@@ -473,27 +476,48 @@ function firstTarEntry(tar: string): TarEntry | null {
   return null
 }
 
-// Read out of the stopped container by Docker itself, so nothing of the image's runs. Never kept.
-async function entryIn(exec: Exec, container: string, file: string): Promise<TarEntry | null> {
-  const r = await exec('docker', ['cp', `${container}:${file}`, '-'], { timeoutMs: 10_000 })
-  return firstTarEntry(r.stdout)
+type Entries = (file: string, bytes?: number) => Promise<TarEntry | null>
+
+// The question is asked once a run, and all of it together may take this long.
+const ENTRIES_TIMEOUT_MS = 15_000
+// Room for a file's header and an extended one before it.
+const HEADER_BYTES = 8 * 1024
+
+// Read out of the stopped container by Docker itself, so nothing of the image's runs. A folder comes with all that
+// is in it, so the copy ends once its header is there. Each is read once, and never kept past the question.
+function entriesOf(exec: Exec, container: string): Entries {
+  const deadline = Date.now() + ENTRIES_TIMEOUT_MS
+  const read = new Map<string, Promise<TarEntry | null>>()
+  const ask = async (file: string, bytes: number): Promise<TarEntry | null> => {
+    const timeoutMs = deadline - Date.now()
+    if (timeoutMs <= 0) return null
+    return firstTarEntry((await exec('docker', ['cp', `${container}:${file}`, '-'], { timeoutMs, outputCap: bytes, stopAtCap: true })).stdout)
+  }
+  return (file, bytes = HEADER_BYTES) => {
+    const known = read.get(file) ?? ask(file, bytes)
+    read.set(file, known)
+    return known
+  }
 }
 
 /** The home folder of the user an image asks for: its own passwd entry, else root's usual one. Null when it can't be told. */
-async function homeOfImageUser(exec: Exec, container: string, image: string): Promise<string | null> {
+async function homeOfImageUser(exec: Exec, entryIn: Entries, image: string): Promise<string | null> {
   const inspected = await exec('docker', ['image', 'inspect', '--format', '{{.Config.User}}', image], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
   const user = inspected.stdout.trim().split(':')[0] || '0'
-  const passwd = (await entryIn(exec, container, '/etc/passwd'))?.body ?? ''
+  const passwd = (await entryIn('/etc/passwd', OUTPUT_CAP))?.body ?? ''
   const row = passwd.split('\n').map((l) => l.split(':')).find((f) => f[0] === user || (/^\d+$/.test(user) && f[2] === String(Number(user))))
   const home = row?.[5] ?? (user === 'root' || Number(user) === 0 ? '/root' : '')
-  return /^\/[\w.-][\w./-]*$/.test(home) && !home.includes('..') ? home.replace(/\/+$/, '') : null
+  return home.length <= MAX_PATH_CHARS && /^\/[\w.-][\w./-]*$/.test(home) && !home.includes('..') ? home.replace(/\/+$/, '') : null
 }
 
 const MAX_NAMED_PATHS = 5
+// The passwd file and the output are the repository's. A longer path than this is skipped.
+const MAX_PATH_CHARS = 300
 
 /** Whether the output names something in the image user's home folder that is there and that NEAT's user can't read. */
 async function namesUnreadableHomePath(exec: Exec, container: string, image: string, output: string): Promise<boolean> {
-  const home = await homeOfImageUser(exec, container, image)
+  const entryIn = entriesOf(exec, container)
+  const home = await homeOfImageUser(exec, entryIn, image)
   if (!home) return false
   const [forcedUid, forcedGid] = UNPRIVILEGED_USER.split(':').map(Number)
   const closed = (e: TarEntry): boolean => {
@@ -502,13 +526,13 @@ async function namesUnreadableHomePath(exec: Exec, container: string, image: str
     return e.type === '5' ? (bits & 1) === 0 : e.type === '0' || e.type === '' ? (bits & 4) === 0 : false
   }
   const escaped = home.replace(/[.]/g, '\\$&')
-  const named = [...output.matchAll(new RegExp(`(?<![\\w./-])${escaped}(?:/[\\w.@+-]+)+`, 'g'))].map((m) => m[0].replace(/\.+$/, ''))
+  const named = [...output.matchAll(new RegExp(`(?<![\\w./-])${escaped}(?:/[\\w.@+-]+)+`, 'g'))].filter((m) => m[0].length <= MAX_PATH_CHARS).map((m) => m[0].replace(/\.+$/, ''))
   for (const file of [...new Set(named)].filter((f) => !f.split('/').includes('..')).slice(0, MAX_NAMED_PATHS)) {
-    const entry = await entryIn(exec, container, file)
+    const entry = await entryIn(file)
     if (!entry) continue
     if (closed(entry)) return true
     for (let dir = path.posix.dirname(file); dir.length >= home.length; dir = path.posix.dirname(dir)) {
-      const above = await entryIn(exec, container, dir)
+      const above = await entryIn(dir)
       if (above && closed(above)) return true
     }
   }
