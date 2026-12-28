@@ -1,0 +1,87 @@
+import { afterAll, describe, expect, it } from 'vitest'
+import { spawnSync } from 'node:child_process'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { GateContext } from '../src/gate-providers.js'
+import { spawnExec, type Exec } from '../src/sandbox/docker.js'
+import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
+
+// A change whose tests call a command the sandbox image doesn't have, in real Docker through the
+// real provider (neat#2483). Opt in with NEAT_DOCKER_E2E=1.
+const run = process.env.NEAT_DOCKER_E2E === '1' && spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
+const dirs: string[] = []
+afterAll(async () => {
+  for (const d of dirs) await fs.rm(d, { recursive: true, force: true })
+})
+
+type Files = Record<string, string>
+async function checkout(files: Files): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-missing-e2e-'))
+  dirs.push(dir)
+  for (const [name, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true })
+    await fs.writeFile(path.join(dir, name), text)
+  }
+  for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.email=e2e@neat.local', '-c', 'user.name=e2e', 'commit', '-qm', 'made up']]) {
+    expect(spawnSync('git', args, { cwd: dir }).status).toBe(0)
+  }
+  return dir
+}
+
+async function gate(base: Files, change: Files) {
+  let runs = 0
+  const exec: Exec = async (cmd, args, opts) => {
+    if (args[0] === 'run' && !args.some((a) => a.includes('command -v'))) runs++
+    return spawnExec(cmd, args, opts)
+  }
+  const ctx = { baseDir: await checkout(base), headDir: await checkout({ ...base, ...change }), changedPaths: Object.keys(change) } as unknown as GateContext
+  const r = await sandboxTestsProvider({ exec }).run(ctx)
+  console.log(`  ${r.status}: ${r.detail}`)
+  return { ...r, runs }
+}
+
+const NODE: Files = {
+  'package.json': JSON.stringify({ name: 'made-up', version: '1.0.0', scripts: { test: 'node --test' } }),
+  'a.test.js': "require('node:test')('passes', () => {})\n",
+}
+const NOTE = "NEAT's sandbox has no `jq`, which may be why"
+const calls = (tool: string): string => `require('node:test')('calls a tool', () => { require('node:child_process').execFileSync('${tool}', ['--version']) })\n`
+const PYTHON: Files = { 'requirements.txt': 'pytest==8.4.2\n', 'tests/test_a.py': 'def test_passes():\n    pass\n' }
+const WORKSPACES: Files = {
+  'package.json': JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }),
+  ...Object.fromEntries(
+    ['a', 'b'].flatMap((n) => [
+      [`packages/${n}/package.json`, JSON.stringify({ name: n, version: '1.0.0', scripts: { test: 'node --test' } })],
+      [`packages/${n}/x.test.js`, "require('node:test')('passes', () => {})\n"],
+    ]),
+  ),
+}
+
+describe.skipIf(!run)('a change whose tests call a command only the sandbox lacks, in real Docker', () => {
+  it.each([
+    ['Node', NODE, { 'b.test.js': calls('jq') }],
+    ['Python', PYTHON, { 'tests/test_b.py': "import subprocess\n\ndef test_tool():\n    subprocess.run(['jq', '--version'], check=True)\n" }],
+    ['a workspace monorepo', WORKSPACES, { 'packages/b/y.test.js': calls('jq') }],
+  ])('%s: stays a fail, run again, that names the command', async (_what, base, change) => {
+    const r = await gate(base, change)
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.detail).toContain(NOTE)
+    expect(r.coverage?.note).toContain(NOTE)
+    expect(r.runs).toBe(3)
+  }, 900_000)
+
+  it.each([
+    ['a misspelled command', { 'b.test.js': calls('jqq') }],
+    ['a command the image has', { 'b.test.js': "require('node:test')('breaks', () => { throw new Error('spawnSync git ENOENT') })\n" }],
+  ])('says nothing of %s', async (_what, change) => {
+    const r = await gate(NODE, change)
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.detail).not.toContain('which may be why')
+  }, 900_000)
+
+  it('passes a change whose tests call no such command', async () => {
+    const r = await gate(NODE, { 'b.test.js': calls('git') })
+    expect(r.status, r.detail).toBe('pass')
+  }, 900_000)
+})
