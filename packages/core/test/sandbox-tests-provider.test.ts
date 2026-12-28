@@ -540,6 +540,11 @@ describe('a run in which no test ran', () => {
     const { r } = await sides(both)
     expect(r).toMatchObject({ status: 'pass', judged: true, coverage: { note: 'no test ran in `b`' } })
     expect(r.detail).toContain('no test ran in `b`')
+    // A runner that exits 1 for none fails the run on both sides: the name says why.
+    const jest = ok({ code: 1, stdout: `> a@1.0.0 test\n${SOME.stdout}> b@1.0.0 test\n${NONE_FOUND.stdout}` })
+    const failing = (await sides(jest, jest)).r
+    expect(failing).toMatchObject({ status: 'unknown', reason: 'failing-on-base', coverage: { note: 'no test ran in `b`' } })
+    expect(failing.detail).toContain('no test ran in `b`')
   })
   it('says which tests a .dockerignore kept from running', async () => {
     const SAID = "test files the repo's .dockerignore names did not run"

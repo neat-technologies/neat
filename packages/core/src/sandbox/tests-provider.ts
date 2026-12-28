@@ -86,6 +86,8 @@ export interface SandboxTestsEvidence {
   runMs: number | null
   // Whether any test ran, as far as the runner's own summary says (tests-ran.ts), once there was a run to read.
   testsRan?: TestsRan['ran']
+  // The workspaces in which none ran, when some did elsewhere.
+  withoutTests?: string[]
   // The tests head's output names as failed, when it names any (failed-tests.ts).
   failedTests?: FailedTests
   // Head's second run, only when the check was about to be a fail.
@@ -383,7 +385,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           notFound[onBase ? 'base' : 'head'] = commandsNotFound(output)
           const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
           const count = testsRan(run.stdout, run.stderr, run.code)
-          const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs, testsRan: count.ran }
+          const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs, testsRan: count.ran, ...(count.without.length > 0 ? { withoutTests: count.without.slice(0, SKIPPED_KEPT) } : {}) }
           runner ??= plan.testRunner
           if (run.timedOut) {
             return result('unknown', `the tests did not finish within ${seconds(limits.runTimeoutMs)}`, {
@@ -429,13 +431,13 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             }
           }
           const failed = namesOf(output)
-          const without = count.without.length > 0 ? `; ${noneIn(count.without)}` : ''
-          return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})${without}`, {
+          const failing = result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})`, {
             ...(scoped ? { scope: scoped } : {}),
             ...ran,
             ...(failed ? { failedTests: failed } : {}),
             outcome: 'failed',
           }, scopeCoverage(scoped))
+          return count.without.length > 0 ? alsoSaying(failing, noneIn(count.without)) : failing
         } finally {
           if (kept.head?.remove !== remove) await remove()
         }
@@ -593,7 +595,7 @@ export async function compareWithBase(head: GateProviderResult, runBase: () => P
       reason: 'failing-on-base',
       detail: db
         ? `tests fail on head and on base (exit ${h.exitCode ?? '?'} and ${b?.exitCode ?? '?'}), and on both ${NEEDS_DATABASE}`
-        : `tests fail on base too (exit ${b?.exitCode ?? '?'} on base, ${h.exitCode ?? '?'} on head), so the run can't tell whether this change broke any`,
+        : `tests fail on base too (exit ${b?.exitCode ?? '?'} on base, ${h.exitCode ?? '?'} on head), so the run can't tell whether this change broke any${h.withoutTests ? `; ${noneIn(h.withoutTests)}` : ''}`,
       evidence: { ...evidence, outcome: 'failing-on-base' },
       ...(db ? { testNeeds: 'database' as const } : {}),
       ...(head.coverage ? { coverage: head.coverage } : {}),
