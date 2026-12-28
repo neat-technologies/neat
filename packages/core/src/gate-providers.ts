@@ -90,6 +90,17 @@ export function emptyPass(
   return { name, status: 'pass', detail, coverage, ...extras }
 }
 
+// The longest coverage note a hosted run takes (recon-worker.md rule 6): it drops a longer one whole.
+const NOTE_CHARS = 200
+
+/** `r` with `say` at the end of its detail and its coverage note. A note without room for it is cut, from the end. */
+export function withNote(r: GateProviderResult, say: string): GateProviderResult {
+  const before = r.coverage?.note ?? ''
+  const room = NOTE_CHARS - say.length - 2
+  const kept = before.length <= room ? before : `${before.slice(0, room - 3).trimEnd()}...`
+  return { ...r, detail: `${r.detail}; ${say}`, coverage: { ...r.coverage, note: kept === '' ? say : `${kept}; ${say}` } } as GateProviderResult
+}
+
 /**
  * True when a provider's pass says neither that it checked nothing nor that it judged something. Only a value
  * from the closed set counts as `empty`: null, '' or a made-up string is no flag, and the worker would drop it.
