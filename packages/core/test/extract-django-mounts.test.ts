@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { EdgeType, NodeType, Provenance, routeId, type RouteNode } from '@neat.is/types'
 import { extractFromDirectory } from '../src/extract.js'
+import { djangoMounts } from '../src/extract/django-mounts.js'
 import { getGraph, resetGraph } from '../src/graph.js'
 
 let dir: string
@@ -179,6 +180,38 @@ describe('Django include() prefixes (neat#2527)', () => {
       const root = urls(...Array.from({ length: 60 * 20 }, (_, i) => `path("p${i}/", include("n${i % 60}.urls"))`))
       const { routes } = await project({ ...many, ...SETTINGS, 'config/urls.py': root })
       expect(routes).toEqual(['/end?'])
+    })
+
+    describe('each include is followed a fixed number of times, however many roots there are', () => {
+      const read = (files: Record<string, string>) => {
+        const m = djangoMounts(Object.entries(files).map(([f, content]) => ({ path: `/app/${f}`, content })), '/app')
+        const includes = Object.values(files).join('').split('include("').length - 1
+        return { m, perInclude: m.followed / includes, known: [...m.mounts].filter(([, at]) => at.prefixes.length > 0).map(([f]) => f) }
+      }
+      const include = (prefix: string, module: string) => `path("${prefix}/", include("${module}.urls"))`
+      const names = (n: number) => Array.from({ length: n }, (_, k) => `leaf${k}`)
+      const leaves = (n: number) => Object.fromEntries(names(n).map((l) => [`${l}/urls.py`, urls('path("end", views.x)')]))
+      // Each root in a project of its own, with a manage.py, or all of them in one.
+      const roots = (n: number, own: boolean, body: (i: number) => string[]) =>
+        Object.fromEntries(
+          Array.from({ length: n }, (_, i) => [
+            [`r${i}/urls.py`, urls(...body(i))],
+            ...(own ? [[`r${i}/manage.py`, "import sys\nsys.path.append(str(Path(__file__).parent.parent))\n"]] : []),
+          ]).flat(),
+        )
+
+      it.each([[100, false], [400, false], [100, true], [400, true]])('past the total: %i roots, a project each: %s', (n, own) => {
+        const { perInclude, known } = read({ ...leaves(40), ...roots(n, own, (i) => [...names(40).map((l) => include(`${i}-${l}`, l)), include('a', `gone${i}`)]) })
+        expect(perInclude).toBeLessThan(4)
+        expect(known).toEqual([])
+      })
+      it.each([[100, false], [800, false], [100, true], [800, true]])('one module past its own limit: %i roots, a project each: %s', (n, own) => {
+        const mid = { 'mid/urls.py': urls(...names(20).map((l) => include(l, l)), include('a', 'gone')), 'alone/urls.py': urls('path("end", views.x)') }
+        const { m, known } = read({ ...leaves(20), ...mid, ...roots(n, own, (i) => [include(`${i}`, 'mid')]) })
+        // 32 walks through the module, and once more below it for each set of import folders.
+        expect(m.followed).toBeLessThan((32 + (own ? n : 1)) * 21 + 5 * n + 100)
+        expect(known).toEqual(['alone/urls.py', ...Array.from({ length: n }, (_, i) => `r${i}/urls.py`)])
+      })
     })
   })
 

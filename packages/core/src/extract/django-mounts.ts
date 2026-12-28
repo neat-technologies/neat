@@ -22,6 +22,8 @@ export interface DjangoMounts {
   // relFile of each urls module → where it is served.
   mounts: Map<string, DjangoMount>
   unresolved: UnresolvedRoutePrefix[]
+  // How many times an include was followed: what the pass costs on top of reading the files.
+  followed: number
 }
 
 interface Include {
@@ -52,6 +54,8 @@ const MAX_DEPTH = 24
 const MAX_PREFIXES = 32
 // Prefixes beyond the first of each module, over the whole project.
 const MAX_EXTRA_PREFIXES = 1000
+// Includes followed below the modules past a limit, over the whole service. Past it, no prefix is known.
+const MAX_CUT_INCLUDES = 100_000
 
 const calleeOf = (node: Parser.SyntaxNode): string | undefined => {
   const fn = node.type === 'call' ? node.childForFieldName('function') : null
@@ -197,11 +201,16 @@ function readModule(root: Parser.SyntaxNode, file: string, cwd: string): PyFile 
   return { urls: line === null ? null : { line, includes }, rootUrlconfs, importRoots }
 }
 
-/** One Django project in the service: where it starts, and the folders its imports are looked up in. */
-interface Project {
-  start: string
+/** The folders imports are looked up in, and what was found there. Projects with the same folders share one. */
+interface Lookup {
   importRoots: string[]
   targets: Map<string, Target>
+}
+
+/** One Django project in the service: where it starts, and how its imports are looked up. */
+interface Project {
+  start: string
+  lookup: Lookup
 }
 
 interface Target {
@@ -212,7 +221,7 @@ interface Target {
 
 /** Where each urls module of a Django service is served. `files` are the service's source files. */
 export function djangoMounts(files: SourceFile[], serviceDir: string): DjangoMounts {
-  const out: DjangoMounts = { mounts: new Map(), unresolved: [] }
+  const out: DjangoMounts = { mounts: new Map(), unresolved: [], followed: 0 }
   const parser = makePyParser()
   const sources = files
     .map((f) => ({ rel: toPosix(path.relative(serviceDir, f.path)), content: f.content }))
@@ -255,9 +264,29 @@ export function djangoMounts(files: SourceFile[], serviceDir: string): DjangoMou
   }
   const find = (dirs: readonly string[], dotted: string): string[] => [...new Set(dirs.map((dir) => moduleIn(dir, dotted)).filter((f): f is string => f !== null))]
   // Files a dotted name would fit in some folder. Never used as an answer, only to know the name is the project's own.
+  // The tree holds each module's path from its last part back, so a name costs its own length to look up.
+  interface Ending {
+    files: string[]
+    before: Map<string, Ending>
+  }
+  const endings: Ending = { files: [], before: new Map() }
+  for (const file of urls.keys()) {
+    // `a/__init__.py` is `a`, and also `a.__init__`.
+    const stems = new Set([file.slice(0, -'.py'.length), file.replace(/(\/__init__)?\.py$/, '')])
+    for (const stem of stems) {
+      let at = endings
+      for (const part of stem.split('/').reverse()) {
+        let next = at.before.get(part)
+        if (!next) at.before.set(part, (next = { files: [], before: new Map() }))
+        next.files.push(file)
+        at = next
+      }
+    }
+  }
   const byEnding = (dotted: string): string[] => {
-    const stem = `/${dotted.split('.').join('/')}`
-    return [...urls.keys()].filter((f) => `/${f}`.endsWith(`${stem}.py`) || `/${f}`.endsWith(`${stem}/__init__.py`))
+    let at: Ending | undefined = endings
+    for (const part of dotted.split('.').reverse()) at = at?.before.get(part)
+    return at?.files ?? []
   }
 
   const known = new Map<string, Set<string>>()
@@ -272,38 +301,53 @@ export function djangoMounts(files: SourceFile[], serviceDir: string): DjangoMou
     out.unresolved.push({ file, line, expression, reason })
   }
   // Where an include leads: one urls module, or `sure: false` with those it could mean and the reason.
-  const targets = (inc: Include, project: Project): Target => {
-    const cached = project.targets.get(inc.module)
+  const nowhere = new Map<string, Target>()
+  const targets = (inc: Include, { lookup }: { lookup: Lookup }): Target => {
+    out.followed++
+    const cached = lookup.targets.get(inc.module)
     if (cached) return cached
-    const found = find(project.importRoots, inc.module)
+    const found = find(lookup.importRoots, inc.module)
     const target: Target =
       found.length === 1
         ? { files: found, sure: true, reason: '' }
         : found.length > 1
           ? { files: found, sure: false, reason: `${inc.module} is in more than one import folder` }
-          : { files: byEnding(inc.module), sure: false, reason: `${inc.module} is in no import folder NEAT can read` }
-    project.targets.set(inc.module, target)
+          : (nowhere.get(inc.module) ?? { files: byEnding(inc.module), sure: false, reason: `${inc.module} is in no import folder NEAT can read` })
+    if (found.length === 0) nowhere.set(inc.module, target)
+    lookup.targets.set(inc.module, target)
     return target
   }
+  const lostTargets = new Set<Target>()
   // The module and everything it includes have no prefix from here.
   const lose = (from: readonly string[], project: Project): void => {
     const todo = [...from]
     for (let file = todo.pop(); file !== undefined; file = todo.pop()) {
       if (lost.has(file)) continue
       lost.add(file)
-      for (const inc of urls.get(file)?.includes ?? []) todo.push(...targets(inc, project).files)
+      for (const inc of urls.get(file)?.includes ?? []) {
+        const to = targets(inc, project)
+        if (lostTargets.has(to)) continue
+        lostTargets.add(to)
+        for (const target of to.files) todo.push(target)
+      }
     }
+  }
+  // The modules a walk stopped at because of a limit, by the import folders it came with.
+  const cut = new Map<Lookup, Set<string>>()
+  const stopAt = (file: string, { lookup }: Project): void => {
+    over.add(file)
+    const files = cut.get(lookup)
+    if (files) files.add(file)
+    else cut.set(lookup, new Set([file]))
   }
   const walk = (file: string, prefix: string, above: readonly string[], project: Project): void => {
     const module = urls.get(file)
-    if (!module || above.includes(file) || over.has(file)) return
+    if (!module || above.includes(file)) return
+    if (over.has(file)) return stopAt(file, project)
     const at = known.get(file) ?? new Set<string>()
     if (at.has(prefix)) return
     if (at.size > 0) extra++
-    if (at.size >= MAX_PREFIXES || above.length > MAX_DEPTH || extra > MAX_EXTRA_PREFIXES) {
-      over.add(file)
-      return
-    }
+    if (at.size >= MAX_PREFIXES || above.length > MAX_DEPTH || extra > MAX_EXTRA_PREFIXES) return stopAt(file, project)
     known.set(file, at.add(prefix))
     for (const inc of module.includes) {
       const to = targets(inc, project)
@@ -319,9 +363,14 @@ export function djangoMounts(files: SourceFile[], serviceDir: string): DjangoMou
 
   const projects: Project[] = []
   const guessed: Project[] = []
+  const lookups = new Map<string, Lookup>()
   const project = (start: string, base: string): Project => {
     const manage = manageDir(start)
-    return { start, importRoots: [...new Set([base, ...(manage === null ? [] : [manage]), ...(added.get(manage) ?? [])])], targets: new Map() }
+    // These two settle the import folders.
+    const key = JSON.stringify([base, manage])
+    let lookup = lookups.get(key)
+    if (!lookup) lookups.set(key, (lookup = { importRoots: [...new Set([base, ...(manage === null ? [] : [manage]), ...(added.get(manage) ?? [])])], targets: new Map() }))
+    return { start, lookup }
   }
   for (const { from, module } of roots) {
     // Where the app is started decides. Without a manage.py there, the module has to fit one folder only.
@@ -337,7 +386,9 @@ export function djangoMounts(files: SourceFile[], serviceDir: string): DjangoMou
   if (projects.length === 0 && guessed.length === 0) {
     // No root it can read: it starts at each urls module no other one includes.
     const each = [...urls.keys()].map((file) => project(file, manageDir(file) ?? (file.startsWith('src/') ? 'src' : '')))
-    const included = new Set(each.flatMap((p) => urls.get(p.start)!.includes.flatMap((inc) => targets(inc, p).files)))
+    const named = new Set(each.flatMap((p) => urls.get(p.start)!.includes.map((inc) => targets(inc, p))))
+    const included = new Set<string>()
+    for (const to of named) for (const file of to.files) included.add(file)
     projects.push(...each.filter((p) => !included.has(p.start)))
   }
   const order = (a: Project, b: Project): number => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0)
@@ -347,10 +398,24 @@ export function djangoMounts(files: SourceFile[], serviceDir: string): DjangoMou
   }
   for (const p of projects.sort(order)) walk(p.start, '', [], p)
   // What a module past a limit includes was followed only in part. A Set gives the ones added on the way too.
-  if (extra > MAX_EXTRA_PREFIXES) for (const file of urls.keys()) over.add(file)
-  for (const file of over) {
-    for (const p of projects) for (const inc of urls.get(file)?.includes ?? []) for (const target of targets(inc, p).files) over.add(target)
+  let below = 0
+  if (extra <= MAX_EXTRA_PREFIXES) {
+    for (const [lookup, files] of cut) {
+      const seen = new Set<Target>()
+      for (const file of files) {
+        over.add(file)
+        for (const inc of urls.get(file)?.includes ?? []) {
+          if (++below > MAX_CUT_INCLUDES) break
+          const to = targets(inc, { lookup })
+          if (seen.has(to)) continue
+          seen.add(to)
+          for (const target of to.files) files.add(target)
+        }
+      }
+    }
   }
+  // Past the total, or too much below the modules that are past their own: none is known in full.
+  if (extra > MAX_EXTRA_PREFIXES || below > MAX_CUT_INCLUDES) for (const file of urls.keys()) over.add(file)
 
   for (const [file, module] of urls) {
     const prefixes = over.has(file) ? [] : [...(known.get(file) ?? [])].sort()
