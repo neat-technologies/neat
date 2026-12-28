@@ -8,6 +8,7 @@ import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import { imageVersion, planFromCi, runLine } from '../src/sandbox/ci/image.js'
 import { chooseCiJob, readCi } from '../src/sandbox/ci/read.js'
 import { ranTests } from '../src/sandbox/ci/ran.js'
+import { findBrowsers } from '../src/sandbox/runtime.js'
 import { CI_TURN_MS, ciTurnMs, LATER_CHECKS_MS, serviceLabel } from '../src/sandbox/ci/tests.js'
 import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
 
@@ -543,6 +544,24 @@ describe("a CI job's image", () => {
     expect(p.dockerfile).toContain('RUN uv sync --frozen --group test')
     expect(p.dockerfile).toContain(on)
     expect(p.testCommand.join(' ')).toContain(command)
+  })
+
+  describe('a browser', () => {
+    const repo = (run: string) => ({
+      'package.json': JSON.stringify({ scripts: { 'test:unit': 'jest', e2e: 'playwright test' }, devDependencies: { '@playwright/test': '1.58.2' } }),
+      'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/playwright-core': { version: '1.58.2' } } }),
+      [CI]: ci(run),
+    })
+    it('goes to a CI job that runs browser tests, in a repo with no test script', async () => {
+      await put(base, repo('npm run e2e'))
+      expect((await plan()).browsers).toMatchObject({ version: '1.58.2', browsers: ['chromium'] })
+      // Only CI's commands ask for it.
+      expect(await findBrowsers(base)).toBeNull()
+    })
+    it("doesn't go to a job of unit tests", async () => {
+      await put(base, repo('npm run test:unit'))
+      expect((await plan()).browsers).toBeNull()
+    })
   })
 
   describe("corepack goes with CI's Node, not the one the checkout names", () => {

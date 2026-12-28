@@ -64,6 +64,9 @@ export interface PlanOptions {
   runtime?: SandboxRuntime
   // The version to plan it at, instead of the checkout's own: a Node major, or Python's 3.x.
   version?: string
+  // Node only: the tests run by some other command than the `test` script, so a package that depends on
+  // Playwright gets its browser with or without one.
+  otherTestCommand?: boolean
   // Node only: the commands need pnpm or Yarn, whatever the checkout's own package manager is.
   corepack?: boolean
 }
@@ -224,7 +227,7 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
             : 'package.json has no test script',
       startCommand: hasStart ? [pm, 'start'] : null,
       buildCommand: hasStart && hasBuild ? [pm, 'run', 'build'] : null,
-      browsers: await findBrowsers(dir),
+      browsers: await findBrowsers(dir, opts.otherTestCommand),
     },
   }
 }
@@ -272,9 +275,10 @@ export async function lockedPlaywrightVersions(dir: string): Promise<string[] | 
  * Whether the checkout's tests drive a browser, and which: the first package, the root and then
  * each workspace, that has a test script and depends on Playwright. Chromium always; Firefox and
  * WebKit when that package's Playwright config mentions them. The version is the one playwright-core
- * the lockfile resolved, accepted only as a strict exact version. Null when no package does.
+ * the lockfile resolved, accepted only as a strict exact version. Null when no package does. With `otherTestCommand` a
+ * package needs no test script.
  */
-export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
+export async function findBrowsers(dir: string, otherTestCommand = false): Promise<BrowserSetup | null> {
   const globs = await monorepoGlobs(dir)
   const dirs = [dir, ...(globs ? await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!'))) : [])]
   for (const abs of dirs) {
@@ -287,7 +291,7 @@ export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
       continue
     }
     const test = pkg.scripts?.test
-    if (typeof test !== 'string' || test.trim() === '' || test.includes('no test specified')) continue
+    if (!otherTestCommand && (typeof test !== 'string' || test.trim() === '' || test.includes('no test specified'))) continue
     const deps = new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})])
     if (!PLAYWRIGHT_PACKAGES.some((p) => deps.has(p))) continue
     let config = ''

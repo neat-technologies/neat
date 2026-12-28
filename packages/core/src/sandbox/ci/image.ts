@@ -120,6 +120,7 @@ export async function planFromCi(dir: string, job: CiJobPlan): Promise<CiImageRe
     runtime,
     version: imageVersion(runtime, said?.version ?? null) ?? undefined,
     corepack: /\b(?:pnpm|yarn)\b/.test(scripts),
+    otherTestCommand: true,
   })
   if (!image.ok) return { ok: false, reason: image.reason }
   const lines = image.plan.dockerfile.replace(/\n+$/, '').split('\n')
