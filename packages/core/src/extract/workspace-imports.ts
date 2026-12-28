@@ -7,7 +7,7 @@ import path from 'node:path'
 import { isBuiltin } from 'node:module'
 import semver from 'semver'
 import { minimatch } from 'minimatch'
-import { parse as parseYaml } from 'yaml'
+import { parseYaml, readingFile, TextLimitError } from '../safe-parse.js'
 import type { DiscoveredService } from './shared.js'
 import { expandWorkspaceGlobs, workspaceGlobs } from './services.js'
 
@@ -42,6 +42,8 @@ export interface WorkspaceIndex {
   rootOf: Map<string, string>
   /** The importer's own manifest, by service directory. */
   manifests: Map<string, RawPackage>
+  /** Workspace files the shared reader refused, each naming its file. The import pass records them (imports.ts). */
+  refused: TextLimitError[]
 }
 
 /** The real path of `p` when it exists inside the scan root, else null: a symlink out of the repository isn't followed. */
@@ -63,7 +65,11 @@ async function readJson(file: string): Promise<RawPackage | null> {
   }
 }
 
-/** The workspace globs a directory declares: its `package.json` `workspaces`, else `pnpm-workspace.yaml`'s `packages`. */
+/**
+ * The workspace globs a directory declares: its `package.json` `workspaces`, else `pnpm-workspace.yaml`'s `packages`.
+ * A `pnpm-workspace.yaml` the shared reader refuses throws its TextLimitError, never reading as no workspace; the
+ * index keeps it so the pass names the file. A link out of the scan root is not read at all (`realInside`).
+ */
 async function globsAt(dir: string, root: string): Promise<string[] | null> {
   const manifest = await realInside(path.join(dir, 'package.json'), root)
   const pkg = manifest ? await readJson(manifest) : null
@@ -71,11 +77,14 @@ async function globsAt(dir: string, root: string): Promise<string[] | null> {
   if (fromPkg && fromPkg.length > 0) return fromPkg
   const yamlFile = await realInside(path.join(dir, 'pnpm-workspace.yaml'), root)
   if (!yamlFile) return null
+  const rel = path.relative(root, path.join(dir, 'pnpm-workspace.yaml')).split(path.sep).join('/')
   try {
-    const y = parseYaml(await fs.readFile(yamlFile, 'utf8')) as { packages?: unknown } | null
+    const text = await fs.readFile(yamlFile, 'utf8')
+    const y = readingFile(rel, () => parseYaml(text)) as { packages?: unknown } | null
     const list = Array.isArray(y?.packages) ? y!.packages.filter((p): p is string => typeof p === 'string') : []
     return list.length > 0 ? list : null
-  } catch {
+  } catch (err) {
+    if (err instanceof TextLimitError) throw err
     return null
   }
 }
@@ -128,9 +137,17 @@ export async function buildWorkspaceIndex(services: readonly DiscoveredService[]
     }
   }
   const members = new Map<string, Set<string>>()
+  const refused: TextLimitError[] = []
   for (const candidate of candidates) {
     if (!owners.some((o) => isWithin(o.dir, candidate))) continue
-    const globs = await globsAt(candidate, root)
+    let globs: string[] | null
+    try {
+      globs = await globsAt(candidate, root)
+    } catch (err) {
+      if (!(err instanceof TextLimitError)) throw err
+      refused.push(err)
+      continue
+    }
     if (!globs) continue
     const inside = globsInside(globs, candidate, root)
     const dirs = await expandWorkspaceGlobs(candidate, inside.filter((g) => !g.startsWith('!')))
@@ -145,7 +162,7 @@ export async function buildWorkspaceIndex(services: readonly DiscoveredService[]
     for (const [r, set] of members) if (set.has(dir) && (best === null || r.length > best.length)) best = r
     if (best) rootOf.set(dir, best)
   }
-  return { root, byName, owners, rootOf, manifests }
+  return { root, byName, owners, rootOf, manifests, refused }
 }
 
 /** The package name and subpath of a bare specifier, or null for a relative, absolute or builtin one. */

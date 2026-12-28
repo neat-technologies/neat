@@ -817,7 +817,12 @@ export async function addImports(
         const resolved = await resolveJsImport(imp.specifier, path.dirname(file.path), service.dir, tsPaths)
         if (!resolved) {
           if (!scanPath) continue
-          const across = await resolveAcrossPackages(imp.specifier, service, tsPaths, (workspace ??= await buildWorkspaceIndex(services, scanPath)))
+          if (!workspace) {
+            workspace = await buildWorkspaceIndex(services, scanPath)
+            // A workspace file past the reader's limit is named once per pass, here; the dependency pass builds its own index and stays quiet.
+            for (const err of workspace.refused) recordExtractionError('workspace imports', err.file ?? 'pnpm-workspace.yaml', err)
+          }
+          const across = await resolveAcrossPackages(imp.specifier, service, tsPaths, workspace)
           if (across) edgesAdded += emitImportEdge(graph, service.pkg.name, importerFileId, relFile, across.rel, imp.line, imp.snippet, across.service)
           continue
         }

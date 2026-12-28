@@ -52,6 +52,17 @@ async function extract(files: Files, scan = '', setup?: (dir: string) => Promise
   return graph
 }
 
+/** Extract `files` at the root and keep the pass's result. */
+async function extractWithResult(files: Files, setup?: (dir: string) => Promise<void>): Promise<{ graph: NeatGraph; result: Awaited<ReturnType<typeof extractFromDirectory>> }> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ws-imports-'))
+  dirs.push(dir)
+  await write(dir, files)
+  if (setup) await setup(dir)
+  const graph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+  const result = await extractFromDirectory(graph, dir)
+  return { graph, result }
+}
+
 /** The targets of IMPORTS edges out of the app's main file. */
 function importsFromApp(graph: NeatGraph): string[] {
   const from = 'file:@acme/app:src/main.ts'
@@ -173,6 +184,17 @@ describe('imports between a workspace package and another (neat#2482)', () => {
       })
       expect(importsFromApp(graph)).toEqual([])
     })
+    it('a pnpm-workspace.yaml that is a symlink out of the repository is not read', async () => {
+      const files = repo('pnpm', { exports: { '.': './src/index.ts' } }, '^1.0.0', "import { greet } from '@acme/lib'")
+      const { graph } = await extractWithResult(files, async (dir) => {
+        // The workspace file lives outside the scan root and is reached through a symlink. A range links only inside a declared workspace.
+        const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ws-outside-'))
+        dirs.push(outside)
+        await fs.rename(path.join(dir, 'pnpm-workspace.yaml'), path.join(outside, 'pnpm-workspace.yaml'))
+        await fs.symlink(path.join(outside, 'pnpm-workspace.yaml'), path.join(dir, 'pnpm-workspace.yaml'))
+      })
+      expect(importsFromApp(graph)).toEqual([])
+    })
     it('a scan that starts inside a monorepo does not look up for its workspace, and keeps the note', async () => {
       // npm workspaces declared at the root, above the scan; a range links only inside one workspace.
       const graph = await extract(repo('npm', { exports: { '.': './src/index.ts' } }, '^1.0.0', "import { greet } from '@acme/lib'"), 'packages')
@@ -202,6 +224,17 @@ describe('imports between a workspace package and another (neat#2482)', () => {
       expect(globsInside(['packages/*', '../**', '!../x', './apps/*', '**'], '/r', '/r')).toEqual(['packages/*', './apps/*', '**'])
       expect(globsInside(['packages/*'], '/r/sub', '/r')).toEqual(['packages/*'])
     })
+  })
+
+  it('names a pnpm-workspace.yaml the shared reader refuses as refused, once, and links nothing through it', async () => {
+    const files = repo('pnpm', { exports: { '.': './src/index.ts' } }, '^1.0.0', "import { greet } from '@acme/lib'")
+    files['pnpm-workspace.yaml'] = `packages:\n  - 'packages/*'\nx: ${'['.repeat(150)}\n`
+    const { graph, result } = await extractWithResult(files)
+    expect(result.refusedFiles).toContain('pnpm-workspace.yaml')
+    const mine = result.errorEntries.filter((e) => e.producer === 'workspace imports')
+    expect(mine).toHaveLength(1)
+    expect(mine[0]).toMatchObject({ file: 'pnpm-workspace.yaml', refused: true })
+    expect(importsFromApp(graph)).toEqual([])
   })
 
   it('splits a bare specifier into its package name and subpath', () => {
