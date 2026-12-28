@@ -8397,49 +8397,103 @@ Output alone isn't enough for NEAT. A healthy step can print nothing for a while
 
 ### Measured
 
-One 8-core machine, sampled once a second, one run per repository on 2026-12-27.
+Two 8-core machines, 2026-12-27 and 2026-12-28, output and CPU sampled together: 35 steps of 20 seconds or more that ended on their own (25 image builds, 10 commands in containers), from 9 public repositories. Then one real hang and eleven planted containers, each watched for over 10 minutes. The logs of 4,278 finished steps from 21 repositories add how long steps take, without CPU.
 
-| Step | Longest time with no output | CPU while silent |
+**Healthy steps**
+
+| Step | Longest time with no output | Lowest CPU in any 10 seconds of a silence |
 |---|---|---|
-| webpack, tests | 47 s | never under 1% of a core |
-| eslint, tests (30 s of 112 sampled) | 25 s | never under 1% of a core |
-| Vue core, tests | 1 s | never under 1% of a core |
-| Vue core, image build | 48 s | machine at 1.0 to 1.2 cores, build container idle |
-| Prettier, image build | 19 s | machine at 1.0 to 2.8 cores, build container idle |
-| Prettier, tests: worked for 139 s, then went silent | 499 s, still silent when the measurement was stopped | container under 1% of a core; machine 0.01 of a core at the median, 0.3 at most in one second |
+| Image build, installing packages | 126 s | machine 0.98 of a core |
+| Image build, other | 62 s | machine 0.58 of a core |
+| Tests that finished | 47 s | container 1.26 cores |
+| NEAT's own calls to an app that waits about 30 s for a missing database | 31 s | none, so silent for 30 s by both signals |
+| NEAT's own wait for a port that never opens | 61 s, its own limit | none, so silent for 60 s by both signals |
 
-- **CPU tells the two apart here.** Every step that finished kept using CPU through its silences, about one core or more in the builds. Prettier's tests used almost none for over 8 minutes. That is the shape of a hang, but it was one case and it wasn't left to run on, so it isn't proven to be one.
-- **Hangs happen in builds too.** Playwright's browser installer hung on Node 26 until the build's 10 minutes ran out (fixed in neat#2505). Its CPU wasn't recorded.
-- **The container's CPU alone would be wrong for a build.** During both silent builds it was idle while Docker worked.
-- **Being idle isn't always being stuck.** hackathon-starter's app waits about 30 seconds for a database that isn't there, then exits (neat#2510). A test can wait the same way, so a silence of half a minute is normal.
+**Steps that were stuck**
+
+| Step | Highest CPU in any 10 seconds, after the first 10 |
+|---|---|
+| Image build: a browser installer that hung on Node 26, silent for 632 s (fixed in neat#2505) | machine 0.092 of a core, median 0.015 |
+| Container: a sleep, a deadlock, a server that never exits, a test watcher left running, a wait on a closed port | 0.003 of a core |
+| Container: a loop asking a closed port every second, or every 100 ms | 0.015 of a core |
+| Container: the same loop every 10 ms | 0.076 of a core |
+| Container: a loop that keeps a core busy | 1.0 core, never silent |
+| Container: a timer that prints "still running" every 30 s | almost none, but never silent for more than 20 s |
+
+- **No healthy build was silent in any sample.** All silence by both signals came from steps waiting for something that isn't there, and each ended by itself.
+- **Output alone isn't enough.** A healthy package install prints nothing for over 2 minutes, so an output-only limit would need more than 6 minutes to keep the same margin.
+- **A test that works 2 seconds in every 30 averages up to 0.19 of a core.** With a line of 0.1 it was never silent for more than 20 seconds. With 0.2 it would have been stopped. So the line for a container stays at 0.1.
+- **One suite was stopped after 507 s of silence**, at 0.001 of a core. It wasn't left to run on, so it isn't proven to be a hang.
+- **Sampling costs 0.004 of a core.** Two repositories took 105 s and 75 s without it, and 107 s and 77 s with it.
+
+### What Docker shows with the access the worker has
+
+The worker talks to Docker's socket and nothing else. The host's cgroup tree would show every step's CPU, but it would have to be mounted into the worker, which handles customers' code. It is ruled out, read-only too.
+
+| Step | What Docker's stats API shows |
+|---|---|
+| Command in a container | Its CPU, exactly: 1.0005 for a busy one, 0.0000 for a sleeping one. |
+| Image build with Docker's own builder | Nothing. The API lists no container for it. |
+| Image build with the builder in its own container (`docker-container` driver) | The builder's CPU: 1.0013 while a step works, 0.0016 while it sleeps. |
+
+`/proc/stat` shows the whole machine's CPU from inside the worker, with no mount.
+
+### The signal and the line for each kind of step
+
+| Step | CPU signal | Line | Below it: stuck steps | Above it: healthy steps |
+|---|---|---|---|---|
+| Command in a container | Docker's stats API | 0.1 of a core | at most 0.076, and 0.015 without the 10 ms loop | the test that works 2 s in 30 passes, because the rule needs every sample of the limit to be silent |
+| Image build and pull | whole machine | 0.25 of a core | at most 0.092 (2.7 times lower) | at least 0.58 (2.3 times higher) |
+
+On the whole machine a line of 0.1 has no margin: the hang reached 0.092. The builds' line rests on one real hang. The whole machine also counts everything else that runs, so with checks side by side a stuck build is hidden while another check works, and only the ceiling ends it. A builder in its own container would show a build on its own; it is listed under Alternatives.
+
+### How short the silence limit could be
+
+The rule is at least three times the longest silence, by both signals, of a step that ended by itself. The longest is 60 seconds, so **the shortest limit the data supports is 3 minutes**. It rests on the 35 sampled steps. The logs fit it: all but 6 of the 4,278 finished steps took under 3 minutes in all, so they can't have been silent for longer.
+
+It is thin evidence. The repositories are mostly small and none has a test that waits on a slow service. With none of 27 repositories over the limit, up to one in nine could still be. So the limit comes in two steps:
+
+| | Silence that ends a step | When |
+|---|---|---|
+| **First** | 10 minutes | From the start. The longest silence of every hosted step is recorded, by both signals. |
+| **Then** | Down towards 3 minutes | After 300 hosted runs, from at least 20 repositories, 5 of them with a step that works for more than 5 minutes. The new limit is at least three times the longest silence those runs show in a step that ended by itself, and never under 3 minutes. |
+
+With 300 runs and none over the limit, at most about one run in a hundred would be stopped wrongly (95% confidence). Runs of one repository resemble each other, so the number of repositories counts too.
+
+### What silence doesn't catch
+
+Two of the planted hangs are never silent, so only the ceiling ends them:
+
+- **A busy loop.** It keeps a core working and prints nothing.
+- **A stuck step that keeps printing**, such as a timer that says "still running".
 
 ### Not measured yet
 
 | Open question | What settles it |
 |---|---|
-| How long a silence is safe. The longest healthy one seen, by both signals, is about 30 seconds, from very few repositories. | Sample every step of the public corpus (22 repositories) and record the longest silence of each step that finished. The limit can come down from 10 minutes only to at least three times the longest one. |
-| Whether the CPU line, a tenth of a core averaged over 10 seconds, holds for a hang that polls or a watcher left running. | Five planted hangs: a sleep, a deadlock, a poll loop, a server that never exits, and a wait on a closed port. |
-| What sampling costs, and whether Docker's CPU can be read from where the hosted gate runs. | The same corpus run with sampling on and off, once on a hosted worker. |
-| How often a suite needs more than 10 minutes. | Count of `repo-timeout` with output in the last minute before the stop. |
-| What this does side by side, where one check's work can hide another's silence. Only two repositories have been tried side by side, and one of them finished with errors in base's own tests. | Decided with step 2, after at least ten repositories. |
+| Whether 3 minutes is safe for large repositories. | Record the longest silence of every hosted step while the limit is 10 minutes. |
+| The same CPU readings on the hosted worker's machine. | One run there with sampling on. The API and `/proc/stat` were read from a container that had only the socket, not from the worker itself. |
+| How often a suite needs more than 10 minutes. | Count of `repo-timeout` with output in the last minute before the stop. None of the 4,278 finished steps needed more than 4 minutes. |
+| What this does side by side, where one check's work can hide another's silence. | Decided with step 2, after at least ten repositories. |
 
 ### Decision
 
-1. **One definition of silence for all of NEAT.** Nothing printed, and no CPU, neither the step's own nor Docker's for it. It holds for containers, image builds, pulls and NEAT's own separate processes. The contract has the exact sampling rule.
+1. **One definition of silence for all of NEAT.** Nothing printed, and no CPU, neither the step's own nor Docker's for it. It holds for containers, image builds, pulls and NEAT's own separate processes. The contract has the exact sampling rule and the line for each kind of step. A step that uses CPU and prints nothing isn't silent, so only the ceiling ends it. NEAT's own jobs may also stop when no file was finished for a set time. That is a separate stop with its own name, so silence keeps one meaning.
 2. **Doubt never stops a step.** When NEAT can't read a signal, the step isn't silent. The mistake it can make is to wait until the ceiling.
-3. **10 minutes of silence ends a step.** That is CircleCI's default. It comes down only with the measurement above.
+3. **10 minutes of silence ends a step at first, and less later.** 10 minutes is CircleCI's default. NEAT records the longest silence of each hosted step, and the limit goes down towards 3 minutes once 300 hosted runs support it, as set out above.
 4. **A ceiling stands behind it: 60 minutes, or what the run has left less 10 minutes for later checks.** It is never under today's 10 minutes while the run has them, so a step that finishes today still finishes.
 5. **A stop is `unknown` and says which it was.** `repo-silent` and `repo-timeout` are different problems with different fixes: a step that stopped doing anything, or one that needs more time.
 6. **People read what NEAT saw, not a guess at the cause.** For silence that is "printed nothing and did nothing for 10 minutes". It isn't called a hang, because a step waiting for a database that isn't there looks the same.
 7. **Base and head get the same silence limit and the same ceiling.**
-8. **The hosted stall guard keeps working.** The gate repeats its progress line while a step isn't silent.
+8. **A line from NEAT counts as output only when it reports finished work.** A timer that says "still running" doesn't. What a repo's step prints always counts, because NEAT can't tell the two apart there.
+9. **The hosted stall guard keeps working.** The gate repeats its progress line while a step isn't silent. That line is for the guard only and never counts as output.
 
 ### Consequences
 
 - A suite that takes 15 minutes and keeps working gets an answer, where it got `repo-timeout`.
 - **A hang takes longer to end than today when it starts late.** One that starts 2 minutes in ends at 12 minutes instead of 10. A shorter silence limit fixes this, once measured.
 - **A slow suite can leave less time for later checks.** With only 10 minutes kept, a later check that finishes today may end as `budget` when the tests use the rest of the time. Those runs couldn't pass before either, since `tests` was `unknown`. Side by side removes this.
-- A step that keeps a core busy forever is ended only by the ceiling, so the cost of one run stays bounded by the run's deadline.
+- A step that keeps a core busy forever, or keeps printing while stuck, is ended only by the ceiling, so the cost of one run stays bounded by the run's deadline.
 - Short limits that aren't about a repository's work stay: one request, one page load, Docker housekeeping. The 60-second wait for an app to answer stays for now and is a candidate for the same rule.
 
 ### Follow-up: what the hosted side needs
@@ -8454,6 +8508,7 @@ One 8-core machine, sampled once a second, one run per repository on 2026-12-27.
 
 ### Alternatives
 
-- **Output only, as CircleCI does.** Simpler, and with 10 minutes it would have passed everything measured. It gives no room to shorten the limit, because healthy steps already print nothing for most of a minute.
+- **Run Docker's builder in its own container** (an option, not part of this decision). Docker's stats API then shows a build's own CPU, so other checks' work can't hide a stuck build and the line can be the container's. It costs one more image on every machine, a builder to start and remove, and a step that loads each result into Docker: 1.3 s for a small image, not measured for a large one. The builder also keeps its own cache.
+- **Output only, as CircleCI does.** Simpler, and with 10 minutes it would have passed everything measured. It gives no room to shorten the limit, because a healthy step already printed nothing for over 2 minutes.
 - **A longer fixed limit.** A hang would then hold the machine for all of it.
 - **One reason for both stops.** No change to the closed list, but the person reading it can't tell an idle step from a slow one.
