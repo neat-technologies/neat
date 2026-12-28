@@ -115,7 +115,8 @@ describe('routes: head is asked again before it fails (neat#2510)', () => {
     expect(r.status).toBe('fail')
     expect(errored).toEqual(['/b'])
     expect(evidence.rerun).toEqual({ first: 4, again: 1 })
-    expect(r.detail).toBe('1 of 5 routes error on head and did not on base (5xx or no answer), and error again on a second start; GET /c, GET /d, GET /e gave an error, and answered when asked again')
+    expect(r.detail).toBe("1 of 5 routes errors on head and not on base (5xx or no answer), and errored again on a second start: GET /b. 3 others gave an error once and answered when asked again, so they don't count as failures")
+    expect(evidence.unconfirmed?.map((u) => u.pathTemplate)).toEqual(['/c', '/d', '/e'])
   })
 
   it("asks base and head's second start the same calls, and builds head once", async () => {

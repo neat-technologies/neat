@@ -347,7 +347,9 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         if (errored.length === 0) {
           return result('unknown', `${named(first)} gave an error${first.length === 1 ? '' : ' each'}, and answered when asked again after a fresh start, so NEAT can't say whether this change broke ${first.length === 1 ? 'it' : 'them'}. An app that goes down after answering an earlier call looks like this too`, { ...evidence, outcome: 'quarantined' }, 'quarantined')
         }
-        return result('fail', `${errored.length} of ${calls.length} routes error on head and did not on base (5xx or no answer), and error again on a second start${unconfirmed.length > 0 ? `; ${named(unconfirmed)} gave an error, and answered when asked again` : ''}`, {
+        // The failing routes by name. The others are only counted here, so nobody looks there first.
+        const others = unconfirmed.length === 0 ? '' : `. ${unconfirmed.length} ${unconfirmed.length === 1 ? 'other' : 'others'} gave an error once and answered when asked again, so ${unconfirmed.length === 1 ? "it doesn't count as a failure" : "they don't count as failures"}`
+        return result('fail', `${errored.length} of ${calls.length} routes ${errored.length === 1 ? 'errors' : 'error'} on head and not on base (5xx or no answer), and errored again on a second start: ${named(errored)}${others}`, {
           ...evidence,
           outcome: 'failed',
         })
