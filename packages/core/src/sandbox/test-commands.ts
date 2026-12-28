@@ -3,10 +3,9 @@ import { readJson, readWorkspaces } from './test-scope.js'
 import type { TestsRan, TestsReader } from './tests-ran.js'
 
 // Which test runners a repo's test script starts (sandbox-qa.md section 5, No test ran, neat#2461). "No test
-// ran" may only be said when every command in it is accounted for: a runner that said it ran none, or
-// a tool that runs no tests. One command NEAT can't place, and it doesn't know.
+// ran" may only be said when every command in it is accounted for: a runner that said it ran none, each time
+// it is started, or a tool that runs no tests. One command NEAT can't place, and it doesn't know.
 
-type Runners = Set<TestsReader>
 interface Package {
   name: string | null
   dir: string
@@ -45,8 +44,10 @@ function commandsOf(script: string): string[][] | null {
 class Unplaced extends Error {}
 
 class Reading {
-  readonly runners: Runners = new Set()
-  private readonly seen = new Set<string>()
+  /** Every start of a runner, and the package whose script starts it. */
+  readonly starts: Array<{ pkg: Package; runner: TestsReader }> = []
+  private readonly inside = new Set<string>()
+  private read = 0
   constructor(
     private readonly root: string,
     private readonly packages: readonly Package[],
@@ -55,9 +56,9 @@ class Reading {
   /** What `name` runs in `pkg`, with the scripts npm runs before and after it. */
   async script(pkg: Package, name: string): Promise<void> {
     const key = `${pkg.dir}\0${name}`
-    if (this.seen.has(key)) return
-    this.seen.add(key)
-    if (this.seen.size > MOST_SCRIPTS) throw new Unplaced()
+    // A script called twice starts its runners twice. One that calls itself never ends.
+    if (this.inside.has(key) || ++this.read > MOST_SCRIPTS) throw new Unplaced()
+    this.inside.add(key)
     for (const n of [`pre${name}`, name, `post${name}`]) {
       const text = pkg.scripts[n]
       if (text === undefined || OTHER_SCRIPT.test(n)) continue
@@ -65,6 +66,7 @@ class Reading {
       if (!commands) throw new Unplaced()
       for (const words of commands) await this.command(pkg, words)
     }
+    this.inside.delete(key)
   }
 
   private async command(pkg: Package, all: string[]): Promise<void> {
@@ -78,12 +80,12 @@ class Reading {
     }
     const [bin, ...args] = words
     if (bin === undefined || NO_TESTS.has(bin)) return
-    if (RUNNERS[bin]) return void this.runners.add(RUNNERS[bin])
+    if (RUNNERS[bin]) return void this.starts.push({ pkg, runner: RUNNERS[bin] })
     if (bin === 'node' || bin === 'tsx') {
-      if (args.includes('--test')) return void this.runners.add('node')
+      if (args.includes('--test')) return void this.starts.push({ pkg, runner: 'node' })
       const file = /(?:^|\/)node_modules\/(?:\.bin\/|@playwright\/)?(\w+)(?:\/|$)/.exec(args.find((a) => !a.startsWith('-')) ?? '')?.[1]
       const runner = file === 'test' ? 'playwright' : RUNNERS[file ?? '']
-      if (runner) return void this.runners.add(runner)
+      if (runner) return void this.starts.push({ pkg, runner })
       throw new Unplaced()
     }
     if (MANAGERS.has(bin)) return this.managed(pkg, args)
@@ -99,8 +101,8 @@ class Reading {
     if (flags.some((f) => ELSEWHERE.test(f))) throw new Unplaced()
     const run = words.findIndex((w, i) => (w === 'run' || w === 'run-script') && words[i + 1] !== undefined)
     const name = run !== -1 ? words[run + 1] : words.map((w) => (w === 't' ? 'test' : w)).find((w) => this.packages.some((p) => p.scripts[w] !== undefined))
-    // Which workspaces isn't read: all that have the script are.
-    const where = everywhere ? this.packages : [pkg]
+    // Which workspaces isn't read: all that have the script are, but for the root's own that this is called from.
+    const where = everywhere ? this.packages.filter((p) => !this.inside.has(`${p.dir}\0${name}`)) : [pkg]
     const having = name === undefined ? [] : where.filter((p) => p.scripts[name] !== undefined)
     if (having.length > 0) {
       for (const p of having) await this.script(p, name!)
@@ -157,8 +159,9 @@ async function packageAt(root: string, dir: string): Promise<Package | null> {
 export async function accountedFor(count: TestsRan, root: string, only: readonly string[] | null): Promise<TestsRan> {
   if (count.ran === 'unknown' || (count.ran === 'some' && count.without.length === 0)) return count
   const all = [await packageAt(root, '.'), ...(await Promise.all(((await readWorkspaces(root)) ?? []).map((w) => packageAt(root, w.dir))))].filter((p) => p !== null)
-  // Each runner the scripts start has to have said something, or its silence could be tests NEAT didn't see.
-  const placed = async (from: readonly Package[], read: ReadonlySet<TestsReader>): Promise<boolean> => {
+  // Each start of a runner has to have summed up, or its silence could be tests NEAT didn't see. A workspace's
+  // own sums count for it alone, and one the output puts in no workspace for any.
+  const placed = async (from: readonly Package[], read: TestsRan['read']): Promise<boolean> => {
     const reading = new Reading(root, all)
     try {
       for (const p of from) await reading.script(p, 'test')
@@ -166,17 +169,26 @@ export async function accountedFor(count: TestsRan, root: string, only: readonly
       if (err instanceof Unplaced) return false
       throw err
     }
-    return reading.runners.size > 0 && [...reading.runners].every((r) => read.has(r))
+    const silent = new Map<TestsReader, number>()
+    for (const { runner } of reading.starts) silent.set(runner, 0)
+    for (const pkg of new Set(reading.starts.map((s) => s.pkg))) {
+      for (const runner of silent.keys()) {
+        const started = reading.starts.filter((s) => s.pkg === pkg && s.runner === runner).length
+        const summed = [...new Set([pkg.name, pkg.dir])].reduce((n, who) => n + (who ? (read[who]?.get(runner) ?? 0) : 0), 0)
+        silent.set(runner, silent.get(runner)! + Math.max(0, started - summed))
+      }
+    }
+    return silent.size > 0 && [...silent].every(([runner, n]) => n <= (read['']?.get(runner) ?? 0))
   }
   if (count.ran === 'none') {
     const from = only ? all.filter((p) => p.name !== null && only.includes(p.name)) : all.filter((p) => p.dir === '.')
     const complete = from.length === (only?.length ?? 1)
-    return complete && (await placed(from, new Set(Object.values(count.read).flatMap((r) => [...r])))) ? count : { ...count, ran: 'unknown' }
+    return complete && (await placed(from, count.read)) ? count : { ...count, ran: 'unknown' }
   }
   const without: string[] = []
   for (const name of count.without) {
     const pkg = all.find((p) => p.dir !== '.' && (p.name === name || p.dir === name))
-    if (pkg && (await placed([pkg], count.read[name] ?? new Set()))) without.push(name)
+    if (pkg && (await placed([pkg], count.read[name] ? { [name]: count.read[name]! } : {}))) without.push(name)
   }
   return { ...count, without }
 }

@@ -570,6 +570,26 @@ describe('a run in which no test ran', () => {
     await script('vitest run --passWithNoTests && tsc --noEmit')
     expect((await sides(VITEST_NONE, VITEST_SOME)).r).toMatchObject(GONE)
   })
+  // One Vitest finds none, and a second one writes a report NEAT doesn't read: in one script, and in two workspaces.
+  it.each(['one script', 'pnpm', "NEAT's own command"])('lets no runner speak for another start of it: %s', async (how) => {
+    const [EMPTY_RUN, REPORT] = ['No test files found, exiting with code 0\n', '<testsuites name="vitest tests" tests="12" failures="0">\n</testsuites>\n']
+    const [one, two] = ['vitest run --passWithNoTests', 'vitest run --reporter=junit']
+    let head = EMPTY_RUN + REPORT
+    let base = `      Tests  1 passed (1)\n${REPORT}`
+    if (how === 'one script') await write('package.json', JSON.stringify({ scripts: { test: `${one} && ${two}` } }))
+    else {
+      await write('package.json', JSON.stringify({ name: 'root', workspaces: ['packages/*'], ...(how === 'pnpm' ? { scripts: { test: 'pnpm -r run test' } } : {}) }))
+      for (const [n, test] of [['a', one], ['b', two]] as const) {
+        await fs.mkdir(path.join(dir, 'packages', n), { recursive: true })
+        await write(`packages/${n}/package.json`, JSON.stringify({ name: n, scripts: { test } }))
+      }
+      const say = (n: string, text: string): string => (how === 'pnpm' ? text.replace(/^(?=.)/gm, `packages/${n} test: `) : `neat: tests of workspace ${n}\n${text}`)
+      ;[head, base] = [say('a', EMPTY_RUN) + say('b', REPORT), say('a', '      Tests  1 passed (1)\n') + say('b', REPORT)]
+    }
+    const { r, runs } = await sides(ok({ stdout: head }), ok({ stdout: base }))
+    expect(r).toMatchObject({ status: 'pass', judged: true, coverage: { note: "NEAT couldn't see how many tests ran" } })
+    expect(runs).toBe(1)
+  })
   it('keeps a failure of a plain script beside a runner that found none', async () => {
     await write('package.json', JSON.stringify({ workspaces: ['packages/*'] }))
     for (const [n, test] of [['a', 'jest'], ['b', 'node check.js']] as const) {

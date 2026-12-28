@@ -24,9 +24,11 @@ async function repo(root: Scripts, workspaces: Record<string, Scripts> = {}, tur
   if (turbo) await fs.writeFile(path.join(dir, 'turbo.json'), JSON.stringify(turbo))
   return dir
 }
-/** What "none", said by these runners, comes to. */
-async function none(dir: string, read: TestsReader[], only: string[] | null = null): Promise<string> {
-  return (await accountedFor({ ran: 'none', without: [], read: { '': new Set(read) } }, dir, only)).ran
+const times = (read: TestsReader[]): Map<TestsReader, number> => new Map(read.map((r) => [r, read.filter((x) => x === r).length]))
+/** What "none" comes to, when these runners summed up, once for each time they are named. */
+async function none(dir: string, read: TestsReader[] | Record<string, TestsReader[]>, only: string[] | null = null): Promise<string> {
+  const by = Array.isArray(read) ? { '': read } : read
+  return (await accountedFor({ ran: 'none', without: [], read: Object.fromEntries(Object.entries(by).map(([who, r]) => [who, times(r)])) }, dir, only)).ran
 }
 
 describe('one package', () => {
@@ -69,12 +71,21 @@ describe('one package', () => {
     expect(await none(await repo({ test: 'npm run unit', unit: V, preunit: 'node x.js' }), ['vitest'])).toBe('unknown')
     expect(await none(await repo({ test: 'npm test' }), ['vitest'])).toBe('unknown')
   })
+
+  it('needs a word from each start of the same runner', async () => {
+    for (const scripts of [{ test: 'vitest run && vitest run -c int.ts --reporter=junit' }, { test: 'npm run unit && npm run unit', unit: 'vitest run' }, { test: 'vitest run', posttest: 'npx vitest run' }]) {
+      const dir = await repo(scripts)
+      expect(await none(dir, ['vitest'])).toBe('unknown')
+      expect(await none(dir, ['vitest', 'vitest'])).toBe('none')
+      expect(await none(dir, { root: ['vitest'], '': ['vitest'] })).toBe('none')
+    }
+  })
 })
 
 describe('workspaces', () => {
   const V = 'vitest run'
   it.each(['npm test --workspaces', 'npm run test -ws --if-present', 'pnpm -r test', 'pnpm --filter ./packages/* run test', 'yarn workspaces run test'])('%s reads each one', async (test) => {
-    expect(await none(await repo({ test }, { a: { test: V }, b: { test: V } }), ['vitest'])).toBe('none')
+    expect(await none(await repo({ test }, { a: { test: V }, b: { test: V } }), ['vitest', 'vitest'])).toBe('none')
     expect(await none(await repo({ test }, { a: { test: V }, b: { test: 'node check.js' } }), ['vitest'])).toBe('unknown')
   })
   it('reads the ones NEAT runs itself', async () => {
@@ -90,9 +101,21 @@ describe('workspaces', () => {
     expect(await none(await repo({ test }, packages, { tasks: { 'a#test': { dependsOn: ['b#test:e2e'] } } }), ['vitest'])).toBe('unknown')
     expect(await none(await repo({ test }, { ...packages, c: { test: 'uvu' } }, { pipeline: { test: {} } }), ['vitest'])).toBe('unknown')
   })
+  it('needs a word from each workspace that starts the same runner', async () => {
+    for (const [dir, only] of [[await repo({ test: 'pnpm -r run test' }, { a: { test: V }, b: { test: V } }), null], [await repo({}, { a: { test: V }, b: { test: V } }), ['a', 'b']]] as const) {
+      const said = (read: Parameters<typeof none>[1]): Promise<string> => none(dir, read, only && [...only])
+      expect(await said({ a: ['vitest'] })).toBe('unknown')
+      expect(await said({ 'packages/a': ['vitest'] })).toBe('unknown')
+      expect(await said({ a: ['vitest'], b: ['vitest'] })).toBe('none')
+      expect(await said({ 'packages/a': ['vitest'], b: ['vitest'] })).toBe('none')
+      // One the output puts in no workspace can be b's. A second one of a's can't.
+      expect(await said({ a: ['vitest'], '': ['vitest'] })).toBe('none')
+      expect(await said({ a: ['vitest', 'vitest'] })).toBe('unknown')
+    }
+  })
   it('names only the ones it can account for', async () => {
     const dir = await repo({ test: 'npm test --workspaces' }, { a: { test: V }, b: { test: V }, c: { test: `${V} && node check.js` } })
-    const vitest = new Set<TestsReader>(['vitest'])
+    const vitest = times(['vitest'])
     const count = { ran: 'some' as const, without: ['b', 'c', 'packages/b', 'root'], read: { a: vitest, b: vitest, c: vitest, 'packages/b': vitest, root: vitest } }
     expect((await accountedFor(count, dir, null)).without).toEqual(['b', 'packages/b'])
   })

@@ -27,6 +27,14 @@ describe('how many tests ran', () => {
     const { stdout, stderr, code } = CAPTURED[id]!
     expect(testsRan(stdout, stderr, code).ran).toBe(expected(id))
   })
+  it('counts one run as one, whatever it printed', () => {
+    for (const [id, { stdout, stderr, code }] of Object.entries(CAPTURED)) {
+      for (const [by, runs] of Object.values(testsRan(stdout, stderr, code).read).flatMap((r) => [...r])) expect(runs, `${id} ${by}`).toBe(1)
+    }
+    const empty = 'No test files found, exiting with code 0\n'
+    expect(testsRan(empty + empty, '', 0).read['']!.get('vitest')).toBe(2)
+    expect(testsRan(`${empty}      Tests  no tests\n`, '', 0).read['']!.get('vitest')).toBe(1)
+  })
   it('is unknown for output with no summary, a cut one, and another runner beside it', () => {
     const none = '# tests 0\n# pass 0\n# fail 0\n'
     expect(testsRan(none, '', 0).ran).toBe('none')
