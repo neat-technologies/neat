@@ -1,0 +1,43 @@
+
+
+  ✔ ok
+  1) sync
+  suite
+    2) shell
+    3) async
+
+
+  1 passing (20ms)
+  3 failing
+
+  1) sync:
+     Error: spawnSync jq ENOENT
+      at Object.spawnSync (node:internal/child_process:1120:20)
+      at spawnSync (node:child_process:902:24)
+      at execFileSync (node:child_process:945:15)
+      at Context.<anonymous> (m.mocha.js:3:16)
+      at process.processImmediate (node:internal/timers:484:21)
+
+  2) suite
+       shell:
+     Error: Command failed: jq --version
+/bin/sh: 1: jq: not found
+
+      at genericNodeError (node:internal/errors:983:15)
+      at wrappedFn (node:internal/errors:537:14)
+      at checkExecSyncError (node:child_process:916:11)
+      at execSync (node:child_process:988:15)
+      at Context.<anonymous> (m.mocha.js:4:39)
+      at process.processImmediate (node:internal/timers:484:21)
+
+  3) suite
+       async:
+     Error: spawn jq ENOENT
+      at ChildProcess._handle.onexit (node:internal/child_process:285:19)
+      at onErrorNT (node:internal/child_process:483:16)
+      at process.processTicksAndRejections (node:internal/process/task_queues:89:21)
+
+
+
+
+/bin/sh: 1: jq: not found

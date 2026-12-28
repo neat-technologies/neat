@@ -442,6 +442,51 @@ describe("the tests condition by the repo's own CI", () => {
     expect(r.coverage?.empty).toBeUndefined()
   })
 
+  describe("a command the sandbox lacks, on CI's turn (neat#2483)", () => {
+    const NOTE = "NEAT's sandbox has no `jq`, which may be why"
+    const said = '/bin/sh: 1: jq: not found\n'
+    // CI's commands, whose head run says it, then base's, then the second run. The image has none of what it's asked for.
+    const lacking = (codes: number[], out = said) => {
+      let n = 0
+      return docker((r) => (r.command.includes('command -v') ? { stdout: 'jq\naws\n' } : { code: codes[n]!, stdout: n++ === 1 ? '' : out }))
+    }
+
+    it('is named beside the fail, which stays a fail', async () => {
+      await both({ 'package.json': app(), ...LOCK, [CI]: ci('npm run test:unit') })
+      const d = lacking([1, 0, 1])
+      const r = await go(d.exec)
+      expect(r.status, r.detail).toBe('fail')
+      expect(r.detail.endsWith(`; ${NOTE}`), r.detail).toBe(true)
+      expect(r.coverage?.note).toContain(NOTE)
+      expect(evidence(r).ci?.used).toBe(true)
+      expect(d.runs).toHaveLength(4)
+    })
+
+    it.each([
+      ['a second run that passes', [1, 0, 0]],
+      ['a base that fails too', [1, 1]],
+      ['a pass', [0]],
+    ])("isn't named after %s, and nothing is asked", async (_what, codes) => {
+      await both({ 'package.json': app(), ...LOCK, [CI]: ci('npm run test:unit') })
+      const d = lacking(codes)
+      const r = await go(d.exec)
+      expect(r.status).not.toBe('fail')
+      expect(r.detail).not.toContain('which may be why')
+      expect(d.runs).toHaveLength(codes.length)
+    })
+
+    it("isn't named when the folder CI tests in declares it", async () => {
+      const files = { 'server/package.json': app(), 'server/package-lock.json': '{}', [CI]: ci('npm run test:unit', '    defaults: { run: { working-directory: server } }\n') }
+      const aws = said.replace('jq', 'aws')
+      await both(files)
+      expect((await go(lacking([1, 0, 1], aws).exec, ['server/a.js'])).detail).toContain('no `aws`')
+      await put(base, { 'server/requirements.txt': 'awscli\n' })
+      const r = await go(lacking([1, 0, 1], aws).exec, ['server/a.js'])
+      expect(r.status).toBe('fail')
+      expect(r.detail).not.toContain('which may be why')
+    })
+  })
+
   it('says why CI was no help when nothing else gave a verdict', async () => {
     await both({ 'package.json': app(), ...LOCK, [CI]: 'on: pull_request\njobs:\n  tests:\n    uses: ./.github/workflows/t.yml\n' })
     const r = await go(docker(() => ({})).exec)

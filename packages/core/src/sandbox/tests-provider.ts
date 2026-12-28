@@ -14,6 +14,7 @@ import {
   labelStagesIfSafe,
   STAGES_NOT_LABELLED,
   removeBuild,
+  removeContainer,
   runInSandbox,
   spawnExec,
   testRunSize,
@@ -30,7 +31,8 @@ import type { CiJobPlan, CiTestsEvidence } from './ci/plan.js'
 import { ranTests } from './ci/ran.js'
 import { runTestsWithCi } from './ci/tests.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
-import { rerunFailed, type KeptRun, type TestsRerun } from './tests-rerun.js'
+import { commandsNotFound, missingCommandNote } from './missing-command.js'
+import { rerunFailed, RERUN_RESERVE_MS, type KeptRun, type TestsRerun } from './tests-rerun.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
 // container (#1777). Dependencies install while the image builds, which is the only step with
@@ -117,6 +119,15 @@ export function ranNoTests(output: string): boolean {
 }
 // `docker run`'s own exit code for a container it couldn't start.
 const DOCKER_REFUSED = 125
+// The missing-command note's time, all of it: never out of what is kept back for cleaning up.
+const NOTE_TIMEOUT_MS = 5_000
+const NOTE_NEEDS_MS = 2_000
+// Of that, what removing its container gets.
+const NOTE_REMOVE_MS = 1_000
+// A container that outlived the note is removed in the cleaning-up time, at most this much of it.
+const NOTE_STOP_MS = 5_000
+// The longest coverage note the control plane takes (recon-worker.md rule 6).
+const COVERAGE_NOTE_CHARS = 200
 
 /** The reason each unknown outcome carries (no-regression-gate.md section 5). */
 export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnknownReason>> = {
@@ -232,6 +243,11 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       let sized: SandboxLimits | undefined
       // Head's image outlives a failed run until base has answered and the re-run is done.
       const kept: { head?: KeptRun } = {}
+      // The commands each side's run says weren't found, and how to ask head's image which it lacks.
+      const notFound = { head: [] as string[], base: [] as string[] }
+      // On CI's turn, the folders its job runs in, on either side: its dependencies are declared there.
+      let ciDirs: string[] = []
+      let probe: { lacks(names: string[], timeoutMs: number): Promise<ReadonlySet<string>>; stop(): Promise<void> } | undefined
       // One checkout's tests, to a result. Head always; base only when head's fail (below).
       // Under blast-radius, the workspaces the change reaches, read from head and used on both sides.
       const scope = await planScope(ctx, options.scope ?? 'full')
@@ -365,6 +381,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             run = await attempt(workers)
           }
           const output = `${run.stdout}\n${run.stderr}`
+          notFound[onBase ? 'base' : 'head'] = commandsNotFound(output)
           const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
           const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs }
           if (run.timedOut) {
@@ -402,6 +419,17 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           }
           // The second run gets the CPUs and worker counts the first ended on.
           if (!onBase) kept.head = { again: (runTimeoutMs) => attempt(workers, runTimeoutMs), remove }
+          if (!onBase) {
+            // In a fresh container: Node says ENOENT for a missing working directory too.
+            probe = {
+              lacks: async (names, runTimeoutMs) => {
+                const command = ['sh', '-c', 'for n; do command -v -- "$n" >/dev/null 2>&1 || echo "$n"; done', 'sh', ...names]
+                const asked = await runInSandbox(exec, { image: tag, name: tag, command, limits: { ...limits, runTimeoutMs } })
+                return new Set(asked.code === 0 && !asked.timedOut ? asked.stdout.split('\n') : [])
+              },
+              stop: () => removeContainer(exec, tag),
+            }
+          }
           const failed = namesOf(output)
           return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})`, {
             ...(scoped ? { scope: scoped } : {}),
@@ -423,16 +451,36 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       try {
         // The seam for the repo's own CI (ADR-326), tried when those rules had nothing to run. A run
         // narrowed to workspaces, or one without install scripts, never reads it.
-        const out =
+        const judged =
           scope.kind === 'workspaces' || options.installScripts === false
             ? await today()
             : await runTestsWithCi(ctx, {
-                ci: (which, job, within) => side(which === 'head' ? ctx.headDir : ctx.baseDir, which === 'base', job, within(docker)),
+                ci: (which, job, within) => {
+                  ciDirs = [ctx.headDir, ctx.baseDir].flatMap((dir) => [...new Set(job.steps.map((s) => s.cwd))].map((cwd) => path.join(dir, cwd)))
+                  return side(which === 'head' ? ctx.headDir : ctx.baseDir, which === 'base', job, within(docker))
+                },
                 today,
                 compare: compareWithBase,
                 rerun,
                 deadline: options.deadline,
               })
+        // The verdict is settled. The note is only added to it, and only in time nothing else needs.
+        const noteMs = Math.min(NOTE_TIMEOUT_MS, (options.deadline ?? Infinity) - Date.now() - RERUN_RESERVE_MS)
+        const noteEnds = Date.now() + noteMs
+        const missing =
+          judged.status === 'fail' && probe && notFound.head.length > 0 && noteMs >= NOTE_NEEDS_MS
+            ? await noteWithin(noteMs, probe.stop, async () => {
+                // Reading the repo took some of the time: with too little left, no container is started.
+                const lacks = async (names: string[]): Promise<ReadonlySet<string>> => {
+                  const askMs = noteEnds - Date.now() - NOTE_REMOVE_MS
+                  return askMs < NOTE_NEEDS_MS - NOTE_REMOVE_MS ? new Set() : probe!.lacks(names, askMs)
+                }
+                const packages = async (dir: string): Promise<string[]> => [dir, ...((await readWorkspaces(dir)) ?? []).map((w) => path.join(dir, w.dir))]
+                const packageDirs = [...(await packages(ctx.headDir)), ...(await packages(ctx.baseDir)), ...ciDirs]
+                return missingCommandNote({ notFound: notFound.head, onBase: notFound.base, headDir: ctx.headDir, baseDir: ctx.baseDir, packageDirs, lacks })
+              })
+            : null
+        const out = missing ? withNote(judged, missing) : judged
         // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
         // without stage labels).
         return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
@@ -441,6 +489,28 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       }
     },
   }
+}
+
+/** The note, or null when it fails or isn't there in time; `stop` then removes what it was asking. */
+async function noteWithin(ms: number, stop: () => Promise<void>, note: () => Promise<string | null>): Promise<string | null> {
+  const within = async <T>(work: Promise<T>, limitMs: number): Promise<T | 'late'> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<'late'>((resolve) => {
+      timer = setTimeout(() => resolve('late'), limitMs)
+    })
+    return Promise.race([work, late]).finally(() => clearTimeout(timer))
+  }
+  const said = await within(note().catch(() => null), ms)
+  if (said !== 'late') return said
+  await within(stop().catch(() => undefined), NOTE_STOP_MS)
+  return null
+}
+
+/** A fail with one more thing to say, in the detail and in the coverage note, which is all a hosted run keeps. */
+function withNote(fail: GateProviderResult, note: string): GateProviderResult {
+  const { note: before, ...measure } = fail.coverage ?? { note: '' }
+  const both = before === '' ? note : `${note}; ${before}`
+  return { ...fail, detail: `${fail.detail}; ${note}`, coverage: { note: both.length <= COVERAGE_NOTE_CHARS ? both : note, ...measure } } as GateProviderResult
 }
 
 /** Under blast-radius on a workspace monorepo, the workspaces to test; otherwise full, with why. */

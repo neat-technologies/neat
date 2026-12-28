@@ -1,0 +1,6 @@
+
+> x@1.0.0 test
+> jq tests/
+
+
+sh: 1: jq: not found

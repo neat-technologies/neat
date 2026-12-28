@@ -1,0 +1,52 @@
+
+FAIL ./js.spec.js
+  ● Test suite failed to run
+
+    spawnSync jq ENOENT
+
+    > 1 | require('node:child_process').execFileSync('jq',['.'])
+        |                               ^
+      2 | test('ok',()=>{})
+      3 |
+
+      at Object.execFileSync (js.spec.js:1:31)
+
+/bin/sh: 1: jq: not found
+FAIL ./j.spec.js
+  ● sync
+
+    spawnSync jq ENOENT
+
+      1 | const {execFileSync,execSync,spawn}=require('node:child_process')
+      2 | test('ok',()=>{})
+    > 3 | test('sync',()=>{execFileSync('jq',['.'])})
+        |                  ^
+      4 | describe('suite',()=>{test('shell',()=>{execSync('jq --version')})
+      5 | test('async',async()=>{await new Promise((r,j)=>spawn('jq').on('error',j))})})
+      6 |
+
+      at Object.execFileSync (j.spec.js:3:18)
+
+  ● suite › shell
+
+    Command failed: jq --version
+    /bin/sh: 1: jq: not found
+
+      2 | test('ok',()=>{})
+      3 | test('sync',()=>{execFileSync('jq',['.'])})
+    > 4 | describe('suite',()=>{test('shell',()=>{execSync('jq --version')})
+        |                                         ^
+      5 | test('async',async()=>{await new Promise((r,j)=>spawn('jq').on('error',j))})})
+      6 |
+
+      at Object.execSync (j.spec.js:4:41)
+
+  ● suite › async
+
+    spawn jq ENOENT
+
+Test Suites: 2 failed, 2 total
+Tests:       3 failed, 1 passed, 4 total
+Snapshots:   0 total
+Time:        0.658 s
+Ran all test suites matching j.spec.js|js.spec.js.
