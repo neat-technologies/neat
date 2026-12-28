@@ -4,11 +4,13 @@
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { isBuiltin } from 'node:module'
+import semver from 'semver'
+import { minimatch } from 'minimatch'
 import { parse as parseYaml } from 'yaml'
 import type { DiscoveredService } from './shared.js'
 import { expandWorkspaceGlobs, workspaceGlobs } from './services.js'
 
-const WORKSPACE_VERSION = /^(?:workspace:|file:|link:|portal:)/
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']
 const BUILT_DIRS = new Set(['dist', 'build', 'lib', 'out'])
 const CONDITIONS = ['source', 'import', 'module', 'default', 'require', 'node', 'types']
@@ -31,6 +33,8 @@ export interface WorkspacePackage {
 }
 
 export interface WorkspaceIndex {
+  /** The scan root's real path. Nothing outside it is read or linked, symlinks included. */
+  root: string
   byName: Map<string, WorkspacePackage>
   /** Every discovered service directory, deepest first, so a nested package owns its own files. */
   owners: Array<{ dir: string; service: string }>
@@ -38,6 +42,16 @@ export interface WorkspaceIndex {
   rootOf: Map<string, string>
   /** The importer's own manifest, by service directory. */
   manifests: Map<string, RawPackage>
+}
+
+/** The real path of `p` when it exists inside the scan root, else null: a symlink out of the repository isn't followed. */
+export async function realInside(p: string, root: string): Promise<string | null> {
+  try {
+    const real = await fs.realpath(p)
+    return isWithin(real, root) ? real : null
+  } catch {
+    return null
+  }
 }
 
 async function readJson(file: string): Promise<RawPackage | null> {
@@ -50,12 +64,15 @@ async function readJson(file: string): Promise<RawPackage | null> {
 }
 
 /** The workspace globs a directory declares: its `package.json` `workspaces`, else `pnpm-workspace.yaml`'s `packages`. */
-async function globsAt(dir: string): Promise<string[] | null> {
-  const pkg = await readJson(path.join(dir, 'package.json'))
+async function globsAt(dir: string, root: string): Promise<string[] | null> {
+  const manifest = await realInside(path.join(dir, 'package.json'), root)
+  const pkg = manifest ? await readJson(manifest) : null
   const fromPkg = pkg ? workspaceGlobs(pkg as { workspaces?: string[] | { packages?: string[] } }) : null
   if (fromPkg && fromPkg.length > 0) return fromPkg
+  const yamlFile = await realInside(path.join(dir, 'pnpm-workspace.yaml'), root)
+  if (!yamlFile) return null
   try {
-    const y = parseYaml(await fs.readFile(path.join(dir, 'pnpm-workspace.yaml'), 'utf8')) as { packages?: unknown } | null
+    const y = parseYaml(await fs.readFile(yamlFile, 'utf8')) as { packages?: unknown } | null
     const list = Array.isArray(y?.packages) ? y!.packages.filter((p): p is string => typeof p === 'string') : []
     return list.length > 0 ? list : null
   } catch {
@@ -69,49 +86,60 @@ function isWithin(child: string, parent: string): boolean {
 }
 
 /** Index the JavaScript packages among the discovered services, and which workspace each belongs to. */
-export async function buildWorkspaceIndex(services: readonly DiscoveredService[]): Promise<WorkspaceIndex> {
+export async function buildWorkspaceIndex(services: readonly DiscoveredService[], scanRoot: string): Promise<WorkspaceIndex> {
+  const root = await fs.realpath(scanRoot).catch(() => path.resolve(scanRoot))
   const byName = new Map<string, WorkspacePackage>()
   const manifests = new Map<string, RawPackage>()
-  const owners = services.map((s) => ({ dir: path.resolve(s.dir), service: s.pkg.name })).sort((a, b) => b.dir.length - a.dir.length)
+  const owners: Array<{ dir: string; service: string }> = []
   for (const s of services) {
-    const pkg = await readJson(path.join(s.dir, 'package.json'))
-    if (!pkg) continue
-    manifests.set(path.resolve(s.dir), pkg)
+    const dir = await realInside(s.dir, root)
+    if (dir) owners.push({ dir, service: s.pkg.name })
+  }
+  owners.sort((a, b) => b.dir.length - a.dir.length)
+  for (const s of services) {
+    const dir = await realInside(s.dir, root)
+    const manifest = dir ? await realInside(path.join(dir, 'package.json'), root) : null
+    const pkg = manifest ? await readJson(manifest) : null
+    if (!dir || !pkg) continue
+    manifests.set(dir, pkg)
     // A name two packages declare is ambiguous: neither is linked by name.
     if (typeof pkg.name === 'string' && pkg.name !== '') {
       if (byName.has(pkg.name)) byName.set(pkg.name, { service: '', dir: '', pkg: {} })
-      else byName.set(pkg.name, { service: s.pkg.name, dir: path.resolve(s.dir), pkg })
+      else byName.set(pkg.name, { service: s.pkg.name, dir, pkg })
     }
   }
   for (const [name, p] of byName) if (p.service === '') byName.delete(name)
 
-  // Workspace roots: any ancestor of a service (or the service itself) that declares workspace globs.
+  // Workspace roots: a service's directory or an ancestor that declares workspace globs, never above the scan root.
+  // A scan that starts inside a monorepo doesn't look up, so its packages keep the unlinked note.
   const rootOf = new Map<string, string>()
   const candidates = new Set<string>()
   for (const { dir } of owners) {
     let d = dir
-    for (;;) {
+    while (isWithin(d, root)) {
       candidates.add(d)
-      const up = path.dirname(d)
-      if (up === d) break
-      d = up
+      if (d === root) break
+      d = path.dirname(d)
     }
   }
   const members = new Map<string, Set<string>>()
-  for (const root of candidates) {
-    if (!owners.some((o) => isWithin(o.dir, root))) continue
-    const globs = await globsAt(root)
+  for (const candidate of candidates) {
+    if (!owners.some((o) => isWithin(o.dir, candidate))) continue
+    const globs = await globsAt(candidate, root)
     if (!globs) continue
-    const dirs = await expandWorkspaceGlobs(root, globs.filter((g) => !g.startsWith('!')))
-    members.set(root, new Set([root, ...dirs.map((d) => path.resolve(d))]))
+    const dirs = await expandWorkspaceGlobs(candidate, globs.filter((g) => !g.startsWith('!')))
+    const out = globs.filter((g) => g.startsWith('!')).map((g) => g.slice(1).replace(/^\.\//, ''))
+    const kept = dirs.filter((d) => !out.some((g) => minimatch(path.relative(candidate, d).split(path.sep).join('/'), g)))
+    const real = (await Promise.all(kept.map((d) => realInside(d, root)))).filter((d): d is string => d !== null)
+    members.set(candidate, new Set([candidate, ...real]))
   }
   // The nearest root that lists a service is its workspace.
   for (const { dir } of owners) {
     let best: string | null = null
-    for (const [root, set] of members) if (set.has(dir) && (best === null || root.length > best.length)) best = root
+    for (const [r, set] of members) if (set.has(dir) && (best === null || r.length > best.length)) best = r
     if (best) rootOf.set(dir, best)
   }
-  return { byName, owners, rootOf, manifests }
+  return { root, byName, owners, rootOf, manifests }
 }
 
 /** The package name and subpath of a bare specifier, or null for a relative, absolute or builtin one. */
@@ -215,14 +243,18 @@ function exportTargets(exportsField: unknown, subpath: string): string[] {
 
 /** Whether the importer may link this name: same workspace, or declared with a workspace protocol. */
 function linkable(importerDir: string, target: WorkspacePackage, name: string, index: WorkspaceIndex): boolean {
-  const root = index.rootOf.get(importerDir)
-  if (root && index.rootOf.get(target.dir) === root) return true
   const own = index.manifests.get(importerDir)
-  for (const field of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
-    const v = own?.[field]?.[name]
-    if (typeof v === 'string' && WORKSPACE_VERSION.test(v)) return true
-  }
-  return false
+  const v = (['dependencies', 'devDependencies', 'peerDependencies'] as const).map((f) => own?.[f]?.[name]).find((x) => typeof x === 'string') as string | undefined
+  const root = index.rootOf.get(importerDir)
+  const together = root !== undefined && index.rootOf.get(target.dir) === root
+  if (v === undefined) return false
+  // A path names one directory: link only when it is the target's.
+  const at = /^(?:file:|link:|portal:)(.*)$/.exec(v)
+  if (at) return path.resolve(importerDir, at[1]!) === target.dir
+  if (v.startsWith('workspace:')) return true
+  // A plain range links the local copy only when it satisfies it, as npm and yarn do.
+  const version = typeof target.pkg.version === 'string' ? target.pkg.version : '0.0.0'
+  return together && semver.validRange(v) !== null && semver.satisfies(version, v)
 }
 
 /**
@@ -236,10 +268,11 @@ export async function resolveWorkspaceImport(
   index: WorkspaceIndex,
 ): Promise<{ service: string; rel: string } | null> {
   const split = splitBareSpecifier(specifier)
-  if (!split) return null
+  if (!split || isBuiltin(specifier)) return null
   const target = index.byName.get(split.name)
-  const importerDir = path.resolve(importerServiceDir)
-  if (!target || target.dir === importerDir) return null
+  // Real paths throughout, as the index keys them.
+  const importerDir = await realInside(importerServiceDir, index.root)
+  if (!target || !importerDir || target.dir === importerDir) return null
   if (!linkable(importerDir, target, split.name, index)) return null
   const { pkg, dir } = target
   let targets: string[]
@@ -248,7 +281,9 @@ export async function resolveWorkspaceImport(
   else targets = [split.subpath]
   if (targets.length === 0 && pkg.exports === undefined && split.subpath === '') targets = ['index', 'src/index']
   for (const t of targets) {
-    const file = await sourceFor(dir, t)
+    const found = await sourceFor(dir, t)
+    // Its real path, inside the scan root: a symlink out of the repository links nothing.
+    const file = found ? await realInside(found, index.root) : null
     if (file) {
       const owner = ownerOf(file, index)
       // A file a nested package owns isn't this package's.

@@ -34,15 +34,21 @@ function repo(kind: 'pnpm' | 'npm' | 'yarn', libPkg: Record<string, unknown>, ap
   }
 }
 
-async function extract(files: Files): Promise<NeatGraph> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ws-imports-'))
-  dirs.push(dir)
+async function write(dir: string, files: Files): Promise<void> {
   for (const [rel, text] of Object.entries(files)) {
     await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true })
     await fs.writeFile(path.join(dir, rel), text)
   }
+}
+
+/** Extract `files`, scanning `scan` (a subdirectory, or the root). */
+async function extract(files: Files, scan = '', setup?: (dir: string) => Promise<void>): Promise<NeatGraph> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ws-imports-'))
+  dirs.push(dir)
+  await write(dir, files)
+  if (setup) await setup(dir)
   const graph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
-  await extractFromDirectory(graph, dir)
+  await extractFromDirectory(graph, path.join(dir, scan))
   return graph
 }
 
@@ -120,6 +126,60 @@ describe('imports between a workspace package and another (neat#2482)', () => {
     // Discovery keeps the first and ignores the second, whose files are not in the graph.
     expect(graph.hasNode('file:@acme/lib:index.ts')).toBe(false)
     expect(importsFromApp(graph)).toEqual(['file:@acme/lib:src/index.ts'])
+  })
+
+  describe('links only what the importer\'s own manifest resolves locally', () => {
+    const lib = { exports: { '.': './src/index.ts' } }
+    it('a registry range the local copy does not satisfy stays external', async () => {
+      expect(importsFromApp(await extract(repo('npm', lib, '^2.0.0', "import { greet } from '@acme/lib'")))).toEqual([])
+    })
+    it('an npm: alias stays external', async () => {
+      expect(importsFromApp(await extract(repo('npm', lib, 'npm:other-lib@^1.0.0', "import { greet } from '@acme/lib'")))).toEqual([])
+    })
+    it('an undeclared name stays external', async () => {
+      expect(importsFromApp(await extract(repo('npm', lib, null, "import { greet } from '@acme/lib'")))).toEqual([])
+    })
+    it('a file: path that names another directory stays external', async () => {
+      expect(importsFromApp(await extract(repo('pnpm', lib, 'file:../elsewhere', "import { greet } from '@acme/lib'")))).toEqual([])
+    })
+    it('a package the workspace excludes stays external', async () => {
+      const files = repo('npm', lib, '^1.0.0', "import { greet } from '@acme/lib'")
+      files['package.json'] = json({ name: 'mono', private: true, workspaces: ['packages/*', '!packages/lib'] })
+      expect(importsFromApp(await extract(files))).toEqual([])
+    })
+    it('a Node builtin stays a builtin, whatever a package is called', async () => {
+      const files = repo('npm', { name: 'events', exports: { '.': './src/index.ts' } }, null, "import { EventEmitter } from 'events'")
+      files['packages/lib/package.json'] = json({ name: 'events', version: '1.0.0', exports: { '.': './src/index.ts' } })
+      files['packages/app/package.json'] = json({ name: '@acme/app', version: '1.0.0', dependencies: { events: '^1.0.0' } })
+      expect(importsFromApp(await extract(files))).toEqual([])
+    })
+  })
+
+  describe('reads nothing outside the scan root', () => {
+    it('an extends above the scan root is not followed', async () => {
+      const files: Files = {}
+      for (const [k, v] of Object.entries(repo('pnpm', {}, null, "import { greet } from '@acme/lib'"))) files[`repo/${k}`] = v
+      files['tsconfig.base.json'] = json({ compilerOptions: { baseUrl: '.', paths: { '@acme/lib': ['repo/packages/lib/src/index.ts'] } } })
+      files['repo/packages/app/tsconfig.json'] = json({ extends: '../../../tsconfig.base.json' })
+      expect(importsFromApp(await extract(files, 'repo'))).toEqual([])
+    })
+    it('a manifest that is a symlink out of the repository is not read', async () => {
+      const graph = await extract(repo('pnpm', { exports: { '.': './src/index.ts' } }, 'workspace:*', "import { greet } from '@acme/lib'"), 'repo-root', async (dir) => {
+        await fs.mkdir(path.join(dir, 'repo-root'), { recursive: true })
+        for (const name of await fs.readdir(dir)) if (name !== 'repo-root') await fs.rename(path.join(dir, name), path.join(dir, 'repo-root', name))
+        // The package's manifest lives outside the scan root and is reached through a symlink.
+        await fs.rename(path.join(dir, 'repo-root/packages/lib/package.json'), path.join(dir, 'outside-package.json'))
+        await fs.symlink(path.join(dir, 'outside-package.json'), path.join(dir, 'repo-root/packages/lib/package.json'))
+      })
+      expect(importsFromApp(graph)).toEqual([])
+    })
+    it('a scan that starts inside a monorepo does not look up for its workspace, and keeps the note', async () => {
+      // npm workspaces declared at the root, above the scan; a range links only inside one workspace.
+      const graph = await extract(repo('npm', { exports: { '.': './src/index.ts' } }, '^1.0.0', "import { greet } from '@acme/lib'"), 'packages')
+      expect(graph.hasNode('file:@acme/lib:src/index.ts')).toBe(true)
+      expect(importsFromApp(graph)).toEqual([])
+      expect(unlinkedWorkspaceImports(graph, ['file:@acme/app:src/main.ts'])).toEqual(['@acme/lib'])
+    })
   })
 
   it('splits a bare specifier into its package name and subpath', () => {

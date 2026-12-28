@@ -111,7 +111,7 @@ async function jsHits(
   importerDir: string,
   service: DiscoveredService,
   tsPaths: Awaited<ReturnType<typeof loadTsPathConfig>>,
-  workspace: () => Promise<WorkspaceIndex>,
+  workspace: () => Promise<WorkspaceIndex | null>,
 ): Promise<Hit[]> {
   const hits: Hit[] = []
   for (const imp of imports) {
@@ -124,7 +124,8 @@ async function jsHits(
     // even when its prefix looks like a package name.
     if ((await resolveJsImport(imp.specifier, importerDir, service.dir, tsPaths)) !== null) continue
     // Another package of the workspace is first-party too: its edge is a file import, never a dependency's (neat#2482).
-    if ((await resolveAcrossPackages(imp.specifier, service, tsPaths, await workspace())) !== null) continue
+    const ws = await workspace()
+    if (ws && (await resolveAcrossPackages(imp.specifier, service, tsPaths, ws)) !== null) continue
     hits.push({ depId, line: imp.line, snippet: imp.snippet, specifier: imp.specifier, bindings: imp.bindings ?? [] })
   }
   return hits
@@ -209,7 +210,8 @@ export async function addDependencyImports(
   let edgesRemoved = 0
 
   let index: WorkspaceIndex | null = null
-  const workspace = async () => (index ??= await buildWorkspaceIndex(services))
+  // Without a scan root nothing is linked between packages, so nothing is first-party by that route either.
+  const workspace = async (): Promise<WorkspaceIndex | null> => (scanPath ? (index ??= await buildWorkspaceIndex(services, scanPath)) : null)
   for (const service of services) {
     const svcName = service.pkg.name
     if (!svcName || !graph.hasNode(service.node.id)) continue
@@ -243,7 +245,7 @@ export async function addDependencyImports(
     const goModule = golang.size
       ? ((await fs.readFile(path.join(service.dir, 'go.mod'), 'utf8').catch(() => '')).match(/^\s*module\s+"?([^\s"]+)"?/m)?.[1] ?? null)
       : null
-    const tsPaths = npm.size ? await loadTsPathConfig(service.dir) : null
+    const tsPaths = npm.size ? await loadTsPathConfig(service.dir, scanPath) : null
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
     const found: { importer: string; relFile: string; hits: Hit[] }[] = []
 

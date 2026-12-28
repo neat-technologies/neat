@@ -365,6 +365,11 @@ async function fileExists(p: string): Promise<boolean> {
 // An import that escapes the service directory (`../../other-service/x`)
 // isn't an intra-service edge — Phase 2 is scoped to within-service module
 // dependencies (file-awareness.md §10).
+function isWithinOrAt(candidate: string, dir: string): boolean {
+  const rel = path.relative(dir, candidate)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
 function isWithinServiceDir(candidate: string, serviceDir: string): boolean {
   const rel = path.relative(serviceDir, candidate)
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
@@ -420,12 +425,21 @@ async function readTsconfig(file: string): Promise<{ extends?: unknown; compiler
   }
 }
 
-export async function loadTsPathConfig(serviceDir: string): Promise<TsPathConfig | null> {
+export async function loadTsPathConfig(serviceDir: string, within?: string): Promise<TsPathConfig | null> {
+  // `extends` is followed only inside `within` (the scan root), by real path, so a config above the repository or
+  // behind a symlink out of it is never read. Without it, only the service's own tsconfig.json is read.
+  const root = within ? await fs.realpath(within).catch(() => path.resolve(within)) : null
   let file: string | null = path.join(serviceDir, 'tsconfig.json')
   let paths: Record<string, string[]> | null = null
   let pathsDir: string | null = null
   let baseDir: string | null = null
   for (let depth = 0; file && depth <= MAX_TSCONFIG_EXTENDS; depth++) {
+    // The real path is for the containment check only; paths keep resolving from the path as found, as the
+    // service directory they're compared with is.
+    if (root) {
+      const real = await fs.realpath(file).catch(() => null)
+      if (!real || !isWithinOrAt(real, root)) break
+    }
     const parsed = await readTsconfig(file)
     if (!parsed) break
     const dir = path.dirname(file)
@@ -437,7 +451,7 @@ export async function loadTsPathConfig(serviceDir: string): Promise<TsPathConfig
     if (!baseDir && typeof opts?.baseUrl === 'string') baseDir = path.resolve(dir, opts.baseUrl)
     // A relative `extends` only: a package's shared config holds no repo-local aliases.
     const ext = Array.isArray(parsed.extends) ? parsed.extends[0] : parsed.extends
-    if (typeof ext !== 'string' || !(ext.startsWith('./') || ext.startsWith('../'))) break
+    if (!root || typeof ext !== 'string' || !(ext.startsWith('./') || ext.startsWith('../'))) break
     const next = path.resolve(dir, ext)
     file = next.endsWith('.json') ? next : `${next}.json`
   }
@@ -447,7 +461,7 @@ export async function loadTsPathConfig(serviceDir: string): Promise<TsPathConfig
 
 // The absolute file a `paths` alias names, wherever it is: inside this service or in another package of the
 // workspace. Null when no alias matches or no target exists.
-export async function resolveTsAliasAnywhere(specifier: string, config: TsPathConfig): Promise<string | null> {
+export async function resolveTsAliasAnywhere(specifier: string, config: TsPathConfig, within: string): Promise<string | null> {
   for (const [pattern, targets] of Object.entries(config.paths)) {
     let suffix: string | null = null
     if (pattern === specifier) suffix = ''
@@ -458,10 +472,13 @@ export async function resolveTsAliasAnywhere(specifier: string, config: TsPathCo
       const base = path.resolve(config.baseDir, targetBase, suffix)
       for (const candidate of [base, ...JS_EXTENSIONS.map((e) => base + e), ...JS_INDEX_FILES.map((f) => path.join(base, f))]) {
         try {
-          if ((await fs.stat(candidate)).isFile()) return candidate
+          if (!(await fs.stat(candidate)).isFile()) continue
         } catch {
-          // Not this one.
+          continue
         }
+        // Its real path must be inside the scan root: an alias never reaches out of the repository.
+        const real = await fs.realpath(candidate).catch(() => null)
+        return real && isWithinOrAt(real, within) ? real : null
       }
     }
   }
@@ -687,7 +704,7 @@ export async function resolveAcrossPackages(
 ): Promise<{ service: string; rel: string } | null> {
   if (specifier.startsWith('.') || specifier.startsWith('/')) return null
   if (tsPaths) {
-    const abs = await resolveTsAliasAnywhere(specifier, tsPaths)
+    const abs = await resolveTsAliasAnywhere(specifier, tsPaths, workspace.root)
     if (abs) {
       const owner = ownerOf(abs, workspace)
       return owner && owner.service !== service.pkg.name ? owner : null
@@ -701,6 +718,8 @@ export async function resolveAcrossPackages(
 export async function addImports(
   graph: NeatGraph,
   services: DiscoveredService[],
+  // The scan root: imports between packages are linked only inside it (neat#2482). Without it, none are.
+  scanRoot?: string,
 ): Promise<{ nodesAdded: number; edgesAdded: number }> {
   const jsParser = makeJsParser()
   const pyParser = makePyParser()
@@ -712,7 +731,7 @@ export async function addImports(
   // nowhere inside its own package.
   let workspace: WorkspaceIndex | null = null
   for (const service of services) {
-    const tsPaths = await loadTsPathConfig(service.dir)
+    const tsPaths = await loadTsPathConfig(service.dir, scanRoot)
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
 
     for (const file of files) {
@@ -801,7 +820,8 @@ export async function addImports(
       for (const imp of jsImports) {
         const resolved = await resolveJsImport(imp.specifier, path.dirname(file.path), service.dir, tsPaths)
         if (!resolved) {
-          const across = await resolveAcrossPackages(imp.specifier, service, tsPaths, (workspace ??= await buildWorkspaceIndex(services)))
+          if (!scanRoot) continue
+          const across = await resolveAcrossPackages(imp.specifier, service, tsPaths, (workspace ??= await buildWorkspaceIndex(services, scanRoot)))
           if (across) edgesAdded += emitImportEdge(graph, service.pkg.name, importerFileId, relFile, across.rel, imp.line, imp.snippet, across.service)
           continue
         }
