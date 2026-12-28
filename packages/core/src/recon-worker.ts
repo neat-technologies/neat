@@ -489,7 +489,9 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const cloneUrl = await resolveCloneUrl(dispatch, auth, doFetch)
     const git = (args: string[], timeoutMs = Math.min(300_000, Math.max(1, left() - CALLBACK_RESERVE_MS))) => exec('git', args, { cwd: repo, timeoutMs, env: gitEnv() })
     await fs.mkdir(repo, { recursive: true })
-    const wants = dispatch.baseCommit ? [dispatch.commit, dispatch.baseCommit] : [dispatch.commit]
+    // Compared from where the branch was cut, when the dispatch says where (rule 2). Without a base there are no rules to keep.
+    const cutFrom = dispatch.baseCommit && dispatch.mergeBaseCommit !== dispatch.baseCommit ? dispatch.mergeBaseCommit : undefined
+    const wants = [dispatch.commit, ...(dispatch.baseCommit ? [dispatch.baseCommit] : []), ...(cutFrom ? [cutFrom] : [])]
     const source = splitCloneUrl(cloneUrl)
     // The credential reaches this one fetch through the environment, never argv or the repo's config.
     const fetchEnv = { ...gitEnv(), ...(source.header ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: source.key!, GIT_CONFIG_VALUE_0: source.header } : {}) }
@@ -583,7 +585,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       ...(dispatch.blastRadius?.maxFiles !== undefined ? ['--max-files', String(dispatch.blastRadius.maxFiles)] : []),
       ...(dispatch.blastRadius?.maxServices !== undefined ? ['--max-services', String(dispatch.blastRadius.maxServices)] : []),
     ]
-    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, ...ceilings, ...findingsArgs, '--json'], {
+    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', cutFrom ?? base, '--head', dispatch.commit, ...(cutFrom ? ['--rules', base] : []), ...ceilings, ...findingsArgs, '--json'], {
       cwd: repo,
       timeoutMs: budget,
       env,
