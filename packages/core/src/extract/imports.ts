@@ -15,7 +15,8 @@ import {
   fileId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { isTestPath, type DiscoveredService } from './shared.js'
+import { isTestPath, maskCommentsInSource, type DiscoveredService } from './shared.js'
+import { buildWorkspaceIndex, ownerOf, resolveWorkspaceImport, type WorkspaceIndex } from './workspace-imports.js'
 import { recordExtractionError } from './errors.js'
 import { redactAndClip } from '../credential-scrub.js'
 import { loadSourceFiles, toPosix } from './calls/shared.js'
@@ -398,30 +399,73 @@ export interface TsPathConfig {
   baseDir: string // absolute directory compilerOptions.baseUrl resolves against
 }
 
-// `tsconfig.json` at the service root. The contract names scanPath as a
-// fallback location too, but every discovered service already carries its own
-// root — the scanPath fallback only matters for configs that live above the
-// service tree, which the resolver doesn't have a path back to from here.
-export async function loadTsPathConfig(serviceDir: string): Promise<TsPathConfig | null> {
-  const tsconfigPath = path.join(serviceDir, 'tsconfig.json')
+// `tsconfig.json` at the service root, following relative `extends` (at most five levels; the nearest `paths`
+// wins, static-extraction.md "Imports between a workspace's packages"). Targets resolve against the `baseUrl` of the
+// file that sets it, or the directory of the file that declares `paths` when none does. Comments and trailing commas
+// are allowed, as TypeScript allows them.
+const MAX_TSCONFIG_EXTENDS = 5
+
+async function readTsconfig(file: string): Promise<{ extends?: unknown; compilerOptions?: { paths?: Record<string, string[]>; baseUrl?: string } } | null> {
   let raw: string
   try {
-    raw = await fs.readFile(tsconfigPath, 'utf8')
+    raw = await fs.readFile(file, 'utf8')
   } catch {
     return null
   }
   try {
-    const parsed = JSON.parse(raw) as {
-      compilerOptions?: { paths?: Record<string, string[]>; baseUrl?: string }
-    }
-    const paths = parsed.compilerOptions?.paths
-    if (!paths || Object.keys(paths).length === 0) return null
-    const baseUrl = parsed.compilerOptions?.baseUrl
-    return { paths, baseDir: baseUrl ? path.resolve(serviceDir, baseUrl) : serviceDir }
+    return JSON.parse(maskCommentsInSource(raw).replace(/,(\s*[}\]])/g, '$1')) as never
   } catch (err) {
-    recordExtractionError('import alias resolution', tsconfigPath, err)
+    recordExtractionError('import alias resolution', file, err)
     return null
   }
+}
+
+export async function loadTsPathConfig(serviceDir: string): Promise<TsPathConfig | null> {
+  let file: string | null = path.join(serviceDir, 'tsconfig.json')
+  let paths: Record<string, string[]> | null = null
+  let pathsDir: string | null = null
+  let baseDir: string | null = null
+  for (let depth = 0; file && depth <= MAX_TSCONFIG_EXTENDS; depth++) {
+    const parsed = await readTsconfig(file)
+    if (!parsed) break
+    const dir = path.dirname(file)
+    const opts = parsed.compilerOptions
+    if (!paths && opts?.paths && Object.keys(opts.paths).length > 0) {
+      paths = opts.paths
+      pathsDir = dir
+    }
+    if (!baseDir && typeof opts?.baseUrl === 'string') baseDir = path.resolve(dir, opts.baseUrl)
+    // A relative `extends` only: a package's shared config holds no repo-local aliases.
+    const ext = Array.isArray(parsed.extends) ? parsed.extends[0] : parsed.extends
+    if (typeof ext !== 'string' || !(ext.startsWith('./') || ext.startsWith('../'))) break
+    const next = path.resolve(dir, ext)
+    file = next.endsWith('.json') ? next : `${next}.json`
+  }
+  if (!paths || !pathsDir) return null
+  return { paths, baseDir: baseDir ?? pathsDir }
+}
+
+// The absolute file a `paths` alias names, wherever it is: inside this service or in another package of the
+// workspace. Null when no alias matches or no target exists.
+export async function resolveTsAliasAnywhere(specifier: string, config: TsPathConfig): Promise<string | null> {
+  for (const [pattern, targets] of Object.entries(config.paths)) {
+    let suffix: string | null = null
+    if (pattern === specifier) suffix = ''
+    else if (pattern.endsWith('/*') && specifier.startsWith(pattern.slice(0, -1))) suffix = specifier.slice(pattern.length - 1)
+    if (suffix === null) continue
+    for (const target of targets) {
+      const targetBase = target.endsWith('/*') ? target.slice(0, -2) : target.replace(/\*$/, '')
+      const base = path.resolve(config.baseDir, targetBase, suffix)
+      for (const candidate of [base, ...JS_EXTENSIONS.map((e) => base + e), ...JS_INDEX_FILES.map((f) => path.join(base, f))]) {
+        try {
+          if ((await fs.stat(candidate)).isFile()) return candidate
+        } catch {
+          // Not this one.
+        }
+      }
+    }
+  }
+  return null
 }
 
 // Resolve a bare specifier against `compilerOptions.paths`. Matches the first
@@ -601,8 +645,10 @@ function emitImportEdge(
   importeeRelPath: string,
   line: number,
   snippet: string,
+  // Another package of the workspace, for an import that crosses packages (neat#2482).
+  importeeService: string = serviceName,
 ): number {
-  const importeeFileId = fileId(serviceName, importeeRelPath)
+  const importeeFileId = fileId(importeeService, importeeRelPath)
   // Phase 1 enumerates every source file unconditionally; a resolved path
   // that isn't a FileNode is outside SERVICE_FILE_EXTENSIONS or otherwise
   // wasn't walked — not an intra-service module edge.
@@ -631,6 +677,25 @@ function emitImportEdge(
   return 1
 }
 
+// A bare specifier that names a file in another package of the workspace: through a `paths` alias, or by the
+// package's name (static-extraction.md, "Imports between a workspace's packages"). Null stays external.
+export async function resolveAcrossPackages(
+  specifier: string,
+  service: DiscoveredService,
+  tsPaths: TsPathConfig | null,
+  workspace: WorkspaceIndex,
+): Promise<{ service: string; rel: string } | null> {
+  if (specifier.startsWith('.') || specifier.startsWith('/')) return null
+  if (tsPaths) {
+    const abs = await resolveTsAliasAnywhere(specifier, tsPaths)
+    if (abs) {
+      const owner = ownerOf(abs, workspace)
+      return owner && owner.service !== service.pkg.name ? owner : null
+    }
+  }
+  return resolveWorkspaceImport(specifier, service.dir, workspace)
+}
+
 // ── producer ───────────────────────────────────────────────────────────────
 
 export async function addImports(
@@ -643,6 +708,9 @@ export async function addImports(
   let edgesAdded = 0
 
   const goModulePaths = new Map<string, string | null>()
+  // Imports between a workspace's packages (neat#2482): built once, read only for a bare specifier that resolves
+  // nowhere inside its own package.
+  let workspace: WorkspaceIndex | null = null
   for (const service of services) {
     const tsPaths = await loadTsPathConfig(service.dir)
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
@@ -732,7 +800,11 @@ export async function addImports(
       }
       for (const imp of jsImports) {
         const resolved = await resolveJsImport(imp.specifier, path.dirname(file.path), service.dir, tsPaths)
-        if (!resolved) continue
+        if (!resolved) {
+          const across = await resolveAcrossPackages(imp.specifier, service, tsPaths, (workspace ??= await buildWorkspaceIndex(services)))
+          if (across) edgesAdded += emitImportEdge(graph, service.pkg.name, importerFileId, relFile, across.rel, imp.line, imp.snippet, across.service)
+          continue
+        }
         edgesAdded += emitImportEdge(
           graph,
           service.pkg.name,

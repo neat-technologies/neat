@@ -26,10 +26,12 @@ import {
   makeJsParser,
   makePyParser,
   parseSource,
+  resolveAcrossPackages,
   resolveJsImport,
   type RawImport,
   type RawPyImport,
 } from '../imports.js'
+import { buildWorkspaceIndex, type WorkspaceIndex } from '../workspace-imports.js'
 import { normalizePypiName } from './resolved.js'
 import { GO_STDLIB } from './go-mod.js'
 import { n8nCodeImports } from '../n8n/code-imports.js'
@@ -109,6 +111,7 @@ async function jsHits(
   importerDir: string,
   service: DiscoveredService,
   tsPaths: Awaited<ReturnType<typeof loadTsPathConfig>>,
+  workspace: () => Promise<WorkspaceIndex>,
 ): Promise<Hit[]> {
   const hits: Hit[] = []
   for (const imp of imports) {
@@ -120,6 +123,8 @@ async function jsHits(
     // A tsconfig path alias that resolves inside the service is first-party,
     // even when its prefix looks like a package name.
     if ((await resolveJsImport(imp.specifier, importerDir, service.dir, tsPaths)) !== null) continue
+    // Another package of the workspace is first-party too: its edge is a file import, never a dependency's (neat#2482).
+    if ((await resolveAcrossPackages(imp.specifier, service, tsPaths, await workspace())) !== null) continue
     hits.push({ depId, line: imp.line, snippet: imp.snippet, specifier: imp.specifier, bindings: imp.bindings ?? [] })
   }
   return hits
@@ -203,6 +208,8 @@ export async function addDependencyImports(
   let edgesAdded = 0
   let edgesRemoved = 0
 
+  let index: WorkspaceIndex | null = null
+  const workspace = async () => (index ??= await buildWorkspaceIndex(services))
   for (const service of services) {
     const svcName = service.pkg.name
     if (!svcName || !graph.hasNode(service.node.id)) continue
@@ -265,7 +272,7 @@ export async function addDependencyImports(
           if (!npm.size) continue
           const imports: RawImport[] = []
           parseWith(jsParser, file.content, collectJsImports, imports)
-          hits = await jsHits(imports, npm, path.dirname(file.path), service, tsPaths)
+          hits = await jsHits(imports, npm, path.dirname(file.path), service, tsPaths, workspace)
         } else continue
       } catch (err) {
         recordExtractionError('dependency imports', file.path, err)
