@@ -8402,9 +8402,9 @@ The order was tried both ways in Docker on 2026-12-27, on small repositories wri
 ### Decision
 
 1. **Read CI from base.** A pull request can edit its own CI file, so the commands, for both sides, are base's. A difference on head is said, never followed.
-2. **Literal or nothing.** A secret, an expression with no literal value, a third-party action, a deploy step or a `pull_request_target` workflow is unreadable. Nothing is guessed and nothing from a workflow runs outside the sandbox.
+2. **Literal or nothing.** A secret, an expression with no literal value, a third-party action, a deploy step or a `pull_request_target` workflow is unreadable. Nothing is guessed and nothing from a workflow runs outside the sandbox. What runs before the tests is a closed list, and only a plain package install gets the network: a list of what to refuse let `curl -X POST <hook>` and `npx semantic-release` run during the image build, where they could have acted on real systems.
 3. **NEAT's own rules first, CI second.** Those rules run whole, and their pass or fail stands. CI is tried only when they had nothing to run, on head and on base: no test command, or no plan for the repo. CI's commands are base's, so they fail a change that moves the runtime or renames a script, and they can cover less than the repo's own test script, so they pass a change that breaks what they leave out. Neither may replace a verdict NEAT already has.
-4. **One job, and only a fair one.** When the repo's main unit tests look unread, or the job is for a folder the change leaves alone, CI isn't used. A run that shows no test having run is never a pass. Head failing is a fail only when base passes the same commands and the change leaves the CI job as it was. When CI is only part of the tests, the detail says so.
+4. **One job, and only a fair one.** When the repo's main unit tests look unread, or the job is for a folder the change leaves alone, CI isn't used. A pass needs a count of passed tests in the output, and a command that can't hide a failure. Head failing is a fail only when base passes the same commands. A change to the CI job itself keeps the unknown, and CI's commands aren't tried. When CI is only part of the tests, the detail says so.
 5. **Five minutes for CI's turn, out of what the other checks don't need.** With a deadline, 20 minutes are kept for the checks after it, and CI gets the rest up to five.
 6. **Services are reported, not started.** neat#2343 runs tests beside a repo's compose services on an internal network, by name. A CI service can become one of the services that boot takes. What is missing is the address: a job on the runner reaches its services on `localhost`, so the tests' container would have to share their network namespace or have the port forwarded.
 
@@ -8413,6 +8413,8 @@ The order was tried both ways in Docker on 2026-12-27, on small repositories wri
 - A repo with tests only its CI names can get a tests verdict with no NEAT config.
 - A repo whose rules give a verdict today gets the same one, at the same cost: its CI isn't read.
 - A repo with a `test` script that fails in the sandbox on base too gets no help from CI, even when CI's own command would pass there.
-- A change that breaks the tests and edits the CI job that runs them gets `unknown`, not `fail`, when only CI names the tests. It never gets a pass.
+- A change that edits the CI file the tests are in gets `unknown` when only CI names the tests.
+- A job that builds with the network (a font or a schema fetched by the build) doesn't build here, and one that downloads something before its tests isn't used. Both stay `unknown`.
+- A program of the repo's own that runs the tests (`runtests.py`) can still hide a failure it doesn't print. NEAT reads its output and exit code, not its code.
 - A pass by CI's commands can cover less than all of CI. The detail and the coverage note say what was left.
 - The `tests` detail names the repo's CI file and job.
