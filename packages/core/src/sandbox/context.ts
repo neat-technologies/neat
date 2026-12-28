@@ -94,6 +94,14 @@ async function trackedEnvFiles(dir: string): Promise<Set<string>> {
   })
 }
 
+/** Whether the commit at `dir` holds `rel`: git's own answer in a checkout, any file in a tree the gate wrote. */
+export async function isCommitted(dir: string, rel: string): Promise<boolean> {
+  if (treeRootOf(dir) !== null || !(await inGitCheckout(dir))) return true
+  return new Promise((resolve) => {
+    execFile('git', ['-C', dir, 'ls-files', '--error-unmatch', '--', rel], (err) => resolve(!err))
+  })
+}
+
 /** The env files a repo's CI has: which the copy took, and which it left out. */
 export interface BuildContextReport {
   /** Tracked example env files the copy holds, relative to the checkout. */

@@ -1,0 +1,294 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { spawnSync } from 'node:child_process'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { NodeType } from '@neat.is/types'
+import { MultiDirectedGraph } from 'graphology'
+import { evaluateGateProviders, type GateConditionProvider, type GateContext, type GateProviderResult } from '../src/gate-providers.js'
+import type { Exec, ExecResult } from '../src/sandbox/docker.js'
+import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
+import { exampleSettingsWay, stoppedByKeyAlone } from '../src/sandbox/second-way.js'
+import { withoutSchemaCommands } from '../src/sandbox/settings-run.js'
+import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
+
+const dirs: string[] = []
+afterEach(async () => {
+  for (const d of dirs.splice(0)) await fs.rm(d, { recursive: true, force: true })
+})
+
+/** What a made-up repo needs to work. `broken` never works. */
+interface Behaviour {
+  needs?: string[]
+  database?: boolean
+  broken?: boolean
+  migrationsFail?: boolean
+  /** What the app prints when it stops for want of a setting. */
+  says?: string
+}
+interface Side extends Behaviour {
+  example?: string
+  files?: Record<string, string>
+  scripts?: Record<string, string>
+}
+async function checkout(side: Side): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-way-'))
+  dirs.push(dir)
+  const files: Record<string, string> = {
+    'package.json': JSON.stringify({ name: 'made-up', version: '1.0.0', scripts: { test: 'node --test', start: 'node s.js', build: 'prisma db push && next build', 'db:migrate': 'x', ...side.scripts } }),
+    'behaviour.json': JSON.stringify(side),
+    ...(side.example === undefined ? {} : { '.env.example': side.example }),
+    ...side.files,
+  }
+  for (const [name, text] of Object.entries(files)) await fs.writeFile(path.join(dir, name), text)
+  for (const args of [['init', '-q'], ['add', '-A', '-f'], ['-c', 'user.email=t@neat.local', '-c', 'user.name=t', 'commit', '-qm', 'x']]) expect(spawnSync('git', args, { cwd: dir }).status).toBe(0)
+  return dir
+}
+
+const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, stdout: '', stderr: '', timedOut: false, durationMs: 10, ...over })
+
+/** A Docker that builds a side by reading its context, and runs what `behaviour.json` says it does. */
+function docker() {
+  const images = new Map<string, { side: Side; env: Record<string, string>; build: string }>()
+  const exited = new Map<string, string>()
+  const log: string[] = []
+  const exec: Exec = async (_cmd, args) => {
+    const after = (flag: string): string => args[args.indexOf(flag) + 1]!
+    if (args[0] === 'build') {
+      const dir = args[args.length - 1]!
+      const side = await fs.readFile(path.join(dir, 'behaviour.json'), 'utf8').then((t) => JSON.parse(t) as Side, () => ({}))
+      const text = await fs.readFile(after('--file'), 'utf8')
+      const env = Object.fromEntries([...text.matchAll(/^ENV (\w+)="(.*)"$/gm)].map((m) => [m[1]!, m[2]!]))
+      const pkg = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8').catch(() => '{"scripts":{}}')) as { scripts: { build: string } }
+      images.set(after('--tag'), { side, env, build: pkg.scripts.build })
+      return ok()
+    }
+    if (args[0] === 'logs') return ok({ stderr: exited.get(args[1]!) ?? '' })
+    if (args[0] === 'inspect') {
+      const name = args[args.length - 1]!
+      if (args.join(' ').includes('OOMKilled')) return ok({ stdout: 'false\n' })
+      return ok({ stdout: exited.has(name) ? 'false 1\n' : 'true 0\n' })
+    }
+    if (args[0] === 'image') return ok({ stdout: 'null|{"5432/tcp":{}}\n' })
+    if (args[0] !== 'run') return ok()
+    const tag = args.find((a) => images.has(a) && a !== after('--name'))
+    const at = args.lastIndexOf(tag ?? '')
+    const image = tag ? images.get(tag) : images.get(after('--name'))
+    const command = args.slice((tag ? at : args.lastIndexOf(after('--name'))) + 1).join(' ')
+    if (!image) {
+      if (args.some((a) => a.startsWith('postgres:'))) log.push('database')
+      const requests = args[args.length - 1]!
+      return ok({ stdout: requests.startsWith('[') ? JSON.stringify((JSON.parse(requests) as unknown[]).map(() => ({ status: 200 }))) : '' })
+    }
+    const db = after('--network').startsWith('container:')
+    if (command.includes('db:migrate')) {
+      log.push('migrations')
+      return ok({ code: image.side.migrationsFail ? 1 : 0 })
+    }
+    const app = args.includes('--detach')
+    const missing = (image.side.needs ?? []).filter((n) => !image.env[n])
+    const works = !image.side.broken && missing.length === 0 && (!image.side.database || db)
+    log.push(`${app ? 'app' : 'tests'}${Object.keys(image.env).length > 0 ? ' with settings' : ''}${db ? ' on a database' : ''}: ${works}`)
+    if (app && !works) exited.set(after('--name'), missing.length > 0 && !image.side.broken ? (image.side.says ?? `Error: ${missing[0]} is required\n`) : 'TypeError: x is not a function\n')
+    return ok({ code: app || works ? 0 : 1 })
+  }
+  return { exec, log, images }
+}
+
+const routes = (): GateContext['headGraph'] => {
+  const g = new MultiDirectedGraph()
+  g.addNode('route:x', { id: 'route:x', type: NodeType.RouteNode, name: 'GET /x', service: 'made-up', method: 'GET', pathTemplate: '/x', path: 's.js' })
+  return g as unknown as GateContext['headGraph']
+}
+async function gate(check: 'tests' | 'routes', base: Side, head: Side, changedPaths: string[] = []) {
+  const { exec, log, images } = docker()
+  const ctx = { baseDir: await checkout(base), headDir: await checkout(head), baseGraph: routes(), headGraph: routes(), changedPaths } as unknown as GateContext
+  const provider = check === 'tests' ? sandboxTestsProvider({ exec }) : sandboxRoutesProvider({ exec })
+  const { evaluated } = await evaluateGateProviders([provider], ctx, { again: exampleSettingsWay({ exec }) })
+  return { ...evaluated[0]!.condition, log, images }
+}
+
+const EXAMPLE = 'DATABASE_URL=postgres://<USER>:<PASS>@localhost:5432/<DB>\nMODE=dev\nAUTH_SECRET=\n'
+
+describe('the tests check with a repo’s example settings (neat#2485)', () => {
+  it('passes a change nothing could judge before, and says what it ran with', async () => {
+    const side: Side = { example: EXAMPLE, needs: ['MODE', 'AUTH_SECRET'], database: true }
+    const r = await gate('tests', side, side)
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toBe("ran with .env.example and an empty Postgres; after the repo's own migrations; NEAT made up `AUTH_SECRET`")
+    expect(r.log).toEqual(['tests: false', 'tests: false', 'database', 'migrations', 'tests with settings on a database: true', 'database', 'migrations', 'tests with settings on a database: true'])
+  })
+
+  it('fails a break on the same repo, on every run', async () => {
+    const side: Side = { example: EXAMPLE, needs: ['MODE'], database: true }
+    const r = await gate('tests', side, { ...side, broken: true })
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.detail).toMatch(/they pass on base, and fail again on a second run/)
+    // Head's first run and its second each had a database of their own.
+    expect(r.log.filter((l) => l === 'database')).toHaveLength(3)
+  })
+
+  it('fails migrations that work on base and not on head', async () => {
+    const side: Side = { example: EXAMPLE, database: true }
+    const r = await gate('tests', side, { ...side, migrationsFail: true })
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.detail).toContain("the repo's own migrations failed on an empty database")
+  })
+
+  it('stays unknown, with the reason it had, when base still gets nowhere', async () => {
+    const side: Side = { example: EXAMPLE, broken: true }
+    const r = await gate('tests', side, side)
+    expect(r).toMatchObject({ status: 'unknown', reason: 'failing-on-base' })
+    expect(r.detail).toContain('NEAT also tried .env.example and an empty Postgres')
+    expect(r.coverage).toBeUndefined()
+  })
+
+  it.each<[string, Side, Side, string, string[]]>([
+    ['a pass', { example: EXAMPLE }, { example: EXAMPLE }, 'pass', ['tests: true']],
+    ['a fail', { example: EXAMPLE }, { example: EXAMPLE, broken: true }, 'fail', ['tests: false', 'tests: true', 'tests: false']],
+    ['a repo with no example', { broken: true }, { broken: true }, 'unknown', ['tests: false', 'tests: false']],
+  ])('runs nothing more for %s', async (_what, base, head, status, log) => {
+    const r = await gate('tests', base, head)
+    expect(r.status, r.detail).toBe(status)
+    expect(r.log).toEqual(log)
+    expect(r.detail).not.toContain('example')
+  })
+
+  it('passes a change that adds a setting, and names it to set before deploying', async () => {
+    const r = await gate('tests', { example: 'MODE=dev\n' }, { example: 'MODE=dev\nNEW_MODE=fast\n', needs: ['NEW_MODE'] })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toBe('needs `NEW_MODE` set before you deploy; ran with .env.example')
+  })
+
+  it('does the same on top of the settings base needed', async () => {
+    const side: Side = { example: EXAMPLE, needs: ['MODE'], database: true }
+    const r = await gate('tests', side, { ...side, example: `${EXAMPLE}NEW_MODE=fast\n`, needs: ['MODE', 'NEW_MODE'] })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toContain('needs `NEW_MODE` set before you deploy')
+  })
+
+  it('stays a fail that names an outside key the change adds, and never hides a break beside it', async () => {
+    for (const broken of [false, true]) {
+      const r = await gate('tests', { example: 'MODE=dev\n' }, { example: 'MODE=dev\nMAIL_API_KEY=\n', needs: ['MAIL_API_KEY'], broken })
+      expect(r.status, r.detail).toBe('fail')
+      expect(r.coverage?.note).toBe("needs `MAIL_API_KEY`, which NEAT doesn't make up, and that may be why")
+    }
+  })
+
+  it('stays a fail when the example does not name the setting, and says which the code reads', async () => {
+    const files = { 'a.js': 'module.exports = process.env.NEW_MODE\n' }
+    const r = await gate('tests', { example: 'MODE=dev\n' }, { example: 'MODE=dev\n', needs: ['NEW_MODE'], files }, ['a.js'])
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.detail).toContain("this change's code reads `NEW_MODE` from the environment")
+  })
+
+  it('names at most three settings and fits what the control plane takes', async () => {
+    const names = [1, 2, 3, 4, 5].map((i) => `NEW_${i}_${'X'.repeat(50)}`)
+    const r = await gate('tests', { example: 'A=1\n' }, { example: `A=1\n${names.map((n) => `${n}=v\n`).join('')}`, needs: names })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage!.note.length).toBeLessThanOrEqual(200)
+    expect(r.coverage!.note).toMatch(/^needs `NEW_1_X+`, `NEW_2_X+` and 3 more set before you deploy/)
+  })
+})
+
+describe('a check that boots the app, with example settings (neat#2485)', () => {
+  it('starts it on both sides, on a database, with the build’s schema command left out', async () => {
+    const side: Side = { example: EXAMPLE, needs: ['AUTH_SECRET'], database: true }
+    const r = await gate('routes', side, side)
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.detail).toContain("the build script's schema commands were left out")
+    expect([...r.images.values()].map((i) => i.build)).toContain('next build')
+  })
+
+  it('runs nothing more when head starts today', async () => {
+    const r = await gate('routes', { example: EXAMPLE }, { example: EXAMPLE })
+    expect(r.status).toBe('pass')
+    expect(r.log).toEqual(['app: true'])
+  })
+
+  it('fails migrations only head breaks', async () => {
+    const side: Side = { example: EXAMPLE, database: true }
+    const r = await gate('routes', side, { ...side, migrationsFail: true })
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.reason).toBeUndefined()
+  })
+
+  it('passes a change that adds a setting, and names it', async () => {
+    const r = await gate('routes', { example: 'A=1\n' }, { example: 'A=1\nNEW_MODE=fast\n', needs: ['NEW_MODE'] })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toContain('needs `NEW_MODE` set before you deploy')
+  })
+
+  it('is unknown when the app stops only at an outside key the change adds', async () => {
+    const r = await gate('routes', { example: 'A=1\n' }, { example: 'A=1\nMAIL_API_KEY=\n', needs: ['MAIL_API_KEY'] })
+    expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
+    expect(r.coverage?.note).toBe("needs `MAIL_API_KEY` to start: NEAT doesn't make up keys for outside services")
+  })
+
+  it.each<[string, Side]>([
+    ['it also breaks for another reason', { says: 'Error: MAIL_API_KEY is required\nError: relation "users" does not exist\n' }],
+    ['it breaks for another reason and never names the key', { broken: true }],
+    ['the same line says something else is wrong', { says: "Error: MAIL_API_KEY missing: Cannot find module './mail'\n" }],
+    ['another setting is missing too', { says: 'Error: MAIL_API_KEY and OTHER_MODE are required\n' }],
+    ['it only mentions the key', { says: 'using MAIL_API_KEY from the environment\n' }],
+    ['it says nothing', { says: '' }],
+  ])('is a fail that mentions the key when %s', async (_what, more) => {
+    const r = await gate('routes', { example: 'A=1\n' }, { example: 'A=1\nMAIL_API_KEY=\n', needs: ['MAIL_API_KEY'], ...more })
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.coverage?.note).toContain('`MAIL_API_KEY`')
+  })
+
+  it('stays as it is today when the example does not add the key', async () => {
+    const r = await gate('routes', { example: 'A=1\nMAIL_API_KEY=\n' }, { example: 'A=1\nMAIL_API_KEY=\n', needs: ['MAIL_API_KEY'] })
+    expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
+  })
+})
+
+describe('an app that says what stopped it', () => {
+  it.each([
+    'Error: NEW_KEY is required\n    at Object.<anonymous> (/app/s.js:3:9)\n\nNode.js v22.1.0\n',
+    "> x@1.0.0 start\n> node s.js\n\n/app/s.js:1\nif (!process.env.NEW_KEY) throw new Error('NEW_KEY is required')\n                          ^\n\nError: NEW_KEY is required\n    at x (/app/s.js:1:33)\n\nnpm error Lifecycle script failed\n",
+    'Invalid environment variables: {\n  NEW_KEY: [ "Required" ]\n}\n',
+    'Invalid environment variables:\n  NEW_KEY\n',
+    'KeyError: NEW_KEY not set\n',
+  ])('is read as the key alone: %j', (out) => expect(stoppedByKeyAlone(out, ['NEW_KEY'])).toBe(true))
+
+  it.each([
+    'Error: MY_NEW_KEY is required\n',
+    'Error: NEW_KEY is required\nWarning: could not load ./x\n',
+    "TypeError: Cannot read properties of undefined (reading 'NEW_KEY')\n",
+    'Invalid environment variables: {\n  NEW_KEY: [ "Required" ],\n  OTHER_KEY: [ "Required" ]\n}\n',
+    '',
+  ])('is not: %j', (out) => expect(stoppedByKeyAlone(out, ['NEW_KEY'])).toBe(false))
+})
+
+describe('a second look', () => {
+  const check = (name: string, run: () => Promise<GateProviderResult>): GateConditionProvider => ({ name, required: true, run })
+  const failing = (name: string) => check(name, async () => ({ name, status: 'fail', detail: 'first' }))
+
+  it('comes after every check has answered', async () => {
+    const order: string[] = []
+    const p = (name: string) => check(name, async () => (order.push(name), { name, status: 'fail', detail: 'first' }))
+    await evaluateGateProviders([p('a'), p('b')], {} as GateContext, { again: async (q) => (order.push(`again ${q.name}`), null) })
+    expect(order).toEqual(['a', 'b', 'again a', 'again b'])
+  })
+
+  it('never costs a check its answer: no time, a throw, or a look that hangs', async () => {
+    const run = async (again: () => Promise<GateProviderResult | null>, leftMs: number) =>
+      (await evaluateGateProviders([failing('a')], {} as GateContext, { again, deadline: Date.now() + leftMs, minStartMs: 100 })).evaluated[0]!.condition
+    let asked = 0
+    expect(await run(async () => (asked++, null), 20_050)).toMatchObject({ status: 'fail', detail: 'first' })
+    expect(asked).toBe(0)
+    expect(await run(async () => Promise.reject(new Error('x')), 60_000)).toMatchObject({ status: 'fail', detail: 'first' })
+    expect(await run(() => new Promise(() => undefined), 20_300)).toMatchObject({ status: 'fail', detail: 'first' })
+  })
+})
+
+describe('a build script without its schema commands', () => {
+  it.each([
+    ['prisma generate && prisma db push && next build', 'prisma generate && next build'],
+    ['npx prisma migrate deploy --schema=./prisma/schema.prisma && next build', 'next build'],
+    ['drizzle-kit push', 'true'],
+  ])('%s', (from, to) => expect(withoutSchemaCommands(from)).toBe(to))
+  it.each(['next build', 'prisma db push || true && next build', 'prisma db push; next build', 'node x.js $(prisma db push)', 'prisma db push & next build'])('leaves %s as it is', (s) => expect(withoutSchemaCommands(s)).toBeNull())
+})

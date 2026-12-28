@@ -69,7 +69,7 @@ import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
 import { stagedCountForCommit } from './staged.js'
 import { getObservedDependencies } from './traverse.js'
-import { gateProviders, evaluateGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
+import { gateProviders, evaluateGateProviders, type EvaluatedCondition, type EvaluateOptions, type GateConditionProvider } from './gate-providers.js'
 import { reportStage } from './gate-progress.js'
 import { CONDITIONS_FILE, formalGateProviders } from './formal/gate-providers.js'
 import type { ProveOptions } from './formal/proofs.js'
@@ -904,6 +904,8 @@ export interface GateCheckoutsInput {
   // The run's deadline (epoch ms, neat#2208): checks not started in time, or still running at it,
   // are unknown with `budget`, and the verdict is still built. Absent, checks run to their own limits.
   deadline?: number
+  // A second look at a check once all have answered (sandbox-qa.md section 11).
+  again?: EvaluateOptions['again']
 }
 
 /**
@@ -955,7 +957,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
       headGraph,
       changedPaths,
     },
-    input.deadline !== undefined ? { deadline: input.deadline } : {},
+    { ...(input.deadline !== undefined ? { deadline: input.deadline } : {}), ...(input.again ? { again: input.again } : {}) },
   )
   reportStage('verdict')
   input.onEvaluated?.(extra)

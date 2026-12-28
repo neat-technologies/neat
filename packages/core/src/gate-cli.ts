@@ -20,6 +20,7 @@ import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
 import { markWrittenFromTree } from './sandbox/context.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
+import { exampleSettingsWay } from './sandbox/second-way.js'
 import { gateScopeFromEnv } from './sandbox/test-scope.js'
 import { readTraffic } from './sandbox/traffic.js'
 import { sandboxUiProviders } from './sandbox/ui-run.js'
@@ -397,7 +398,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
       const baseDir = path.resolve(cwd, base!)
       const headDir = path.resolve(cwd, head!)
       const providers = await providersFor(baseDir, headDir)
-      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers, ...(deadline !== undefined ? { deadline } : {}) }))
+      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers, ...(parsed.sandbox ? { again: exampleSettingsWay() } : {}), ...(deadline !== undefined ? { deadline } : {}) }))
     } catch {
       // No provider, parser or filesystem exception may leak source. An unbuildable
       // graph is reported as unavailable (no verdict), which fails closed.
@@ -528,6 +529,7 @@ async function runRefForm(a: {
         providers,
         onEvaluated: (e) => void (evaluated = e),
         ...(a.deps.observed ? { observedInto: (ids: string[]) => a.deps.observed!(ids, cwd) } : {}),
+        ...(a.sandbox ? { again: exampleSettingsWay() } : {}),
         ...(a.deadline !== undefined ? { deadline: a.deadline } : {}),
       }),
     )

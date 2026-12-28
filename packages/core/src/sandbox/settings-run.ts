@@ -1,0 +1,122 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import type { GateProviderResult } from '../gate-providers.js'
+import type { Exec, SandboxLimits } from './docker.js'
+
+// What a check's second way runs with (sandbox-qa.md section 11, neat#2485). The sandbox reads it where
+// it builds an image and starts a container, so a check's own code is the same either way. With no
+// store, nothing in the sandbox changes.
+
+/** The run's empty database: what NEAT makes, and what the repo's settings are pointed at. */
+export interface SettingsDatabase {
+  user: string
+  password: string
+  /** The first is the one every part and every address without a plain name of its own gets. */
+  databases: string[]
+  /** What the repo's own compose file calls its Postgres. */
+  aliases: string[]
+}
+
+export interface Settings {
+  /** What every container and build step of the run is given. */
+  env: Record<string, string>
+  /** The `.env` written into the image's copy, when the repo has an example file. */
+  file: string | null
+  exampleFile: string | null
+  /** The app's own secrets NEAT made up. */
+  madeUp: string[]
+  /** Placeholders with no value NEAT can give. */
+  left: string[]
+  database: SettingsDatabase | null
+  /** The databases the settings name and NEAT doesn't provide. */
+  otherDatabases: string[]
+}
+
+export type PreparedStep = 'migrations' | 'seed'
+
+export type EmptyDatabase =
+  | { ok: true; network: string; container: string; teardown(): Promise<void> }
+  | { ok: false; why: 'database' | PreparedStep; teardown(): Promise<void> }
+
+export interface EmptyDatabaseOptions {
+  exec: Exec
+  dir: string
+  settings: Settings & { database: SettingsDatabase }
+  run: SettingsRun
+  image: string
+  limits: SandboxLimits
+  /** The app's internal network. Without one the database gets its own. */
+  network?: string
+  /** The user the image's commands run as, when it would run them as root. */
+  user?: string
+  hold(container: string): void
+}
+
+export interface SettingsRun {
+  /** The settings one side runs with, or null for none. */
+  forDir(dir: string): Settings | null
+  /** Whose seed script both sides run. */
+  baseDir: string
+  /** Starts a side's empty database and runs the repo's migrations and seed on it (empty-database.ts). */
+  database(o: EmptyDatabaseOptions): Promise<EmptyDatabase>
+  /** The tests check: only head's side, with no comparison and no second run. */
+  alone?: boolean
+  /** The tests check: base's result with these settings, already known. */
+  base?: GateProviderResult
+  /** What ran before the tests or the app, and the side whose step failed. */
+  ran: Set<PreparedStep>
+  failed: Map<string, PreparedStep>
+  /** The build script ran without the part that needs a database. */
+  schemaLeftOut: boolean
+  /** Every side whose app exited before it answered, with what it printed. Never leaves the run. */
+  exited: Map<string, { output: string; whole: boolean }>
+}
+
+export const settingsRun = (o: Pick<SettingsRun, 'forDir' | 'baseDir' | 'database' | 'alone' | 'base'>): SettingsRun => ({ ...o, ran: new Set(), failed: new Map(), schemaLeftOut: false, exited: new Map() })
+
+const store = new AsyncLocalStorage<SettingsRun>()
+export const withSettingsRun = <T>(run: SettingsRun, work: () => Promise<T>): Promise<T> => store.run(run, work)
+export const currentSettingsRun = (): SettingsRun | undefined => store.getStore()
+
+/** The planned image with the settings as its environment, from the checkout's copy on: its build sees them, and its install. */
+export function withSettingsEnv(dockerfile: string, env: Record<string, string>): string {
+  const lines = Object.entries(env).map(([name, value]) => `ENV ${name}="${value.replace(/[\\"$]/g, '\\$&')}"`)
+  return lines.length === 0 ? dockerfile : dockerfile.replace(/^COPY .*$/m, (copy) => [copy, ...lines].join('\n'))
+}
+
+// Test files and what runs them, put back in the tests image when the repo's `.dockerignore` drops them.
+const TEST_FILES = ['test', 'tests', 'e2e', '__tests__'].flatMap((d) => [`**/${d}`, `**/${d}/**`]).concat(['**/*.test.*', '**/*.spec.*', '**/test_*.py', '**/*_test.*', '**/conftest.py', '**/vitest.config.*', '**/vite.config.*', '**/jest.config.*', '**/.mocharc*', '**/pytest.ini', '**/tsconfig*.json'])
+
+/** Write the settings' `.env` into the image's copy of the checkout, and keep the repo's `.dockerignore` from dropping it. */
+export async function writeSettings(contextDir: string, settings: Settings, tests: boolean): Promise<void> {
+  if (settings.file !== null) await fs.writeFile(path.join(contextDir, '.env'), settings.file)
+  const ignore = path.join(contextDir, '.dockerignore')
+  const text = await fs.readFile(ignore, 'utf8').catch(() => null)
+  if (text === null) return
+  const back = [...(settings.file === null ? [] : ['.env']), ...(tests ? TEST_FILES : [])]
+  await fs.writeFile(ignore, `${text.replace(/\n*$/, '\n')}${back.map((p) => `!${p}\n`).join('')}`)
+}
+
+// A schema command of a tool NEAT runs itself, as one part of a build script.
+const SCHEMA_PART = /^(?:npx |pnpm (?:exec |dlx )?|yarn |npm exec )?(?:prisma (?:db push|migrate deploy)|drizzle-kit (?:push|migrate))(?: --?[\w-]+(?:[= ][\w./-]+)?)*$/
+/** A build script without its schema commands, or null when it has none NEAT can take out for certain. */
+export function withoutSchemaCommands(script: string): string | null {
+  // Only a plain `a && b && c`: anything else is the shell's to read.
+  if (/[|;`\n(){}]|\$\(|(?<!&)&(?!&)/.test(script)) return null
+  const parts = script.split('&&').map((p) => p.trim())
+  const kept = parts.filter((p) => !SCHEMA_PART.test(p))
+  return kept.length === parts.length ? null : kept.join(' && ') || 'true'
+}
+
+/** Take the schema commands out of the `build` script in the image's copy. Whether there were any. */
+export async function leaveSchemaOut(contextDir: string): Promise<boolean> {
+  const file = path.join(contextDir, 'package.json')
+  const pkg = await fs.readFile(file, 'utf8').then((t) => JSON.parse(t) as { scripts?: Record<string, unknown> }, () => null)
+  const build = pkg?.scripts?.build
+  const rest = typeof build === 'string' ? withoutSchemaCommands(build) : null
+  if (rest === null) return false
+  pkg!.scripts!.build = rest
+  await fs.writeFile(file, `${JSON.stringify(pkg, null, 2)}\n`)
+  return true
+}

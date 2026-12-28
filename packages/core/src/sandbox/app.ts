@@ -22,6 +22,7 @@ import {
 import { holdResources, type SandboxResources } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
 import { monorepoGlobs } from './test-scope.js'
+import { currentSettingsRun, leaveSchemaOut, withSettingsEnv, writeSettings, type EmptyDatabase } from './settings-run.js'
 import { BuildContextError, copyBuildContext, envNote } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, toolsLayerFailed, withBuildStep, type PlanOptions } from './runtime.js'
@@ -99,6 +100,9 @@ export type BootFailure =
   | 'not-ready'
   // It never answered on DEFAULT_PORT, NEAT's guess: neither .neat/qa.json nor the Dockerfile named a port.
   | 'port-guessed'
+  // The run's own empty database didn't start: NEAT's. The repo's migrations or seed failed on it (section 11).
+  | 'database-failed'
+  | 'migrations-failed'
 
 /**
  * The gate's reason for a boot that failed, where one fits (no-regression-gate.md section 5):
@@ -132,7 +136,10 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason {
     case 'bad-qa-config':
       return 'no-runtime-plan'
     case 'app-exited':
+    case 'migrations-failed':
       return 'service-exited'
+    case 'database-failed':
+      return 'test-data-unavailable'
   }
 }
 
@@ -296,6 +303,13 @@ const READY_POLL_MS = 500
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
+const LOG_CAP = 256 * 1024
+/** All an exited app printed, and whether that is all of it. Read inside the run and never kept (section 11). */
+async function printed(exec: Exec, container: string): Promise<{ output: string; whole: boolean }> {
+  const r = await exec('docker', ['logs', container], { timeoutMs: 10_000, outputCap: LOG_CAP })
+  return { output: `${r.stdout}\n${r.stderr}`, whole: r.code === 0 && !r.timedOut && r.stdout.length < LOG_CAP && r.stderr.length < LOG_CAP }
+}
+
 async function exposedPort(dockerfile: string): Promise<number | null> {
   const text = await fs.readFile(dockerfile, 'utf8').catch(() => '')
   const match = text.match(/^\s*EXPOSE\s+(\d{1,5})/im)
@@ -321,6 +335,9 @@ export async function withSandboxedApp<T>(
   if (!qa.ok) return fail('bad-qa-config', qa.reason)
   const appConfig = qa.config.app ?? {}
 
+  // The repo's example settings and an empty database, in a check's second way only (section 11).
+  const way = currentSettingsRun()
+  const settings = way?.forDir(dir) ?? null
   const planned = await planImage(dir, options)
   const repoDockerfile = path.join(dir, 'Dockerfile')
   const hasRepoDockerfile = await fs.access(repoDockerfile).then(
@@ -364,6 +381,9 @@ export async function withSandboxedApp<T>(
   const release = holdResources(resources)
   let driverRuns = 0
   let beforeTeardown: (() => Promise<void>) | undefined
+  let database: EmptyDatabase | undefined
+  // An app in its database's network namespace answers at the database's address.
+  let host = appName
 
   const drive = async (requests: AppRequest[], timeoutMs: number): Promise<AppResponse[] | null> => {
     const name = `neat-sandbox-driver-${id}-${driverRuns++}`
@@ -395,7 +415,7 @@ export async function withSandboxedApp<T>(
           'node',
           '-e',
           DRIVER_SCRIPT,
-          `http://${appName}:${port}`,
+          `http://${host}:${port}`,
           JSON.stringify(requests),
         ],
         { timeoutMs, ...(requests.some((r) => r.json) ? { outputCap: JSON_OUTPUT_CAP } : {}) },
@@ -420,11 +440,14 @@ export async function withSandboxedApp<T>(
       if (err instanceof BuildContextError) return fail('context-failed', err.message)
       throw err
     }
+    if (settings) await writeSettings(contextDir, settings, false)
+    // The build has no database, so what a build script does to one is the migrations' to do.
+    if (way && settings?.database && buildFirst && (await leaveSchemaOut(contextDir))) way.schemaLeftOut = true
     const dockerfile = path.join(scratch, 'Dockerfile')
     const source = useRepoDockerfile
       ? await fs.readFile(repoDockerfile, 'utf8')
       : planned.ok
-        ? withBuildStep(planned.plan.dockerfile, buildFirst ? planned.plan.buildCommand : null)
+        ? withBuildStep(settings ? withSettingsEnv(planned.plan.dockerfile, settings.env) : planned.plan.dockerfile, buildFirst ? planned.plan.buildCommand : null)
         : null
     if (source !== null) {
       const labelled = labelStagesIfSafe(source, id)
@@ -437,6 +460,14 @@ export async function withSandboxedApp<T>(
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
 
     if (!(await createInternalNetwork(exec, network))) return fail('sandbox-failed', 'the sandbox network could not be created')
+    // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
+    const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
+    if (way && settings?.database) {
+      database = await way.database({ exec, dir, settings: { ...settings, database: settings.database }, run: way, image, limits, network, ...(user ? { user } : {}), hold: (c) => void resources.containers.push(c) })
+      if (!database.ok && database.why === 'database') return fail('database-failed', "the run's empty database did not become ready")
+      if (!database.ok) return fail('migrations-failed', `the repo's own ${database.why === 'seed' ? 'seed' : 'migrations'} failed on an empty database`)
+      host = database.container
+    }
     let runImage = image
     let extraEnv: Record<string, string> = {}
     if (options.beforeStart) {
@@ -449,12 +480,10 @@ export async function withSandboxedApp<T>(
       if (before.image) runImage = before.image
       extraEnv = before.env ?? {}
     }
-    const env = { PORT: String(port), ...(appConfig.env ?? {}), ...extraEnv }
+    const env = { PORT: String(port), ...(appConfig.env ?? {}), ...(settings?.env ?? {}), ...extraEnv }
     reportStep('boot')
     const started = Date.now()
-    // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
-    const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
-    const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
+    const start = await exec('docker', appArgs({ image: runImage, name: appName, network: database?.ok ? database.network : network, command, env, limits, user }), {
       timeoutMs: 60_000,
     })
     // What started the app, for a reason that says exactly what ran (neat#2214): never the
@@ -481,6 +510,7 @@ export async function withSandboxedApp<T>(
       const [state, exitCode] = running.stdout.trim().split(/\s+/)
       if (state !== 'true') {
         if (await overUser()) return fail('user-refused', refused)
+        if (way) way.exited.set(dir, await printed(exec, appName))
         const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
         return fail('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
       }
@@ -505,12 +535,13 @@ export async function withSandboxedApp<T>(
       call: async (requests) => (await send(requests))?.map((response) => response.status) ?? null,
       bootMs: Date.now() - started,
       network,
-      url: `http://${appName}:${port}`,
+      url: `http://${host}:${port}`,
     }
     return { ok: true, value: await use(app), notes }
   } finally {
     await removeContainer(exec, appName)
     if (beforeTeardown) await beforeTeardown().catch(() => undefined)
+    if (database) await database.teardown().catch(() => undefined)
     await removeNetwork(exec, network)
     await removeBuild(exec, image, id)
     await fs.rm(scratch, { recursive: true, force: true })

@@ -25,6 +25,7 @@ import { browserDockerfile, fromImage, planTests, toolsLayerFailed, type Sandbox
 import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
+import { currentSettingsRun, withSettingsEnv, writeSettings, type EmptyDatabase } from './settings-run.js'
 import { rerunFailed, type KeptRun, type TestsRerun } from './tests-rerun.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
@@ -65,6 +66,10 @@ export type SandboxTestsOutcome =
   | 'no-time-to-rerun'
   // Head's tests failed and base's passed, and Docker couldn't start head's again.
   | 'rerun-unstarted'
+  // With the repo's example settings only (sandbox-qa.md section 11): the run's own empty database
+  // didn't start, or the repo's migrations or seed failed on it.
+  | 'database-failed'
+  | 'migrations-failed'
 
 // What is stored with the gate run. Identifiers and numbers only, never test output beyond the
 // failed tests' names: a verdict is posted on public pull requests, and output can quote source
@@ -127,6 +132,7 @@ export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnkno
   quarantined: 'quarantined',
   'no-time-to-rerun': 'budget',
   'rerun-unstarted': 'sandbox-unavailable',
+  'database-failed': 'test-data-unavailable',
 }
 
 const seconds = (ms: number): string => `${Math.max(1, Math.round(ms / 1000))}s`
@@ -221,6 +227,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       let sized: SandboxLimits | undefined
       // Head's image outlives a failed run until base has answered and the re-run is done.
       const kept: { head?: KeptRun } = {}
+      // The repo's example settings and an empty database, in the check's second way only (section 11).
+      const way = currentSettingsRun()
       // One checkout's tests, to a result. Head always; base only when head's fail (below).
       // Under blast-radius, the workspaces the change reaches, read from head and used on both sides.
       const scope = await planScope(ctx, options.scope ?? 'full')
@@ -235,6 +243,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: planned.noTests ? 'no-test-command' : 'no-plan' })
         }
         const { plan } = planned
+        const settings = way?.forDir(dir) ?? null
         const id = randomBytes(6).toString('hex')
         const tag = `neat-sandbox-${id}`
         // The Dockerfile lives outside the checkout, so the gate still writes nothing to it, and
@@ -254,7 +263,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           // The browsers the tests drive go into a base image of their own, built FROM the plain
           // runtime image before any of the repo enters (sandbox-qa.md sections 1 and 3), and the
           // tests image is built FROM it. One that can't be built is unknown, never a failed build.
-          let source = plan.dockerfile
+          let source = settings ? withSettingsEnv(plan.dockerfile, settings.env) : plan.dockerfile
           let browserMs = 0
           if (plan.browsers) {
             const blankRun = { ...blank, runtime: plan.runtime }
@@ -262,7 +271,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               return result('unknown', `the tests drive a browser that could not be installed: ${plan.browsers.why}, so the tests could not run`, { ...blankRun, outcome: 'browser-unavailable' })
             }
             const browserTag = `${tag}-browsers`
-            const swapped = fromImage(plan.dockerfile, browserTag)
+            const swapped = fromImage(source, browserTag)
             if (!swapped) return result('unknown', 'the tests image could not be planned on a browser base', { ...blankRun, outcome: 'browser-unavailable' })
             const layer = path.join(scratch, 'browsers')
             await fs.mkdir(layer, { recursive: true })
@@ -299,6 +308,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               outcome: 'context-failed',
             })
           }
+          if (settings) await writeSettings(contextDir, settings, true)
 
           const build = await buildImage(exec, { contextDir, dockerfile, tag, id, timeoutMs: limits.buildTimeoutMs })
           const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs + browserMs, runMs: null }
@@ -336,11 +346,22 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             scoped = { kind: 'workspaces', workspaces: set.test, of: set.total, skipped: set.skipped.slice(0, SKIPPED_KEPT), ...(over > 0 ? { skippedLeftOut: over } : {}) }
           }
           // The tail too: the runner's closing summary is what says which failures are the database's.
+          let unready: Extract<EmptyDatabase, { ok: false }> | undefined
           const attempt = async (workers: number, runTimeoutMs = limits.runTimeoutMs) => {
-            const opts = { image: tag, name: tag, command, limits: { ...limits, runTimeoutMs }, env: workerEnv(workers), keepTail: true }
-            const pinned = await runInSandbox(exec, { ...opts, pinCpus: workers })
-            // Docker wouldn't pin those CPUs: the run goes ahead on all of them.
-            return pinned.code === DOCKER_REFUSED ? runInSandbox(exec, opts) : pinned
+            // Every run of the tests gets a database of its own, so no run sees another's rows.
+            const db = way && settings?.database ? await way.database({ exec, dir, settings: { ...settings, database: settings.database }, run: way, image: tag, limits, hold: (c) => void resources.containers.push(c) }) : undefined
+            if (db && !db.ok) {
+              unready = db
+              return { code: DOCKER_REFUSED, stdout: '', stderr: '', timedOut: false, durationMs: 0, outOfMemory: false }
+            }
+            try {
+              const opts = { image: tag, name: tag, command, limits: { ...limits, runTimeoutMs }, env: { ...settings?.env, ...workerEnv(workers) }, keepTail: true, ...(db?.ok ? { network: db.network } : {}) }
+              const pinned = await runInSandbox(exec, { ...opts, pinCpus: workers })
+              // Docker wouldn't pin those CPUs: the run goes ahead on all of them.
+              return pinned.code === DOCKER_REFUSED ? await runInSandbox(exec, opts) : pinned
+            } finally {
+              await db?.teardown()
+            }
           }
           let workers = testWorkers(limits)
           let run = await attempt(workers)
@@ -351,8 +372,13 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             workers = fewer
             run = await attempt(workers)
           }
+          if (unready) {
+            const blankRun = { ...built, exitCode: null }
+            if (unready.why === 'database') return result('unknown', "the run's empty database did not become ready, so the tests could not run", { ...blankRun, outcome: 'database-failed' })
+            return result('fail', `the repo's own ${unready.why === 'seed' ? 'seed' : 'migrations'} failed on an empty database, so the tests could not run`, { ...blankRun, outcome: 'migrations-failed' })
+          }
           const output = `${run.stdout}\n${run.stderr}`
-          const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
+          const needs = run.code !== 0 && !settings?.database && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
           const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs }
           if (run.timedOut) {
             return result('unknown', `the tests did not finish within ${seconds(limits.runTimeoutMs)}`, {
@@ -397,7 +423,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         }
       }
       try {
-        const compared = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
+        if (way?.alone) return await side(ctx.headDir)
+        const compared = await compareWithBase(await side(ctx.headDir), async () => way?.base ?? side(ctx.baseDir, true))
         const leftMs = options.deadline === undefined ? Infinity : options.deadline - Date.now()
         const out = await rerunFailed(compared, kept.head, { leftMs, runTimeoutMs: (sized ?? { ...DEFAULT_LIMITS, ...options.limits }).runTimeoutMs, reasons: TESTS_UNKNOWN_REASON, namesOf })
         // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
