@@ -147,9 +147,9 @@ Base, when it runs (head's tests failed), runs the same workspaces; one base doe
   - the output says it the way Node (`spawn x ENOENT`), a shell (`x: not found`) or Python's `subprocess` (`FileNotFoundError`) does, and base's passing run doesn't say the same;
   - head's image lacks it, asked with `command -v`;
   - a CI machine would have it: it is on NEAT's list of the commands GitHub's hosted Ubuntu image has, or base's own GitHub workflows install it by that name. Without this, a tool the change stopped installing, or a typo, would read as NEAT's gap;
-  - neither side's root holds a file or folder of that name, and neither side's `package.json` files declare it as a dependency.
+  - neither side's root holds a file or folder of that name, and neither side declares it as a dependency, in its `package.json` files or its root's Python manifests (requirements files, `pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile`).
 
-  At most 3 names, each a plain name of at most 40 characters. The check is re-run as any other fail is, and a re-run that passes drops the note.
+  At most 3 names, each a plain name of at most 40 characters. The check is re-run as any other fail is, and a re-run that passes drops the note. The note never costs the verdict: the fail is settled first, the image is asked once for every name, and that takes at most 5 seconds of what is left outside the time kept for cleaning up. Too little time, an error or a timeout means no note.
 - **Flakes** (Recon D5, ADR-311). A required check that comes back `fail` is run once more, at once, against the same subject and the same built image, with nothing rebuilt (D5 decision 5). Only a `fail` is re-run; `unknown` is not.
   - Fails again: the check is `fail`.
   - Passes on the re-run: it flipped, so it is flaky. The condition is `unknown` with reason `quarantined` ([`no-regression-gate.md`](./no-regression-gate.md) section 5), so a required one still blocks, and its detail says it failed and then passed (D5 decision 3).

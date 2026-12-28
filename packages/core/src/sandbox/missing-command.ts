@@ -34,8 +34,8 @@ export function commandsNotFound(output: string): string[] {
 }
 
 /**
- * What to say of the commands head's failed run didn't find, or null. `lacks` asks head's image for
- * one, and `onBase` is what base's passing run said the same of.
+ * What to say of the commands head's failed run didn't find, or null. `lacks` asks head's image which
+ * of them it doesn't have, and `onBase` is what base's passing run said the same of.
  */
 export async function missingCommandNote(o: {
   notFound: readonly string[]
@@ -44,19 +44,22 @@ export async function missingCommandNote(o: {
   baseDir: string
   /** Every package's directory on either side. */
   packageDirs: readonly string[]
-  lacks(name: string): Promise<boolean>
+  lacks(names: string[]): Promise<ReadonlySet<string>>
 }): Promise<string | null> {
   const names = o.notFound.filter((n) => !o.onBase.includes(n))
   if (names.length === 0) return null
   const installed = await workflowInstalls(o.baseDir)
-  const said: string[] = []
+  const asked: string[] = []
   for (const name of names) {
-    if (said.length === NAMES_SAID) break
     if (!HOSTED_RUNNER_COMMANDS.has(name) && !installed.has(name)) continue
     if ((await exists(path.join(o.headDir, name))) || (await exists(path.join(o.baseDir, name)))) continue
     if (await declaredDependency(name, o.packageDirs)) continue
-    if (await o.lacks(name)) said.push(`\`${name}\``)
+    if ((await pythonDependency(name, o.headDir)) || (await pythonDependency(name, o.baseDir))) continue
+    asked.push(name)
   }
+  if (asked.length === 0) return null
+  const lacking = await o.lacks(asked)
+  const said = asked.filter((name) => lacking.has(name)).slice(0, NAMES_SAID).map((name) => `\`${name}\``)
   if (said.length === 0) return null
   const list = said.length === 1 ? said[0] : `${said.slice(0, -1).join(', ')} or ${said[said.length - 1]}`
   return `NEAT's sandbox has no ${list}, which may be why`
@@ -129,6 +132,30 @@ async function declaredDependency(name: string, dirs: readonly string[]): Promis
       const deps = pkg?.[key]
       if (deps && typeof deps === 'object' && Object.hasOwn(deps, name)) return true
     }
+  }
+  return false
+}
+
+// Python packages whose commands have another name.
+const PYTHON_COMMANDS_OF: Readonly<Record<string, readonly string[]>> = {
+  ansible: ['ansible', 'ansible-playbook'],
+  'ansible-core': ['ansible', 'ansible-playbook'],
+  awscli: ['aws'],
+}
+
+/** Whether a checkout's Python manifests name the command's package, anywhere but in a comment. */
+async function pythonDependency(name: string, dir: string): Promise<boolean> {
+  const top = await fs.readdir(dir).catch(() => [])
+  const nested = await fs.readdir(path.join(dir, 'requirements')).catch(() => [])
+  const files = [
+    ...top.filter((f) => /^(?:pyproject\.toml|setup\.py|setup\.cfg|Pipfile|[\w.-]*requirements[\w.-]*\.(?:txt|in))$/.test(f)),
+    ...nested.filter((f) => /\.(?:txt|in)$/.test(f)).map((f) => path.join('requirements', f)),
+  ]
+  const plain = (s: string): string => s.toLowerCase().replace(/[-_.]+/g, '-')
+  const packages = new Set([plain(name), ...Object.keys(PYTHON_COMMANDS_OF).filter((p) => PYTHON_COMMANDS_OF[p]!.includes(name))])
+  for (const file of files) {
+    const text = (await readText(path.join(dir, file))).replace(/(^|\s)#.*$/gm, '')
+    for (const m of text.matchAll(/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?/g)) if (packages.has(plain(m[0]))) return true
   }
   return false
 }
