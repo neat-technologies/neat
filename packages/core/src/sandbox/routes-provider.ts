@@ -435,30 +435,30 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           counts.uncounted = uncounted.slice(0, ERRORED_CAP).map((r) => ({ pathTemplate: r.call.pathTemplate, status: r.status }))
           notes.add(`${named(uncounted.map((r) => r.call))} gave an error, which doesn't count: ${uncounted.length === 1 ? 'the route is' : 'the routes are'} new, and nobody declared a GET for ${uncounted.length === 1 ? 'it' : 'them'}`)
         }
-        // An app answers 404 to a route it doesn't have, so nothing but 404s is no evidence (section 5).
+        // An app answers 404 to a route it doesn't have, so nothing but 404s is no evidence (section 5). A new
+        // handler that serves every method is left out of that question, whatever it answered.
+        const declared = calls.filter((c) => !isNew(c))
         const notFound = (list: readonly RouteCall[]): boolean => list.length > 0 && list.every((c) => statuses[calls.indexOf(c)] === 404)
-        const unjudged = new Set<RouteCall>()
-        if (notFound(calls)) {
-          if (calls.some((c) => !c.standIn && !isNew(c))) {
-            return result('unknown', `called ${calls.length} ${noun} in the sandbox and ${calls.length === 1 ? 'it' : 'each'} answered 404, so NEAT can't say that the app it started serves ${calls.length === 1 ? 'it' : 'them'}`, { ...counts, errored: [], alreadyErroring: 0, outcome: 'all-not-found' }, 'nothing-judged')
+        const each = (n: number): string => (n === 1 ? 'it' : 'each')
+        if (notFound(declared)) {
+          const n = declared.length
+          if (declared.some((c) => !c.standIn)) {
+            return result('unknown', `called ${n} ${n === 1 ? 'route' : 'routes'} in the sandbox and ${each(n)} answered 404, so NEAT can't say that the app it started serves ${n === 1 ? 'it' : 'them'}`, { ...counts, errored: [], alreadyErroring: 0, outcome: 'all-not-found' }, 'nothing-judged')
           }
-          if (calls.some((c) => !isNew(c))) {
-            const only = `${calls.length === 1 ? 'the one route called' : `all ${calls.length} routes called`} answered 404: NEAT had no record to open`
-            uncovered = { full: only, short: only }
-          }
+          const only = `${n === 1 ? 'the one declared route' : `all ${n} declared routes`} answered 404: NEAT had no record to open`
+          uncovered = { full: only, short: only }
         } else {
-          const by = (service: string): RouteCall[] => calls.filter((c) => plan.owners.get(`${c.method} ${c.path}`)!.has(service))
-          const silent = [...new Set(calls.flatMap((c) => [...plan.owners.get(`${c.method} ${c.path}`)!]))].sort().filter((s) => notFound(by(s)))
-          for (const c of silent.flatMap(by)) unjudged.add(c)
+          const by = (service: string): RouteCall[] => declared.filter((c) => plan.owners.get(`${c.method} ${c.path}`)!.has(service))
+          const silent = [...new Set(declared.flatMap((c) => [...plan.owners.get(`${c.method} ${c.path}`)!]))].sort().filter((s) => notFound(by(s)))
           if (silent.length > 0) {
-            const [n, more] = [unjudged.size, silent.length - 3]
+            const [n, more] = [new Set(silent.flatMap(by)).size, silent.length - 3]
             counts.notChecked = { routes: n, services: silent.slice(0, ERRORED_CAP) }
-            const say = (whose: string): string => `${n} ${n === 1 ? 'route' : 'routes'} of ${whose} not checked: ${n === 1 ? 'it' : 'each'} answered 404`
+            const say = (whose: string): string => `${n} ${n === 1 ? 'route' : 'routes'} of ${whose} not checked: ${each(n)} answered 404`
             uncovered = { full: say(`${silent.slice(0, 3).join(', ')}${more > 0 ? ` and ${more} more` : ''}`), short: say(silent.length === 1 ? 'another service' : `${silent.length} services`) }
           }
         }
-        if (uncounted.length === calls.length - unjudged.size) {
-          const why = `called ${uncounted.length} new ${uncounted.length === 1 ? 'route' : 'routes'} in the sandbox, with no answer to judge`
+        if (uncounted.length === calls.length) {
+          const why = `called ${calls.length} new ${noun} in the sandbox, with no answer to judge`
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...counts, errored: [], alreadyErroring: 0, outcome: 'passed' } })
         }
         if (onHead.length === 0) {

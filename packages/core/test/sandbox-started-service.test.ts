@@ -124,10 +124,10 @@ describe('nothing but 404s is no evidence', () => {
 
   it('keeps its status when every route takes one, and says there was no record to open', async () => {
     const r = await run({ api: { ...api, routes: ['/orders/:id'] } }, o, () => 404)
-    expect(r).toMatchObject({ status: 'pass', coverage: { note: 'the one route called answered 404: NEAT had no record to open' } })
+    expect(r).toMatchObject({ status: 'pass', coverage: { note: 'the one declared route answered 404: NEAT had no record to open' } })
     expect(r.coverage?.empty).toBeUndefined()
     expect(r.detail).toContain('NEAT had no record to open')
-    expect((await run({ web: { ...web, routes: ['/a/:id'] }, api: { ...api, routes: ['/b/:id'] } }, o, () => 404)).coverage).toEqual({ note: 'all 2 routes called answered 404: NEAT had no record to open' })
+    expect((await run({ web: { ...web, routes: ['/a/:id'] }, api: { ...api, routes: ['/b/:id'] } }, o, () => 404)).coverage).toEqual({ note: 'all 2 declared routes answered 404: NEAT had no record to open' })
   })
 
   it('names a service that answered only 404 as not checked', async () => {
@@ -150,17 +150,25 @@ describe('nothing but 404s is no evidence', () => {
     expect((await run(one, o, () => 404)).status).toBe('unknown')
   })
 
-  it('has nothing to check when only a new handler answered, with an error', async () => {
-    const services = { web: { ...web, routes: [['ALL', '/hook']] as Service['routes'] }, api }
-    const r = await run(services, o, (p) => (p === '/hook' ? 500 : 404), { api })
-    expect(r).toMatchObject({ status: 'pass', coverage: { empty: 'nothing-to-check', note: 'called 1 new route in the sandbox, with no answer to judge; 2 routes of api not checked: each answered 404' } })
+  it.each([200, 404, 500])('does not let a new handler that answers %i speak for the others, in the run or in its service', async (hook) => {
+    const only = { api: { ...api, routes: ['/orders', '/items'] } }
+    const added = { api: { ...api, routes: ['/orders', '/items', ['ALL', '/hook']] as Service['routes'] } }
+    const r = await run(added, o, (p) => (p === '/hook' ? hook : 404), only)
+    expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'all-not-found' } })
+    expect(r.detail).toContain('called 2 routes in the sandbox and each answered 404')
+    const beside = await run({ web, ...added }, o, (p) => (p === '/hook' ? hook : p === '/home' ? 200 : 404), { web, ...only })
+    expect(beside).toMatchObject({ status: 'pass', evidence: { notChecked: { routes: 2, services: ['api'] } }, coverage: { note: '2 routes of api not checked: each answered 404' } })
+  })
+
+  it('still has nothing to check when a new handler is all there is, and it errors', async () => {
+    const r = await run({ web: { ...web, routes: [['ALL', '/hook']] as Service['routes'] } }, o, () => 500, {})
+    expect(r).toMatchObject({ status: 'pass', coverage: { empty: 'nothing-to-check', note: 'called 1 new route in the sandbox, with no answer to judge' } })
   })
 
   it('keeps the note within what a hosted run takes, dropping the names first', async () => {
     const long = Object.fromEntries(['a', 'b', 'c', 'd'].map((c) => [`@${c.repeat(60)}/service`, { folder: `packages/${c}`, routes: [`/${c}`] }]))
-    const services = { web: { ...web, routes: [['ALL', '/hook']] as Service['routes'] }, ...long }
-    const r = await run(services, o, (p) => (p === '/hook' ? 500 : 404), long)
-    expect(r.coverage).toEqual({ empty: 'nothing-to-check', note: 'called 1 new route in the sandbox, with no answer to judge; 4 routes of 4 services not checked: each answered 404' })
+    const r = await run({ web, ...long }, o, (p) => (p === '/home' ? 200 : 404))
+    expect(r.coverage).toEqual({ note: '4 routes of 4 services not checked: each answered 404' })
     expect(coverageOf(r.coverage, 'pass')).toEqual(r.coverage)
     expect(r.detail).toContain('@aaaa')
   })
