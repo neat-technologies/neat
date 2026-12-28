@@ -8429,9 +8429,10 @@ One 8-core machine, sampled once a second, one run per repository on 2026-12-27.
 2. **Doubt never stops a step.** When NEAT can't read a signal, the step isn't silent. The mistake it can make is to wait until the ceiling.
 3. **10 minutes of silence ends a step.** That is CircleCI's default. It comes down only with the measurement above.
 4. **A ceiling stands behind it: 60 minutes, or what the run has left less 10 minutes for later checks.** It is never under today's 10 minutes while the run has them, so a step that finishes today still finishes.
-5. **A stop is `unknown` and says which it was.** `repo-silent` and `repo-timeout` are different problems with different fixes: a hang, or a suite that needs more time.
-6. **Base and head get the same silence limit and the same ceiling.**
-7. **The hosted stall guard keeps working.** The gate repeats its progress line while a step isn't silent.
+5. **A stop is `unknown` and says which it was.** `repo-silent` and `repo-timeout` are different problems with different fixes: a step that stopped doing anything, or one that needs more time.
+6. **People read what NEAT saw, not a guess at the cause.** For silence that is "printed nothing and did nothing for 10 minutes". It isn't called a hang, because a step waiting for a database that isn't there looks the same.
+7. **Base and head get the same silence limit and the same ceiling.**
+8. **The hosted stall guard keeps working.** The gate repeats its progress line while a step isn't silent.
 
 ### Consequences
 
@@ -8455,4 +8456,4 @@ One 8-core machine, sampled once a second, one run per repository on 2026-12-27.
 
 - **Output only, as CircleCI does.** Simpler, and with 10 minutes it would have passed everything measured. It gives no room to shorten the limit, because healthy steps already print nothing for most of a minute.
 - **A longer fixed limit.** A hang would then hold the machine for all of it.
-- **One reason for both stops.** No change to the closed list, but the person reading it can't tell a hang from a slow suite.
+- **One reason for both stops.** No change to the closed list, but the person reading it can't tell an idle step from a slow one.
