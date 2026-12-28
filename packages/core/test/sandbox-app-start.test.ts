@@ -3,7 +3,8 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { NodeType } from '@neat.is/types'
-import type { GateConditionProvider, GateContext } from '../src/gate-providers.js'
+import { withNote, type GateConditionProvider, type GateContext } from '../src/gate-providers.js'
+import { coverageOf } from '../src/recon-worker.js'
 import { sandboxProviders } from '../src/gate-cli.js'
 import { makeGraph } from '../src/graph.js'
 import { sandboxCasesProvider } from '../src/sandbox/cases-provider.js'
@@ -26,7 +27,7 @@ afterEach(async () => {
 const COMPOSE = 'services:\n  billing:\n    build: ./billing\n    expose: ["3001"]\n  web:\n    build: .\n'
 const step = (name: string, service?: string) => ({ name, ...(service ? { service } : {}), request: { path: `/${name}` }, expect: { status: 200 } })
 
-async function checkout(side: 'base' | 'head', qa: unknown, o: { compose?: boolean } = {}): Promise<string> {
+async function checkout(side: 'base' | 'head', qa: unknown, o: { compose?: boolean | string } = {}): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-app-start-'))
   dirs.push(dir)
   const files: Record<string, string> = {
@@ -35,7 +36,7 @@ async function checkout(side: 'base' | 'head', qa: unknown, o: { compose?: boole
     'billing/package.json': JSON.stringify({ name: 'billing', scripts: { start: 'node server.js' } }),
     '.neat/qa.json': JSON.stringify(qa),
     '.neat/traffic.json': JSON.stringify({ requests: [{ method: 'GET', path: '/recorded', status: 200 }] }),
-    ...(o.compose === false ? {} : { 'compose.yaml': COMPOSE }),
+    ...(o.compose === false ? {} : { 'compose.yaml': typeof o.compose === 'string' ? o.compose : COMPOSE }),
   }
   for (const [name, text] of Object.entries(files)) {
     await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true })
@@ -61,6 +62,8 @@ interface Script {
   errors?: string
   /** App starts that exit at once. */
   exits?: string
+  /** The billing service exits at once. */
+  billingExits?: boolean
 }
 
 /** A Docker that says what was started, with which command and port, and where each request went. */
@@ -90,6 +93,8 @@ function docker(script: Script = {}) {
     }
     if (args[0] === 'exec') return ok({ stdout: args.includes('log') ? '{"rows":[]}\n' : '{"ok":true}\n' })
     if (args[0] !== 'run') return ok()
+    // NEAT asking a planned image which uid or gid it runs as.
+    if (args.includes('/usr/bin/id')) return ok({ stdout: '1000\n' })
     const name = after('--name')
     if (name.startsWith('neat-sink-')) {
       kind.set(name, `${/-(base|head)-/.exec(name)?.[1] ?? last} ${/-(base|head)-/.test(name) ? 'compose' : 'app'}`)
@@ -108,7 +113,11 @@ function docker(script: Script = {}) {
       const command = args.at(-1)!
       starts.push(`${last} app ${command} ${port}`)
       if (script.exits === command) exited.add(name)
-    } else if (!name.startsWith('neat-stub-')) starts.push(`${last} compose`)
+    } else if (script.billingExits && name.includes('-probe-') && args.includes('billing')) return ok({ code: 1 })
+    else if (!name.startsWith('neat-stub-')) {
+      starts.push(`${last} compose`)
+      if (script.billingExits && args.join(' ').includes('billing')) exited.add(name)
+    }
     return ok()
   }
   return { exec, starts, sent }
@@ -195,6 +204,66 @@ describe('the two parts as one answer', () => {
   })
 })
 
+describe('a step that fails on app.start’s app, in a repo with a compose file (sandbox-qa.md section 5)', () => {
+  const WITHOUT = "the app was started from app.start, without the compose file's services"
+  const run = async (answer: (at: string) => number, o: { compose?: boolean; head?: unknown; exits?: string } = {}) => {
+    const qa = { app: { start: 'node own.js' }, steps: [step('one'), step('two')] }
+    const d = docker({ answer, ...(o.exits ? { exits: o.exits } : {}) })
+    const r = await sandboxStepsProvider({ exec: d.exec }).run(context(await checkout('base', qa, o), await checkout('head', o.head ?? qa, o)))
+    return { ...r, outcome: (r.evidence as { outcome: string }).outcome, sent: d.sent }
+  }
+
+  it('is unknown when base fails the same way, so a change that touches nothing never fails', async () => {
+    const r = await run((at) => (at.endsWith('/two') ? 500 : 200))
+    expect(r).toMatchObject({ status: 'unknown', reason: 'failing-on-base', outcome: 'failing-on-base', coverage: { note: WITHOUT } })
+    expect(r.detail).toBe(`1 of 2 QA steps failed in the sandbox: two, and it fails on base the same way, so NEAT can't say whether this change broke it; ${WITHOUT}`)
+    expect(r.sent).toEqual(['head app /one', 'head app /two', 'base app /one', 'base app /two'])
+  })
+
+  it('still fails when base passes it, or fails it another way', async () => {
+    const passes = await run((at) => (at === 'head app /two' ? 500 : 200))
+    expect(passes).toMatchObject({ status: 'fail', outcome: 'failed', coverage: { note: WITHOUT } })
+    const other = await run((at) => (at === 'head app /two' ? 500 : at === 'base app /two' ? 404 : 200))
+    expect(other.status).toBe('fail')
+    const one = await run((at) => (at.endsWith('/one') || at === 'head app /two' ? 500 : 200))
+    expect(one).toMatchObject({ status: 'fail' })
+    expect(one.detail).toContain('1 of 2 QA steps failed in the sandbox and not the same way on base: two; 1 more fails on base too')
+  })
+
+  it('asks base nothing when every step passes, or when there is no compose file', async () => {
+    const pass = await run(() => 200)
+    expect(pass).toMatchObject({ status: 'pass' })
+    expect(pass.coverage).toBeUndefined()
+    const single = await run((at) => (at.endsWith('/two') ? 500 : 200), { compose: false })
+    expect(single).toMatchObject({ status: 'fail' })
+    expect([...pass.sent, ...single.sent].filter((s) => s.startsWith('base'))).toEqual([])
+  })
+
+  it('keeps what each part has to say in the note', async () => {
+    const qa = { app: { start: 'node own.js' }, steps: [step('one'), step('charge', 'billing')] }
+    const o = { compose: COMPOSE.replace('expose:', 'volumes: ["./data:/data"]\n    expose:') }
+    const r = await sandboxStepsProvider({ exec: docker({ exits: 'node own.js', billingExits: true }).exec }).run(context(await checkout('base', qa, o), await checkout('head', qa, o)))
+    expect(r.coverage!.note, r.detail).toContain('billing stopped')
+    expect(r.coverage!.note.endsWith(WITHOUT)).toBe(true)
+  })
+
+  it('says so when the app doesn’t start at all', async () => {
+    expect(await run(() => 200, { exits: 'node own.js' })).toMatchObject({ status: 'unknown', reason: 'service-exited', coverage: { note: WITHOUT } })
+  })
+})
+
+describe('withNote', () => {
+  it('keeps the note within what a hosted run takes, and always has the new part', () => {
+    const r = { name: 'x', status: 'pass', detail: 'd', coverage: { note: 'n'.repeat(195), covered: 1, total: 2 } } as never
+    const { coverage, detail } = withNote(r, APP_START_AFTER_MERGE)
+    expect(coverage).toMatchObject({ covered: 1, total: 2 })
+    expect(coverage!.note).toHaveLength(200)
+    expect(coverage!.note.endsWith(`...; ${APP_START_AFTER_MERGE}`)).toBe(true)
+    expect(detail).toBe(`d; ${APP_START_AFTER_MERGE}`)
+    expect(coverageOf(coverage, 'pass')).toEqual(coverage)
+  })
+})
+
 describe('whose app.start (sandbox-qa.md section 4)', () => {
   const read = async (base: unknown, head: unknown) => readAppConfig(await checkout('head', head), await checkout('base', base))
 
@@ -226,7 +295,7 @@ describe('whose app.start (sandbox-qa.md section 4)', () => {
       const ctx = context(await checkout('base', { ...(base as object), steps: [step('home')] }), await checkout('head', { ...(head as object), steps: [step('home')] }))
       ctx.headGraph.addNode('route:x', { id: 'route:x', type: NodeType.RouteNode, name: 'GET /x', service: 'web', method: 'GET', pathTemplate: '/x', path: 's.js' } as never)
       const providers = (await sandboxProviders(ctx.baseDir, ctx.headDir, undefined)).filter((p) => ['tests', 'routes', 'steps', 'replay', 'recon-errors'].includes(p.name))
-      return Promise.all(providers.map(async (p) => [p.name, (await p.run(ctx)).detail.includes(APP_START_AFTER_MERGE)]))
+      return Promise.all(providers.map(async (p) => [p.name, await p.run(ctx).then((r) => r.detail.includes(APP_START_AFTER_MERGE) && r.coverage!.note.endsWith(APP_START_AFTER_MERGE))]))
     }
     const said = [['tests', false], ['routes', true], ['steps', true], ['replay', true], ['recon-errors', true]]
     for (const [base, head] of [[{}, APP], [APP, {}], [APP, { app: { ...APP.app, start: 'node other.js' } }]]) expect(await details(base, head)).toEqual(said)

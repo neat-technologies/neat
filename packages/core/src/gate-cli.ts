@@ -4,7 +4,7 @@ import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
 import { BLAST_RADIUS_WARNS_TEXT, blastRadiusWarns, blockingConditions } from '@neat.is/types'
-import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
+import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { APP_START_AFTER_MERGE, readQaConfig } from './sandbox/qa-config.js'
@@ -236,7 +236,7 @@ function sayStartWaits(p: GateConditionProvider): GateConditionProvider {
     ...p,
     run: async (ctx) => {
       const r = await p.run(ctx)
-      return r.coverage?.empty ? r : { ...r, detail: `${r.detail}; ${APP_START_AFTER_MERGE}` }
+      return r.coverage?.empty ? r : withNote(r, APP_START_AFTER_MERGE)
     },
   }
 }

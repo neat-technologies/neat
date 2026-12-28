@@ -65,6 +65,7 @@ function docker(o: { answers?: boolean } = {}) {
       builds.push({ files, dockerfile, leaked: dockerfile.includes(MARKER) || files.some((f) => readFileSync(path.join(context, f), 'utf8').includes(MARKER)) })
       return ok()
     }
+    if (args.includes('/usr/bin/id')) return ok({ stdout: '1000\n' })
     if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: args.includes('{{.Config.User}}') ? 'node\n' : 'null|null\n' })
     if (args[0] === 'inspect') return ok({ stdout: 'true 0\n' })
     if (args[0] === 'run' && args.some((a) => a.startsWith('http://'))) return ok({ stdout: `${JSON.stringify((JSON.parse(args.at(-1)!) as unknown[]).map(() => ({ status: o.answers === false ? null : 200, type: null })))}\n` })

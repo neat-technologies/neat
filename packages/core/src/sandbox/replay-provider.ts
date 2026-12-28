@@ -1,7 +1,7 @@
 import { providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { GateUnknownReason } from '@neat.is/types'
 import { bootFailureReason, type AppRequest, type BootFailure } from './app.js'
-import { sendToSide } from './compose-run.js'
+import { sendToSide, withWhy } from './compose-run.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { readTraffic, type RecordedRequest } from './traffic.js'
 
@@ -94,22 +94,22 @@ export function sandboxReplayProvider(options: SandboxReplayOptions = {}): GateC
         const base = await sendToSide(exec, ctx.baseDir, requests, appOptions)
         for (const n of base.notes) notes.add(n)
         if (!base.ok) {
-          return {
+          return withWhy({
             ...result('unknown', `base could not be booted in the sandbox to compare against: ${base.detail}`, {
               ...none,
               outcome: 'base-not-bootable',
               ...(base.failure ? { baseFailure: base.failure } : {}),
             }),
             ...(base.reason ? { reason: base.reason } : {}),
-          }
+          }, base.mayBeWhy)
         }
         const head = await sendToSide(exec, ctx.headDir, requests, appOptions)
         for (const n of head.notes) notes.add(n)
         if (!head.ok) {
-          return {
+          return withWhy({
             ...result('unknown', `the app could not be booted in the sandbox: ${head.detail}`, { ...none, outcome: head.failure ?? 'not-ready' }),
             ...(head.reason ? { reason: head.reason } : {}),
-          }
+          }, head.mayBeWhy)
         }
         if (base.value === null || head.value === null) {
           return result('unknown', 'the apps booted, but the recorded requests could not be sent', { ...none, outcome: 'calls-failed' })

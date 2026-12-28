@@ -55,6 +55,7 @@ const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUnknownReason> = 
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
   'user-refused': 'sandbox-unavailable',
+  'setup-failed': 'sandbox-unavailable',
   'port-guessed': 'sandbox-unavailable',
 }
 
@@ -258,7 +259,7 @@ export function holdAgainstBase(head: readonly JudgedCase[], base: (kase: QaCase
     if (b.status === 'fail') {
       return { kase, result: { ...result, status: 'unknown', reason: 'failing-on-base', detail: `it fails on base too, so the run can't tell whether this change broke it: ${result.detail}`, base: kept } }
     }
-    return { kase, result: { ...result, status: 'unknown', reason: b.reason ?? 'sandbox-unavailable', detail: `it failed on head (${result.detail}), and base's run couldn't decide it: ${b.detail}`, base: kept } }
+    return { kase, result: { ...result, status: 'unknown', reason: b.reason ?? 'sandbox-unavailable', detail: `it failed on head (${result.detail}), and base's run couldn't decide it: ${b.detail}`, ...(b.mayBeWhy ? { mayBeWhy: b.mayBeWhy } : {}), base: kept } }
   })
 }
 
@@ -276,7 +277,8 @@ function summarize(judged: readonly JudgedCase[], hosts: SandboxCasesEvidence['h
   if (failed.length > 0) return { name: 'cases', status: 'fail', detail, coverage, evidence }
   if (unknown.length > 0) {
     const reason = unknown.find((r) => r.reason)?.reason ?? 'sandbox-unavailable'
-    return { name: 'cases', status: 'unknown', detail, reason, coverage, evidence }
+    const mayBeWhy = unknown.find((r) => r.mayBeWhy)?.mayBeWhy
+    return { name: 'cases', status: 'unknown', detail, reason, coverage: mayBeWhy ? { ...coverage, note: `${coverage.note}; ${mayBeWhy}` } : coverage, evidence }
   }
   return { name: 'cases', status: 'pass', judged: true, detail, coverage, evidence }
 }
@@ -453,7 +455,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
                 const state = s && s.state !== 'ready' ? s.state : undefined
                 // A state says whose; with none, a service the boot never started is NEAT's, one with no port the repo's.
                 const reason = state ? STATE_REASON[state] : !s ? 'sandbox-unavailable' : 'no-runtime-plan'
-                results.push({ name: c.name, status: 'unknown', reason, detail: notReadyText(s?.name ?? c.service ?? root, state) })
+                results.push({ name: c.name, status: 'unknown', reason, detail: notReadyText(s?.name ?? c.service ?? root, state, s?.mayBeWhy), ...(s?.mayBeWhy ? { mayBeWhy: s.mayBeWhy } : {}) })
                 continue
               }
               const alias = plan.services.find((s) => s.name === target.name)!.aliases[0]!
