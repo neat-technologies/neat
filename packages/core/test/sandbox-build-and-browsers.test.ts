@@ -164,7 +164,8 @@ describe('browsers for tests that drive one', () => {
       let repoIn = false
       let user = 'root'
       for (const line of chain.join('\n').split('\n')) {
-        if (/^COPY /.test(line)) repoIn = true
+        // Node from the official image is not the repo's; every other COPY counts as its code.
+        if (/^COPY /.test(line) && line !== 'COPY --from=node:24-slim /usr/local/bin/node /opt/neat-node') repoIn = true
         const u = line.match(/^USER (\S+)/)
         if (u) user = u[1]!
         if (repoIn) expect(user, `root after the repo's COPY: ${line}`).not.toBe('root')
