@@ -72,14 +72,16 @@ export interface AppResponse {
 
 export interface BootedApp {
   // One status per request, in order, or null when the calls could not be made.
-  call(requests: AppRequest[]): Promise<AppStatus[] | null>
+  // `timeoutMs` shortens the run limit they are made under.
+  call(requests: AppRequest[], timeoutMs?: number): Promise<AppStatus[] | null>
   // The same calls, with the answer to each request's `contains` question.
   send(requests: AppRequest[]): Promise<AppResponse[] | null>
   // End the app's container and keep its image, for `restart`.
   stop(): Promise<void>
   // Start the app again in a fresh container from the same image, and wait until it answers.
   // Null when it did, else why not. For an app booted with nothing beside it (no `beforeStart`).
-  restart(): Promise<{ failure: BootFailure; detail: string } | null>
+  // It stops waiting after `timeoutMs`, when that is less than the app's own ready time.
+  restart(timeoutMs?: number): Promise<{ failure: BootFailure; detail: string } | null>
   bootMs: number
   // The app's internal Docker network and its address on it, for a second container that drives
   // it from the same network (the UI driver, recon-ui.md section 2). Never reachable from outside.
@@ -472,11 +474,11 @@ export async function withSandboxedApp<T>(
     const imageBy = useRepoDockerfile ? "the repo's own Dockerfile" : buildFirst && planned.ok && planned.plan.buildCommand ? "NEAT's planned image, built with the package's build script" : "NEAT's planned image"
     let bootMs = 0
     const refusal = (failure: BootFailure, detail: string): { failure: BootFailure; detail: string } => ({ failure, detail })
-    const boot = async (): Promise<{ failure: BootFailure; detail: string } | null> => {
+    const boot = async (withinMs = Infinity): Promise<{ failure: BootFailure; detail: string } | null> => {
       reportStep('boot')
       const started = Date.now()
       const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
-        timeoutMs: 60_000,
+        timeoutMs: Math.min(60_000, withinMs),
       })
       // 126 and 127 are Docker saying the image's command can't be run or isn't there: the repo's
       // image, so the repo's side (service-exited). Any other refusal is the sandbox's.
@@ -488,7 +490,7 @@ export async function withSandboxedApp<T>(
       if (start.code !== 0) return refusal('start-failed', `the app container did not start (${startedBy})`)
 
       let ready = false
-      while (Date.now() - started < readyMs) {
+      while (Date.now() - started < Math.min(readyMs, withinMs)) {
         const running = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', appName], { timeoutMs: 10_000 })
         const [state, exitCode] = running.stdout.trim().split(/\s+/)
         if (state !== 'true') {
@@ -496,7 +498,7 @@ export async function withSandboxedApp<T>(
           const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
           return refusal('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
         }
-        const probe = await drive([{ method: 'GET', path: readyPath }], 20_000)
+        const probe = await drive([{ method: 'GET', path: readyPath }], Math.min(20_000, Math.max(1, withinMs - (Date.now() - started))))
         if (probe && probe[0] && probe[0].status !== null) {
           ready = true
           break
@@ -516,14 +518,14 @@ export async function withSandboxedApp<T>(
     const booted = await boot()
     if (booted) return fail(booted.failure, booted.detail)
 
-    const send = (requests: AppRequest[]): Promise<AppResponse[] | null> => drive(requests, limits.runTimeoutMs)
+    const send = (requests: AppRequest[], timeoutMs = Infinity): Promise<AppResponse[] | null> => drive(requests, Math.min(limits.runTimeoutMs, timeoutMs))
     const app: BootedApp = {
-      send,
-      call: async (requests) => (await send(requests))?.map((response) => response.status) ?? null,
+      send: (requests) => send(requests),
+      call: async (requests, timeoutMs) => (await send(requests, timeoutMs))?.map((response) => response.status) ?? null,
       stop: () => removeContainer(exec, appName),
-      restart: async () => {
+      restart: async (timeoutMs) => {
         await removeContainer(exec, appName)
-        return boot()
+        return boot(timeoutMs)
       },
       bootMs,
       network,

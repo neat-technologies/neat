@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { promises as fs, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,7 +20,7 @@ interface App {
 }
 const ROUTES = ['/a', '/b', '/c', '/d', '/e']
 
-async function run(apps: { base: App; head: App }) {
+async function run(apps: { base: App; head: App; deadline?: number; onHeadAgain?: () => void }) {
   const dirs = { base: '', head: '' }
   for (const side of ['base', 'head'] as const) {
     dirs[side] = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-routes-rerun-'))
@@ -44,6 +44,7 @@ async function run(apps: { base: App; head: App }) {
     if (args[0] === 'run' && args.includes('--detach')) {
       const side = images.get(args.find((a) => images.has(a))!)!
       starts[side]++
+      if (side === 'head' && starts.head === 2) apps.onHeadAgain?.()
       if (apps[side].refuseSecond && starts[side] === 2) return ok({ code: 1 })
       boxes.set(args[args.indexOf('--name') + 1]!, { side, up: true, calls: 0, start: starts[side] })
     } else if (args[0] === 'run') {
@@ -68,7 +69,7 @@ async function run(apps: { base: App; head: App }) {
   const graph = makeGraph()
   for (const p of ROUTES) graph.addNode(p, { id: p, type: NodeType.RouteNode, name: p, service: 's', method: 'GET', pathTemplate: p, declaredBy: 'code' } as never)
   try {
-    const r = await sandboxRoutesProvider({ exec }).run({ baseDir: dirs.base, headDir: dirs.head, baseGraph: makeGraph(), headGraph: graph, changedPaths: [] })
+    const r = await sandboxRoutesProvider({ exec, deadline: apps.deadline }).run({ baseDir: dirs.base, headDir: dirs.head, baseGraph: makeGraph(), headGraph: graph, changedPaths: [] })
     const evidence = r.evidence as SandboxRoutesEvidence
     return { r, evidence, errored: evidence.errored.map((e) => e.pathTemplate), asked, builds, starts }
   } finally {
@@ -103,8 +104,9 @@ describe('routes: head is asked again before it fails (neat#2510)', () => {
   ])('is unknown and never a pass: %s', async (_name, base, head) => {
     const { r, errored, evidence } = await run({ base, head })
     expect(r).toMatchObject({ status: 'unknown', reason: 'quarantined' })
-    expect(r.detail).toContain('They errored once and answered on the second try')
+    expect(r.detail).toContain('and answered when asked again')
     expect(errored).toEqual([])
+    expect(evidence.unconfirmed?.length).toBe(evidence.rerun?.first)
     expect(evidence.rerun?.again).toBe(0)
   })
 
@@ -113,7 +115,7 @@ describe('routes: head is asked again before it fails (neat#2510)', () => {
     expect(r.status).toBe('fail')
     expect(errored).toEqual(['/b'])
     expect(evidence.rerun).toEqual({ first: 4, again: 1 })
-    expect(r.detail).toBe('1 of 5 routes error on head and did not on base (5xx or no answer), and error again on a second start; 3 more errored once and answered on the second try')
+    expect(r.detail).toBe('1 of 5 routes error on head and did not on base (5xx or no answer), and error again on a second start; GET /c, GET /d, GET /e gave an error, and answered when asked again')
   })
 
   it("asks base and head's second start the same calls, and builds head once", async () => {
@@ -136,5 +138,51 @@ describe('routes: head is asked again before it fails (neat#2510)', () => {
     expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
     expect(r.detail).toContain('could not be started a second time')
     expect(errored).toEqual([])
+    expect(r.detail).toContain(': GET /c; ')
+    expect(r.evidence).toMatchObject({ unconfirmed: [{ pathTemplate: '/c', status: 500, baseStatus: 200 }] })
+  })
+
+  it('names the route that gave an error once, in the answer and the evidence', async () => {
+    const { r } = await run({ base: {}, head: { routes: { '/c': once(500) } } })
+    expect(r.detail).toMatch(/^GET \/c gave an error, and answered when asked again after a fresh start/)
+    expect(r.evidence).toMatchObject({ errored: [], unconfirmed: [{ method: 'GET', pathTemplate: '/c', status: 500, baseStatus: 200 }] })
+  })
+
+  it('an app that answers a call and then goes down names the calls after it', async () => {
+    const { r, evidence } = await run({ base: {}, head: { stopAfter: 3 } })
+    expect(r).toMatchObject({ status: 'unknown', reason: 'quarantined' })
+    expect(evidence.unconfirmed?.map((u) => u.pathTemplate)).toEqual(['/d', '/e'])
+    expect(r.detail).toContain('GET /d, GET /e gave an error each')
+  })
+
+  describe("the run's deadline", () => {
+    const head = { routes: { '/c': 500 } }
+    it('starts head again when there is room', async () => {
+      const { r, starts } = await run({ base: {}, head, deadline: Date.now() + 600_000 })
+      expect(r.status).toBe('fail')
+      expect(starts.head).toBe(2)
+    })
+    it("is unknown with budget, and starts nothing, when there isn't", async () => {
+      const { r, starts } = await run({ base: {}, head, deadline: Date.now() + 20_000 })
+      expect(r).toMatchObject({ status: 'unknown', reason: 'budget', evidence: { outcome: 'no-time-to-rerun', unconfirmed: [{ pathTemplate: '/c' }] } })
+      expect(r.detail).toContain('GET /c; the run had no time left to ask them again')
+      expect(starts.head).toBe(1)
+    })
+    it('is unknown with budget when the time runs out during the second start', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const deadline = Date.now() + 60_000
+        const { r, starts } = await run({ base: {}, head: { ...head, refuseSecond: true }, deadline, onHeadAgain: () => vi.setSystemTime(deadline) })
+        expect(r).toMatchObject({ status: 'unknown', reason: 'budget' })
+        expect(r.detail).toContain("was stopped when the run's time ran out")
+        expect(starts.head).toBe(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+    it('a passing run is the same however little time is left', async () => {
+      const { r } = await run({ base: {}, head: {}, deadline: Date.now() })
+      expect(r.status).toBe('pass')
+    })
   })
 })
