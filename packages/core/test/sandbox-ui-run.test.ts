@@ -349,6 +349,42 @@ describe('a page broken on head is planned from base (recon-ui.md section 3)', (
     expect(ui.detail).toContain('route /about')
     expect(ui.coverage).toMatchObject({ total: 2 })
   })
+
+  it.each([['new', false], ['on both sides', true]] as const)("never calls a handler that serves every method, so one that takes the app down hides no page: %s (neat#2527)", async (_name, onBase) => {
+    let down = false
+    const asked: string[] = []
+    const exec: Exec = async (_cmd, args) => {
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      if (args[0] === 'run' && args.includes('--detach')) down = false
+      else if (args[0] === 'run') {
+        const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
+        return ok({ stdout: JSON.stringify(requests.map((r) => {
+          asked.push(r.path)
+          if (r.path === '/about-hook') down = true
+          return down ? { status: null, type: null } : { status: 200, type: 'text/html' }
+        })) + '\n' })
+      }
+      return ok()
+    }
+    const driver: UiDriver = {
+      async visit(_app, plan): Promise<UiSideResult> {
+        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p, i) => ({ page: p.page, outcome: down ? ('broke' as const) : ('loaded' as const), statusClass: down ? null : ('2xx' as const), consoleErrors: 0, captured: true, shot: `${plan.platform}-${e.engine}-${String(i).padStart(3, '0')}.png` })) })) }
+      },
+      async compare(entries) { return entries.map((e) => ({ platform: e.platform, engine: e.engine, page: e.page, ratio: 0 })) },
+    }
+    const site = (...routes: Array<[string, string]>) => {
+      const g = graph([['site', { framework: 'next' }]])
+      for (const [method, t] of routes) g.addNode(`route:site:${method} ${t}`, { id: `route:site:${method} ${t}`, type: NodeType.RouteNode, name: t, service: 'site', method, pathTemplate: t } as unknown as GraphNode)
+      return g
+    }
+    const old: Array<[string, string]> = [['GET', '/zoo']]
+    const hook: [string, string] = ['ALL', '/about-hook']
+    const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'blast-radius' })
+    const { evaluated } = await evaluateGateProviders(providers, ctxOf(site(...old, ...(onBase ? [hook] : [])), site(...old, hook), { baseDir, headDir }))
+    expect(evaluated.find((e) => e.condition.name === 'ui')!.condition).toMatchObject({ status: 'pass', coverage: { covered: 1, total: 1 } })
+    expect(asked).toContain('/zoo')
+    expect(asked).not.toContain('/about-hook')
+  })
 })
 
 describe('following a head redirect within its origin (recon-ui.md section 3)', () => {
