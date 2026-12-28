@@ -18,6 +18,7 @@ import { gateSuiteFromBase, readReconSuite, resolveReconSuite, suiteDenyWords, s
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
+import { leavesRepository, linksNote } from './copy-links.js'
 import { markWrittenFromTree } from './sandbox/context.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { gateScopeFromEnv } from './sandbox/test-scope.js'
@@ -176,7 +177,9 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   providers.push(...guarded([sandboxRoutesProvider({ methods, denyWords, deadline: gateDeadlineFromEnv() })]))
   // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs head's rules opt
   // in. A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
-  const headPolicies = await loadPolicyFile(path.join(headDir, 'policy.json')).catch(() => [])
+  // Nor does one that leads outside the repository, which is not read there either.
+  const policyFile = path.join(headDir, 'policy.json')
+  const headPolicies = (await leavesRepository(headDir, policyFile)) ? [] : await loadPolicyFile(policyFile).catch(() => [])
   if (openApiCheckRules(headPolicies).length > 0) {
     providers.push(...guarded([sandboxOpenApiProvider({ policies: headPolicies, methods, denyWords })]))
   }
@@ -253,6 +256,7 @@ async function refHeadConditions(repoRoot: string, headSha: string | undefined, 
     return { file }
   }
   const file = path.join(repoRoot, CONDITIONS_FILE)
+  if (await leavesRepository(repoRoot, file)) return { file }
   if (!(await isFile(file))) return null
   const head = await resolveRevision(repoRoot, 'HEAD').catch(() => null)
   const committed = head ? await blobAt(head) : null
@@ -498,6 +502,7 @@ async function runRefForm(a: {
       try {
         markWrittenFromTree(dir)
         const r = await materializeRef(repoRoot, sha, subdir, dir, full)
+        markWrittenFromTree(dir, r.linksLeftOut)
         linksLeftOut.push(...r.linksLeftOut)
       } catch (e) {
         if (!(e instanceof CopyTooLargeError)) throw e
@@ -517,8 +522,9 @@ async function runRefForm(a: {
       const why = tooLarge
       providers = providers.map((p) => ({ ...p, run: async () => ({ name: p.name, status: 'unknown' as const, reason: 'capacity' as const, detail: why }) }))
     } else if (linksLeftOut.length > 0) {
-      const note = `${linksLeftOut.length} symbolic link${linksLeftOut.length === 1 ? '' : 's'} leaving the checkout not copied: ${linksLeftOut.slice(0, 5).join(', ')}${linksLeftOut.length > 5 ? ', ...' : ''}`
-      providers = providers.map((p) => ({ ...p, run: async (ctx) => { const r = await p.run(ctx); return { ...r, detail: `${r.detail}; ${note}` } } }))
+      // One link on both sides is one link. A check on the working tree has said it of its own copy already.
+      const note = linksNote([...new Set(linksLeftOut)])!
+      providers = providers.map((p) => ({ ...p, run: async (ctx) => { const r = await p.run(ctx); return r.detail.includes(note) ? r : { ...r, detail: `${r.detail}; ${note}` } } }))
     }
     verdict = await silenced(() =>
       a.gate({

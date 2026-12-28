@@ -17,6 +17,16 @@ const COMMAND_STATEMENT_SYSTEMS = new Set(['redis', 'memcached'])
 // key is often built from a user id or an email. Ingest never reads it.
 const MEMCACHED_KEY = 'db.memcached.key'
 
+function systemOf(attrs: Record<string, unknown>, scope?: string): string {
+  const sys = attrs['db.system'] ?? attrs['db.system.name']
+  return typeof sys === 'string' && sys ? sys.toLowerCase() : scope === 'prisma' ? 'prisma' : ''
+}
+
+/** Whether a span's statements are masked at all. Redis's own instrumentation keeps only the command. */
+export function statementsAreMasked(attrs: Record<string, unknown>, scope?: string): boolean {
+  return systemOf(attrs, scope) !== 'redis'
+}
+
 /**
  * Mask the literals in a span's statement attributes, in place. Returns
  * whether anything changed. A span with no database system is read with the
@@ -26,9 +36,8 @@ const MEMCACHED_KEY = 'db.memcached.key'
  */
 export function maskStatementAttributes(attrs: Record<string, unknown> | undefined, scope?: string): boolean {
   if (!attrs || typeof attrs !== 'object') return false
-  const sys = attrs['db.system'] ?? attrs['db.system.name']
-  const system = typeof sys === 'string' && sys ? sys.toLowerCase() : scope === 'prisma' ? 'prisma' : ''
-  if (system === 'redis') return false
+  if (!statementsAreMasked(attrs, scope)) return false
+  const system = systemOf(attrs, scope)
   let changed = false
   if (system === 'memcached' && MEMCACHED_KEY in attrs) {
     delete attrs[MEMCACHED_KEY]

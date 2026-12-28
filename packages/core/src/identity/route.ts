@@ -92,21 +92,102 @@ function sameLiteral(a: string, b: string): boolean {
   }
 }
 
-function segmentsProduce(tpl: readonly RouteSegment[], path: readonly string[], i: number, j: number): boolean {
-  if (i === tpl.length) return j === path.length
-  const seg = tpl[i]!
-  switch (seg.kind) {
-    case 'rest':
-      for (let k = j; k <= path.length; k++) if (segmentsProduce(tpl, path, i + 1, k)) return true
-      return false
-    case 'optional':
-      return segmentsProduce(tpl, path, i + 1, j) || (j < path.length && segmentsProduce(tpl, path, i + 1, j + 1))
-    case 'param':
-      return j < path.length && segmentsProduce(tpl, path, i + 1, j + 1)
-    case 'literal':
-      return j < path.length && sameLiteral(seg.text, path[j]!) && segmentsProduce(tpl, path, i + 1, j + 1)
+/** A template of literals and parameters alone: each takes one path segment. */
+function segmentsEqual(tpl: readonly RouteSegment[], path: readonly string[]): boolean {
+  return tpl.length === path.length && tpl.every((seg, i) => seg.kind !== 'literal' || sameLiteral(seg.text, path[i]!))
+}
+
+// Which path segments a literal equals, by sameLiteral's two readings of a segment.
+// Few are kept as a list, many as a bit set, so neither is large for a long path.
+type Places = { list: readonly number[] } | { bits: Uint32Array }
+
+function placesIn(path: readonly string[]): (literal: string) => Places {
+  const decoded = (seg: string): string | undefined => {
+    try {
+      return decodeURIComponent(seg).toLowerCase()
+    } catch {
+      return undefined
+    }
+  }
+  const byText = new Map<string, number[]>()
+  const byDecoded = new Map<string, number[]>()
+  const add = (to: Map<string, number[]>, key: string, at: number): void => void (to.get(key)?.push(at) ?? to.set(key, [at]))
+  path.forEach((seg, at) => {
+    add(byText, seg.toLowerCase(), at)
+    const key = decoded(seg)
+    if (key !== undefined) add(byDecoded, key, at)
+  })
+  const known = new Map<string, Places>()
+  return (literal) => {
+    let places = known.get(literal)
+    if (!places) {
+      const key = decoded(literal)
+      const list = [...new Set([...(byText.get(literal.toLowerCase()) ?? []), ...(key === undefined ? [] : (byDecoded.get(key) ?? []))])]
+      if (list.length > path.length / 32) {
+        const bits = new Uint32Array((path.length >>> 5) + 1)
+        for (const at of list) bits[at >>> 5]! |= 1 << (at & 31)
+        places = { bits }
+      } else {
+        places = { list }
+      }
+      known.set(literal, places)
+    }
+    return places
   }
 }
+
+// Whether the template produces the path, one template segment at a time: `ends` is
+// the set of path positions the segments so far can end at, a bit each, and only the
+// words from `low` to `high` hold any.
+function segmentsProduce(tpl: readonly RouteSegment[], path: readonly string[]): boolean {
+  if (!tpl.some((seg) => seg.kind === 'rest' || seg.kind === 'optional')) return segmentsEqual(tpl, path)
+  const last = path.length
+  if (tpl.filter((seg) => seg.kind === 'literal' || seg.kind === 'param').length > last) return false
+  const places = placesIn(path)
+  const ends = new Uint32Array((last >>> 5) + 1)
+  const inPath = 0xffffffff >>> (31 - (last & 31))
+  ends[0] = 1
+  let low = 0
+  let high = 0
+  // Every end moves one path segment on; with `stay`, it is kept as well.
+  const advance = (stay: boolean): void => {
+    if (high < ends.length - 1) high++
+    for (let w = high; w >= low; w--) {
+      const moved = (ends[w]! << 1) | (w > low ? ends[w - 1]! >>> 31 : 0)
+      ends[w] = stay ? ends[w]! | moved : moved
+    }
+    ends[ends.length - 1]! &= inPath
+  }
+  for (const seg of tpl) {
+    if (seg.kind === 'rest') {
+      const first = ends[low]!
+      ends[low] = first | -(first & -first)
+      ends.fill(0xffffffff, low + 1)
+      high = ends.length - 1
+      ends[high]! &= inPath
+    } else if (seg.kind === 'literal') {
+      const at = places(seg.text)
+      if ('bits' in at) {
+        for (let w = low; w <= high; w++) ends[w]! &= at.bits[w]!
+      } else {
+        const kept = at.list.filter((p) => p >>> 5 >= low && p >>> 5 <= high && ends[p >>> 5]! & (1 << (p & 31)))
+        ends.fill(0, low, high + 1)
+        for (const p of kept) ends[p >>> 5]! |= 1 << (p & 31)
+      }
+      advance(false)
+    } else {
+      advance(seg.kind === 'optional')
+    }
+    while (low < high && ends[low] === 0) low++
+    while (high > low && ends[high] === 0) high--
+    if (ends[low] === 0) return false
+  }
+  return (ends[last >>> 5]! & (1 << (last & 31))) !== 0
+}
+
+// Past this many pairs of a template segment and a path segment, no real route, the
+// answer is "can't tell": the match takes a step for every 32 of them.
+const MAX_SEGMENT_PAIRS = 4_194_304
 
 export function templateProducesPath(template: string, path: string): boolean | undefined {
   if (!template.startsWith('/') || !path.startsWith('/')) return undefined
@@ -116,5 +197,7 @@ export function templateProducesPath(template: string, path: string): boolean | 
     if (!parsed) return undefined
     tpl.push(parsed)
   }
-  return segmentsProduce(tpl, path.split('/').filter((s) => s.length > 0), 0, 0)
+  const segments = path.split('/').filter((s) => s.length > 0)
+  if (tpl.length * segments.length > MAX_SEGMENT_PAIRS) return undefined
+  return segmentsProduce(tpl, segments)
 }

@@ -136,6 +136,7 @@ import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './co
 import { listHostedConnectorStatus } from './connectors/hosted.js'
 import { runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
+import { otlpLimits } from './otlp-limits.js'
 import { buildRegistration } from './connectors/registry.js'
 
 // Incident-list bounding (#1083). The incident store is unbounded, so both
@@ -2011,6 +2012,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       edgesAdded: result.edgesAdded,
       nodeCount: proj.graph.order,
       edgeCount: proj.graph.size,
+      // Files nested past the reading limit (safe-parse.ts), so missing from the graph. Absent when none.
+      ...(result.refusedFiles.length > 0 ? { refusedFiles: result.refusedFiles } : {}),
     }
   })
 
@@ -2974,6 +2977,8 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
       projects,
       // #1678: summed over every project this daemon hosts.
       incidentSink: incidentRetry.health(),
+      // Text cut, events dropped and spans refused at the OTLP parse (otel-ingest.md).
+      otlpLimits: otlpLimits.health(),
     }
   })
 

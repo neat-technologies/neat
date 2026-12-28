@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { minimatch } from 'minimatch'
-import { parse as parseYaml } from 'yaml'
+import { parseYaml, TextLimitError } from '../safe-parse.js'
 import { expandWorkspaceGlobs, workspaceGlobs } from '../extract/services.js'
 
 // What the `tests` check runs under each scope (sandbox-qa.md section 5, neat#2217, ruled by the
@@ -58,7 +58,7 @@ async function readJson(file: string): Promise<Record<string, unknown> | null> {
   }
 }
 
-/** The workspace globs a checkout declares: root `workspaces`, else `pnpm-workspace.yaml`'s `packages`. Null for no monorepo. */
+/** The workspace globs a checkout declares: root `workspaces`, else `pnpm-workspace.yaml`'s `packages`. Null for no monorepo. Throws TextLimitError for a workspace file past a limit, so it never reads as none. */
 export async function monorepoGlobs(dir: string): Promise<string[] | null> {
   const root = await readJson(path.join(dir, 'package.json'))
   const fromPkg = root ? workspaceGlobs(root as { workspaces?: string[] | { packages?: string[] } }) : null
@@ -67,7 +67,8 @@ export async function monorepoGlobs(dir: string): Promise<string[] | null> {
     const y = parseYaml(await fs.readFile(path.join(dir, 'pnpm-workspace.yaml'), 'utf8')) as { packages?: unknown } | null
     const pk = Array.isArray(y?.packages) ? y!.packages.filter((p): p is string => typeof p === 'string') : []
     return pk.length > 0 ? pk : null
-  } catch {
+  } catch (err) {
+    if (err instanceof TextLimitError) throw err
     return null
   }
 }

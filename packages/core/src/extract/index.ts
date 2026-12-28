@@ -53,6 +53,7 @@ import { addDependencies } from './dependencies/index.js'
 import { addDependencyImports } from './dependencies/imports-to-deps.js'
 import {
   drainExtractionErrors,
+  refusedFilesOf,
   writeExtractionErrors,
   writeExtractionHealth,
   extractionHealthPathFor,
@@ -76,6 +77,7 @@ import {
   invalidateSourceBaseline,
   type SourceCommit,
 } from './source-baseline.js'
+import { noteRefusedFiles } from './scan-guard.js'
 
 export interface ExtractResult {
   nodesAdded: number
@@ -87,6 +89,9 @@ export interface ExtractResult {
   // present on every pass (zero is observable as a positive signal).
   extractionErrors: number
   errorEntries: ExtractionError[]
+  // The files among them that were past a limit in safe-parse.ts, relative to the scan. What they
+  // declare is missing from the graph, so a check over it can't pass (no-regression-gate.md §3).
+  refusedFiles: string[]
   // #140 — count of EXTRACTED edges retired this pass because their
   // evidence.file no longer exists on disk. Zero on a clean pass; non-zero
   // means the snapshot was carrying ghosts from deleted source.
@@ -371,6 +376,8 @@ async function runCountedExtractionPass(
   // If a sidecar path was supplied, append the entries; otherwise return them
   // for the caller to surface.
   const errorEntries = drainExtractionErrors()
+  const refusedFiles = refusedFilesOf(errorEntries, scanPath)
+  noteRefusedFiles(refusedFiles)
   const routePrefixGaps = drainUnresolvedRoutePrefixes()
   if (opts.errorsPath && errorEntries.length > 0) {
     try {
@@ -487,6 +494,7 @@ async function runCountedExtractionPass(
     frontiersPromoted,
     extractionErrors: errorEntries.length,
     errorEntries,
+    refusedFiles,
     ghostsRetired,
     extractedDropped: droppedEntries.length,
     droppedEntries,
