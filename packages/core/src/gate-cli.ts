@@ -173,7 +173,7 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   const methods = named || !baseMethods ? baseMethods : [...new Set([...SAFE_METHODS, ...baseMethods])]
   const headSuite = await readReconSuite(headDir)
   const denyWords = suiteDenyWords(baseSuite)
-  providers.push(...guarded([sandboxRoutesProvider({ methods, denyWords })]))
+  providers.push(...guarded([sandboxRoutesProvider({ methods, denyWords, deadline: gateDeadlineFromEnv() })]))
   // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs head's rules opt
   // in. A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
   const headPolicies = await loadPolicyFile(path.join(headDir, 'policy.json')).catch(() => [])
