@@ -428,12 +428,18 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         const judged = await rerunFailed(compared, kept.head, { leftMs, runTimeoutMs: (sized ?? { ...DEFAULT_LIMITS, ...options.limits }).runTimeoutMs, reasons: TESTS_UNKNOWN_REASON, namesOf })
         // The verdict is settled. The note is only added to it, and only in time nothing else needs.
         const noteMs = Math.min(NOTE_TIMEOUT_MS, (options.deadline ?? Infinity) - Date.now() - RERUN_RESERVE_MS)
+        const noteEnds = Date.now() + noteMs
         const missing =
           judged.status === 'fail' && probe && notFound.head.length > 0 && noteMs >= NOTE_NEEDS_MS
             ? await noteWithin(noteMs, probe.stop, async () => {
+                // Reading the repo took some of the time: with too little left, no container is started.
+                const lacks = async (names: string[]): Promise<ReadonlySet<string>> => {
+                  const askMs = noteEnds - Date.now() - NOTE_REMOVE_MS
+                  return askMs < NOTE_NEEDS_MS - NOTE_REMOVE_MS ? new Set() : probe!.lacks(names, askMs)
+                }
                 const packages = async (dir: string): Promise<string[]> => [dir, ...((await readWorkspaces(dir)) ?? []).map((w) => path.join(dir, w.dir))]
                 const packageDirs = [...(await packages(ctx.headDir)), ...(await packages(ctx.baseDir))]
-                return missingCommandNote({ notFound: notFound.head, onBase: notFound.base, headDir: ctx.headDir, baseDir: ctx.baseDir, packageDirs, lacks: (names) => probe!.lacks(names, noteMs - NOTE_REMOVE_MS) })
+                return missingCommandNote({ notFound: notFound.head, onBase: notFound.base, headDir: ctx.headDir, baseDir: ctx.baseDir, packageDirs, lacks })
               })
             : null
         const out = missing ? withNote(judged, missing) : judged

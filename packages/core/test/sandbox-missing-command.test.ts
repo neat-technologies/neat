@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -128,6 +128,26 @@ describe('the tests check on a missing command (neat#2483)', () => {
     expect(r.ran.filter((x) => x.startsWith('probe'))).toHaveLength(probes)
     if (given.leftMs) expect(given.leftMs - (Date.now() - from)).toBeGreaterThan(19_000)
   }, 15_000)
+
+  it('starts no container when reading the repo took the time to ask', async () => {
+    const readdir = fs.readdir.bind(fs) as (dir: string) => Promise<string[]>
+    let slow = true
+    const spy = vi.spyOn(fs, 'readdir').mockImplementation((async (dir: string, ...rest: []) => {
+      if (slow && String(dir).endsWith(`${path.sep}requirements`)) {
+        slow = false
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+      return readdir(dir, ...rest)
+    }) as never)
+    try {
+      const r = await judge({ out: await fixture('node22'), leftMs: 22_500 })
+      expect(slow).toBe(false)
+      expect(r.status, r.detail).toBe('fail')
+      expect(r.ran).toEqual(['tests', 'tests', 'tests'])
+    } finally {
+      spy.mockRestore()
+    }
+  })
 
   it('says nothing, and asks nothing, unless the check ends as a fail', async () => {
     const out = await fixture('node22')
