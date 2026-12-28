@@ -52,6 +52,8 @@ const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUnknownReason> = 
   'layer-failed': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
+  'user-refused': 'sandbox-unavailable',
+  'port-guessed': 'sandbox-unavailable',
 }
 
 /** Base's cases, then head's that differ, as the steps check reads steps. */
