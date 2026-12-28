@@ -570,10 +570,20 @@ describe.each(CHECKS)('what holds for every check’s second way: %s', (check) =
   it('gives no pass whose settings it can not name', async () => {
     const many = (n: number): string[] => Array.from({ length: n }, (_, i) => `NEW_${i}`)
     const long = 'N'.repeat(65)
-    for (const [names, reason] of [[many(20), undefined], [many(21), 'capacity'], [['newMode'], 'no-runtime-plan'], [['NEW_MODE', long], 'no-runtime-plan']] as const) {
+    for (const [names, note] of [
+      [many(20), undefined],
+      [many(21), 'passes with 21 new settings, but NEAT can list only 20'],
+      [['newMode'], "passes with `newMode` set, but NEAT can't list that name"],
+      [['NEW_MODE', long], `passes with \`${'N'.repeat(64)}\` set, but NEAT can't list that name`],
+      [['newMode', 'newKind'], "passes with `newMode` and `newKind` set, but NEAT can't list those names"],
+    ] as const) {
       const r = await gate(check, plain, adds({ example: `A=1\n${names.map((n) => `${n}=v\n`).join('')}`, needs: [...names] }))
-      expect(r, r.detail).toMatchObject(reason ? { status: 'unknown', reason } : { status: 'pass', setBeforeDeploy: names })
-      if (reason) expect(r.detail).toContain('it passes only with settings this change adds')
+      expect(r, r.detail).toMatchObject(note ? { status: 'unknown', reason: 'sandbox-unavailable' } : { status: 'pass', setBeforeDeploy: names })
+      if (!note) continue
+      expect(r.setBeforeDeploy).toBeUndefined()
+      expect(r.detail).toContain('it passes only with settings this change adds')
+      // A check's own note may follow.
+      expect(r.coverage?.note.startsWith(`${note}; ran with .env.example`), r.coverage?.note).toBe(true)
     }
   })
 

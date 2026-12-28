@@ -92,8 +92,13 @@ async function upheld(p: GateConditionProvider, ctx: GateContext, first: GatePro
     // The pass is only as good as its warning, so one that can't carry it is not given.
     const names = added.names.added
     const odd = names.filter((n) => !SET_BEFORE_DEPLOY_NAME.test(n))
-    if (odd.length > 0) return said({ ...found, result: unknown(result, 'no-runtime-plan', `it passes only with settings this change adds, and NEAT can't pass on ${odd.length === 1 ? 'the name' : 'the names'} ${code(odd)}: a name needs capitals, digits and underscores, and at most 64 characters`) })
-    if (names.length > SET_BEFORE_DEPLOY_MAX) return said({ ...found, result: unknown(result, 'capacity', `it passes only with settings this change adds, and NEAT can name ${SET_BEFORE_DEPLOY_MAX} of them at most, not ${names.length}`) })
+    // The limit is NEAT's, so the reason is too. The note says why: a hosted run doesn't keep the detail.
+    const cannot = (why: string, lead: Answer['lead']): GateProviderResult => said({ ...found, lead, result: unknown(result, 'sandbox-unavailable', `it passes only with settings this change adds, and ${why}`) })
+    if (odd.length > 0) {
+      const one = odd.length === 1
+      return cannot(`NEAT can't list ${one ? 'the name' : 'the names'} ${code(odd)}: a name needs capitals, digits and underscores, and at most 64 characters`, (chars) => fitted(odd, (list) => `passes with ${list} set, but NEAT can't list ${one ? 'that name' : 'those names'}`, chars))
+    }
+    if (names.length > SET_BEFORE_DEPLOY_MAX) return cannot(`NEAT can list only ${SET_BEFORE_DEPLOY_MAX} of them, not ${names.length}`, () => `passes with ${names.length} new settings, but NEAT can list only ${SET_BEFORE_DEPLOY_MAX}`)
     return { ...said(found), setBeforeDeploy: names }
   }
   const passed = `with ${code(added.names.added)}, which this change adds to its example settings, it passed twice`
