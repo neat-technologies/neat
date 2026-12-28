@@ -64,7 +64,7 @@ export async function rerunFailed(
     return unknown('quarantined', "run a second time on the same image, they passed, so this failure can't be put on the change", { ...ran, outcome: 'passed' })
   }
   const again = opts.namesOf(`${run.stdout}\n${run.stderr}`)
-  const both = namedFailures(failedInBoth(before.failedTests, again))
+  const both = namedFailures(failedInBoth(before.failedTests, again), true)
   const which = both ? `. Failed both times: ${both}` : names ? `. Failed the first time: ${names}` : ''
   return {
     ...first,

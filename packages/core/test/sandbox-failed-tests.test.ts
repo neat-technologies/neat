@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { failedTests, namedFailures } from '../src/sandbox/failed-tests.js'
+import { failedInBoth, failedTests, namedFailures } from '../src/sandbox/failed-tests.js'
 
 // Which tests failed, read from the runner's output (neat#2465). The fixtures are each runner's own
 // output with no terminal and CI=true, the way the sandbox runs it: one suite with a failing test at
@@ -72,6 +72,9 @@ describe('what a name may carry', () => {
     expect(namedFailures(failedTests(`not ok 1 - uses ${secret}`))).toBe('1 test whose name was left out')
     expect(namedFailures({ names: [], leftOut: 2, cut: true })).toBe('2 tests whose names were left out (the output was cut, so there may be others)')
     expect(namedFailures({ names: [] })).toBe('')
+    const both = failedInBoth({ names: ['a', 'b'], leftOut: 3 }, { names: ['a'], leftOut: 2 })
+    expect(namedFailures(both, true)).toBe('`a` and up to 2 more')
+    expect(namedFailures(failedInBoth({ names: ['a'] }, { names: ['a'], leftOut: 2 }), true)).toBe('`a`')
   })
 
   it('never keeps the half of a line a cut left, where half a credential would go unseen', () => {

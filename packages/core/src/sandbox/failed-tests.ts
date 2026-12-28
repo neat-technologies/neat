@@ -59,8 +59,8 @@ export function failedTests(output: string): FailedTests | undefined {
   return { names: names.slice(0, NAMES_KEPT), ...(leftOut > 0 ? { leftOut } : {}), ...(cut ? { cut: true as const } : {}) }
 }
 
-/** `a > b, c and 4 more`, fit for a public pull request, the count alone when every name was left out, or '' with nothing to say. */
-export function namedFailures(failed: FailedTests | undefined): string {
+/** `a > b, c and 4 more`, fit for a public pull request, the count alone when every name was left out, or '' with nothing to say. `both`: of two runs' names. */
+export function namedFailures(failed: FailedTests | undefined, both = false): string {
   const plain = (failed?.names ?? []).map(plainText).filter((n) => n !== '')
   if (!failed) return ''
   const cut = failed.cut ? ' (the output was cut, so there may be others)' : ''
@@ -70,12 +70,14 @@ export function namedFailures(failed: FailedTests | undefined): string {
   }
   const shown = plain.slice(0, NAMED_IN_DETAIL)
   const more = plain.length - shown.length + (failed.leftOut ?? 0)
-  return `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}${cut}`
+  // Two runs' left-out names can't be matched, so how many failed both times isn't known.
+  const upTo = both && failed.leftOut ? 'up to ' : ''
+  return `${shown.join(', ')}${more > 0 ? ` and ${upTo}${more} more` : ''}${cut}`
 }
 
 /**
- * The tests both runs failed, or undefined when their names share none. A name left out can't be compared, so as many
- * as both runs left out are counted.
+ * The tests both runs failed, or undefined when their names share none. A name left out can't be compared, so the
+ * smaller of the two runs' counts stands for those: an estimate, which the detail words as "up to".
  */
 export function failedInBoth(a: FailedTests | undefined, b: FailedTests | undefined): FailedTests | undefined {
   const names = (a?.names ?? []).filter((n) => b?.names.includes(n))
