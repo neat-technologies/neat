@@ -4,10 +4,10 @@ import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
 import { BLAST_RADIUS_WARNS_TEXT, blastRadiusWarns, blockingConditions } from '@neat.is/types'
-import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
+import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
-import { readQaConfig } from './sandbox/qa-config.js'
+import { APP_START_AFTER_MERGE, readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
@@ -223,7 +223,23 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
     providers.push(reconAgentProvider({ pass: agentPass }), reconReproProvider({ pass: agentPass, denyWords, ...(deadline !== undefined ? { deadline } : {}) }))
   }
   const taken = new Set(providers.map((p) => p.name))
-  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...withSuiteChecks(providers, resolved.suite.checks)]
+  const said = base.ok && head.ok && base.config.app?.start !== head.config.app?.start ? providers.map(sayStartWaits) : providers
+  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...withSuiteChecks(said, resolved.suite.checks)]
+}
+
+// The checks that start no app of the repo's, so a changed `app.start` says nothing about them.
+const NO_APP: ReadonlySet<string> = new Set(['tests', 'n8n-workflows', 'recon-agent'])
+
+/** `p`, saying that the change to `app.start` waits for the merge, unless it had nothing to check. */
+function sayStartWaits(p: GateConditionProvider): GateConditionProvider {
+  if (NO_APP.has(p.name)) return p
+  return {
+    ...p,
+    run: async (ctx) => {
+      const r = await p.run(ctx)
+      return r.coverage?.empty ? r : withNote(r, APP_START_AFTER_MERGE)
+    },
+  }
 }
 
 // undefined when absent, NaN when malformed.

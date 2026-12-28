@@ -76,7 +76,7 @@ export interface UiReplayOptions {
 const notRun = (reason: string): UiFlowSideResult => ({ status: 'not-run', reason })
 
 /** One side: boot once, then replay that side's recordings, one driver run per platform. */
-async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'head', driver: UiDriver, options: UiReplayOptions): Promise<Map<string, UiFlowSideResult>> {
+async function replaySide(dir: string, baseDir: string, plans: UiReplayPlan[], side: 'base' | 'head', driver: UiDriver, options: UiReplayOptions): Promise<Map<string, UiFlowSideResult>> {
   const out = new Map<string, UiFlowSideResult>()
   if (plans.length === 0) return out
   if (!driver.replay) {
@@ -84,7 +84,7 @@ async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'he
     return out
   }
   const boot = options.boot ?? withSandboxedApp
-  const ran = await boot(dir, { exec: options.exec ?? spawnExec, limits: options.limits ?? DEFAULT_LIMITS, installScripts: options.installScripts }, async (app) => {
+  const ran = await boot(dir, { exec: options.exec ?? spawnExec, limits: options.limits ?? DEFAULT_LIMITS, installScripts: options.installScripts, configDir: baseDir }, async (app) => {
     const byPlatform = new Map<string, UiReplayPlan[]>()
     for (const p of plans) {
       const platform = p[side].platform
@@ -235,8 +235,8 @@ export async function runUiReplay(ctx: GateContext, options: UiReplayOptions = {
         }
         driver = dockerUiDriver(exec, options.limits ?? DEFAULT_LIMITS, tag)
       }
-      const headResults = await replaySide(ctx.headDir, runnable, 'head', driver, options)
-      const baseResults = await replaySide(ctx.baseDir, runnable, 'base', driver, options)
+      const headResults = await replaySide(ctx.headDir, ctx.baseDir, runnable, 'head', driver, options)
+      const baseResults = await replaySide(ctx.baseDir, ctx.baseDir, runnable, 'base', driver, options)
       for (const p of runnable) {
         outcomes.push({ plan: p, base: baseResults.get(p.name) ?? notRun('sandbox-unavailable'), head: headResults.get(p.name) ?? notRun('sandbox-unavailable') })
       }
