@@ -285,8 +285,26 @@ describe('the sandboxed routes provider', () => {
       let down = false
       const docker = fakeDocker({ statusFor: (p) => (p === '/api/hook' && (down = true), down ? null : 200) })
       const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/hook'], ['ALL', '/api/orders'], ['GET', '/z']], [['ALL', '/api/orders'], ['GET', '/z']]))
-      expect(docker.driven().filter((c) => c !== 'GET /')).toEqual(['GET /api/orders', 'GET /z', 'GET /api/hook'])
+      expect(docker.driven().filter((c) => c !== 'GET /')).toEqual(['GET /z', 'GET /api/orders', 'GET /api/hook'])
       expect(r).toMatchObject({ status: 'pass', judged: true, evidence: { uncounted: [{ pathTemplate: '/api/hook', status: null }] } })
+    })
+    it("on both sides and taking the app down, never hides another route's break", async () => {
+      await startable()
+      let down = false
+      const docker = fakeDocker({ statusFor: (p, side) => (p === '/' ? ((down = false), 200) : p === '/api/hook' && (down = true), down ? null : p === '/orders' && side === 'head' ? 500 : 200) })
+      const both: Array<[string, string]> = [['ALL', '/api/hook'], ['GET', '/orders']]
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(both, both))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }], alreadyErroring: 1 } })
+    })
+    it.each<[string, Array<[string, string]>]>([['new', []], ['on both sides', [['ALL', '/api/hook']]]])("%s and taking the app down, waits for a declared route's slash redirect", async (_name, hook) => {
+      await startable()
+      let down = false
+      const docker = fakeDocker({
+        statusFor: (p, side) => (p === '/' ? ((down = false), 200) : p === '/api/hook' && (down = true), down ? null : p === '/orders' ? 301 : p === '/orders/' && side === 'head' ? 500 : 200),
+        locationFor: (p) => (p === '/orders' ? '/orders/' : undefined),
+      })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/hook'], ['GET', '/orders']], [...hook, ['GET', '/orders']]))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }] } })
     })
     it.each<[string, Array<[string, string]>, Array<[string, string]>]>([
       ['a GET declared beside it', [['ALL', '/api/hook'], ['GET', '/api/hook']], []],

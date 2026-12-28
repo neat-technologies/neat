@@ -23,7 +23,7 @@ import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, spawnExec, ty
 import { copyBuildContext } from './context.js'
 import { parseFlowStepName, planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
-import { fillPathTemplate, newEveryMethod, routePlan } from './routes-provider.js'
+import { fillPathTemplate, routePlan } from './routes-provider.js'
 import { declaredPages, openPages, pageBudgetMs, pageCapLeft, pagePlatform, pagesForBase, pagesNotWalked, withDeclaredPages, type DeclaredPage, type PageOutcome } from './ui-app-pages.js'
 import { parseUiDriverOutput, uiDriverPath } from './ui-driver.js'
 import { planUiPages } from './ui-pages.js'
@@ -248,9 +248,8 @@ export async function uiFlowSteps(ctx: Pick<GateContext, 'baseDir' | 'headDir'>,
 
 /** The head graph's GET route templates, called on a booted side: status and content type each. */
 async function routeAnswers(app: BootedApp, ctx: GateContext, options: UiRunOptions): Promise<Array<{ template: string; path: string; status: number | null; contentType?: string; location?: string }> | null> {
-  // Not a new handler that serves every method: if NEAT's GET takes the app down, every page after it looks broken.
-  const isNew = newEveryMethod(ctx.baseGraph)
-  const calls = routePlan(ctx.headGraph, options.methods, options.denyWords).calls.filter((c) => c.method === 'GET' && !isNew(c))
+  // Not a handler that serves every method: if NEAT's GET takes the app down, no page after it can be judged.
+  const calls = routePlan(ctx.headGraph, options.methods, options.denyWords).calls.filter((c) => c.method === 'GET' && !c.everyMethod)
   const responses = calls.length > 0 ? await app.send(calls.map(({ method, path: p }) => ({ method, path: p }))) : []
   if (responses === null) return null
   return calls.map((c, i) => ({

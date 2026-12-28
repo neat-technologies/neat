@@ -350,19 +350,17 @@ describe('a page broken on head is planned from base (recon-ui.md section 3)', (
     expect(ui.coverage).toMatchObject({ total: 2 })
   })
 
-  it("never calls a new handler that serves every method, so one that takes the app down breaks no page (neat#2527)", async () => {
-    let side: 'base' | 'head' = 'head'
+  it.each([['new', false], ['on both sides', true]] as const)("never calls a handler that serves every method, so one that takes the app down hides no page: %s (neat#2527)", async (_name, onBase) => {
     let down = false
     const asked: string[] = []
     const exec: Exec = async (_cmd, args) => {
-      if (args[0] === 'build') side = (await fs.readFile(path.join(args[args.length - 1]!, 'side'), 'utf8').catch(() => 'head')) === 'base' ? 'base' : 'head'
       if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
       if (args[0] === 'run' && args.includes('--detach')) down = false
       else if (args[0] === 'run') {
         const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
         return ok({ stdout: JSON.stringify(requests.map((r) => {
           asked.push(r.path)
-          if (r.path === '/about-hook' && side === 'head') down = true
+          if (r.path === '/about-hook') down = true
           return down ? { status: null, type: null } : { status: 200, type: 'text/html' }
         })) + '\n' })
       }
@@ -379,12 +377,12 @@ describe('a page broken on head is planned from base (recon-ui.md section 3)', (
       for (const [method, t] of routes) g.addNode(`route:site:${method} ${t}`, { id: `route:site:${method} ${t}`, type: NodeType.RouteNode, name: t, service: 'site', method, pathTemplate: t } as unknown as GraphNode)
       return g
     }
-    const old: Array<[string, string]> = [['ALL', '/card'], ['GET', '/zoo']]
+    const old: Array<[string, string]> = [['GET', '/zoo']]
+    const hook: [string, string] = ['ALL', '/about-hook']
     const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'blast-radius' })
-    const { evaluated } = await evaluateGateProviders(providers, ctxOf(site(...old), site(...old, ['ALL', '/about-hook']), { baseDir, headDir }))
-    // One both sides have is still looked at for a page.
-    expect(evaluated.find((e) => e.condition.name === 'ui')!.condition).toMatchObject({ status: 'pass', coverage: { covered: 2, total: 2 } })
-    expect(asked).toContain('/card')
+    const { evaluated } = await evaluateGateProviders(providers, ctxOf(site(...old, ...(onBase ? [hook] : [])), site(...old, hook), { baseDir, headDir }))
+    expect(evaluated.find((e) => e.condition.name === 'ui')!.condition).toMatchObject({ status: 'pass', coverage: { covered: 1, total: 1 } })
+    expect(asked).toContain('/zoo')
     expect(asked).not.toContain('/about-hook')
   })
 })

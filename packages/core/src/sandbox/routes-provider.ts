@@ -213,7 +213,9 @@ export function routePlan(
     if (calls.some((c) => c.method === method && c.path === path)) return
     calls.push({ method, path, pathTemplate: route.pathTemplate, standIn: path !== withLeadingSlash(route.pathTemplate), ...every })
   })
-  calls.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
+  // Handlers that serve every method go last: one that takes the app down on NEAT's GET must not cost a declared route its answer.
+  const last = (c: RouteCall): number => (c.everyMethod ? 1 : 0)
+  calls.sort((a, b) => last(a) - last(b) || (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
   skipped.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
   others.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
   return { calls, skipped, pages, others }
@@ -334,11 +336,23 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'no-routes' } })
         }
         const appOptions = { exec, limits, installScripts: options.installScripts }
+        // Declared routes, then handlers that serve every method, then the new ones among those. Each group is
+        // asked in full, its slash redirects included, before the next can take the app down.
+        const ask = async (app: BootedApp, list: readonly RouteCall[], stopAt?: number): Promise<AppResponse[] | null> => {
+          const answers = new Map<RouteCall, AppResponse>()
+          for (const group of [list.filter((c) => !c.everyMethod), list.filter((c) => c.everyMethod && !isNew(c)), list.filter(isNew)]) {
+            if (group.length === 0) continue
+            const got = await sendPastSlash(app, group, stopAt)
+            if (got === null) return null
+            group.forEach((c, i) => answers.set(c, got[i]!))
+          }
+          return list.map((c) => answers.get(c)!)
+        }
         const isError = (status: number | null): boolean => status === null || status >= 500
 
         const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => {
           const sentAt = Date.now()
-          const responses = await sendPastSlash(app, calls)
+          const responses = await ask(app, calls)
           const tookMs = app.bootMs + (Date.now() - sentAt)
           const first = { responses, bootMs: app.bootMs }
           const failing = calls.filter((call, i) => responses !== null && isError(responses[i]?.status ?? null) && !isNew(call))
@@ -346,7 +360,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           // Something errors on head. Ask base the same calls to see which of them are new. Head's
           // app makes room for base's; its image is kept for the second start.
           await app.stop()
-          const base = await withSandboxedApp(ctx.baseDir, appOptions, async (b) => (await sendPastSlash(b, failing))?.map((r) => r.status) ?? null)
+          const base = await withSandboxedApp(ctx.baseDir, appOptions, async (b) => (await ask(b, failing))?.map((r) => r.status) ?? null)
           for (const n of base.notes) notes.add(n)
           const answered = base.ok && base.value !== null && base.value.some((s) => !isError(s))
           if (!answered) return { ...first, base }
@@ -354,7 +368,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const stopAt = (options.deadline ?? Infinity) - RERUN_RESERVE_MS
           if (stopAt - Date.now() < tookMs * 1.1) return { ...first, base, again: { late: 'not-started' as const } }
           const refused = await app.restart(stopAt - Date.now())
-          const statuses = refused ? null : ((await sendPastSlash(app, failing, stopAt))?.map((r) => r.status) ?? null)
+          const statuses = refused ? null : ((await ask(app, failing, stopAt))?.map((r) => r.status) ?? null)
           if (statuses === null && Date.now() >= stopAt) return { ...first, base, again: { late: 'cut-short' as const } }
           return { ...first, base, again: refused ? { refused } : { statuses } }
         })

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { makeGraph } from '../src/graph.js'
 import type { Exec } from '../src/sandbox/docker.js'
 import { readSink, sinkRunArgs, SINK_ALIAS, SINK_SCRIPT } from '../src/sandbox/sink.js'
-import { attachDockerfile, NO_TRAFFIC, oracleTraffic, reconOracleProviders, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
+import { attachDockerfile, NO_TRAFFIC, oracleTraffic, reconOracleProviders, runReconOracles, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
 import { readSinkBodies } from '../src/sandbox/recon-scratch.js'
 
 // neat-sink (recon-oracles.md section 2): the real script, run with the local Node, and the
@@ -218,7 +218,31 @@ describe('the traffic', () => {
       return g
     }
     const ctx = { baseDir: dir, headDir: dir, baseGraph: graph('ALL /api/orders'), headGraph: graph('ALL /api/orders', 'ALL /api/hook', 'GET /new'), changedPaths: [] }
-    expect(await oracleTraffic(ctx, {})).toMatchObject([{ method: 'GET', path: '/api/orders' }, { method: 'GET', path: '/new' }])
+    expect(await oracleTraffic(ctx, {})).toMatchObject([{ method: 'GET', path: '/new' }, { method: 'GET', path: '/api/orders' }])
+    // One that takes the app down costs a QA step nothing either.
+    await fs.mkdir(path.join(dir, '.neat'))
+    await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'home', request: { path: '/zz' } }] }))
+    expect((await oracleTraffic(ctx, {}) as Array<{ path: string }>).map((r) => r.path)).toEqual(['/new', '/zz', '/api/orders'])
+  })
+
+  it('lets the spans flush before a handler that serves every method can take the app down (neat#2527)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-oracle-flush-'))
+    dirs.push(dir)
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+    const g = makeGraph()
+    for (const [method, pathTemplate] of [['ALL', '/api/hook'], ['GET', '/orders']] as const) g.addNode(pathTemplate, { id: pathTemplate, type: 'RouteNode', name: pathTemplate, service: 'web', method, pathTemplate } as never)
+    const log: string[] = []
+    const exec: Exec = async (_cmd, args) => {
+      const last = args[args.length - 1] ?? ''
+      if (args[0] === 'run' && !args.includes('--detach') && last.startsWith('[')) {
+        const paths = (JSON.parse(last) as Array<{ path: string }>).map((r) => r.path)
+        log.push(...paths.filter((p) => p !== '/'))
+        return { code: 0, timedOut: false, stdout: JSON.stringify(paths.map(() => 200)) + '\n', stderr: '', durationMs: 1 }
+      }
+      return { code: 0, timedOut: false, stdout: args[0] === 'inspect' ? 'true\n' : '', stderr: '', durationMs: 1 }
+    }
+    await runReconOracles({ baseDir: dir, headDir: dir, baseGraph: g, headGraph: g, changedPaths: [] }, { exec, sleep: async () => void log.push('flush') })
+    expect(log.slice(0, 4)).toEqual(['/orders', 'flush', '/api/hook', 'flush'])
   })
 
   it('joins a run for a declared GET or a step, never for handlers that serve every method alone (neat#2527)', async () => {

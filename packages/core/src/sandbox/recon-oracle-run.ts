@@ -183,7 +183,23 @@ export async function oracleTraffic(ctx: GateContext, options: ReconOracleOption
   }
   const plan = planQaSteps(sourced, options.flows ?? { accepted: [] }, options.denyWords ?? [])
   if (!plan.ok) return { malformed: plan.reason }
-  return [...calls, ...plan.run.map((s) => ({ ...toRequest(s.step), ...(s.step.service ? { service: s.step.service } : {}) }))]
+  const steps = plan.run.map((s) => ({ ...toRequest(s.step), ...(s.step.service ? { service: s.step.service } : {}) }))
+  // Handlers that serve every method last: one that goes down on NEAT's GET costs nothing before it.
+  return [...calls.filter((c) => !c.everyMethod), ...steps, ...calls.filter((c) => c.everyMethod)]
+}
+
+/**
+ * Send the traffic and give the batch processors time to flush: once at the end, and once before the
+ * handlers that serve every method, since one that takes the app down would lose the spans still waiting.
+ */
+async function sendAndFlush(requests: readonly TrafficRequest[], options: ReconOracleOptions, send: (list: TrafficRequest[]) => Promise<unknown>): Promise<void> {
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const chosen = requests.filter((r) => r.everyMethod)
+  await send(requests.filter((r) => !r.everyMethod))
+  await sleep(FLUSH_MS)
+  if (chosen.length === 0) return
+  await send(chosen)
+  await sleep(FLUSH_MS)
 }
 
 type SideRun =
@@ -256,11 +272,12 @@ async function runComposeSide(
       }
       return senders.get(name)!
     }
-    for (const { service, ...request } of requests) {
-      const send = senderFor(service ?? root.name)
-      if (send) await send(request)
-    }
-    await (options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(FLUSH_MS)
+    await sendAndFlush(requests, options, async (list) => {
+      for (const { service, everyMethod: _everyMethod, ...request } of list) {
+        const send = senderFor(service ?? root.name)
+        if (send) await send(request)
+      }
+    })
     const read = await readSink(exec, sinkName, work)
     if (!read) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
     const side = await buildScratchGraph({
@@ -313,10 +330,10 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     }
     return { image: tag, env: otlpEnv(service), teardown: async () => { await stopSink(); await removeBuild(x, tag, id) } }
   }
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, beforeStart }, async (app) => {
-    if (requests.length > 0) await sendAll(app, requests.map(({ service: _service, ...r }) => r))
-    await sleep(FLUSH_MS)
+    await sendAndFlush(requests, options, async (list) => {
+      if (list.length > 0) await sendAll(app, list.map(({ service: _service, everyMethod: _everyMethod, ...r }) => r))
+    })
     return readSink(exec, sinkName!, work)
   })
   if (!ran.ok) {
