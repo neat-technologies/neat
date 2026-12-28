@@ -16,6 +16,8 @@ export const PrVerdictBodySchema = z
     name: z.string().regex(SLUG, 'not a GitHub repository name'),
     baseSha: z.string().regex(SHA, 'must be a full 40-character lowercase commit SHA'),
     headSha: z.string().regex(SHA, 'must be a full 40-character lowercase commit SHA'),
+    // Where the head's branch was cut from the base: the code is compared from there, under `baseSha`'s rules.
+    mergeBaseSha: z.string().regex(SHA, 'must be a full 40-character lowercase commit SHA').optional(),
     cloneUrl: z.string().url(),
     // Repo-relative paths the PR changes. Optional; capped by the daemon.
     changedFiles: z.array(z.string()).optional(),

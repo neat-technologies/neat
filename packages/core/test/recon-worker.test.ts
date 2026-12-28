@@ -921,6 +921,40 @@ describe('the findings fetch and callback, hardened (recon-worker.md rule 12)', 
   })
 })
 
+describe('a run compared from where its branch was cut (rule 2, neat#2586)', () => {
+  const CUT = 'c'.repeat(40)
+  const runOn = async (over: Partial<ReconDispatch>) => {
+    const seen: Array<{ cmd: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = []
+    await runReconWorker(dispatch(over), 't', { ...base, fetch: fakeCp().doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }, seen) })
+    return {
+      gate: seen.find((c) => c.args.includes('gate')) ?? { args: [], env: undefined },
+      fetched: seen.find((c) => c.args.includes('fetch'))!.args,
+      suite: seen.find((c) => c.args[0] === 'show')?.args,
+    }
+  }
+
+  it("fetches all three, compares from the cut, and reads the rules and the test data's names from the base", async () => {
+    const { gate, fetched } = await runOn({ mergeBaseCommit: CUT })
+    const { suite } = await runOn({ mergeBaseCommit: CUT, secrets: true })
+    expect(fetched.slice(-3)).toEqual([HEAD, BASE, CUT])
+    expect(gate.args.join(' ')).toContain(`--base ${CUT} --head ${HEAD} --rules ${BASE}`)
+    expect(gate.env?.NEAT_GATE_SUITE_FROM).toBe('base')
+    expect(suite).toEqual(['show', `${BASE}:.neat/recon.yml`])
+  })
+
+  it('compares with the base when the dispatch names no cut, the base itself, or a cut with no base', async () => {
+    for (const over of [{}, { mergeBaseCommit: BASE }, { mergeBaseCommit: HEAD }]) {
+      const { gate, fetched } = await runOn(over)
+      expect(fetched.slice(-2)).toEqual([HEAD, BASE])
+      expect(gate.args.join(' ')).toContain(`--base ${BASE} --head ${HEAD}`)
+      expect(gate.args).not.toContain('--rules')
+    }
+    const { gate } = await runOn({ baseCommit: undefined, mergeBaseCommit: CUT })
+    expect(gate.args).not.toContain('--rules')
+    expect(gate.args).not.toContain(CUT)
+  })
+})
+
 describe('findingOutcomesOf (recon-worker.md rule 12)', () => {
   it('keeps fetched ids once, with an outcome from the closed set, and nothing from a run without the replay', () => {
     const r = record({ sandbox: { 'recon-repro': { findings: [{ id: 'finding:aaaaaaaaaaaa', outcome: 'refused' }, { id: 'finding:bbbbbbbbbbbb', outcome: 'flaky' }] } } })

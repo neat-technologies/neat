@@ -18,6 +18,7 @@ import { gateSuiteFromBase, readReconSuite, resolveReconSuite, suiteDenyWords, s
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
+import { holdToBaseRules } from './base-rules.js'
 import { leavesRepository, linksNote } from './copy-links.js'
 import { markWrittenFromTree } from './sandbox/context.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
@@ -44,9 +45,9 @@ import { bold, dim, green, red, amber } from './style.js'
 //   bare verdict as JSON and nothing else, exactly as before the verb was public.
 
 // --budget is read by the scan guard (scan-supervisor.ts) before the verb runs; it's accepted here.
-const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--findings', '--budget', '--conditions', '--proof']
+const FLAGS: readonly string[] = ['--base', '--head', '--rules', '--max-files', '--max-services', '--tests', '--steps', '--findings', '--budget', '--conditions', '--proof']
 const USAGE = [
-  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>] [--findings <file>]]',
+  'usage: neat gate [--base <ref>] [--head <ref>] [--rules <ref>] [--tests pass|fail | --sandbox [--steps <file>] [--findings <file>]]',
   '                 [--max-files <N>] [--max-services <N>]',
   '                 [--conditions <file> [--proof <file>]] [--json]',
   '',
@@ -58,6 +59,9 @@ const USAGE = [
   '  --base <ref>        what to compare against (default: where this branch forked',
   '                      from the default branch)',
   '  --head <ref>        the change (default: the working tree, uncommitted changes included)',
+  '  --rules <ref>       with --base and --head: take policy.json and the .neat files the',
+  '                      checks read from here, and compare the code with --base. For a',
+  '                      branch cut before the base branch\'s current rules',
   '  --tests pass|fail   the outcome of a test run your CI already made. Recorded as',
   '                      attested by the caller, not run by NEAT',
   '  --sandbox           run the checks in a Docker sandbox: the repo\'s own tests, a call to',
@@ -364,6 +368,11 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   }
   const base = parsed.flags.get('--base')
   const head = parsed.flags.get('--head')
+  const rules = parsed.flags.get('--rules')
+  if (rules !== undefined && (base === undefined || head === undefined)) {
+    err('neat gate: --rules needs --base and --head\n')
+    return 2
+  }
   const conditionsFile = parsed.flags.get('--conditions')
   const proofFile = parsed.flags.get('--proof')
   for (const [flag, file] of [['--conditions', conditionsFile], ['--proof', proofFile]] as const) {
@@ -408,8 +417,8 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   const baseIsDir = base !== undefined && (await isDir(path.resolve(cwd, base)))
   const headIsDir = head !== undefined && (await isDir(path.resolve(cwd, head)))
   if (baseIsDir || headIsDir) {
-    if (!baseIsDir || !headIsDir || parsed.json) {
-      err('neat gate: with checkout directories, pass --base and --head as directories, without --json\n')
+    if (!baseIsDir || !headIsDir || parsed.json || rules !== undefined) {
+      err('neat gate: with checkout directories, pass --base and --head as directories, without --json or --rules\n')
       return 2
     }
     let verdict: NoRegressionGateVerdict
@@ -428,13 +437,14 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
     out(JSON.stringify(verdict) + '\n')
     return verdict.passed ? 0 : 1
   }
-  return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err, deadline })
+  return runRefForm({ cwd, base, head, rules, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err, deadline })
 }
 
 async function runRefForm(a: {
   cwd: string
   base: string | undefined
   head: string | undefined
+  rules: string | undefined
   json: boolean
   sandbox: boolean
   gateInput: GateInput
@@ -488,6 +498,19 @@ async function runRefForm(a: {
       return 2
     }
   }
+  let rulesSha: string | undefined
+  if (a.rules !== undefined) {
+    if (subdir !== '') {
+      err("neat gate: --rules runs from the repository's root\n")
+      return 2
+    }
+    try {
+      rulesSha = await resolveRevision(repoRoot, a.rules)
+    } catch {
+      err(`neat gate: could not resolve --rules ${a.rules}\n`)
+      return 2
+    }
+  }
 
   // A sandbox run on the working tree is a Recon run's local half: it records the subject it ran
   // on, read before the run so a later edit can't move it, so GET /recon/verdict can find it
@@ -507,8 +530,10 @@ async function runRefForm(a: {
   const tmp = await fs.mkdtemp(path.join(a.deps.tmpRoot ?? os.tmpdir(), 'neat-gate-'))
   let verdict: NoRegressionGateVerdict
   let evaluated: EvaluatedCondition[] = []
+  // The commit the rules came from, when the code was compared with another.
+  let comparedUnder: { sha: string; label: string } | undefined
   try {
-    const baseDir = path.join(tmp, 'base', name)
+    let baseDir = path.join(tmp, 'base', name)
     // A sandboxed run builds and tests these copies, so they hold the whole tree as git has it,
     // base and head alike (sandbox-qa.md section 1, neat#2375).
     const full = { full: a.sandbox, ...(a.deps.fullCopyMaxBytes !== undefined ? { maxBytes: a.deps.fullCopyMaxBytes } : {}) }
@@ -531,7 +556,22 @@ async function runRefForm(a: {
       headDir = path.join(tmp, 'head', name)
       await copy(headSha, headDir)
     }
-    const headConditions = await refHeadConditions(repoRoot, headSha, tmp)
+    let headConditions = await refHeadConditions(repoRoot, headSha, tmp)
+    if (rulesSha !== undefined && rulesSha !== baseSha) {
+      const rulesDir = path.join(tmp, 'rules', name)
+      await copy(rulesSha, rulesDir)
+      // A --base that is the head itself would compare the head with itself and find nothing.
+      if (baseSha !== headSha && (await holdToBaseRules({ rulesDir, baseDir, headDir }))) {
+        comparedUnder = { sha: rulesSha, label: a.rules! }
+        const file = path.join(headDir, CONDITIONS_FILE)
+        headConditions = (await isFile(file)) ? { file } : null
+        await fs.rm(rulesDir, { recursive: true, force: true })
+      } else {
+        baseDir = rulesDir
+        baseSha = rulesSha
+        baseLabel = a.rules!
+      }
+    }
     let providers = await a.providersFor(baseDir, headDir, headConditions)
     if (tooLarge !== null) {
       // Nothing is judged on a partial copy: every condition is unknown with capacity, the repo's size.
@@ -591,7 +631,7 @@ async function runRefForm(a: {
     ...(subject ? { subject } : {}),
     ...(advisory.length > 0 ? { advisory } : {}),
   }
-  out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree'))
+  out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree', comparedUnder))
   if (a.deps.post) {
     try {
       const posted = await a.deps.post(run, cwd)
@@ -612,13 +652,13 @@ async function firstResolving(repoRoot: string, refs: readonly string[]): Promis
 
 const STATUS_COLOR = { pass: green, fail: red, unknown: amber } as const
 
-function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string {
+function renderHuman(run: GateRun, baseLabel: string, headLabel: string, rules?: { sha: string; label: string }): string {
   const v = run.verdict
   // The wire name stays `security`; what a person reads says what it measures (ADR-291).
   const label = (name: string): string => (name === 'security' ? `security (${SECURITY_SCOPE})` : name)
   const width = Math.max(...v.conditions.map((c) => label(c.name).length))
   const lines = [
-    `${bold('neat gate')} ${dim(`base ${(run.baseSha ?? "").slice(0, 7)} (${baseLabel}), head ${headLabel}`)}`,
+    `${bold('neat gate')} ${dim(`${rules ? 'compared from' : 'base'} ${(run.baseSha ?? "").slice(0, 7)} (${baseLabel})${rules ? `, rules from ${rules.sha.slice(0, 7)} (${rules.label})` : ''}, head ${headLabel}`)}`,
     '',
     ...v.conditions.map((c) => `  ${STATUS_COLOR[c.status](c.status.padEnd(7))} ${label(c.name).padEnd(width)}  ${dim(c.detail)}${blastRadiusWarns(v, c) ? amber(` ${BLAST_RADIUS_WARNS_TEXT}`) : ''}`),
     '',

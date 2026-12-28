@@ -62,6 +62,7 @@ import {
   type NoRegressionGateVerdict,
 } from '@neat.is/types'
 import { defaultCloneCommit, scrubCloneToken, type CloneCommit } from './connectors/hosted-repos.js'
+import { holdToBaseRules } from './base-rules.js'
 import { computeDivergences, newDivergences } from './divergences.js'
 import { divergenceFindingId, vulnerabilityFindingId, vulnerabilityTarget } from './findings-ledger.js'
 import { scanDiffGraphs } from './security-diff.js'
@@ -101,6 +102,11 @@ export interface PrVerdictRequest {
   name: string
   baseSha: string
   headSha: string
+  /**
+   * Where the head's branch was cut from the base (GitHub's merge base of the two). When sent, the code is compared from
+   * there, and the rules still come from `baseSha` (no-regression-gate.md section 1).
+   */
+  mergeBaseSha?: string
   /** `https://x-access-token:<token>@github.com/<owner>/<name>.git`. Used for the two clones, then gone. */
   cloneUrl: string
   /**
@@ -118,6 +124,8 @@ export interface PrVerdictResult {
   body: string
   base: { sha: string; nodes: number; edges: number }
   head: { sha: string; nodes: number; edges: number }
+  /** The commit the code was compared from, when that wasn't `base`. */
+  mergeBase?: { sha: string }
   changedFiles: number
   observedBreaks: number
   divergences: number
@@ -331,7 +339,7 @@ async function computePrVerdict(
   // clone would, under different parents. A package.json with no name is a
   // service named after its directory (#1557), so the same leaf name keeps it
   // the same service on both sides instead of reading as one removed and one added.
-  const baseDir = path.join(root, 'base', req.name)
+  let baseDir = path.join(root, 'base', req.name)
   const headDir = path.join(root, 'head', req.name)
 
   // Run one stage against what is left of the deadline. A stage that can't be cancelled — a fetch, an
@@ -366,6 +374,19 @@ async function computePrVerdict(
     await fs.mkdir(headDir, { recursive: true })
     await stage('clone-base', () => cloneCommit(req.cloneUrl, req.baseSha, baseDir))
     await stage('clone-head', () => cloneCommit(req.cloneUrl, req.headSha, headDir))
+    // The change is what the branch did since it was cut, so the code is compared from there, under the base's rules.
+    let compared = req.baseSha
+    // One that is the head itself would compare the head with itself and find nothing.
+    if (req.mergeBaseSha !== undefined && req.mergeBaseSha !== req.baseSha && req.mergeBaseSha !== req.headSha) {
+      const from = req.mergeBaseSha
+      const cutDir = path.join(root, 'merge-base', req.name)
+      await fs.mkdir(cutDir, { recursive: true })
+      await stage('clone-base', () => cloneCommit(req.cloneUrl, from, cutDir))
+      if (await holdToBaseRules({ rulesDir: baseDir, baseDir: cutDir, headDir })) {
+        baseDir = cutDir
+        compared = from
+      }
+    }
 
     // One scratch graph per commit. Neither is registered under a project name, so nothing that serves the
     // project — REST, MCP, the persist loop, the event bus — can reach them.
@@ -417,7 +438,7 @@ async function computePrVerdict(
     // never pass. tests is an input via ctx.gate (absent => unknown). Additive to the rendered body.
     let securityDiff: SecurityDiff | null
     try {
-      securityDiff = await scanDiffGraphs(baseGraph, headGraph, { base: req.baseSha, head: req.headSha })
+      securityDiff = await scanDiffGraphs(baseGraph, headGraph, { base: compared, head: req.headSha })
     } catch {
       securityDiff = null
     }
@@ -487,6 +508,7 @@ async function computePrVerdict(
       body,
       base: { sha: req.baseSha, nodes: baseGraph.order, edges: baseGraph.size },
       head: { sha: req.headSha, nodes: headGraph.order, edges: headGraph.size },
+      ...(compared !== req.baseSha ? { mergeBase: { sha: compared } } : {}),
       changedFiles: changedFiles.length,
       observedBreaks: observedBreaks.length,
       divergences: divergences.length,
