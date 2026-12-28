@@ -357,13 +357,15 @@ export function browserDockerfile(base: string, setup: BrowserSetup): string {
  * its root steps, for browserDockerfile, and `tests`, the tests image FROM `browserImage`. The install stays a
  * stage of the plain image, word for word the app image's own first steps, so whichever is built second takes it
  * from the cache, and an app never runs in an image with a browser. Only what the unprivileged user owns is
- * copied over. Null for a Dockerfile with another shape.
+ * copied over. pnpm hard-links its files from its store and a copy loses that (462 MB became 793), so a pnpm
+ * install runs on the browser base itself. Null for a Dockerfile with another shape.
  */
 export function splitForBrowsers(dockerfile: string, browserImage: string): { base: string; tests: string } | null {
   const at = dockerfile.indexOf('\nUSER node\n')
   if (!/^FROM \S+\n/.test(dockerfile) || at === -1) return null
   const base = dockerfile.slice(0, at + 1)
   const rest = dockerfile.slice(at + 1)
+  if (/^RUN pnpm install /m.test(rest)) return { base, tests: `FROM ${browserImage}\n${rest}` }
   const tests = [
     dockerfile.replace(/^(FROM \S+)\n/, '$1 AS installed\n').trimEnd(),
     `FROM ${browserImage}`,

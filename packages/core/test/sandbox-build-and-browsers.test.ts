@@ -158,9 +158,12 @@ describe('browsers for tests that drive one', () => {
     const app = await planImage(dir)
     if (!tests.ok || !app.ok) throw new Error('no plan')
     const split = splitForBrowsers(tests.plan.dockerfile, 'browsers')!
+    const npm = splitForBrowsers(tests.plan.dockerfile.replace(/^RUN pnpm install .*$/m, 'RUN npm ci'), 'browsers')!
+    expect(npm.tests).toContain('COPY --from=installed')
     const { attachDockerfile } = await import('../src/sandbox/recon-oracle-run.js')
     const chains = [
       [browserDockerfile(split.base, tests.plan.browsers!), split.tests],
+      [browserDockerfile(npm.base, tests.plan.browsers!), npm.tests],
       [withBuildStep(app.plan.dockerfile, app.plan.buildCommand), attachDockerfile('app')],
     ]
     for (const chain of chains) {
@@ -179,13 +182,13 @@ describe('browsers for tests that drive one', () => {
 
   it('installs once for the tests and the app, and gives the app no browser (neat#2562)', async () => {
     await write('package.json', { scripts: { start: 'next start', build: 'next build', test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
-    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
+    await write('package-lock.json', { packages: { 'node_modules/playwright-core': { version: '1.50.0' } } })
     const docker = recordingDocker()
     await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
     await withSandboxedApp(dir, { exec: docker.exec, limits: DEFAULT_LIMITS }, async () => 'up')
     const steps = (text: string): string[] => text.split('\n').filter((l) => l !== '' && !l.startsWith('LABEL ')).map((l) => l.replace(' AS installed', ''))
     const [browsers, tests, app] = docker.dockerfiles.map(steps)
-    const install = app!.indexOf('RUN pnpm install --frozen-lockfile')
+    const install = app!.indexOf('RUN npm ci --no-audit --no-fund')
     expect(install).toBeGreaterThan(0)
     // Docker takes a step from the cache only when every step before it is the same.
     expect(tests!.slice(0, install + 1)).toEqual(app!.slice(0, install + 1))
@@ -193,6 +196,17 @@ describe('browsers for tests that drive one', () => {
     const root = app!.indexOf('USER node')
     expect(browsers!.slice(0, root)).toEqual(app!.slice(0, root))
     expect(app!.join('\n')).not.toMatch(/playwright|browsers/)
+  })
+
+  it("installs a pnpm repo on the browser base itself, since a copy loses pnpm's links", async () => {
+    await write('package.json', { scripts: { test: 'node --test' } })
+    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
+    const plan = await planTests(dir)
+    if (!plan.ok) throw new Error('no plan')
+    const split = splitForBrowsers(plan.plan.dockerfile, 'browsers')!
+    expect(split.tests).toMatch(/^FROM browsers\nUSER node\n/)
+    expect(split.tests).toContain('RUN pnpm install --frozen-lockfile\n')
+    expect(split.tests).not.toContain('--from=')
   })
 
   it("splits only a planned Node image, and keeps the variables set after the repo's copy", async () => {
@@ -225,7 +239,7 @@ describe('browsers for tests that drive one', () => {
     expect(r.status).toBe('pass')
     expect(docker.dockerfiles).toHaveLength(2)
     expect(docker.dockerfiles[0]).toContain('playwright-core@1.50.0')
-    expect(docker.dockerfiles[1]).toMatch(/\nFROM neat-sandbox-[0-9a-f]+-browsers\n/)
+    expect(docker.dockerfiles[1]).toMatch(/^FROM neat-sandbox-[0-9a-f]+-browsers\n/)
     const run = docker.runs[0]!
     expect(run[run.indexOf('--network') + 1]).toBe('none')
     expect(run.some((a) => /^neat-sandbox-[0-9a-f]+$/.test(a))).toBe(true)
