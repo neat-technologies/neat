@@ -109,8 +109,6 @@ These are the headless half of `neat connect`: an agent pastes a provider API to
 
 Recon runs a change in a sandbox and judges it against the base. Runs are local, in your Docker: hosted Recon isn't available yet (it waits on the hosted run API), and a hosted project's run says so rather than passing. Only `passed` is clear.
 
-When a check gets no answer on base or on the change, often for want of settings or a database, Recon tries `tests`, `routes`, `openapi` and `steps` again with the repo's committed example settings and an empty throwaway Postgres. A real `.env` is never read, and the answer says what it ran with. A pass that names a setting to set before deploying is for the user.
-
 | Tool | What it does |
 | --- | --- |
 | `recon_run` | Starts a run for this change and answers at once. |

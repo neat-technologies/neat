@@ -266,11 +266,6 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   and auto-merge classes. Boot, steps and traffic stay in `.neat/qa.json`. A
   change can tighten its own suite, but loosening one (a `warn`, a skip, a deny
   word) applies only once it merges.
-- **A check with no answer is tried with example settings.** When base and the
-  change both got nowhere, `tests`, `routes`, `openapi` and `steps` run again
-  with the repo's committed example settings and an empty throwaway Postgres.
-  A real `.env` is never read. A pass that says a setting must be set before
-  deploying is for the user: pass it on.
 - **Flows come from real sessions.** Take flow ids from `recon_suite_propose`,
   never by hand, and commit the files it writes.
 - **Expect a class against empty data.** In a QA step, prefer
