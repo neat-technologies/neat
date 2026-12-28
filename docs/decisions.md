@@ -8376,3 +8376,156 @@ The verdict already has a way to show a condition without letting it decide: a n
 - Merge on pass can merge a pull request whose blast radius went over the default, since that verdict passed.
 - A connector write still requires every condition to be `pass` (ADR-295 decision 2), so an advisory blast radius that failed still refuses a gated write.
 - An older daemon ignores `gate` in a `POST /pr-verdict` body and fails over the default as before. An older control plane refuses a callback condition carrying `advisory`, and the worker's resend sends that condition as `agent`, which it already never fails a run on.
+
+## ADR-330: A run gets the project's staging services first, then an empty database, else it names what is missing
+
+### Status
+
+Proposed. Deniz decided the order and the staging rules on 2026-12-28 (neat#2578). How each one is kept is proposed here from the measurements below, and the open questions at the end are his. Nothing is built.
+
+### Contracts
+
+`sandbox-qa.md` section 12 (new) and sections 1 and 10, `no-regression-gate.md` section 5, `recon-suite.md` section 3, `recon-worker.md` rule 4.
+
+### Context
+
+The sandbox starts a repo's app and tests with no database and no outside service. Many apps can't start that way, so the checks are `unknown` and say nothing about the change. Public projects run by hand, offline, showed the same few causes: a common database with nothing in it, settings that still pointed at `localhost`, a port NEAT didn't ask, and a migration tool whose config file NEAT didn't pass. Some projects need an outside service while they build, and no database helps those.
+
+The ruling, as written in neat#2578: "connected staging services first, basic template databases when there are none." And:
+
+> - The customer picks the staging project. Never production.
+> - Use a temporary copy for each run where the service offers one. Without one, Recon only reads, unless the customer allows writes.
+> - The app reaches only the connected services, not the whole internet.
+> - Keys are used only during the run. They are never saved or shown.
+> - A run says which services it used: staging, a copy, or an empty database.
+
+This changes one earlier ruling. On 2026-12-27 (neat#2485) a run could use example settings and an empty database, never "a customer's or any outside database, or network access from the repo's own code". Connected staging services are now the one exception. The rest of that ruling stands: never a real `.env`, and never a passing repo made slower or given another answer by an example value.
+
+On 2026-12-28 Deniz also asked for a third way to get a copy, next to the provider's own branches: copy the staging database into a Supabase of NEAT's, run against that, then delete it.
+
+### Experiment
+
+All on one 8 vCPU, 32 GB cloud machine (Ubuntu 24.04, Docker 29.1.3), with databases made up for the test. No customer's service and no real key was used. Unless a line says otherwise, containers ran under section 1: no capabilities, no new privileges, an unprivileged user, a memory limit.
+
+**Empty databases.** Time from start to the first answered query, five starts each at 1 GB, after one warm-up start:
+
+| Kind | Start | Memory in use | At 256 MB | At 512 MB |
+|---|---|---|---|---|
+| Postgres 17 | 1.8 to 3.0 s | 67 MB | starts | not tried |
+| MySQL 8.4 | 6.8 to 8.7 s | 635 MB | killed while it sets itself up | stops |
+| MongoDB 8 | 0.8 to 1.0 s | 310 to 321 MB | stops | starts |
+| Redis 8 | 0.3 to 0.9 s | 6 MB | starts | not tried |
+
+**Reaching one service only.** An app on a closed network reached a Postgres on another network through a forwarder container, with the server's certificate fully checked. From the app, the service's own address, another server beside it, 1.1.1.1, the cloud metadata address and other names were all out of reach. From an ordinary network the same four addresses answered. An address shared by many customers was not tested.
+
+**"Only reads".** Each attempt was judged by whether the data changed:
+
+| Service | A read-only setting on the connection | A user with read rights only |
+|---|---|---|
+| Postgres 17 | doesn't hold: `SET` turns it off, `BEGIN READ WRITE` ignores it, and a second connection doesn't have it | held against writes, deletes, new tables and changing role. Didn't hold against a function that runs with its owner's rights, or against large objects |
+| MySQL 8.4 | doesn't hold: the app turns it off | held, stored procedures included |
+| MongoDB 8 | not tried | held, `$out` and granting itself a role included |
+| Redis 8 | not tried | held, scripts and changing its own rights included |
+
+Taking the right to run such functions away closes the first Postgres gap, and only the database's owner can do that. The second stayed open.
+
+**A Supabase copy in the run's own machine.** Supabase's open-source stack (its 28 December 2026 version, Postgres 17.6):
+
+| | |
+|---|---|
+| Whole stack as published, images already there | 25 s, about 1.1 GB of memory, 2.1 GB of images |
+| The parts an app calls (database, auth, REST, storage, gateway) as published | 12 s, about 290 MB |
+| The same parts under section 1's rules, no route out | 10 and 15 s, about 355 and 410 MB |
+
+Its database image doesn't start as root without capabilities, or as user 65534. It starts as its own user, given by number, with a tmpfs for its data.
+
+**Dump and restore,** plain Postgres 17, copying from a neighbouring container. A real staging database is further away, so these are the shortest times to expect:
+
+| Database | Structure only | With rows |
+|---|---|---|
+| 17 MB | 0.2 to 0.3 s | 0.4 s |
+| 945 MB, copy in memory | 0.2 to 0.3 s | 9.8 to 13.2 s, peak 1,980 MB |
+| 945 MB, copy on disk | not run | 18.7 to 20.8 s |
+
+In a 1 GB container the 945 MB copy ran out of memory and the restore ended with an error.
+
+**What a Supabase copy carries.** Made with Supabase's documented dump, then with NEAT's own:
+
+| Part | Documented dump | Extra step | Result |
+|---|---|---|---|
+| Tables, rows, row-level security, functions, extensions | yes | none | worked: each user saw only their own rows, and writing another's row was refused |
+| Users | yes | none | worked: an existing user signed in with their old password |
+| The project's triggers on the auth tables | no | read their definitions and create them again | worked: a new sign-up made its profile |
+| Policies on the storage tables | no | the same | the policy was there. No download under it was tried |
+| The project's own roles | yes | create them by name, without passwords | the restore fails without them |
+| Files in storage | names only: a download answered 500 | would need the storage service's own key | not tried. Named as missing |
+| Vault secrets | no | none: the key that opens them isn't in a dump | named as missing |
+| Scheduled jobs | no | could be read, but a run shouldn't start them | named as missing |
+| Edge functions, auth settings (sign-in providers, email templates), API keys, realtime settings | not in a database dump, by Supabase's documentation | none from the database | named as missing |
+
+With structure only, nobody can sign in and every table is empty.
+
+**A provider change.** With one extra column on the provider's own users table, the documented restore failed as a whole. Copying only the columns both sides have worked, and the old password still signed in. Hosted Supabase can be ahead of its open-source release, so this will happen.
+
+**Access.** Supabase's own read-only role could make the whole copy, rows included. Supabase documents a call that makes such a role with a short-lived password (`POST /v1/projects/{ref}/cli/login-role`, `read_only`), marked experimental, so a customer who has connected Supabase may not need to give a database password. That call was not tried. The role can also read vault secrets, so a copy must never read the vault. The same dump and restore serves any Postgres reached with a connection string. A user without the right to bypass row-level security got an error from `pg_dump` rather than a partial copy.
+
+**What is left behind.** Two copies of 20,000 marked rows were made by a direct pipe, one in memory and one on disk, and the machine's whole disk was searched. While they ran, the copy on disk showed up 39,956 times and the copy in memory not once. After both containers were killed and removed, neither showed up. The disk was mounted with `discard`, which clears deleted blocks, so another machine may keep traces of a copy on disk until the machine itself is deleted.
+
+### Two homes for the copy
+
+| | (a) A Supabase project on NEAT's account | (b) Supabase's open-source stack in the run's machine |
+|---|---|---|
+| Evidence | documentation only, no project was made | measured above |
+| Where the rows go | to a second company account, then away | from staging to the run's machine, and nowhere else |
+| Ready | not measured. The project has to report healthy first | 10 to 15 s |
+| Cost | by the hour for each project, a part hour charged as a whole one | the run's machine, already there |
+| Closest to the customer's | the same hosted service | its open-source release, which can be behind |
+| Network | the app needs a route to it | no route out |
+| Deleting | Supabase's guide says deletion is permanent and takes backups with it. Its data processing terms allow 30 days, backup copies included | gone with the containers, and with the machine |
+| After a crash | a project is left until something deletes it by its recorded id | the machine has its own deadline, whether or not NEAT is running |
+
+### Decision
+
+1. **The order and the five rules above are Deniz's** and go into the contract as he wrote them.
+2. **A copy is the preferred route for Postgres.** NEAT alone reads staging, with read rights only and in read-only transactions, and the app never gets staging's address or key. That keeps "only reads" and "never shown" without trusting the app. It serves Supabase, Neon and any other Postgres.
+3. **"Only reads" is claimed per service,** and only where the service itself holds it: a user with read rights only, on MySQL, MongoDB and Redis. For a direct Postgres connection NEAT doesn't claim it.
+4. **A copy that can't be made is `unknown` with `test-data-unavailable`,** and says why in plain words. Never a `fail`, and never a quiet move to an empty database.
+5. **What a copy lacks is named** in the run's note.
+6. **The app and its tests share one plan,** made before any check runs.
+7. **Each kind has its own least memory.** 256 MB is not enough for MongoDB, and 512 MB is not enough for MySQL.
+
+**What happens to the existing pieces**
+
+| Piece | |
+|---|---|
+| Seeded Postgres (section 10) | kept. `testData.database: seeded` becomes one source in the plan, no longer for `cases` only |
+| Compose services (section 7) | kept. The same boot starts the empty databases and the copy |
+| neat#2438 (tests that need a database) | absorbed. `tests-need-database` stays for a need nothing met |
+| neat#2496 (example settings, empty Postgres, migrations and seed) | kept, and extended to MySQL, MongoDB and Redis. It still needs to read the example's port and Prisma's own config file |
+| neat#2343 by sguckiran (compose services for tests) | kept as the way a repo names services. The plan absorbs its idea of booting services beside the tests, and its rule that both sides run the same way, and gives the app the same services |
+| Provider branches (`testData.database: branch`) | kept. One way to get a copy |
+| A declared staging database (`testData.database: staging`) | becomes the source a copy is made from. Whether an app may also use it directly is question 1 |
+
+### Open questions for Deniz
+
+1. **May the app read a staging Postgres directly?** (A) No, only through a copy. (B) Yes with a read-only user, and the run says that two kinds of write can't be ruled out. (C) Only when the customer allows writes. Recommended: A.
+2. **What goes into a copy?** (A) Structure only by default, rows when the customer turns them on. (B) Rows by default. (C) Structure only, always. Structure alone is quick and holds nobody's data, but no one can sign in. Rows can hold customers' personal data, and whether NEAT may hold that at all, even for a run, is part of this question.
+3. **Where does a copy live?** (a), (b), or the provider's own branch where the customer has it with (b) for the rest. Recommended: the last.
+4. **When is a connected service used?** (A) From the first run of every check, because the customer connected it on purpose. (B) Only where a check has no answer without it, as example settings are. (A) can change the answer of a project that passes today.
+5. **What counts as the customer picking staging?** (A) A separate choice for Recon, with their word that it isn't production. (B) Any connection they labelled Staging. NEAT can't tell a production database from a staging one by looking.
+6. **How far does "allows writes" reach?** One service, or every service in the project. And whether base and head may then write to the same data, since what one leaves behind can change the other's answer.
+7. **Services that aren't databases** (payments, email, cloud storage and queues) have no copy, and nothing was measured for them. (A) They keep NEAT's stub for now. (B) They connect directly once each one's read-only limits are measured.
+8. **May NEAT start a database the repo didn't name?** neat#2343 leaves this open for tests. (A) Yes, when a check failed for the want of one. (B) Only when the repo names it. The ruling's second step reads as A.
+9. **Projects that need a service while the image builds.** (A) They stay `unknown`, with the service named. (B) The build gets an empty database too, never a staging key.
+
+### Consequences
+
+- An app that needs a common database gets a real answer where it had none.
+- A pass on an empty database, or on a copy that lacks something, says so. It isn't a pass against production's data.
+- A run with a copy starts 10 to 15 seconds later for Supabase, plus the time to copy the rows. Each side and each run starts from a fresh copy, so that time repeats unless staging is read once and the copies are made from that.
+- A copy held in memory took about twice the database's size, so a large staging database needs a copy on disk, or structure only.
+- The provider can change its tables at any time. The answer is then `unknown` with a reason, until NEAT follows.
+
+### Not tested
+
+A real provider: its branches, its temporary role, its network. An address shared by many customers. A staging database over a real network. Provider versions further apart than one column. Several reads of staging sharing one moment. Making many copies from one read. Any service that isn't a database.

@@ -383,7 +383,7 @@ Not built. Deniz decided the order and the staging rules on 2026-12-28 (neat#257
 - **One plan for the app and its tests.** What a run provides is decided once, before any check runs. The app and the tests get the same kinds of service, the same setup and the same setting names. Each side of a change, and each run of the tests or start of the app, still gets a fresh copy or a fresh empty database, so no row crosses from base to head or from one check to another.
 - **Base decides.** Which services a run gets is read from the project's connections and from base. A change can't point its own run at another service, or turn a service off to make a check skip.
 - **A copy.** The app under test never gets the staging service's own address or key.
-  - NEAT makes the copy: it reads staging in one read-only transaction of its own, and nothing from the repo runs while it does.
+  - NEAT makes the copy. It reads staging with read rights only, in read-only transactions that all see the same moment, and never through anything the repo supplies.
   - The rows go straight from staging into the copy and are never written to a file, a log or a verdict.
   - A copy that lives in the run's machine is removed with the run's other containers. A copy that lives with the provider is deleted by the id recorded when it was made, and the run ends with `teardown-failed` when that delete fails.
   - NEAT compares the two sides' tables before it copies. It copies the columns both have and names the ones it left out. When what differs can't be left out (a column the copy requires and staging lacks, or a type that doesn't match), the check is `unknown` with `test-data-unavailable`.
