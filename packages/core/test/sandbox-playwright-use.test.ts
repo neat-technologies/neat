@@ -85,6 +85,11 @@ describe('a repo whose test script opens one, or may', () => {
     expect(await repo({ test: 'jest' }, {}, { devDependencies: { playwright: '1', 'jest-playwright-preset': '1' }, jest: { preset: 'jest-playwright-preset' } })).toBe(true)
   })
 
+  it('through a command that isn’t the test script', async () => {
+    expect(await repo({ test: 'jest', e2e: 'playwright test' })).toBe(false)
+    expect(await findBrowsers(dir, true)).toMatchObject({ version: '1.58.2' })
+  })
+
   it('when a file is too big to read', async () => {
     expect(await repo({ test: 'jest' }, { 'src/big.js': `//${'x'.repeat(1024 * 1024)}` })).toBe(true)
   })

@@ -56,6 +56,9 @@ export type SandboxPlanResult = { ok: true; plan: SandboxPlan } | { ok: false; r
 export type SandboxImagePlanResult = { ok: true; plan: SandboxImagePlan } | { ok: false; reason: string }
 
 export interface PlanOptions {
+  // The tests run by some other command than the test script, so what that script does says nothing
+  // about whether they open a browser: a package that depends on Playwright gets one.
+  otherTestCommand?: boolean
   // Whether dependency install scripts run during the image build. On by default (ruled by
   // Deniz 2026-11-30): packages that compile on install need them, and they only ever run in
   // the build container, which has no host mounts and no host environment and is thrown away.
@@ -218,7 +221,7 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
             : 'package.json has no test script',
       startCommand: hasStart ? [pm, 'start'] : null,
       buildCommand: hasStart && hasBuild ? [pm, 'run', 'build'] : null,
-      browsers: await findBrowsers(dir),
+      browsers: await findBrowsers(dir, opts.otherTestCommand),
     },
   }
 }
@@ -266,9 +269,10 @@ export async function lockedPlaywrightVersions(dir: string): Promise<string[] | 
  * Whether the checkout's tests drive a browser, and which: the first package, the root and then
  * each workspace, that depends on Playwright and has a test script that can reach it. Chromium always; Firefox and
  * WebKit when that package's Playwright config mentions them. The version is the one playwright-core
- * the lockfile resolved, accepted only as a strict exact version. Null when no package does.
+ * the lockfile resolved, accepted only as a strict exact version. Null when no package does. With
+ * `otherTestCommand`, the tests aren't run by that script, so what it reaches isn't asked.
  */
-export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
+export async function findBrowsers(dir: string, otherTestCommand = false): Promise<BrowserSetup | null> {
   const globs = await monorepoGlobs(dir)
   const dirs = [dir, ...(globs ? await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!'))) : [])]
   // The root's test script runs more in the workspaces than each one's own tests, or may.
@@ -289,7 +293,7 @@ export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
     if (abs === dir) rootReaches = reaches && !runsEachTest(test)
     const deps = new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})])
     if (!PLAYWRIGHT_PACKAGES.some((p) => deps.has(p))) continue
-    if (!reaches && !rootReaches && !(namedInCode ??= await checkoutReaches(dir))) continue
+    if (!otherTestCommand && !reaches && !rootReaches && !(namedInCode ??= await checkoutReaches(dir))) continue
     let config = ''
     for (const name of PLAYWRIGHT_CONFIGS) config += (await readText(path.join(abs, name))) ?? ''
     const browsers: BrowserSetup['browsers'] = ['chromium']
