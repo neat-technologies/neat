@@ -104,7 +104,8 @@ async function run(app: string, cli: Preload[], opts: { nodeOptions?: Preload[];
   let stderr = ''
   child.stdout.on('data', (d) => (stdout += d))
   child.stderr.on('data', (d) => (stderr += d))
-  const exited = new Promise<number | null>((r) => child.on('exit', (code) => r(code)))
+  // 'close', not 'exit': by then everything the app printed has been read.
+  const exited = new Promise<number | null>((r) => child.on('close', (code) => r(code)))
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
   let port: number | undefined
@@ -113,9 +114,9 @@ async function run(app: string, cli: Preload[], opts: { nodeOptions?: Preload[];
     if (m) port = Number(m[1])
     else await sleep(50)
   }
-  let reached = false
+  let body = ''
   if (port !== undefined) {
-    const body = await new Promise<string>((r) =>
+    body = await new Promise<string>((r) =>
       http
         .get(`http://127.0.0.1:${port}/ping`, (res) => {
           let s = ''
@@ -124,13 +125,15 @@ async function run(app: string, cli: Preload[], opts: { nodeOptions?: Preload[];
         })
         .on('error', () => r('')),
     )
-    reached = body === 'pong' && stdout.includes('REQ /ping')
     await sleep(800)
     child.kill('SIGTERM')
   }
   const code = await Promise.race([exited, sleep(10000).then(() => 'timeout' as const)])
   if (code === 'timeout') child.kill('SIGKILL')
   sink.close()
+  // Read the app's own line only now: it comes through a different pipe from the
+  // response, and on a busy machine the response can be read first.
+  const reached = body === 'pong' && stdout.includes('REQ /ping')
 
   let spans = 0
   let serverSpans = 0
