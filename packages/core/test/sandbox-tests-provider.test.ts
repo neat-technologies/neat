@@ -357,7 +357,7 @@ describe('the sandbox run flags', () => {
 
 describe('planning a test run', () => {
   it('reads the Node version and the package manager from the checkout', async () => {
-    await write('package.json', JSON.stringify({ scripts: { test: 'vitest run' }, engines: { node: '>=22' } }))
+    await write('package.json', JSON.stringify({ scripts: { test: 'vitest run' }, engines: { node: '22.x' } }))
     await write('pnpm-lock.yaml', '')
     const r = await planTests(dir)
     expect(r.ok && r.plan.runtime).toBe('node')
@@ -411,7 +411,8 @@ describe('the reason on each unknown (neat#2214)', () => {
       'context-failed': 'sandbox-unavailable',
       'build-timed-out': 'repo-timeout',
       'timed-out': 'repo-timeout',
-      'out-of-memory': 'capacity',
+      'out-of-memory': 'sandbox-unavailable',
+      'tools-failed': 'sandbox-unavailable',
       'failing-on-base': 'failing-on-base',
       'needs-database': 'tests-need-database',
       'browser-unavailable': 'sandbox-unavailable',

@@ -3,11 +3,11 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DRIVER_IMAGE } from './app.js'
-import { copyBuildContext } from './context.js'
-import { buildImage, buildImageRetryingFetch, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
+import { copyBuildContext, envNote } from './context.js'
+import { buildImage, buildImageRetryingFetch, createInternalNetwork, exitedOverForcedUser, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
-import { planImage, withBuildStep } from './runtime.js'
+import { planImage, toolsLayerFailed, withBuildStep } from './runtime.js'
 
 // Booting a planned compose topology (sandbox-qa.md section 7). Each service is one
 // `docker run` under section 1's rules on one `--internal` network: an alias for its compose
@@ -20,7 +20,9 @@ import { planImage, withBuildStep } from './runtime.js'
 
 // `layer-failed`: NEAT's attach layer for a planned Node service didn't build, so the service never started.
 // NEAT's side, never the repo's build (neat#2448).
-export type ServiceState = 'ready' | 'build-failed' | 'layer-failed' | 'repo-timeout' | 'service-exited'
+// `user-refused`: it exited over the unprivileged user NEAT forced on it. `port-guessed`: it never
+// answered on PLANNED_PORT, which nothing declared. Both are NEAT's (neat#2457).
+export type ServiceState = 'ready' | 'build-failed' | 'layer-failed' | 'repo-timeout' | 'service-exited' | 'user-refused' | 'port-guessed'
 
 export interface BootedService {
   name: string
@@ -183,7 +185,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   const plannedFor = new Map<string, { runtime: 'node' | 'python'; startCommand: string[] | null }>()
   // Services that run with the attach layer, so they get its variables.
   const attached = new Set<string>()
-  // Planned Node services whose attach layer didn't build: NEAT's failure, not the repo's.
+  // Planned services whose tools or attach layer didn't build: NEAT's failure, not the repo's.
   const layerFailed = new Set<string>()
   let copied: string | null = null
   for (const s of o.services) {
@@ -194,7 +196,9 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     } else {
       if (!copied) {
         copied = path.join(scratch, 'checkout')
-        await copyBuildContext(o.checkout, copied).catch(() => undefined)
+        const report = await copyBuildContext(o.checkout, copied).catch(() => undefined)
+        const left = report && envNote(report)
+        if (left) notes.push(left)
       }
       const ctx = path.resolve(copied, s.source.build.context)
       const inside = ctx === copied || ctx.startsWith(copied + path.sep)
@@ -219,7 +223,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
             if (r.code === 0) {
               image = tag
               plannedFor.set(s.name, { runtime: plan.plan.runtime, startCommand: plan.plan.startCommand })
-            }
+            } else if (toolsLayerFailed(r)) layerFailed.add(s.name)
           } else notes.push(`${s.name}: no Dockerfile, and no image could be planned for it`)
         } else if (source !== null) {
           const labelled = labelStagesIfSafe(source, id)
@@ -283,6 +287,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     // the planned port (its `expose`, else 3000), as one app gets (sandbox-qa.md section 3).
     const plan = plannedFor.get(s.name)
     let run = s
+    let guessed = false
     if (plan) {
       const command = s.command ?? (s.entrypoint ? undefined : plan.startCommand ?? undefined)
       if (!command && !s.entrypoint) {
@@ -297,6 +302,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       // Readiness probes the same one, so a service compose moved to another port isn't a timeout.
       const envPort = /^\d{1,5}$/.test(s.env['PORT'] ?? '') ? Number(s.env['PORT']) : undefined
       const port = s.expose[0] ?? envPort ?? PLANNED_PORT
+      guessed = s.expose[0] === undefined && envPort === undefined
       run = { ...s, ...(command ? { command } : {}), expose: [port], env: { PORT: String(port), ...s.env } }
     }
     if (attached.has(s.name) && o.attach) run = { ...run, env: { ...run.env, ...o.attach.env(s.name) } }
@@ -324,10 +330,11 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
         if (r.code === 0) state = 'ready'
         else {
           const running = await exec('docker', ['inspect', '--format', '{{.State.Running}}', container], { timeoutMs: 10_000 })
-          state = running.stdout.trim() === 'true' ? 'repo-timeout' : 'service-exited'
+          state = running.stdout.trim() !== 'true' ? 'service-exited' : guessed ? 'port-guessed' : 'repo-timeout'
         }
       }
     }
+    if (state === 'service-exited' && asRoot && (await exitedOverForcedUser(exec, container))) state = 'user-refused'
     states.set(s.name, state)
     out.push({ name: s.name, container, state, ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(attached.has(s.name) ? { attached: true } : {}) })
   }

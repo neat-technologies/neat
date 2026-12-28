@@ -29,6 +29,7 @@ const ctx = (): GateContext => ({ baseDir: dir, headDir: dir, baseGraph: makeGra
 function docker(runs: ExecResult[], over: { oom?: number[] } = {}) {
   const images = new Set<string>()
   const ran: { image: string; timeoutMs: number }[] = []
+  const argv: string[][] = []
   let builds = 0
   const exec: Exec = async (_cmd, args, opts) => {
     if (args[0] === 'build') {
@@ -39,13 +40,14 @@ function docker(runs: ExecResult[], over: { oom?: number[] } = {}) {
     if (args[0] === 'run') {
       const image = args.find((a, i) => /^neat-sandbox-[0-9a-f]+$/.test(a) && args[i - 1] !== '--name')!
       expect(images.has(image), 'the image is still there').toBe(true)
+      argv.push(args)
       ran.push({ image, timeoutMs: opts.timeoutMs })
       return runs[ran.length - 1] ?? ok()
     }
     if (args[0] === 'inspect') return ok({ stdout: over.oom?.includes(ran.length) ? 'true\n' : 'false\n' })
     return ok()
   }
-  return { exec, ran, images, builds: () => builds }
+  return { exec, ran, args: argv, images, builds: () => builds }
 }
 
 async function check(d: ReturnType<typeof docker>, options: SandboxTestsOptions = {}) {
@@ -104,12 +106,26 @@ describe("a failing tests check's one re-run", () => {
     expect(slow.detail).toContain('neither failed again nor passed')
     expect(slow.ev.rerun?.outcome).toBe('timed-out')
     const big = await check(docker([FAIL, ok(), ok({ code: 137 })], { oom: [3] }))
-    expect(big).toMatchObject({ status: 'unknown', reason: 'capacity' })
+    expect(big).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
     expect(big.ev.rerun?.outcome).toBe('out-of-memory')
   })
 
+  it('gives the re-run the CPUs and worker counts the first run ended on', async () => {
+    // Head runs out of memory on 4 CPUs and fails on 2; base passes on 4; the re-run is on 2.
+    const d = docker([ok({ code: 137 }), FAIL, ok(), FAIL], { oom: [1] })
+    const r = await check(d, { limits: { memoryMb: 4096, cpus: 4 } })
+    expect(r.status).toBe('fail')
+    expect(d.args.map((a) => [a[a.indexOf('--cpuset-cpus') + 1], a.includes('PYTEST_XDIST_AUTO_NUM_WORKERS=2'), a[a.indexOf('--memory') + 1]])).toEqual([
+      ['0-3', false, '4096m'],
+      ['0-1', true, '4096m'],
+      ['0-3', false, '4096m'],
+      ['0-1', true, '4096m'],
+    ])
+  })
+
   it("is unknown on NEAT's side, never failed again, when Docker can't start the re-run", async () => {
-    const r = await check(docker([FAIL, ok(), ok({ code: 125 })]))
+    // Refused with the CPUs pinned, and again without.
+    const r = await check(docker([FAIL, ok(), ok({ code: 125 }), ok({ code: 125 })]))
     expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
     expect(r.detail).toContain("Docker couldn't start a second run")
     expect(r.ev).toMatchObject({ outcome: 'rerun-unstarted', rerun: { outcome: 'docker-refused', exitCode: 125 } })
@@ -124,11 +140,13 @@ describe("a failing tests check's one re-run", () => {
   })
 
   it("re-runs only a fail: never a first run that timed out, ran out of memory or passed", async () => {
-    for (const [d, status] of [[docker([TIMEOUT]), 'unknown'], [docker([ok({ code: 137 })], { oom: [1] }), 'unknown'], [docker([ok()]), 'pass']] as const) {
+    // Out of memory is repeated once on fewer CPUs (section 1), which is not this re-run.
+    const big = docker([ok({ code: 137 }), ok({ code: 137 })], { oom: [1, 2] })
+    for (const [d, status, runs] of [[docker([TIMEOUT]), 'unknown', 1], [big, 'unknown', 2], [docker([ok()]), 'pass', 1]] as const) {
       const r = await check(d)
       expect(r.status).toBe(status)
       expect(r.ev.rerun).toBeUndefined()
-      expect(d.ran).toHaveLength(1)
+      expect(d.ran).toHaveLength(runs)
     }
   })
 

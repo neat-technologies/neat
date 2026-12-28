@@ -1,7 +1,8 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import semver from 'semver'
 import { expandWorkspaceGlobs } from '../extract/services.js'
-import { monorepoGlobs } from './test-scope.js'
+import { everyWorkspace, monorepoGlobs, packageManagerOf, readWorkspaces, scopedTestCommand } from './test-scope.js'
 import type { GateTestRunner } from '@neat.is/types'
 
 // Works out how to run a checkout's own tests in a container (#1777): which runtime it is,
@@ -18,6 +19,8 @@ export interface SandboxImagePlan {
   testCommand: string[] | null
   // Which runner the test command is, from NEAT's own plan (a host names it without the command).
   testRunner: GateTestRunner | null
+  // The workspaces the test command runs, when the root has no test script of its own.
+  testWorkspaces: string[] | null
   // Why there is no test command, for the condition's detail.
   noTestsReason: string | null
   startCommand: string[] | null
@@ -43,6 +46,7 @@ export interface SandboxPlan {
   dockerfile: string
   testCommand: string[]
   testRunner: GateTestRunner | null
+  testWorkspaces: string[] | null
   browsers: BrowserSetup | null
 }
 
@@ -59,7 +63,15 @@ export interface PlanOptions {
   runtime?: SandboxRuntime
 }
 
-const DEFAULT_NODE_MAJOR = 20
+// The current Node LTS (nodejs/Release schedule.json: 26 since 2026-10-28), and the newest planned.
+const NODE_LTS_MAJOR = 26
+const OLDEST_NODE_MAJOR = 18
+// Every major planned, the ones a range picks from in order: LTS lines newest first, then the rest.
+const NODE_MAJORS = [26, 24, 22, 20, 18, 25, 23, 21, 19]
+const NODE_CODENAMES: Record<string, number> = { hydrogen: 18, iron: 20, jod: 22, krypton: 24, lithium: 26 }
+// Node 25 and later ship no corepack, so NEAT fetches this one for pnpm and Yarn.
+const COREPACK_VERSION = '0.37.0'
+const COREPACK_DIR = '/opt/neat-corepack'
 const DEFAULT_PYTHON = '3.12'
 
 async function readText(file: string): Promise<string | null> {
@@ -79,21 +91,77 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-function nodeMajor(nvmrc: string | null, engines: unknown): number {
-  const candidates = [nvmrc, typeof engines === 'string' ? engines : null]
-  for (const text of candidates) {
-    const match = text?.match(/(\d{2})/)
-    if (!match) continue
-    const major = Number(match[1])
-    if (major >= 18 && major <= 24) return major
-  }
-  return DEFAULT_NODE_MAJOR
+/** The major a version file or Volta names (`v22.1.0`, `22`, `lts/jod`, `lts/*`), or null for one NEAT has no plan for. */
+function namedNodeMajor(text: unknown): number | null {
+  if (typeof text !== 'string') return null
+  const word = text.trim().split(/\s/)[0]!.toLowerCase()
+  if (word === 'node' || word === 'stable' || word === 'lts/*') return NODE_LTS_MAJOR
+  if (word.startsWith('lts/')) return NODE_CODENAMES[word.slice(4)] ?? null
+  const major = Number(/^v?(\d+)(?:\.|$)/.exec(word)?.[1])
+  return major >= OLDEST_NODE_MAJOR && major <= NODE_LTS_MAJOR ? major : null
+}
+
+/** The Node major a checkout runs on (sandbox-qa.md section 3). */
+async function nodeMajor(dir: string, pkg: { engines?: { node?: unknown }; volta?: { node?: unknown } }): Promise<number> {
+  const named =
+    namedNodeMajor(await readText(path.join(dir, '.nvmrc'))) ??
+    namedNodeMajor(await readText(path.join(dir, '.node-version'))) ??
+    namedNodeMajor(pkg.volta?.node)
+  if (named !== null) return named
+  const range = typeof pkg.engines?.node === 'string' ? semver.validRange(pkg.engines.node) : null
+  return (range === null ? undefined : NODE_MAJORS.find((m) => semver.intersects(range, `${m}.x`))) ?? NODE_LTS_MAJOR
+}
+
+/**
+ * The tools a CI runner has and a slim base image doesn't: git, and what a native module compiles
+ * with. As root, before the checkout enters (sandbox-qa.md section 1).
+ */
+const TOOLS_STEP = 'apt-get update && apt-get install -y --no-install-recommends git ca-certificates make g++'
+const toolsLayer = (extra = ''): string => `RUN ${TOOLS_STEP}${extra} && rm -rf /var/lib/apt/lists/*`
+
+/** Whether a failed build stopped at NEAT's own tools layer, which docker's error quotes: NEAT's side. */
+export function toolsLayerFailed(build: { stdout: string; stderr: string }): boolean {
+  return `${build.stderr}\n${build.stdout}`.split('\n').some((line) => line.includes(`/bin/sh -c ${TOOLS_STEP}`) && /did not complete successfully|returned a non-zero code/.test(line))
+}
+
+/**
+ * The build copy as a git repository with one commit: `.git` never enters the context, and an install
+ * script or a test may ask git about the checkout it's in. A commit that fails leaves it without one.
+ */
+const GIT_REPO_STEP =
+  "RUN git init -q && { git add -A && git -c user.name=ci -c user.email=ci@localhost -c commit.gpgsign=false commit -q --allow-empty -m checkout || true; }"
+
+// The pnpm major for each lockfile version. 9.0 is read by 9 and every later one; from 11 on, a
+// dependency with an install script nobody approved fails the install.
+const PNPM_FOR_LOCKFILE: Record<string, number> = { '5.3': 6, '5.4': 7, '6.0': 8, '6.1': 8, '9.0': 10 }
+const PNPM_DEFAULT_MAJOR = 10
+const PNPM_MAJORS = [10, 9, 8, 7, 6, 11, 12]
+
+/** The pnpm major to pin, or null when `packageManager` names a version, which corepack follows itself. */
+async function pnpmMajor(dir: string, pkg: { engines?: { pnpm?: unknown }; packageManager?: unknown }): Promise<number | null> {
+  if (typeof pkg.packageManager === 'string' && /^pnpm@\d/.test(pkg.packageManager)) return null
+  const written = /^lockfileVersion:\s*['"]?(\d+\.\d+)/m.exec((await readText(path.join(dir, 'pnpm-lock.yaml'))) ?? '')?.[1]
+  const byLockfile = PNPM_FOR_LOCKFILE[written ?? ''] ?? PNPM_DEFAULT_MAJOR
+  const range = typeof pkg.engines?.pnpm === 'string' ? semver.validRange(pkg.engines.pnpm) : null
+  return (range === null ? undefined : [byLockfile, ...PNPM_MAJORS].find((m) => semver.intersects(range, `${m}.x`))) ?? byLockfile
+}
+
+/** Corepack for a Node that ships none, fetched as NEAT fetches its own packages. */
+function corepackLayer(): string {
+  return `RUN ${[
+    `test ! -e ${COREPACK_DIR}`,
+    `install -d -o root -g root -m 0755 ${COREPACK_DIR}`,
+    `cd ${COREPACK_DIR}`,
+    `: > ${COREPACK_DIR}/.npm-globalconfig`,
+    `npm install ${neatFetchFlags(COREPACK_DIR)} --ignore-scripts corepack@${COREPACK_VERSION}`,
+    `ln -s ${COREPACK_DIR}/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack`,
+  ].join(' && ')}`
 }
 
 async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePlanResult | null> {
   const raw = await readText(path.join(dir, 'package.json'))
   if (raw === null) return null
-  let pkg: { scripts?: Record<string, unknown>; engines?: { node?: unknown } }
+  let pkg: { scripts?: Record<string, unknown>; engines?: { node?: unknown; pnpm?: unknown }; volta?: { node?: unknown }; packageManager?: unknown }
   try {
     pkg = JSON.parse(raw) as typeof pkg
   } catch {
@@ -109,29 +177,28 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
     return { ok: false, reason: 'Bun projects are not supported yet' }
   }
   const noScripts = opts.installScripts === false ? ' --ignore-scripts' : ''
-  let pm = 'npm'
-  let install = `npm install --no-audit --no-fund${noScripts}`
-  let corepack = false
-  if (await exists(path.join(dir, 'pnpm-lock.yaml'))) {
-    pm = 'pnpm'
-    install = `pnpm install --frozen-lockfile${noScripts}`
-    corepack = true
-  } else if (await exists(path.join(dir, 'yarn.lock'))) {
-    pm = 'yarn'
-    install = `yarn install${noScripts}`
-    corepack = true
-  } else if (await exists(path.join(dir, 'package-lock.json'))) {
-    install = `npm ci --no-audit --no-fund${noScripts}`
-  }
-  const major = nodeMajor(await readText(path.join(dir, '.nvmrc')), pkg.engines?.node)
+  const pm = await packageManagerOf(dir)
+  let install = `npm ${(await exists(path.join(dir, 'package-lock.json'))) ? 'ci' : 'install'} --no-audit --no-fund${noScripts}`
+  if (pm === 'pnpm') install = `pnpm install --${(await exists(path.join(dir, 'pnpm-lock.yaml'))) ? '' : 'no-'}frozen-lockfile${noScripts}`
+  else if (pm === 'yarn') install = `yarn install${noScripts}`
+  const corepack = pm !== 'npm'
+  const major = await nodeMajor(dir, pkg)
+  const pnpm = pm === 'pnpm' ? await pnpmMajor(dir, pkg) : null
+  // A root with no test script: its workspaces' own (sandbox-qa.md section 3).
+  const members = hasTests ? null : await readWorkspaces(dir)
+  const each = members ? everyWorkspace(members) : null
   const dockerfile = [
     `FROM node:${major}-slim`,
     'ENV CI=true',
+    toolsLayer(' python3'),
+    ...(corepack && major >= 25 ? [corepackLayer()] : []),
     ...(corepack ? ['RUN corepack enable'] : []),
     'RUN mkdir /app && chown node:node /app',
     'WORKDIR /app',
     'USER node',
+    ...(pnpm === null ? [] : [`RUN corepack prepare pnpm@${pnpm} --activate`]),
     'COPY --chown=node:node . .',
+    GIT_REPO_STEP,
     `RUN ${install}`,
     '',
   ].join('\n')
@@ -140,9 +207,16 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
     plan: {
       runtime: 'node',
       dockerfile,
-      testCommand: hasTests ? [pm, 'test'] : null,
-      testRunner: hasTests ? (`${pm}-test` as GateTestRunner) : null,
-      noTestsReason: hasTests ? null : 'package.json has no test script',
+      testCommand: hasTests ? [pm, 'test'] : each ? scopedTestCommand(pm, each) : null,
+      testRunner: hasTests || each ? (`${pm}-test` as GateTestRunner) : null,
+      testWorkspaces: each?.test ?? null,
+      noTestsReason: hasTests || each
+        ? null
+        : members?.some((w) => w.hasTest)
+          ? 'package.json has no test script, and a workspace name is not a plain package name'
+          : members
+            ? 'neither package.json nor any workspace has a test script'
+            : 'package.json has no test script',
       startCommand: hasStart ? [pm, 'start'] : null,
       buildCommand: hasStart && hasBuild ? [pm, 'run', 'build'] : null,
       browsers: await findBrowsers(dir),
@@ -390,10 +464,12 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
     `FROM python:${version}-slim`,
     // COLUMNS: pytest cuts its short summary to the terminal width, and the tests check reads it whole.
     'ENV CI=true PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 COLUMNS=10000 PATH=/home/sandbox/.local/bin:$PATH',
+    toolsLayer(),
     'RUN useradd --create-home sandbox && mkdir /app && chown sandbox:sandbox /app',
     'WORKDIR /app',
     'USER sandbox',
     'COPY --chown=sandbox:sandbox . .',
+    GIT_REPO_STEP,
     ...requirements.map((name) => `RUN ${pip} -r ${name}`),
     ...(installable ? [`RUN ${pip} -e .`] : []),
     ...(mentionsPytest ? [`RUN python -c "import pytest" || ${pip} pytest`] : []),
@@ -411,6 +487,7 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
       dockerfile,
       testCommand: hasTests ? testCommand : null,
       testRunner: hasTests ? (mentionsPytest ? 'pytest' : 'unittest') : null,
+      testWorkspaces: null,
       noTestsReason: hasTests ? null : 'no Python tests were found',
       // A Python checkout does not name a start command anywhere NEAT can read it.
       startCommand: null,
@@ -436,7 +513,7 @@ export async function planImage(dir: string, opts: PlanOptions = {}): Promise<Sa
 export async function planTests(dir: string, opts: PlanOptions = {}): Promise<SandboxPlanResult> {
   const image = await planImage(dir, opts)
   if (!image.ok) return image
-  const { runtime, dockerfile, testCommand, testRunner, noTestsReason, browsers } = image.plan
+  const { runtime, dockerfile, testCommand, testRunner, testWorkspaces, noTestsReason, browsers } = image.plan
   if (testCommand === null) return { ok: false, reason: noTestsReason ?? 'no tests were found', noTests: true }
-  return { ok: true, plan: { runtime, dockerfile, testCommand, testRunner, browsers } }
+  return { ok: true, plan: { runtime, dockerfile, testCommand, testRunner, testWorkspaces, browsers } }
 }
