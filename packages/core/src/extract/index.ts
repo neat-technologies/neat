@@ -70,12 +70,16 @@ import path from 'node:path'
 import { retireExtractedEdgesByMissingFile } from './retire.js'
 import { setExtractionSource } from './calls/shared.js'
 import { declaringGraph } from './declare.js'
+import { installNodeMemo } from './node-memo.js'
 import {
   beginSourceExtraction,
   finishSourceExtraction,
   invalidateSourceBaseline,
   type SourceCommit,
 } from './source-baseline.js'
+
+// Before any pass: every extractor's walk reads nodes that remember their children.
+installNodeMemo()
 
 export interface ExtractResult {
   nodesAdded: number
