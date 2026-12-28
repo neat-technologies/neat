@@ -150,6 +150,8 @@ export async function planFromCi(dir: string, job: CiJobPlan): Promise<CiImageRe
   // Today's own install, in the folder it belongs to, when CI names none NEAT read or the same one.
   const inFolder = folder === '.' ? todays : [`WORKDIR /app/${folder}`, ...todays, 'WORKDIR /app']
   if (!/^[\w@./+-]+$/.test(folder)) return { ok: false, reason: "its folder's name isn't one NEAT puts in an image" }
+  // uv keeps its environment beside the lockfile, so its commands are found there.
+  head = head.map((l) => (l.startsWith('ENV ') && folder !== '.' ? l.replace('PATH=/app/.venv/bin:', `PATH=/app/${folder}/.venv/bin:`) : l))
   const after: string[] = []
   if (!setup.some((s) => s.kind === 'install')) after.push(...inFolder)
   for (const s of setup) {

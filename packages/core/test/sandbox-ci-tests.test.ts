@@ -483,6 +483,23 @@ describe("a CI job's image", () => {
     expect(p.testCommand.join(' ')).toContain("cd 'server'")
   })
 
+  it.each([
+    ['server', 'PATH=/app/server/.venv/bin:', "cd 'server'"],
+    ['.', 'PATH=/app/.venv/bin:', 'pytest'],
+  ])("finds a uv project's commands where its lockfile is (%s), with NEAT's own install when CI names none", async (folder, on, command) => {
+    const at = (f: string) => (folder === '.' ? f : `${folder}/${f}`)
+    await put(base, {
+      [at('pyproject.toml')]: '[project]\nname = "a"\nversion = "1"\n[dependency-groups]\ntest = ["pytest"]\n',
+      [at('uv.lock')]: 'version = 1\n',
+      [CI]: `on: pull_request\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    defaults: { run: { working-directory: ${folder} } }\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with: { python-version: '3.13' }\n      - run: pytest\n`,
+    })
+    const p = await plan()
+    expect(p.dockerfile).toContain('FROM python:3.13-slim')
+    expect(p.dockerfile).toContain('RUN uv sync --frozen --group test')
+    expect(p.dockerfile).toContain(on)
+    expect(p.testCommand.join(' ')).toContain(command)
+  })
+
   describe("corepack goes with CI's Node, not the one the checkout names", () => {
     const pnpm = (node: number, more = '') => ({
       'package.json': app(),
