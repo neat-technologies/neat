@@ -22,7 +22,10 @@ import {
   redactDbErrorsInRequest,
   statementPairKey,
 } from './otel-redact.js'
-import type { DbErrorMessages } from '@neat.is/types/redact'
+import { limitOtlpRequest, refusedMessage, type SpanCut } from './otlp-limits.js'
+import { capText, cutNote } from './text-cap.js'
+import { redactSecretValues } from './credential-scrub.js'
+import { MAX_STATEMENT_CHARS, statementsAreMasked, type DbErrorMessages } from '@neat.is/types/redact'
 
 export type { OtlpTracesRequest } from './otlp-wire.js'
 
@@ -553,15 +556,34 @@ export interface ParseOtlpOptions {
   redact?: boolean
   // The per-trace memory of redacted messages. Defaults to the daemon's own.
   memory?: DbErrorMessages
+  // Told how many spans the size limits refused, when any were, for the reply.
+  onRefused?: (spans: number) => void
 }
 
-export function parseOtlpRequest(body: OtlpTracesRequest, opts: ParseOtlpOptions = {}): ParsedSpan[] {
+// Finishes the cut of a statement over the size limit, once it has been read and masked.
+// Masking keeps only its own first part, and would read the note as SQL. A statement that
+// isn't masked (a Redis command, or masking turned off) is scrubbed whole and cut. One that
+// is can read the same after it, when its start holds no literal.
+function capStatements(attrs: Record<string, AttributeValue>, cut: SpanCut, asRead: Record<string, AttributeValue>, masked: boolean): void {
+  for (const [key, sent] of cut.statements) {
+    const text = attrs[key]
+    if (typeof text !== 'string') continue
+    const read = Math.min(String(asRead[key]).length, MAX_STATEMENT_CHARS)
+    attrs[key] = !masked ? capText(redactSecretValues(sent)).text : `${text} ${cutNote(sent.length - read, sent.length)}`
+  }
+}
+
+export function parseOtlpRequest(request: OtlpTracesRequest, opts: ParseOtlpOptions = {}): ParsedSpan[] {
   const out: ParsedSpan[] = []
+  // First of all, so nothing below reads a field past the size limit
+  // (otel-ingest.md, §Ingest caps the size of a text field).
+  const { body, cuts, refused } = limitOtlpRequest(request)
+  if (refused > 0) opts.onRefused?.(refused)
   // Before anything reads a span: every door calls this function, and every
   // sink reads what it returns (otel-ingest.md, §Ingest redacts database error
   // text and statement literals before anything is stored).
   const redact = opts.redact ?? ingestRedactionEnabled()
-  const replaced = redact ? redactDbErrorsInRequest(body, opts.memory) : undefined
+  const replaced = redact ? redactDbErrorsInRequest(body, opts.memory, cuts) : undefined
   for (const rs of body.resourceSpans ?? []) {
     const resourceAttrs = attrsToRecord(rs.resource?.attributes)
     // OTel spec requires SDKs to set `service.name`, but customised exporters
@@ -586,6 +608,7 @@ export function parseOtlpRequest(body: OtlpTracesRequest, opts: ParseOtlpOptions
       for (const original of ss.spans ?? []) {
         const span = replaced?.get(original) ?? original
         const attrs = attrsToRecord(span.attributes)
+        const cut = cuts.get(original)
         // Opentracing / Jaeger gRPC spans name the method in the operation name, not
         // rpc.* — recover it so the gRPC method fusion reaches them (#1427).
         const grpcFromName = grpcFromSpanName(attrs, span.name)
@@ -604,10 +627,14 @@ export function parseOtlpRequest(body: OtlpTracesRequest, opts: ParseOtlpOptions
         const dbSystemName = normalizeDbSystem(attrs)
         // Read from the unmasked statement here, then mask: the table, the
         // columns and the pairing key never see the masked text.
-        const dbTableFromSql = dbSqlText ? (tableFromSqlStatement(dbSqlText) ?? undefined) : undefined
-        const dbColumnsFromSql = dbSqlText ? columnsFromSqlStatement(dbSqlText) : undefined
+        // A cut statement names neither: the part left out can hold a join.
+        const wholeSql = cut && cut.statements.size > 0 ? undefined : dbSqlText
+        const dbTableFromSql = wholeSql ? (tableFromSqlStatement(wholeSql) ?? undefined) : undefined
+        const dbColumnsFromSql = wholeSql ? columnsFromSqlStatement(wholeSql) : undefined
         const dbStatementKey = dbSqlText !== undefined ? statementPairKey(dbSqlText) : undefined
+        const asRead = cut ? { ...attrs } : attrs
         if (redact) maskStatementAttributes(attrs, ss.scope?.name)
+        if (cut) capStatements(attrs, cut, asRead, redact && statementsAreMasked(asRead, ss.scope?.name))
         // The ORM's own resolved table, emitted directly as `db.sql.table` (old
         // semconv) or, for a relational system, `db.collection.name` (new semconv).
         // Ground truth — no SELECT*/join/CTE parse degradation. mongodb keeps
@@ -1116,7 +1143,8 @@ export async function buildOtelReceiver(
     if (!result.ok) {
       return reply.code(result.code).send({ error: result.error })
     }
-    const spans = parseOtlpRequest(result.body)
+    let refused = 0
+    const spans = parseOtlpRequest(result.body, { onRefused: (n) => (refused = n) })
     for (const s of spans) warnLegacyEndpoint(s.service)
     if (opts.onErrorSpanSync) await writeErrorSpans(spans, opts.onErrorSpanSync)
     enqueue(spans)
@@ -1129,8 +1157,12 @@ export async function buildOtelReceiver(
     // so a routable span in a mixed batch still lands.
     if (opts.classifyBareRoutability) {
       const { rejected, message } = opts.classifyBareRoutability(spans)
-      if (rejected > 0) return sendOtlpPartial(reply, result.flavor, rejected, message)
+      if (rejected > 0) {
+        const why = refused > 0 ? `${message ?? ''} ${refusedMessage(refused)}`.trim() : message
+        return sendOtlpPartial(reply, result.flavor, rejected + refused, why)
+      }
     }
+    if (refused > 0) return sendOtlpPartial(reply, result.flavor, refused, refusedMessage(refused))
     return sendOtlpSuccess(reply, result.flavor)
   })
 
@@ -1152,11 +1184,13 @@ export async function buildOtelReceiver(
     if (!result.ok) {
       return reply.code(result.code).send({ error: result.error })
     }
-    const spans = parseOtlpRequest(result.body)
+    let refused = 0
+    const spans = parseOtlpRequest(result.body, { onRefused: (n) => (refused = n) })
     const projectWriter = opts.onProjectErrorSpanSync
     if (projectWriter) await writeErrorSpans(spans, (span) => projectWriter(project, span), project)
     else if (opts.onErrorSpanSync) await writeErrorSpans(spans, opts.onErrorSpanSync, project)
     enqueueProject(project, spans)
+    if (refused > 0) return sendOtlpPartial(reply, result.flavor, refused, refusedMessage(refused))
     return sendOtlpSuccess(reply, result.flavor)
   })
 

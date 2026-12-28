@@ -6622,6 +6622,11 @@
                 }
               }
             },
+            "page": {
+              "_optional": {
+                "_literal": true
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -6634,6 +6639,11 @@
             "prefixSource": {
               "_optional": {
                 "_literal": "settings-default"
+              }
+            },
+            "prefixUnresolved": {
+              "_optional": {
+                "_literal": true
               }
             },
             "service": "_string",

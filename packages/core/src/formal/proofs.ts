@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { GraphEdge, Policy, PolicyRule } from '@neat.is/types'
-import { EdgeType, NodeType } from '@neat.is/types'
+import { EdgeType, NodeType, policyNodeType } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { resolveOnViolation } from '../policy.js'
 import { edgesOf, internNodes, leanGraph, LEAN_PRELUDE, maskOf, newTables, type EncodedEdge, type Tables } from './encode.js'
@@ -859,9 +859,9 @@ function witnessBuilder(t: Tables, input: { base: NeatGraph; head: NeatGraph }) 
         const ty = t.types.of(c.nodeType)
         const fresh: string[] = []
         input.head.forEachNode((id, attrs) => {
-          if ((attrs as { type?: string }).type !== c.nodeType) return
-          const b = input.base.hasNode(id) ? (input.base.getNodeAttributes(id) as { type?: string }) : null
-          if (b?.type !== c.nodeType) fresh.push(id)
+          if (policyNodeType(attrs as { type?: string }) !== c.nodeType) return
+          const b = input.base.hasNode(id) ? policyNodeType(input.base.getNodeAttributes(id) as { type?: string }) : null
+          if (b !== c.nodeType) fresh.push(id)
         })
         if (fresh.length === 0) return null
         const shown = fresh.slice(0, WITNESS_LIMIT)

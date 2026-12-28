@@ -70,6 +70,17 @@ describe('the full copy of a sandboxed gate run', () => {
     for (const gone of ['absolute', 'dotdot', 'via-here']) await expect(fs.lstat(path.join(out, gone))).rejects.toThrow()
   })
 
+  it('makes no link that would leave once its target is there, and keeps one that dangles inside', async () => {
+    await put('pkg/real.txt', 'inside')
+    await fs.symlink('.', path.join(repo, 'here'))
+    await fs.symlink('here/here/../later', path.join(repo, 'later'))
+    await fs.symlink('made/../pkg/real.txt', path.join(repo, 'up-from-missing'))
+    await fs.symlink('dist/index.js', path.join(repo, 'built'))
+    const report = await materializeRef(repo, commit(), '', out, { full: true })
+    expect(report.linksLeftOut.sort()).toEqual(['later', 'up-from-missing'])
+    expect(await fs.readlink(path.join(out, 'built'))).toBe('dist/index.js')
+  })
+
   it('decides every link in one pass: 10k good and 10k escaping links in seconds', async () => {
     await put('a.txt', 'hi')
     await fs.symlink('.', path.join(repo, 'd'))

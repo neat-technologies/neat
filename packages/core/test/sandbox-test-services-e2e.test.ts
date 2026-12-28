@@ -110,7 +110,8 @@ describe.runIf(run)('tests that need Postgres, in real Docker', () => {
   it('are unknown when Postgres cannot start, and when its image cannot be pulled', async () => {
     const noAuth = { image: POSTGRES_IMAGE, environment: { POSTGRES_USER: 'app', POSTGRES_PASSWORD: '${DB_PASSWORD}' } }
     const exits = await judge(repo({ 'compose.yaml': JSON.stringify({ services: { db: noAuth } }) }))
-    expect(exits.r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
+    // The official image also prints a refused chmod as the user NEAT forces, so section 3's rule reads the exit as NEAT's side.
+    expect(exits.r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
     expect(exits.r.detail).toContain("aren't literal")
     const missing = await judge(repo({ 'compose.yaml': JSON.stringify({ services: { db: { image: 'neat-no-such-image:1' } } }) }))
     expect(missing.r).toMatchObject({ status: 'unknown', reason: 'build-failed' })

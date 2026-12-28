@@ -33,6 +33,8 @@ export interface PlannedService {
   /** The compose name, plus what `extract/aliases.ts` recorded for it. */
   aliases: string[]
   dependsOn: string[]
+  /** Its entry has `volumes`, which the boot drops. */
+  hadVolumes?: true
   memoryMb: number
   cpus: number
 }
@@ -173,6 +175,7 @@ export function planComposeBoot(input: {
     if (entrypoint === null || command === null) return { ok: false, reason: 'malformed', detail: `compose service ${name} has a command or entrypoint NEAT can't read` }
     const { env, dropped: d } = literalEnv(svc.environment)
     envDropped += d
+    const { volumes } = svc as { volumes?: unknown }
     const aliases = [...new Set([name, ...(input.aliasesOf?.(name) ?? [])])]
     planned.set(name, {
       name,
@@ -183,6 +186,7 @@ export function planComposeBoot(input: {
       expose: exposePorts(svc.expose),
       aliases,
       dependsOn: composeDependsOn(svc).filter((n) => names.has(n)),
+      ...(Array.isArray(volumes) && volumes.length > 0 ? { hadVolumes: true as const } : {}),
     })
   }
 

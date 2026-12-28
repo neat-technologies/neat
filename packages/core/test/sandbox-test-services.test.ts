@@ -49,6 +49,8 @@ interface World {
   after?: string
   /** Readiness never comes. */
   unready?: boolean
+  /** Readiness never comes from this boot on, counted from 1. */
+  unreadyFrom?: number
   noNetwork?: boolean
   /** What the first test run prints. */
   says?: string
@@ -57,6 +59,7 @@ interface World {
 function docker(w: World = {}) {
   const calls: string[][] = []
   const testRuns: string[][] = []
+  let probes = 0
   const exec: Exec = async (_cmd, args) => {
     calls.push(args)
     const name = args[args.indexOf('--name') + 1] ?? ''
@@ -67,7 +70,7 @@ function docker(w: World = {}) {
       if (args[2] === '{{.State.OOMKilled}}') return ok({ stdout: 'false\n' })
       return ok({ stdout: args[2]!.includes('OOMKilled') ? (w.after ?? 'true false') : 'false' })
     }
-    if (args[0] === 'run' && name.includes('-probe-')) return ok({ code: w.unready ? 1 : 0 })
+    if (args[0] === 'run' && name.includes('-probe-')) return ok({ code: w.unready || ++probes >= (w.unreadyFrom ?? Infinity) ? 1 : 0 })
     if (args[0] === 'run' && name.startsWith('neat-sandbox-')) {
       testRuns.push(args)
       return ok({ code: w.tests?.[testRuns.length - 1] ?? 0, stdout: testRuns.length === 1 ? (w.says ?? '') : '' })
@@ -112,11 +115,31 @@ describe('tests beside their services', () => {
 
   it('is a fail only when base passes beside its own fresh services', async () => {
     await both({ db: DB }, { services: ['db'], env: URL })
-    const { r, started, testRuns } = await run({ tests: [1, 0] })
+    const { r, started, testRuns } = await run({ tests: [1, 0, 1] })
     expect(r.status).toBe('fail')
-    expect(started()).toEqual(['db', 'db'])
-    expect(flag(testRuns[0]!, '--network')).not.toBe(flag(testRuns[1]!, '--network'))
+    // Head, base, and head's second run (neat#2465): three boots on three networks.
+    expect(started()).toEqual(['db', 'db', 'db'])
+    expect(new Set(testRuns.map((t) => flag(t, '--network'))).size).toBe(3)
     expect((await run({ tests: [1, 1] })).r).toMatchObject({ status: 'unknown', reason: 'failing-on-base' })
+  })
+
+  it('boots the services again for the second run, and says so when they no longer start', async () => {
+    await both({ db: DB }, { services: ['db'], env: URL })
+    expect((await run({ tests: [1, 0, 0] })).r).toMatchObject({ status: 'unknown', reason: 'quarantined' })
+    const { r, e, testRuns } = await run({ tests: [1, 0], unreadyFrom: 3 })
+    expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
+    expect(r.detail).toContain('for a second run, the tests need db, which is not ready')
+    expect(e).toMatchObject({ outcome: 'services-unavailable', rerun: { outcome: 'services-unavailable', exitCode: null } })
+    expect(testRuns).toHaveLength(2)
+  })
+
+  it('keeps the default size beside services, and NEAT\'s worker variables win over the repo\'s', async () => {
+    await both({ db: DB }, { services: ['db'], env: { ...URL, VITEST_MIN_FORKS: '9' } })
+    const { testRuns, calls } = await run()
+    expect(flag(testRuns[0]!, '--memory')).toBe('2048m')
+    expect(calls.some((c) => c[0] === 'info')).toBe(false)
+    expect(testRuns[0]).toContain('VITEST_MIN_FORKS=1')
+    expect(testRuns[0]).not.toContain('VITEST_MIN_FORKS=9')
   })
 
   it("says NEAT gave the tests no database only when the repo named no services, and then how to name one", async () => {
@@ -126,7 +149,7 @@ describe('tests beside their services', () => {
     expect(without.r).toMatchObject({ status: 'unknown', reason: 'tests-need-database', testNeeds: 'database' })
     expect(without.r.detail).toContain('name it under tests.services')
     await both({ db: DB }, { services: ['db'], env: URL })
-    const beside = await run({ tests: [1, 0], says })
+    const beside = await run({ tests: [1, 0, 1], says })
     expect(beside.r.status).toBe('fail')
     expect(beside.r.testNeeds).toBeUndefined()
   })
@@ -163,9 +186,9 @@ describe('the same services on base and head', () => {
   it("boots a service only the change's compose file has beside base's tests too", async () => {
     await compose(head, { db: DB })
     await qa(head, { services: ['db'], env: URL })
-    const { r, started, testRuns } = await run({ tests: [1, 0] })
+    const { r, started, testRuns } = await run({ tests: [1, 0, 1] })
     expect(r.status).toBe('fail')
-    expect(started()).toEqual(['db', 'db'])
+    expect(started()).toEqual(['db', 'db', 'db'])
     expect(testRuns[1]).toContain(`DATABASE_URL=${URL.DATABASE_URL}`)
   })
 
@@ -229,7 +252,7 @@ describe('a service that cannot be provided', () => {
     await both({ db: DB }, { services: ['db'] })
     for (const code of [0, 1]) {
       expect((await unknown({ tests: [code], after: 'false false' }, 'service-exited', /db stopped while/)).e.services).toEqual([{ name: 'db', state: 'stopped' }])
-      await unknown({ tests: [code], after: 'false true' }, 'capacity', /memory cap/)
+      await unknown({ tests: [code], after: 'false true' }, 'sandbox-unavailable', /memory cap/)
     }
   })
 })

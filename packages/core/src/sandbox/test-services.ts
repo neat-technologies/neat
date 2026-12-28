@@ -146,7 +146,8 @@ export async function withTestServices<T>(o: { exec: Exec; checkout: string; sid
       const state = oom === 'true' ? ('out-of-memory' as const) : ('stopped' as const)
       return {
         ok: false,
-        reason: oom === 'true' ? 'capacity' : 'service-exited',
+        // The cap is NEAT's (neat#2457).
+        reason: oom === 'true' ? 'sandbox-unavailable' : 'service-exited',
         detail: `${s.name} ${oom === 'true' ? 'was killed at its memory cap' : 'stopped'} while the tests ran, so their result says nothing`,
         services: states.map((x) => (x.name === s.name ? { ...x, state } : x)),
       }
