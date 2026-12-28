@@ -435,6 +435,17 @@ describe('what the review of the second way found (neat#2496)', () => {
     expect(r.status, r.detail).toBe('fail')
   })
 
+  it('does not pass one that is lucky twice either: without the setting it passes too', async () => {
+    let n = 0
+    const later: Wrap = (exec) => async (c, a, o) => {
+      const r = await exec(c, a, o)
+      return a[0] === 'run' && r.code === 1 && ++n >= 3 ? { ...r, code: 0 } : r
+    }
+    const r = await gate('tests', { example: 'A=1\n' }, { example: 'A=1\nLOG_LEVEL=info\n', broken: true }, [], { wrap: later })
+    expect(n).toBe(5)
+    expect(r.status, r.detail).toBe('fail')
+  })
+
   it('does not fail a change that renames or removes the seed script', async () => {
     const side: Side = { example: EXAMPLE, needs: ['MODE'], database: true, scripts: { seed: 'x' } }
     const renamed = await gate('tests', side, { ...side, scripts: { 'db:seed': 'x' } })

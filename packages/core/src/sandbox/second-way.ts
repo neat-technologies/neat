@@ -60,8 +60,10 @@ async function testsWithAdded(p: GateConditionProvider, ctx: GateContext, first:
   if (!added) return unnamed(first, await newlyRead(ctx), kept)
   const run = newRun(ctx, (dir) => (dir === ctx.headDir ? added.settings : base), { alone: true })
   const result = await checkWith(p, ctx, run)
-  // Head failed before these were added, so one pass could be a flaky break's: twice in a row, or it stands.
-  if (result.status === 'pass' && (await checkWith(p, ctx, newRun(ctx, run.forDir, { alone: true }))).status === 'pass') {
+  // Head failed before these were added, so a pass could be a flaky break's: it passes twice in a row
+  // with them, and still not without them, or the failure stands.
+  const alone = async (forDir: (dir: string) => Settings | null): Promise<boolean> => (await checkWith(p, ctx, newRun(ctx, forDir, { alone: true }))).status === 'pass'
+  if (result.status === 'pass' && (await alone(run.forDir)) && !(await alone(() => base))) {
     return noted(result, { settings: added.settings, run, set: added.added })
   }
   return stillFailing(first, added)
