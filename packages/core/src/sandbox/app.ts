@@ -6,6 +6,7 @@ import path from 'node:path'
 import {
   appArgs,
   buildImage,
+  failedPlannedStep,
   createInternalNetwork,
   dockerAvailable,
   exitedOverForcedUser,
@@ -434,7 +435,10 @@ export async function withSandboxedApp<T>(
     const build = await buildImage(exec, { contextDir, dockerfile, tag: image, id, timeoutMs: limits.buildTimeoutMs })
     if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
     if (build.code !== 0 && !useRepoDockerfile && toolsLayerFailed(build)) return fail('sandbox-failed', "NEAT's own build tools could not be installed in the sandbox image")
-    if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
+    if (build.code !== 0) {
+      const step = useRepoDockerfile || source === null ? '' : failedPlannedStep(build, source)
+      return fail('build-failed', `the sandbox image did not build${step ? ` (${step})` : ''}`)
+    }
 
     if (!(await createInternalNetwork(exec, network))) return fail('sandbox-failed', 'the sandbox network could not be created')
     let runImage = image

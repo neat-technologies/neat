@@ -70,7 +70,8 @@ afterAll(async () => {
   for (const n of networks) await removeNetwork(exec, n)
   for (const t of [...tags].reverse()) await removeBuild(exec, t, id)
   for (const d of dirs) await fs.rm(d, { recursive: true, force: true })
-})
+  // Removing every image takes about 10 seconds, which is vitest's default limit for a hook.
+}, 120_000)
 
 describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () => {
   it('gives the unprivileged user a Chromium that launches with no network', async () => {

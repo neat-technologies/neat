@@ -9,6 +9,7 @@ import { providerStatus, type GateConditionProvider, type GateProviderResult, ty
 import {
   DEFAULT_LIMITS,
   buildImage,
+  failedPlannedStep,
   dockerAvailable,
   labelStagesIfSafe,
   STAGES_NOT_LABELLED,
@@ -104,6 +105,10 @@ export interface SandboxTestsOptions {
 
 // pytest and unittest (Python 3.12 on) both exit 5 when they collected nothing.
 const PYTHON_NO_TESTS_EXIT = 5
+/** Django's runner, and unittest before Python 3.12, exit 0 having run nothing: their closing line says so. */
+export function ranNoTests(output: string): boolean {
+  return /^Ran 0 tests in /m.test(output) && !/^Ran [1-9]\d* tests? in /m.test(output)
+}
 // `docker run`'s own exit code for a container it couldn't start.
 const DOCKER_REFUSED = 125
 
@@ -312,7 +317,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             return result('unknown', "NEAT's own build tools could not be installed in the sandbox image, so the tests could not run", { ...built, outcome: 'tools-failed' })
           }
           if (build.code !== 0) {
-            return result('unknown', 'the sandbox image did not build, so the tests could not run', {
+            const step = failedPlannedStep(build, plan.dockerfile)
+            return result('unknown', `the sandbox image did not build${step ? ` (${step})` : ''}, so the tests could not run`, {
               ...built,
               outcome: 'build-failed',
             })
@@ -367,7 +373,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               outcome: 'out-of-memory',
             })
           }
-          if (run.code === 0) {
+          const noneRan = plan.runtime === 'python' && (run.code === PYTHON_NO_TESTS_EXIT || (run.code === 0 && plan.testRunner === 'unittest' && ranNoTests(output)))
+          if (run.code === 0 && !noneRan) {
             return result('judged', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`, {
               ...(scoped ? { scope: scoped } : {}),
               ...ran,
@@ -377,7 +384,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           if (run.code === null) {
             return result('unknown', 'the test run did not report an exit code', { ...ran, outcome: 'timed-out' })
           }
-          if (plan.runtime === 'python' && run.code === PYTHON_NO_TESTS_EXIT) {
+          if (noneRan) {
             const ranWhat = plan.testRunner ? ` (${RUNNER_COMMAND[plan.testRunner]})` : ''
             const why = ran.needs ? `; ${NEEDS_DATABASE}` : ''
             const r = result('unknown', `the test command ran${ranWhat}, but it collected no tests${why}`, { ...ran, outcome: 'no-tests-ran' })
