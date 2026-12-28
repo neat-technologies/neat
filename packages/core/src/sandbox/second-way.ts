@@ -100,14 +100,21 @@ async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateP
 }
 
 // A line that says something went wrong, in the words runtimes and validators use.
-const TROUBLE = /error|exception|fail|cannot|can't|could ?n[o']t|unable|missing|required|invalid|not (?:found|set|defined|provided)|undefined|refused|denied|panic|fatal|reject|unhandled|warn/i
+const TROUBLE = /error|exception|fail|cannot|can't|could ?n[o']t|unable|missing|required|invalid|not (?:found|set|defined|provided)|undefined|refused|denied|panic|fatal|reject|unhandled|warn|not exist|no such|unexpected|unknown|unsupported|illegal|abort|crash|timed? ?out|broken/i
+// `ECONNREFUSED` and the like.
+const ERRNO = /\bE[A-Z]{4,}\b/
 // What a runtime or a package manager prints around an error, and never the error itself.
 const AROUND = /^\s*(?:at .+|File ".+", line \d+.*|\^+|Node\.js v[\d.]+|Traceback \(most recent call last\):|throw .*|raise .*|npm (?:ERR!|error)(?: .*)?|.*ELIFECYCLE.*|error Command failed with exit code \d+\.?)\s*$/
 // `Invalid environment variables:`, with the settings on the lines below.
 const HEADING = /^\W*(?:(?:\w*Error|error)\W+)?(?:invalid|missing|required)(?: or \w+)?(?: required)? (?:environment|env|config(?:uration)?)(?: variables?| vars?)?\W*$/i
-// Something else in the same line that a missing setting doesn't explain.
-const OTHER_TROUBLE = /cannot find|is not a (?:function|constructor)|\b(?:TypeError|ReferenceError|SyntaxError|ImportError|ModuleNotFoundError|AttributeError|NameError)\b|\bE[A-Z]{4,}\b/
-
+// Every word a line that names the key may hold besides it: enough to say a setting is missing, and
+// nothing else. A word off this list could be a second problem, so the line then isn't the key's alone.
+const PLAIN_WORDS = new Set(
+  `a an and are as at be but by check config configuration could defined did does empty env environment error expected file for found from got
+  has have in input invalid is it key missing must no non not null of or please provide provided received required requirederror secret set
+  setting settings should start string the this to undefined unset valid validation validationerror value values var variable variables vars was
+  were with you your zoderror keyerror environmenterror configerror configurationerror assertionerror`.split(/\s+/),
+)
 /**
  * Whether an app's own startup output names one of `keys` as what stopped it, and says nothing else
  * went wrong. Strict on purpose: anything it can't read that way is a fail, never an `unknown`.
@@ -120,14 +127,13 @@ export function stoppedByKeyAlone(output: string, keys: readonly string[]): bool
     if (line.trim() === '' || AROUND.test(line)) continue
     // Node quotes the line that threw, with a caret below it.
     if (/^\s*\^+\s*$/.test(lines[i + 1] ?? '')) continue
-    const settings = line.match(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g) ?? []
     const own = keys.filter((k) => new RegExp(`(?<![A-Za-z0-9_])${k}(?![A-Za-z0-9_])`).test(line))
-    if (OTHER_TROUBLE.test(line)) return false
     if (own.length === 0) {
-      if (TROUBLE.test(line) && !HEADING.test(line)) return false
+      if ((TROUBLE.test(line) || ERRNO.test(line)) && !HEADING.test(line)) return false
       continue
     }
-    if (settings.some((s) => !keys.includes(s))) return false
+    const words = keys.reduce((l, k) => l.replaceAll(k, ' '), line).match(/[A-Za-z0-9_']+/g) ?? []
+    if (words.map((w) => w.toLowerCase().replaceAll("'", '')).some((w) => w !== '' && !PLAIN_WORDS.has(w))) return false
     // Naming the key is not enough: the line, or the heading above it, has to say it's wrong.
     if (TROUBLE.test(line) || lines.slice(Math.max(0, i - 10), i).some((l) => HEADING.test(l))) named = true
   }

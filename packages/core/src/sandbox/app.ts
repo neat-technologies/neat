@@ -463,7 +463,7 @@ export async function withSandboxedApp<T>(
     // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
     const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
     if (way && settings?.database) {
-      database = await way.database({ exec, dir, settings: { ...settings, database: settings.database }, run: way, image, limits, network, ...(user ? { user } : {}), hold: (c) => void resources.containers.push(c) })
+      database = await way.database({ exec, dir, settings: { ...settings, database: settings.database }, run: way, image, limits, network, ...(user ? { user } : {}), hold: (kind, name) => void (kind === 'container' ? resources.containers : resources.networks).push(name) })
       if (!database.ok && database.why === 'database') return fail('database-failed', "the run's empty database did not become ready")
       if (!database.ok) return fail('migrations-failed', `the repo's own ${database.why === 'seed' ? 'seed' : 'migrations'} failed on an empty database`)
       host = database.container

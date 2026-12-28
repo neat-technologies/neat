@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { bootCompose } from './compose-boot.js'
 import { planComposeBoot } from './compose-plan.js'
-import { runInSandbox } from './docker.js'
+import { createInternalNetwork, removeNetwork, runInSandbox } from './docker.js'
 import { POSTGRES_IMAGE, POSTGRES_PORT, POSTGRES_SERVICE } from './seeded-postgres.js'
 import type { EmptyDatabase, EmptyDatabaseOptions, PreparedStep } from './settings-run.js'
 import { packageManagerOf } from './test-scope.js'
@@ -73,13 +73,22 @@ export async function emptyDatabase(o: EmptyDatabaseOptions): Promise<EmptyDatab
   })
   if (!plan.ok) return { ok: false, why: 'database', teardown: async () => undefined }
   const services = plan.services.map((s) => ({ ...s, aliases: [...new Set([...s.aliases, ...db.aliases])] }))
-  const boot = await bootCompose({ exec, checkout: o.dir, services, ...(o.network ? { network: o.network } : {}) })
-  const failed = async (why: 'database' | PreparedStep): Promise<EmptyDatabase> => {
+  const own = o.network ? null : `neat-sandbox-db-${randomBytes(6).toString('hex')}`
+  if (own) {
+    o.hold('network', own)
+    if (!(await createInternalNetwork(exec, own))) return { ok: false, why: 'database', teardown: async () => undefined }
+  }
+  const boot = await bootCompose({ exec, checkout: o.dir, services, network: o.network ?? own! })
+  const teardown = async (): Promise<void> => {
     await boot.teardown()
+    if (own) await removeNetwork(exec, own)
+  }
+  const failed = async (why: 'database' | PreparedStep): Promise<EmptyDatabase> => {
+    await teardown()
     return { ok: false, why, teardown: async () => undefined }
   }
   const started = boot.services[0]
-  if (started?.container) o.hold(started.container)
+  if (started?.container) o.hold('container', started.container)
   if (!started || started.state !== 'ready') return failed('database')
   for (const name of db.databases.slice(1)) {
     const made = await exec('docker', ['exec', started.container, 'createdb', '-U', db.user, name], { timeoutMs: 30_000 })
@@ -90,7 +99,7 @@ export async function emptyDatabase(o: EmptyDatabaseOptions): Promise<EmptyDatab
   for (const [step, command] of steps) {
     if (!command) continue
     const name = `neat-sandbox-${step}-${randomBytes(6).toString('hex')}`
-    o.hold(name)
+    o.hold('container', name)
     const r = await runInSandbox(exec, { image: o.image, name, command, network, limits: o.limits, env: o.settings.env, ...(o.user ? { user: o.user } : {}) })
     if (r.code !== 0 || r.timedOut) {
       o.run.failed.set(o.dir, step)
@@ -98,5 +107,5 @@ export async function emptyDatabase(o: EmptyDatabaseOptions): Promise<EmptyDatab
     }
     o.run.ran.add(step)
   }
-  return { ok: true, network, container: started.container, teardown: () => boot.teardown() }
+  return { ok: true, network, container: started.container, teardown }
 }

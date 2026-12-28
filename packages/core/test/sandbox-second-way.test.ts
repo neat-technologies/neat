@@ -151,7 +151,7 @@ describe('the tests check with a repo’s example settings (neat#2485)', () => {
     const r = await gate('tests', base, head)
     expect(r.status, r.detail).toBe(status)
     expect(r.log).toEqual(log)
-    expect(r.detail).not.toContain('example')
+    expect(r.detail).not.toMatch(/ran with|also tried/)
   })
 
   it('passes a change that adds a setting, and names it to set before deploying', async () => {
@@ -229,6 +229,8 @@ describe('a check that boots the app, with example settings (neat#2485)', () => 
     ['it also breaks for another reason', { says: 'Error: MAIL_API_KEY is required\nError: relation "users" does not exist\n' }],
     ['it breaks for another reason and never names the key', { broken: true }],
     ['the same line says something else is wrong', { says: "Error: MAIL_API_KEY missing: Cannot find module './mail'\n" }],
+    ['the same line says so in other words', { says: 'Error: MAIL_API_KEY missing, users table gone\n' }],
+    ['the next line says so without calling it an error', { says: 'Error: MAIL_API_KEY is required\nrelation "users" does not exist\n' }],
     ['another setting is missing too', { says: 'Error: MAIL_API_KEY and OTHER_MODE are required\n' }],
     ['it only mentions the key', { says: 'using MAIL_API_KEY from the environment\n' }],
     ['it says nothing', { says: '' }],
@@ -251,6 +253,9 @@ describe('an app that says what stopped it', () => {
     'Invalid environment variables: {\n  NEW_KEY: [ "Required" ]\n}\n',
     'Invalid environment variables:\n  NEW_KEY\n',
     'KeyError: NEW_KEY not set\n',
+    "KeyError: 'NEW_KEY'\n",
+    'Missing required environment variable: NEW_KEY\n',
+    'Error: Please provide a valid NEW_KEY in the environment\n',
   ])('is read as the key alone: %j', (out) => expect(stoppedByKeyAlone(out, ['NEW_KEY'])).toBe(true))
 
   it.each([

@@ -45,7 +45,7 @@ export function parseEnvFile(text: string): Values {
 
 /** A value that stands for one somebody has to fill in. */
 export function isPlaceholder(value: string): boolean {
-  return value.trim() === '' || /\*{3}/.test(value) || /^\*+$/.test(value) || /<[A-Za-z][^<>]*>/.test(value) || /\[[A-Z][A-Z0-9 _-]*\]/.test(value) || /\byour[-_]/i.test(value)
+  return value.trim() === '' || /\*{3}/.test(value) || /^\*+$/.test(value) || /<[A-Za-z][^<>]*>/.test(value) || /\[[A-Z][A-Z0-9 _-]*\]/.test(value) || /(?<![A-Za-z])your[-_]/i.test(value)
 }
 
 const SECRET_WORDS = new Set('APP AUTH NEXTAUTH BETTER NEXT DJANGO FLASK SESSION COOKIE JWT ACCESS REFRESH CSRF ENCRYPTION SIGNING HASH PASSWORD TOKEN SECRET KEY SALT BASE'.split(' '))

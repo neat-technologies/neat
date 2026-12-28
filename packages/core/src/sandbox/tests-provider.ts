@@ -349,7 +349,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           let unready: Extract<EmptyDatabase, { ok: false }> | undefined
           const attempt = async (workers: number, runTimeoutMs = limits.runTimeoutMs) => {
             // Every run of the tests gets a database of its own, so no run sees another's rows.
-            const db = way && settings?.database ? await way.database({ exec, dir, settings: { ...settings, database: settings.database }, run: way, image: tag, limits, hold: (c) => void resources.containers.push(c) }) : undefined
+            const db = way && settings?.database ? await way.database({ exec, dir, settings: { ...settings, database: settings.database }, run: way, image: tag, limits, hold: (kind, name) => void (kind === 'container' ? resources.containers : resources.networks).push(name) }) : undefined
             if (db && !db.ok) {
               unready = db
               return { code: DOCKER_REFUSED, stdout: '', stderr: '', timedOut: false, durationMs: 0, outOfMemory: false }

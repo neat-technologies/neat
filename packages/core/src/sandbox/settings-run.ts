@@ -50,7 +50,8 @@ export interface EmptyDatabaseOptions {
   network?: string
   /** The user the image's commands run as, when it would run them as root. */
   user?: string
-  hold(container: string): void
+  /** Register what this makes, so a stopped run removes it. */
+  hold(kind: 'container' | 'network', name: string): void
 }
 
 export interface SettingsRun {
