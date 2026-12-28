@@ -251,6 +251,11 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   have pushed. Over NEAT's hosted MCP, pass that full SHA as `commit` to
   `recon_run`, and the run id it answers with (or the same `commit`) to
   `recon_status`.
+- **No test ran is not a pass.** When base ran tests and the change leaves
+  none, `tests` is `unknown` (`no-tests-ran`), which blocks: if your change took
+  the tests away, put them back or tell the user. With no tests on either side
+  it is a pass marked as having nothing to check, or `no-tests-ran` when the
+  runner exits with an error. Neither proves anything about the change.
 - **Directives are the user's.** A deploy, a credential or a dependency outside
   the repo is reported for the user to fix. Pass it on; don't work around it.
 - **The suite is `.neat/recon.yml`.** It holds policy only: budgets, platforms,
