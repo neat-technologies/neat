@@ -31,7 +31,7 @@ export interface RegistryEntry {
   notes?: string
 }
 
-const RegistrySchema = z.record(z.object({ versions: z.array(VersionEntrySchema) }))
+const RegistrySchema = z.record(z.string(), z.object({ versions: z.array(VersionEntrySchema) }))
 
 // Validate the seed JSON at module load time — catches malformed entries fast.
 const _validated = RegistrySchema.parse(registryJson)

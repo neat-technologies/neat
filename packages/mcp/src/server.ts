@@ -7,11 +7,13 @@
 // opens no stdio and starts no poll.
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { HttpClient } from './client.js'
 import type { ConnectorDeps } from './connectors.js'
 import { runWithBindingLine } from './format.js'
 import { registerResources } from './resources.js'
 import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
+import { listedTools } from './tool-list.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
 import type { ReconToolDeps } from './tools/recon-deps.js'
 
@@ -89,8 +91,8 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     ...(options.clientFor ? { clientFor: options.clientFor } : {}),
     ...(remote ? { remote: true } : {}),
   }
-  for (const def of allTools) {
-    if (hidden.has(def.name)) continue
+  const served = allTools.filter((def) => !hidden.has(def.name))
+  for (const def of served) {
     const handler = def.build(ctx)
     // Each call runs in this server's binding scope, so a host with many servers in one process stamps every
     // result and error with the project that answered it (format.ts).
@@ -98,6 +100,9 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
       bindingLine === undefined ? handler : (...args) => runWithBindingLine(bindingLine, () => handler(...args))
     server.tool(def.name, def.description, def.schema, scoped)
   }
+  // NEAT answers the list itself (tool-list.ts), so it names exactly the tools registered above.
+  let listed: Tool[] | undefined
+  server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: (listed ??= listedTools(served)) }))
 
   // Resources sit alongside tools: same data, different access pattern. Read
   // the per-node resource for raw attrs+edges JSON; subscribe to the incidents

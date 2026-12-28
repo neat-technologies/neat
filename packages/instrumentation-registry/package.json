@@ -1,6 +1,6 @@
 {
   "name": "@neat.is/instrumentation-registry",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Curated OTel instrumentation coverage dataset for the NEAT installer",
   "license": "Apache-2.0",
   "homepage": "https://neat.is",
@@ -39,7 +39,7 @@
   },
   "dependencies": {
     "semver": "^7.6.0",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/semver": "^7.5.8",

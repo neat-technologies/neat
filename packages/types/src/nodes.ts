@@ -258,7 +258,7 @@ export type ColumnAttr = z.infer<typeof ColumnAttrSchema>
 export const FlagDefinitionSchema = z.object({
   state: z.string(),
   defaultVariant: z.string().nullable(),
-  variants: z.record(z.unknown()),
+  variants: z.record(z.string(), z.unknown()),
   targeting: z.unknown().optional(),
 })
 export type FlagDefinition = z.infer<typeof FlagDefinitionSchema>
@@ -334,7 +334,7 @@ export const InfraNodeSchema = z.object({
   // the selector covers; on a `k8s-deployment`, its container ports. Field names
   // per kind are listed in docs/contracts/connectors.md §10. Replaced whole by
   // each successful read. Optional growth (ADR-031); no version step.
-  observedSpec: z.record(z.unknown()).optional(),
+  observedSpec: z.record(z.string(), z.unknown()).optional(),
   // Set when a NEAT connector write changed this resource, such as a HubSpot object
   // type (ADR-295 decision 9). Optional growth. The same shape as NeatWriteMarkSchema,
   // spelled out because that schema is declared further down, beside the other node
@@ -821,7 +821,7 @@ export const WorkflowNodeSchema = z.object({
   // The npm packages outside n8n's own that its steps come from (ADR-293 decision 10).
   communityPackages: z.array(z.string()).optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
-  observedSpec: z.record(z.unknown()).optional(),
+  observedSpec: z.record(z.string(), z.unknown()).optional(),
   // Set when a NEAT connector write changed this workflow (ADR-295 decision 9, ADR-299).
   neatWrite: NeatWriteMarkSchema.optional(),
 })

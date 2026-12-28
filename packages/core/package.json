@@ -115,7 +115,7 @@
     "tree-sitter-rust": "0.21.0",
     "tree-sitter-typescript": "^0.21.2",
     "yaml": "2.8.3",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@neat.is/action": "*",

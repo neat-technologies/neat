@@ -63,6 +63,21 @@ describe('createNeatMcpServer', () => {
     expect(client.getInstructions()).toBe(NEAT_SERVER_INSTRUCTIONS)
   })
 
+  it('lists each argument with its description and bounds, closed objects, and unions as anyOf', async () => {
+    const client = await connect(createNeatMcpServer({ client: slowClient([], 0) }))
+    const { tools } = await client.listTools()
+    for (const tool of tools) {
+      const def = allTools.find((t) => t.name === tool.name)!
+      const listed = (tool.inputSchema.properties ?? {}) as Record<string, { description?: string }>
+      expect(Object.keys(listed).sort()).toEqual(Object.keys(def.schema).sort())
+      for (const [arg, schema] of Object.entries(def.schema)) expect(listed[arg]!.description).toBe((schema as { description?: string }).description)
+      expect(tool.inputSchema.additionalProperties).toBe(false)
+      expect(JSON.stringify(tool.inputSchema)).not.toContain('"oneOf"')
+    }
+    const conditions = tools.find((t) => t.name === 'check_conditions')!.inputSchema.properties!.conditions
+    expect(conditions).toMatchObject({ type: 'array', minItems: 1, maxItems: 50, items: { anyOf: expect.any(Array) } })
+  })
+
   it('drops the extend family for a remote server, as the HTTP entry point does', async () => {
     const local = await connect(createNeatMcpServer({ client: slowClient([], 0) }))
     const remote = await connect(createNeatMcpServer({ client: slowClient([], 0), remote: true }))

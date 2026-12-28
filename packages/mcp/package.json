@@ -56,7 +56,7 @@
     "ignore": "^7.0.0",
     "semver": "^7.8.6",
     "yaml": "^2.5.0",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@neat.is/core": "0.14.4",

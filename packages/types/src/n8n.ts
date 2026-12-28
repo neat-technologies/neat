@@ -99,7 +99,7 @@ const credentialRefId = (ref: unknown): string => {
   return N8N_UNKNOWN_CREDENTIAL_ID
 }
 const N8nCredentialsSchema = z
-  .record(z.unknown())
+  .record(z.string(), z.unknown())
   .optional()
   .catch(undefined)
   .transform((refs): Array<{ type: string; id: string }> | undefined => {
@@ -127,7 +127,7 @@ export const N8nWorkflowSchema = z.object({
   name: z.string().optional(),
   active: z.boolean().optional(),
   nodes: z.array(N8nStepSchema),
-  connections: z.record(z.record(N8nOutputsSchema.nullable())),
+  connections: z.record(z.string(), z.record(z.string(), N8nOutputsSchema.nullable())),
 })
 
 export type N8nWorkflow = z.infer<typeof N8nWorkflowSchema>

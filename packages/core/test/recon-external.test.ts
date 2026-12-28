@@ -113,6 +113,11 @@ describe('checking a posted run', () => {
   it('refuses a time ahead of the clock, a repeated check name, and too many checks', () => {
     expect(refused(body({ ranAt: '2999-01-01T00:00:00Z' }))).toBe('ranAt is in the future')
     expect(refused(body({ ranAt: 'yesterday' }))).toContain('ISO 8601')
+    for (const ranAt of ['2026-12-20T10:00:00', '2026-12-20T25:00Z', '2026-12-20']) expect(refused(body({ ranAt }))).toContain('ISO 8601')
+    for (const ranAt of ['2026-12-20T10:00Z', '2026-12-20T10:00+01:00', '2026-12-20T10:00:00.5Z']) expect(parseExternalQaRun(body({ ranAt }))).toHaveProperty('run')
+    expect(refused(body({ checks: [{ name: 'book' }] }))).toBe('checks[0].status is missing')
+    expect(refused(body({ checks: [{ name: 'book', status: 'broken' }] }))).toBe('checks[0].status must be one of pass, fail, unknown')
+    expect(refused(body({ source: 7 }))).toBe('source must be a string')
     expect(refused(body({ checks: [{ name: 'a', status: 'pass' }, { name: 'a', status: 'fail' }] }))).toContain('checks[1].name')
     expect(refused(body({ checks: Array.from({ length: 201 }, (_, i) => ({ name: `${i}`, status: 'pass' })) }))).toBe('checks must be at most 200')
   })

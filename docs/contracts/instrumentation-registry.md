@@ -43,7 +43,7 @@ On main, `resolve` returns the first matching version entry flattened into a `Re
 
 The registry ships on its own minor/patch cadence, decoupled from `neat.is`. `@neat.is/core` depends on it at a compatible range so registry refreshes reach users without bumping NEAT. This independent-versioning benefit is the structurally-unique reason the registry splits out while the rest of the substrate stays unified (ADR-086 §4). First published version is `1.0.0`; the schema is treated as stable from launch.
 
-On main, the package is at `1.0.1` (`packages/instrumentation-registry/package.json:3`).
+On main, the package is at `1.0.2` (`packages/instrumentation-registry/package.json:3`).
 
 ## 5. The registry stays outside the publish lockstep; core pins it by caret range
 
