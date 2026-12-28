@@ -40,5 +40,7 @@ export function upsertRouteNode(graph: NeatGraph, node: RouteNode): boolean {
     graph.removeNodeAttribute(node.id, 'prefixSource' as never)
     graph.removeNodeAttribute(node.id, 'prefixSettings' as never)
   }
+  // The same for a prefix that can't be read: one declaration with a full path settles it.
+  if (existing.prefixUnresolved && !node.prefixUnresolved) graph.removeNodeAttribute(node.id, 'prefixUnresolved' as never)
   return false
 }
