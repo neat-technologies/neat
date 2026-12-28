@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parse as parseYaml } from 'yaml'
+import { parseYaml } from '../safe-parse.js'
 import { findComposeFile, type ComposeService } from '../extract/shared.js'
 import { isCommitted, isCommittedFile } from './context.js'
 import { withoutOutsideDatabases } from './outside-address.js'

@@ -23,7 +23,7 @@ import {
   type Exec,
   type SandboxLimits,
 } from './docker.js'
-import { browserDockerfile, fromImage, planTests, toolsLayerFailed, type SandboxRuntime } from './runtime.js'
+import { browserDockerfile, fromImage, PLAYWRIGHT_NODE_IMAGE, planTests, toolsLayerFailed, type SandboxRuntime } from './runtime.js'
 import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
@@ -292,6 +292,10 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             const browserTag = `${tag}-browsers`
             const swapped = fromImage(source, browserTag)
             if (!swapped) return result('unknown', 'the tests image could not be planned on a browser base', { ...blankRun, outcome: 'browser-unavailable' })
+            const here = await exec('docker', ['image', 'inspect', '--format', '{{.Id}}', PLAYWRIGHT_NODE_IMAGE], { timeoutMs: 30_000 })
+            if (here.code !== 0 && (await exec('docker', ['pull', '--quiet', PLAYWRIGHT_NODE_IMAGE], { timeoutMs: limits.buildTimeoutMs })).code !== 0) {
+              return result('unknown', "NEAT could not fetch the Node image it installs the tests' browsers with, so the tests could not run", { ...blankRun, outcome: 'browser-unavailable' })
+            }
             const layer = path.join(scratch, 'browsers')
             await fs.mkdir(layer, { recursive: true })
             await fs.writeFile(path.join(layer, 'Dockerfile'), browserDockerfile(swapped.base, plan.browsers))

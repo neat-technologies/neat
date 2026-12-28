@@ -13,8 +13,9 @@ import {
   type AppResponse,
   type BootFailure,
 } from './app.js'
-import { bootCompose, type BootedService, type ServiceState } from './compose-boot.js'
+import { bootCompose, notReadyText, type BootedService, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
+import { leavesRepository } from './context.js'
 import { createInternalNetwork, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec } from './docker.js'
 import { STUB_LIMITS } from './stub-container.js'
 
@@ -27,6 +28,7 @@ import { STUB_LIMITS } from './stub-container.js'
 export const SERVICE_STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUnknownReason> = {
   'build-failed': 'build-failed',
   'layer-failed': 'sandbox-unavailable',
+  'outside-repo': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
   'user-refused': 'sandbox-unavailable',
@@ -51,6 +53,9 @@ export type ComposeRun<T> =
   | { ok: true; value: T; notes: string[] }
   | { ok: false; reason?: GateUnknownReason; detail: string; notes: string[] }
 
+/** A compose file that is a link out of the repository is never read: what it names is not the repo's (sandbox-qa.md section 1). */
+export const COMPOSE_OUTSIDE_REPO = 'the compose file points outside the repository, so NEAT did not read it'
+
 /** The checkout's compose file, when it has one: the switch between one app and a topology. */
 export async function composeFileOf(dir: string): Promise<string | null> {
   return findComposeFile(dir)
@@ -66,6 +71,7 @@ export async function withComposeTopology<T>(
   composeFile: string,
   fn: (topology: ComposeTopology) => Promise<T>,
 ): Promise<ComposeRun<T>> {
+  if (await leavesRepository(dir, composeFile)) return { ok: false, reason: 'sandbox-unavailable', detail: COMPOSE_OUTSIDE_REPO, notes: [] }
   const raw = await readComposeServices(composeFile).catch(() => null)
   if (!raw) return { ok: false, reason: 'no-runtime-plan', detail: 'the compose file could not be read', notes: [] }
   const plan = planComposeBoot({ services: raw })
@@ -100,7 +106,7 @@ export async function withComposeTopology<T>(
         const state = b && b.state !== 'ready' ? b.state : undefined
         // A state says whose; with none, a service the boot never started is NEAT's, one with no port the repo's.
         const reason = state ? SERVICE_STATE_REASON[state] : !b ? 'sandbox-unavailable' : 'no-runtime-plan'
-        t = { ok: false, service: name, reason, detail: `${name} is not ready${state ? ` (${state})` : ''}` }
+        t = { ok: false, service: name, reason, detail: notReadyText(name, state) }
       } else {
         t = { ok: true, service: name, send: driverSend(exec, network, `http://${planned.aliases[0]}:${b.port}`, id) }
       }

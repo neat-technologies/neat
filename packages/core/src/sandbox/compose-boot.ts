@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DRIVER_IMAGE } from './app.js'
-import { copyBuildContext, envNote } from './context.js'
+import { copyBuildContext, envNote, lookInCopy } from './context.js'
 import { buildImage, buildImageRetryingFetch, createInternalNetwork, exitedOverForcedUser, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
@@ -22,7 +22,15 @@ import { planImage, toolsLayerFailed, withBuildStep } from './runtime.js'
 // NEAT's side, never the repo's build (neat#2448).
 // `user-refused`: it exited over the unprivileged user NEAT forced on it. `port-guessed`: it never
 // answered on PLANNED_PORT, which nothing declared. Both are NEAT's (neat#2457).
-export type ServiceState = 'ready' | 'build-failed' | 'layer-failed' | 'repo-timeout' | 'service-exited' | 'user-refused' | 'port-guessed'
+// `outside-repo`: its build folder or Dockerfile leads out of the checkout, so nothing was built (section 1).
+export type ServiceState = 'ready' | 'build-failed' | 'layer-failed' | 'outside-repo' | 'repo-timeout' | 'service-exited' | 'user-refused' | 'port-guessed'
+
+/** Why a service in state `outside-repo`, or one that depends on it, isn't ready. Never where the path leads. */
+export const OUTSIDE_REPO = 'a build folder or Dockerfile it needs points outside the checkout, so NEAT did not build it'
+
+/** What a check says of a service that isn't ready: its state, and for `outside-repo` the plain reason. */
+export const notReadyText = (name: string, state?: ServiceState): string =>
+  `${name} is not ready${state === undefined ? '' : state === 'outside-repo' ? `: ${OUTSIDE_REPO}` : ` (${state})`}`
 
 export interface BootedService {
   name: string
@@ -189,7 +197,10 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   const attached = new Set<string>()
   // Planned services whose tools or attach layer didn't build: NEAT's failure, not the repo's.
   const layerFailed = new Set<string>()
+  // Services whose build folder or Dockerfile leads out of the checkout.
+  const outside = new Set<string>()
   let copied: string | null = null
+  let leadsOutside: string[] = []
   for (const s of o.services) {
     let image: string | null = null
     if ('image' in s.source) {
@@ -199,29 +210,32 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       if (!copied) {
         copied = path.join(scratch, 'checkout')
         const report = await copyBuildContext(o.checkout, copied).catch(() => undefined)
+        leadsOutside = report?.leadsOutside ?? []
         const left = report && envNote(report)
         if (left) notes.push(left)
       }
-      const ctx = path.resolve(copied, s.source.build.context)
-      const inside = ctx === copied || ctx.startsWith(copied + path.sep)
       const tag = `neat-compose-${id}-${slug(s)}`
-      const dockerfile = path.resolve(ctx, s.source.build.dockerfile ?? 'Dockerfile')
-      if (inside && dockerfile.startsWith(ctx + path.sep)) {
+      // The build folder and its Dockerfile are paths the repo names: looked up in the copy, and never followed out of it.
+      const { context, dockerfile } = s.source.build
+      const ctx = await lookInCopy(copied, leadsOutside, context)
+      const file = await lookInCopy(copied, leadsOutside, path.isAbsolute(dockerfile ?? '') ? dockerfile! : path.join(context, dockerfile ?? 'Dockerfile'))
+      if (ctx.at === 'outside' || file.at === 'outside') outside.add(s.name)
+      else if (ctx.at === 'inside' && ctx.kind === 'dir') {
         // The repo's Dockerfile, its stages labelled when that's safe, so teardown finds every
         // intermediate by this boot's label (the same path the tests provider takes). It sits
         // outside the context, like app.ts's.
-        const source = await fs.readFile(dockerfile, 'utf8').catch(() => null)
-        if (source === null && s.source.build.dockerfile === undefined) {
+        const source = file.at === 'inside' && file.kind === 'file' ? await fs.readFile(file.real, 'utf8').catch(() => null) : null
+        if (source === null && dockerfile === undefined) {
           // No Dockerfile of its own: NEAT plans the image from the context, as for one app
           // (sandbox-qa.md sections 3 and 7). The plan sits outside the context, like the repo's.
-          const plan = await planImage(ctx)
+          const plan = await planImage(ctx.real)
           if (plan.ok) {
             const written = path.join(scratch, `Dockerfile-${slug(s)}`)
             // A service with no command of its own starts from the start script, so its build runs first (sandbox-qa.md section 3).
             const fromStartScript = s.command === undefined && !s.entrypoint && plan.plan.startCommand !== null
             await fs.writeFile(written, withBuildStep(plan.plan.dockerfile, fromStartScript ? plan.plan.buildCommand : null))
             images.push(tag)
-            const r = await buildImage(exec, { contextDir: ctx, dockerfile: written, tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
+            const r = await buildImage(exec, { contextDir: ctx.real, dockerfile: written, tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
             if (r.code === 0) {
               image = tag
               plannedFor.set(s.name, { runtime: plan.plan.runtime, startCommand: plan.plan.startCommand })
@@ -235,8 +249,8 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
           images.push(tag)
           const target = s.source.build.target
           const r = target
-            ? await exec('docker', ['build', '--quiet', '--label', `${SANDBOX_LABEL}=${id}`, '--file', written, '--target', target, '--tag', tag, ctx], { timeoutMs: o.buildTimeoutMs ?? 600_000 })
-            : await buildImage(exec, { contextDir: ctx, dockerfile: written, tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
+            ? await exec('docker', ['build', '--quiet', '--label', `${SANDBOX_LABEL}=${id}`, '--file', written, '--target', target, '--tag', tag, ctx.real], { timeoutMs: o.buildTimeoutMs ?? 600_000 })
+            : await buildImage(exec, { contextDir: ctx.real, dockerfile: written, tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
           if (r.code === 0) image = tag
         }
       }
@@ -280,7 +294,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       continue
     }
     if (!image) {
-      const state = layerFailed.has(s.name) ? 'layer-failed' : 'build-failed'
+      const state = outside.has(s.name) ? 'outside-repo' : layerFailed.has(s.name) ? 'layer-failed' : 'build-failed'
       states.set(s.name, state)
       out.push({ name: s.name, container: '', state })
       continue

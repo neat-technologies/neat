@@ -87,7 +87,7 @@ describe('user-identity attributes are dropped from incidents', () => {
     // Version 3 is what every ledger scrubbed before this fix is marked with. A literal, not
     // LEDGER_SCRUB_VERSION - 1, so the test fails if the version isn't bumped past it.
     const previous = 3
-    expect(LEDGER_SCRUB_VERSION - 1).toBe(previous)
+    expect(LEDGER_SCRUB_VERSION).toBeGreaterThan(previous)
     await fs.writeFile(ledgerScrubMarkerPath(p), JSON.stringify({ version: previous }) + '\n')
     expect(await scrubLedgerAtRest(p)).toMatchObject({ status: 'rewritten', scrubbed: 1 })
     const text = await fs.readFile(p, 'utf8')

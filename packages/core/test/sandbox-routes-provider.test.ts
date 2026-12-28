@@ -20,7 +20,7 @@ import {
 
 const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 5, ...over })
 
-// `statusFor` is told which checkout is running: the fake remembers the last one built.
+// `statusFor` is told which checkout is running: the fake remembers which each image was built from.
 function fakeDocker(
   opts: {
     statusFor?: (path: string, side: 'base' | 'head') => number | null
@@ -35,15 +35,19 @@ function fakeDocker(
 ) {
   const calls: string[][] = []
   let side: 'base' | 'head' = 'head'
+  const sides = new Map<string, 'base' | 'head'>()
   const exec: Exec = async (cmd, args) => {
     calls.push([cmd, ...args])
     if (args[0] === 'build') {
       // The build reads a copy of the checkout; the marker file says which one.
       side = readFileSync(path.join(args[args.length - 1]!, 'side'), 'utf8') === 'base' ? 'base' : 'head'
+      sides.set(args[args.indexOf('--tag') + 1]!, side)
       if (side === 'base' && opts.failBaseBuild) return ok({ code: 1 })
     }
     if (opts.fail?.includes(args[0]!)) return ok({ code: 1 })
     if (args[0] === 'inspect') return ok({ stdout: `${opts.running ?? true}${opts.exitCode !== undefined ? ` ${opts.exitCode}` : ''}\n` })
+    // Head's image outlives base's, so a start is told by its image, not by the last build.
+    if (args[0] === 'run' && args.includes('--detach')) side = sides.get(args.find((a) => sides.has(a)) ?? '') ?? side
     // The driver is the `run` that is not detached: its last argument is the request list.
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
