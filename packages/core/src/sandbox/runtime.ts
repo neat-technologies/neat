@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import semver from 'semver'
 import { parse as parseToml } from 'smol-toml'
@@ -22,6 +22,8 @@ export interface SandboxImagePlan {
   testRunner: GateTestRunner | null
   // The workspaces the test command runs, when the root has no test script of its own.
   testWorkspaces: string[] | null
+  // Folders with Python tests that the test command doesn't reach.
+  testsNotRun?: string[]
   // Why there is no test command, for the condition's detail.
   noTestsReason: string | null
   startCommand: string[] | null
@@ -48,6 +50,7 @@ export interface SandboxPlan {
   testCommand: string[]
   testRunner: GateTestRunner | null
   testWorkspaces: string[] | null
+  testsNotRun?: string[]
   browsers: BrowserSetup | null
 }
 
@@ -373,31 +376,39 @@ const PYTHON_TEST_FILE = /^test_.*\.py$|_test\.py$/
 // How much of a checkout the test-runner choice reads (sandbox-qa.md section 3).
 const PYTHON_SCAN_FILES = 200
 const PYTHON_SCAN_BYTES = 64 * 1024
+// How many folders the look through a Django project's apps opens.
+const DJANGO_SCAN_FOLDERS = 2_000
+// Django's runner takes test*.py; a project's pytest settings often add *_tests.py.
+const DJANGO_TEST_FILE = /^test.*\.py$|_tests?\.py$/
 
 /** The test files and conftest.py files under `rel`, at most PYTHON_SCAN_FILES, skipping dot and venv directories. */
-async function pythonTestFiles(dir: string, rel: string, out: string[], depth = 0): Promise<void> {
-  if (out.length >= PYTHON_SCAN_FILES || depth > 6) return
-  const entries = await fs.readdir(path.join(dir, rel), { withFileTypes: true }).catch(() => [])
+async function pythonTestFiles(dir: string, rel: string, out: string[], depth = 0, named = (file: string): boolean => PYTHON_TEST_FILE.test(path.basename(file)), folders = { left: Infinity }): Promise<void> {
+  if (out.length >= PYTHON_SCAN_FILES || depth > 6 || folders.left-- <= 0) return
+  // Sorted, so a limit cuts at the same place on base and on head.
+  const entries = (await fs.readdir(path.join(dir, rel), { withFileTypes: true }).catch(() => [])).sort((a, b) => (a.name < b.name ? -1 : 1))
   for (const e of entries) {
     if (out.length >= PYTHON_SCAN_FILES) return
     const child = rel ? `${rel}/${e.name}` : e.name
     if (e.isDirectory()) {
-      if (!e.name.startsWith('.') && e.name !== '__pycache__' && e.name !== 'node_modules' && !/^(venv|env)$/.test(e.name)) await pythonTestFiles(dir, child, out, depth + 1)
-    } else if (e.isFile() && (PYTHON_TEST_FILE.test(e.name) || e.name === 'conftest.py')) {
+      if (!e.name.startsWith('.') && e.name !== '__pycache__' && e.name !== 'node_modules' && !/^(venv|env)$/.test(e.name)) await pythonTestFiles(dir, child, out, depth + 1, named, folders)
+    } else if (e.isFile() && (named(child) || e.name === 'conftest.py')) {
       out.push(child)
     }
   }
 }
 
+/** The folders in `rel` a Python package could sit in, sorted. */
+async function plainFolders(dir: string, rel: string): Promise<string[]> {
+  return (await fs.readdir(path.join(dir, rel), { withFileTypes: true }).catch(() => []))
+    .filter((e) => e.isDirectory() && PLAIN_FOLDER.test(e.name) && !/^(venv|env|node_modules)$/.test(e.name))
+    .map((e) => (rel ? `${rel}/${e.name}` : e.name))
+    .sort()
+}
+
 /** `tests.py` where Django and small apps keep it: the root, one folder down, or `src/<app>/`. */
 async function testsPyFiles(dir: string): Promise<string[]> {
-  const folders = async (rel: string) =>
-    (await fs.readdir(path.join(dir, rel), { withFileTypes: true }).catch(() => []))
-      .filter((e) => e.isDirectory() && PLAIN_FOLDER.test(e.name) && !/^(venv|env|node_modules)$/.test(e.name))
-      .map((e) => (rel ? `${rel}/${e.name}` : e.name))
-      .sort()
   const out: string[] = []
-  for (const folder of ['', ...(await folders('')), ...(await folders('src'))]) {
+  for (const folder of ['', ...(await plainFolders(dir, '')), ...(await plainFolders(dir, 'src'))]) {
     const file = folder ? `${folder}/tests.py` : 'tests.py'
     if (out.length < PYTHON_SCAN_FILES && (await exists(path.join(dir, file)))) out.push(file)
   }
@@ -406,11 +417,64 @@ async function testsPyFiles(dir: string): Promise<string[]> {
 // A folder name safe on a command line, and one a Python package can have.
 const PLAIN_FOLDER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/
 
+/** The folder of a Django project's `manage.py`, or null when the checkout isn't clearly one project. */
+async function djangoProject(dir: string): Promise<string | null> {
+  const isManage = async (folder: string): Promise<boolean> => {
+    const text = await readHead(path.join(dir, folder, 'manage.py'))
+    return text !== null && /\bdjango\.core\.management\b/.test(text) && /\bexecute_from_command_line\s*\(/.test(text)
+  }
+  for (const folder of ['.', 'src']) if (await isManage(folder)) return folder
+  const found: string[] = []
+  for (const folder of await plainFolders(dir, '')) if (await isManage(folder)) found.push(folder)
+  return found.length === 1 ? found[0]! : null
+}
+
+const isDjangoTest = (file: string): boolean => DJANGO_TEST_FILE.test(path.basename(file))
+
+/** Whether a file defines a test. Its name alone doesn't say: `test_settings.py` is a common settings module. */
+async function definesTest(dir: string, file: string): Promise<boolean> {
+  return path.basename(file) !== 'conftest.py' && /^\s*(async\s+)?def test/m.test((await readHead(path.join(dir, file))) ?? '')
+}
+
+/**
+ * The folders that hold tests and that a run from `start` doesn't reach, outermost only. `unittest` and Django's
+ * runner take `test*.py` in `start` and in the packages below it; pytest takes all of `start`, or only `named` files.
+ */
+async function testsNotRun(dir: string, run: { start: string; pytest: boolean; named: readonly string[] }): Promise<string[]> {
+  const top = run.start === '.' ? '' : `${run.start}/`
+  const inPackages = (file: string): boolean => {
+    for (let at = path.posix.dirname(file); at !== '.' && `${at}/` !== top; at = path.posix.dirname(at)) if (!existsSync(path.join(dir, at, '__init__.py'))) return false
+    return true
+  }
+  const reached = (file: string): boolean => {
+    if (run.named.length > 0) return run.named.includes(file)
+    if (!file.startsWith(top)) return false
+    return run.pytest || (/^test.*\.py$/.test(path.basename(file)) && inPackages(file))
+  }
+  const left: string[] = []
+  await pythonTestFiles(dir, '', left, 0, (file) => isDjangoTest(file) && !reached(file), { left: DJANGO_SCAN_FOLDERS })
+  const folders = new Set<string>()
+  for (const file of left) if (await definesTest(dir, file)) folders.add(path.posix.dirname(file))
+  return [...folders].filter((f) => ![...folders].some((other) => f.startsWith(`${other}/`))).sort()
+}
+
+/** The test files in a Django project's app folders, conftest.py included, or none when no file defines a test. */
+async function djangoTestFiles(dir: string, project: string): Promise<string[]> {
+  const files: string[] = []
+  await pythonTestFiles(dir, project === '.' ? '' : project, files, 0, isDjangoTest, { left: DJANGO_SCAN_FOLDERS })
+  for (const f of files) {
+    if (await definesTest(dir, f)) return files
+  }
+  return []
+}
+
 interface PythonTestLayout {
   // The folder test discovery starts in ('.' for test modules at the root), or null with no tests.
   root: string | null
   // Test modules named `tests.py`, read only when no other test was found: pytest collects them by name only.
   testsPy: string[]
+  // The folder of a Django project's `manage.py`, when its tests were found only in its app folders.
+  django: string | null
   // Something in the tests themselves says pytest: a conftest.py, `import pytest`, or a top-level
   // `def test_` function, which unittest's discovery never collects.
   pytestByFiles: boolean
@@ -434,7 +498,19 @@ async function pythonTestLayout(dir: string): Promise<PythonTestLayout> {
   const usual = withTests ?? present ?? (rootModules.some((n) => PYTHON_TEST_FILE.test(n)) ? '.' : null)
   const testsPy = usual === null ? await testsPyFiles(dir) : []
   files.push(...testsPy)
-  const root = usual ?? (testsPy.length === 0 ? null : testsPy.every((f) => f.startsWith('src/')) ? 'src' : '.')
+  // Only when nothing runs today: unittest's discovery in tests/ takes any test*.py, and pytest from
+  // the root collects the whole checkout.
+  let django: string | null = null
+  const besides: string[] = []
+  for (const d of PYTHON_TEST_DIRS) await pythonTestFiles(dir, d, besides, 0, (file) => /^test.*\.py$/.test(path.basename(file)))
+  const runsToday = besides.some((f) => path.basename(f) !== 'conftest.py') || (present !== null && (files.length > 0 || (await namesPytest(dir))))
+  if (withTests === null && usual !== '.' && testsPy.length === 0 && !runsToday) {
+    const project = await djangoProject(dir)
+    const inApps = project === null ? [] : await djangoTestFiles(dir, project)
+    if (inApps.length > 0) django = project
+    files.push(...inApps)
+  }
+  const root = django ?? usual ?? (testsPy.length === 0 ? null : testsPy.every((f) => f.startsWith('src/')) ? 'src' : '.')
   let pytestByFiles = false
   for (const f of files) {
     if (path.basename(f) === 'conftest.py') {
@@ -447,7 +523,7 @@ async function pythonTestLayout(dir: string): Promise<PythonTestLayout> {
       break
     }
   }
-  return { root, testsPy, pytestByFiles }
+  return { root, testsPy, django, pytestByFiles }
 }
 
 async function readHead(file: string): Promise<string | null> {
@@ -485,6 +561,19 @@ function uvSyncFlags(pyproject: string): string {
   ].join('')
 }
 
+/** Whether a folder holds settings for pytest: a file of its own, or a section in one it reads. */
+async function pytestSettings(dir: string): Promise<boolean> {
+  if ((await exists(path.join(dir, 'pytest.ini'))) || (await exists(path.join(dir, 'conftest.py')))) return true
+  const ini = `${(await readText(path.join(dir, 'setup.cfg'))) ?? ''}\n${(await readText(path.join(dir, 'tox.ini'))) ?? ''}`
+  return /^\[(tool:pytest|pytest)\]/m.test(ini) || /^\[tool\.pytest\b/m.test((await readText(path.join(dir, 'pyproject.toml'))) ?? '')
+}
+
+/** Whether the project names pytest: the word in pyproject or a requirements file, or settings at the root. */
+async function namesPytest(dir: string): Promise<boolean> {
+  for (const name of ['pyproject.toml', ...PYTHON_REQUIREMENTS]) if ((await readText(path.join(dir, name)))?.includes('pytest')) return true
+  return pytestSettings(dir)
+}
+
 async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
   const pyproject = await readText(path.join(dir, 'pyproject.toml'))
   const hasSetup = await exists(path.join(dir, 'setup.py'))
@@ -500,12 +589,18 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
   const version = pinned ? `3.${pinned[1]}` : DEFAULT_PYTHON
   const installable = hasSetup || (pyproject !== null && /^\[(project|build-system)\]/m.test(pyproject))
 
-  let mentionsPytest = pyproject?.includes('pytest') ?? false
+  // The word in a requirements file is enough, but not for a Django project's app tests: those pytest
+  // runs only with pytest-django or settings of its own.
+  const word = layout.django !== null ? 'pytest-django' : 'pytest'
+  let mentionsPytest = pyproject !== null && pyproject.includes(word)
   for (const name of requirements) {
-    if ((await readText(path.join(dir, name)))?.includes('pytest')) mentionsPytest = true
+    if ((await readText(path.join(dir, name)))?.includes(word)) mentionsPytest = true
   }
-  if ((await exists(path.join(dir, 'pytest.ini'))) || (await exists(path.join(dir, 'conftest.py')))) mentionsPytest = true
-  if (/^\[(tool:pytest|pytest)\]/m.test(((await readText(path.join(dir, 'setup.cfg'))) ?? '') + '\n' + ((await readText(path.join(dir, 'tox.ini'))) ?? ''))) mentionsPytest = true
+  const atRoot = await pytestSettings(dir)
+  if (atRoot) mentionsPytest = true
+  // A project one folder down can keep its pytest settings beside its manage.py.
+  const down = layout.django !== null && layout.django !== '.' ? layout.django : null
+  if (down !== null && (await pytestSettings(path.join(dir, down)))) mentionsPytest = true
   if (layout.pytestByFiles) mentionsPytest = true
 
   const pip = 'pip install --no-cache-dir'
@@ -530,18 +625,23 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
   ].join('\n')
   // unittest only when nothing says pytest: its discovery starts in the tests folder, which needs no
   // __init__.py there (a plain `discover` from the root only walks packages).
-  // A Django project's tests.py files need its own runner, which sets the project up first.
-  let manage: string | null = null
+  // A Django project's tests need its own runner, which sets the project up first.
+  let manage: string | null = layout.django
   if (layout.testsPy.length > 0 && !mentionsPytest) {
     for (const d of ['.', 'src']) if (manage === null && (await exists(path.join(dir, d, 'manage.py')))) manage = d
   }
   const testCommand = mentionsPytest
-    ? ['python', '-m', 'pytest', '-q', ...layout.testsPy]
+    ? // From the root when its settings are there, else from the folder of manage.py, where pytest-django looks for it.
+      down !== null && !atRoot ? ['sh', '-c', `cd ${down} && python -m pytest -q`] : ['python', '-m', 'pytest', '-q', ...layout.testsPy]
     : manage !== null ? ['sh', '-c', `cd ${manage} && python manage.py test`] : ['python', '-m', 'unittest', 'discover', ...(layout.root && layout.root !== '.' ? ['-s', layout.root] : [])]
+  // pytest from the root collects what the project tells it to.
+  const everywhere = mentionsPytest && layout.testsPy.length === 0 && (down === null || atRoot)
+  const notRun = !hasTests || everywhere ? [] : await testsNotRun(dir, { start: manage ?? down ?? layout.root ?? '.', pytest: mentionsPytest, named: mentionsPytest ? layout.testsPy : [] })
   return {
     ok: true,
     plan: {
       runtime: 'python',
+      ...(notRun.length > 0 ? { testsNotRun: notRun } : {}),
       dockerfile,
       testCommand: hasTests ? testCommand : null,
       testRunner: hasTests ? (mentionsPytest ? 'pytest' : 'unittest') : null,
@@ -571,7 +671,7 @@ export async function planImage(dir: string, opts: PlanOptions = {}): Promise<Sa
 export async function planTests(dir: string, opts: PlanOptions = {}): Promise<SandboxPlanResult> {
   const image = await planImage(dir, opts)
   if (!image.ok) return image
-  const { runtime, dockerfile, testCommand, testRunner, testWorkspaces, noTestsReason, browsers } = image.plan
+  const { runtime, dockerfile, testCommand, testRunner, testWorkspaces, testsNotRun, noTestsReason, browsers } = image.plan
   if (testCommand === null) return { ok: false, reason: noTestsReason ?? 'no tests were found', noTests: true }
-  return { ok: true, plan: { runtime, dockerfile, testCommand, testRunner, testWorkspaces, browsers } }
+  return { ok: true, plan: { runtime, dockerfile, testCommand, testRunner, testWorkspaces, ...(testsNotRun ? { testsNotRun } : {}), browsers } }
 }
