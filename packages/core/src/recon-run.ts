@@ -470,7 +470,8 @@ export async function readShipAnswer(
   const o = b.override
   const at = str(o?.at)
   const expiresAt = str(o?.expiresAt)
-  const override = (o?.by === 'owner' || o?.by === 'admin') && at && expiresAt ? { by: o.by, at, expiresAt } : undefined
+  const by = o?.by === 'owner' || o?.by === 'admin' ? o.by : undefined
+  const override: ReconShipAnswer['override'] = by && at && expiresAt ? { by, at, expiresAt } : undefined
   const runId = str(b.runId)
   return {
     for: kind,
