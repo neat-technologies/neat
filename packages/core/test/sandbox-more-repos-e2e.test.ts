@@ -49,6 +49,16 @@ const ADD_BROKEN = 'def add(a, b):\n    return a - b\n'
 const CASE = 'import unittest\nfrom lib import add\n\nclass AddTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n'
 const pkg = (v: unknown): string => JSON.stringify(v)
 
+const DJANGO_APPS: Files = {
+  'requirements.txt': 'django==5.2\n',
+  'server/manage.py': "import os, sys\nos.environ.setdefault('DJANGO_SETTINGS_MODULE', 'settings')\nfrom django.core.management import execute_from_command_line\nexecute_from_command_line(sys.argv)\n",
+  'server/settings.py': "SECRET_KEY = 'test'\nINSTALLED_APPS = ['shop']\nDATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}}\n",
+  'server/lib.py': ADD,
+  'server/shop/__init__.py': '',
+  'server/shop/tests/__init__.py': '',
+  'server/shop/tests/test_add.py': CASE.replace('import unittest\n', 'from django.test import TestCase\n').replace('unittest.TestCase', 'TestCase'),
+}
+
 const FIXTURES: Array<{ name: string; files: Files; noop: Files; broken: Files }> = [
   {
     // Two top-level folders and no build system: pip can't install it, and its tests need a group.
@@ -82,6 +92,18 @@ const FIXTURES: Array<{ name: string; files: Files; noop: Files; broken: Files }
     },
     noop: { 'NOTES.txt': 'x\n' },
     broken: { 'src/lib.py': ADD_BROKEN },
+  },
+  {
+    name: 'a Django project one folder down, with its tests in its app folders',
+    files: DJANGO_APPS,
+    noop: { 'NOTES.txt': 'x\n' },
+    broken: { 'server/lib.py': ADD_BROKEN },
+  },
+  {
+    name: 'the same project set up for pytest',
+    files: { ...DJANGO_APPS, 'requirements.txt': 'django==5.2\npytest-django==4.11.1\n', 'pytest.ini': '[pytest]\nDJANGO_SETTINGS_MODULE = settings\n' },
+    noop: { 'NOTES.txt': 'x\n' },
+    broken: { 'server/lib.py': ADD_BROKEN },
   },
   {
     // The packages have no build of their own: the root compiles them all.
@@ -159,6 +181,13 @@ describe.skipIf(!run)('repo shapes the tests sandbox runs, in real Docker', () =
   it("doesn't pass a Django project whose tests.py is startapp's empty stub", async () => {
     const django = FIXTURES.find((f) => f.name.startsWith('a Django'))!
     const r = await judge({ ...django.files, 'src/shop/tests.py': 'from django.test import TestCase\n\n# Create your tests here.\n' }, django.broken)
+    expect(r).toMatchObject({ status: 'unknown', reason: 'no-tests-ran' })
+  }, 900_000)
+
+  it("doesn't pass a Django project whose runner finds none of its app tests", async () => {
+    // Django's discovery only walks packages, and these folders have no __init__.py.
+    const { 'server/shop/__init__.py': _shop, 'server/shop/tests/__init__.py': _tests, ...files } = DJANGO_APPS
+    const r = await judge(files, { 'server/lib.py': ADD_BROKEN })
     expect(r).toMatchObject({ status: 'unknown', reason: 'no-tests-ran' })
   }, 900_000)
 
