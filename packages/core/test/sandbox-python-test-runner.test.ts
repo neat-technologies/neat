@@ -176,6 +176,13 @@ describe("a Django project's tests inside its app folders", () => {
     await put(file, body)
     expect(await plan()).toMatchObject({ testCommand: ['python', '-m', 'pytest', '-q'], testRunner: 'pytest' })
   })
+  it("runs pytest from the root when its settings are there, else from the project's folder", async () => {
+    await project('server/manage.py', 'server/shop/tests/test_views.py')
+    await put('server/pytest.ini', '[pytest]\n')
+    expect((await plan()).testCommand).toEqual(['sh', '-c', 'cd server && python -m pytest -q'])
+    await put('pytest.ini', '[pytest]\npythonpath = server\n')
+    expect((await plan()).testCommand).toEqual(['python', '-m', 'pytest', '-q'])
+  })
   it('stays with manage.py when pytest is only a word in the requirements', async () => {
     await project('manage.py', 'shop/tests/test_views.py')
     await put('requirements-dev.txt', 'pytest\n')

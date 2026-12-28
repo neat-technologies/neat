@@ -101,7 +101,7 @@ const FIXTURES: Array<{ name: string; files: Files; noop: Files; broken: Files }
   },
   {
     name: 'the same project set up for pytest',
-    files: { ...DJANGO_APPS, 'requirements.txt': 'django==5.2\npytest-django==4.11.1\n', 'pytest.ini': '[pytest]\nDJANGO_SETTINGS_MODULE = settings\n' },
+    files: { ...DJANGO_APPS, 'requirements.txt': 'django==5.2\npytest-django==4.11.1\n', 'server/pytest.ini': '[pytest]\nDJANGO_SETTINGS_MODULE = settings\n' },
     noop: { 'NOTES.txt': 'x\n' },
     broken: { 'server/lib.py': ADD_BROKEN },
   },

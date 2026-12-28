@@ -526,6 +526,13 @@ function uvSyncFlags(pyproject: string): string {
   ].join('')
 }
 
+/** Whether a folder holds settings for pytest: a file of its own, or a section in one it reads. */
+async function pytestSettings(dir: string): Promise<boolean> {
+  if ((await exists(path.join(dir, 'pytest.ini'))) || (await exists(path.join(dir, 'conftest.py')))) return true
+  const ini = `${(await readText(path.join(dir, 'setup.cfg'))) ?? ''}\n${(await readText(path.join(dir, 'tox.ini'))) ?? ''}`
+  return /^\[(tool:pytest|pytest)\]/m.test(ini) || /^\[tool\.pytest\b/m.test((await readText(path.join(dir, 'pyproject.toml'))) ?? '')
+}
+
 async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
   const pyproject = await readText(path.join(dir, 'pyproject.toml'))
   const hasSetup = await exists(path.join(dir, 'setup.py'))
@@ -544,12 +551,15 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
   // The word in a requirements file is enough, but not for a Django project's app tests: those pytest
   // runs only with pytest-django or settings of its own.
   const word = layout.django !== null ? 'pytest-django' : 'pytest'
-  let mentionsPytest = pyproject !== null && (pyproject.includes(word) || /^\[tool\.pytest\b/m.test(pyproject))
+  let mentionsPytest = pyproject !== null && pyproject.includes(word)
   for (const name of requirements) {
     if ((await readText(path.join(dir, name)))?.includes(word)) mentionsPytest = true
   }
-  if ((await exists(path.join(dir, 'pytest.ini'))) || (await exists(path.join(dir, 'conftest.py')))) mentionsPytest = true
-  if (/^\[(tool:pytest|pytest)\]/m.test(((await readText(path.join(dir, 'setup.cfg'))) ?? '') + '\n' + ((await readText(path.join(dir, 'tox.ini'))) ?? ''))) mentionsPytest = true
+  const atRoot = await pytestSettings(dir)
+  if (atRoot) mentionsPytest = true
+  // A project one folder down can keep its pytest settings beside its manage.py.
+  const down = layout.django !== null && layout.django !== '.' ? layout.django : null
+  if (down !== null && (await pytestSettings(path.join(dir, down)))) mentionsPytest = true
   if (layout.pytestByFiles) mentionsPytest = true
 
   const pip = 'pip install --no-cache-dir'
@@ -580,7 +590,8 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
     for (const d of ['.', 'src']) if (manage === null && (await exists(path.join(dir, d, 'manage.py')))) manage = d
   }
   const testCommand = mentionsPytest
-    ? ['python', '-m', 'pytest', '-q', ...layout.testsPy]
+    ? // From the root when its settings are there, else from the folder of manage.py, where pytest-django looks for it.
+      down !== null && !atRoot ? ['sh', '-c', `cd ${down} && python -m pytest -q`] : ['python', '-m', 'pytest', '-q', ...layout.testsPy]
     : manage !== null ? ['sh', '-c', `cd ${manage} && python manage.py test`] : ['python', '-m', 'unittest', 'discover', ...(layout.root && layout.root !== '.' ? ['-s', layout.root] : [])]
   return {
     ok: true,
