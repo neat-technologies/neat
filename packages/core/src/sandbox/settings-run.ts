@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { promises as fs } from 'node:fs'
-import path from 'node:path'
 import type { GateProviderResult } from '../gate-providers.js'
+import { readInCopy, writeInCopy } from './context.js'
 import type { Exec, SandboxLimits } from './docker.js'
 
 // What a check's second way runs with (sandbox-qa.md section 11, neat#2485). The sandbox reads it where
@@ -29,6 +28,8 @@ export interface Settings {
   /** Placeholders with no value NEAT can give. */
   left: string[]
   database: SettingsDatabase | null
+  /** Settings left out because their value leads to a database outside the run. */
+  dropped: string[]
   /** The databases the settings name and NEAT doesn't provide. */
   otherDatabases: string[]
 }
@@ -37,7 +38,8 @@ export type PreparedStep = 'migrations' | 'seed'
 
 export type EmptyDatabase =
   | { ok: true; network: string; container: string; teardown(): Promise<void> }
-  | { ok: false; why: 'database' | PreparedStep; teardown(): Promise<void> }
+  // `unfinished`: the database is fine, and Docker couldn't start this step or it was cut off.
+  | { ok: false; why: 'database' | PreparedStep; unfinished?: PreparedStep; teardown(): Promise<void> }
 
 export interface EmptyDatabaseOptions {
   exec: Exec
@@ -94,12 +96,11 @@ const TEST_FILES = ['test', 'tests', 'e2e', '__tests__'].flatMap((d) => [`**/${d
 
 /** Write the settings' `.env` into the image's copy of the checkout, and keep the repo's `.dockerignore` from dropping it. */
 export async function writeSettings(contextDir: string, settings: Settings, tests: boolean): Promise<void> {
-  if (settings.file !== null) await fs.writeFile(path.join(contextDir, '.env'), settings.file)
-  const ignore = path.join(contextDir, '.dockerignore')
-  const text = await fs.readFile(ignore, 'utf8').catch(() => null)
+  if (settings.file !== null) await writeInCopy(contextDir, '.env', settings.file)
+  const text = await readInCopy(contextDir, '.dockerignore')
   if (text === null) return
   const back = [...(settings.file === null ? [] : ['.env']), ...(tests ? TEST_FILES : [])]
-  await fs.writeFile(ignore, `${text.replace(/\n*$/, '\n')}${back.map((p) => `!${p}\n`).join('')}`)
+  await writeInCopy(contextDir, '.dockerignore', `${text.replace(/\n*$/, '\n')}${back.map((p) => `!${p}\n`).join('')}`)
 }
 
 // A schema command of a tool NEAT runs itself, as one part of a build script.
@@ -115,12 +116,17 @@ export function withoutSchemaCommands(script: string): string | null {
 
 /** Take the schema commands out of the `build` script in the image's copy. Whether there were any. */
 export async function leaveSchemaOut(contextDir: string): Promise<boolean> {
-  const file = path.join(contextDir, 'package.json')
-  const pkg = await fs.readFile(file, 'utf8').then((t) => JSON.parse(t) as { scripts?: Record<string, unknown> }, () => null)
+  const text = await readInCopy(contextDir, 'package.json')
+  let pkg: { scripts?: Record<string, unknown> } | null
+  try {
+    pkg = JSON.parse(text ?? 'null') as typeof pkg
+  } catch {
+    return false
+  }
   const build = pkg?.scripts?.build
   const rest = typeof build === 'string' ? withoutSchemaCommands(build) : null
   if (rest === null) return false
   pkg!.scripts!.build = rest
-  await fs.writeFile(file, `${JSON.stringify(pkg, null, 2)}\n`)
+  await writeInCopy(contextDir, 'package.json', `${JSON.stringify(pkg, null, 2)}\n`)
   return true
 }

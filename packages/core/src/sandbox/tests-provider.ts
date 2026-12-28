@@ -394,7 +394,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           }
           if (unready) {
             const blankRun = { ...built, exitCode: null }
-            if (unready.why === 'database') return result('unknown', "the run's empty database did not become ready, so the tests could not run", { ...blankRun, outcome: 'database-failed' })
+            if (unready.why === 'database') return result('unknown', `${unready.unfinished ? `the repo's own ${unready.unfinished} did not run to an end in the sandbox` : "the run's empty database did not become ready"}, so the tests could not run`, { ...blankRun, outcome: 'database-failed' })
             return result('fail', `the repo's own ${unready.why === 'seed' ? 'seed' : 'migrations'} failed on an empty database, so the tests could not run`, { ...blankRun, outcome: 'migrations-failed' })
           }
           const output = `${run.stdout}\n${run.stderr}`

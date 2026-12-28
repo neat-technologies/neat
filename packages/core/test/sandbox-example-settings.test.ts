@@ -96,6 +96,19 @@ describe("a run's settings (neat#2485)", () => {
     expect(parseEnvFile(s.file!)).toMatchObject({ NODE_ENV: 'production', PORT: '9', HOST: 'localhost' })
   })
 
+  it('never reads a .neat/qa.json git ignores, or one behind a link', async () => {
+    const qa = JSON.stringify({ app: { env: { LEAK: '1' } } })
+    const ignored = await checkout({ '.env.example': 'A=1\n', '.gitignore': '.neat\n' }, { '.neat/qa.json': qa })
+    expect((await readSettings(ignored))!.env).toEqual({ A: '1' })
+    for (const [link, to] of [['.neat/qa.json', '../secret.json'], ['.neat', 'real']]) {
+      const dir = await checkout({ '.env.example': 'A=1\n', 'secret.json': qa, 'real/qa.json': qa })
+      await fs.mkdir(path.dirname(path.join(dir, link!)), { recursive: true })
+      await fs.symlink(to!, path.join(dir, link!))
+      spawnSync('git', ['add', '-A', '-f'], { cwd: dir })
+      expect((await readSettings(dir))!.env).toEqual({ A: '1' })
+    }
+  })
+
   it('never reads a real env file, an untracked example, a link or the host', async () => {
     process.env['NEAT_EXAMPLE_HOST_ONLY'] = 'host'
     try {
@@ -108,6 +121,51 @@ describe("a run's settings (neat#2485)", () => {
     } finally {
       delete process.env['NEAT_EXAMPLE_HOST_ONLY']
     }
+  })
+})
+
+describe('an address that leads to a database outside the run (neat#2496)', () => {
+  it.each<[string, string]>([
+    ['DB_URLS', '["postgres://u:p@real.example.com/a"]'],
+    ['STORE_URL', 'jdbc:postgresql://real.example.com/app'],
+    ['STORE_URL', 'jdbc:oracle:thin:@real.example.com:1521:x'],
+    ['X_URL', 'prisma+postgres://real.example.com/?api_key=k'],
+    ['MONGO', 'mongodb+srv://u:p@real.example.com/app'],
+    ['MYSQL_URL', 'mysql://u:p@real.example.com/app'],
+    ['CACHE', 'rediss://:p@real.example.com:6379'],
+    ['REPLICAS', 'mongodb://localhost:27017,real.example.com:27017/app'],
+    ['DSN', 'host=real.example.com user=u password=p'],
+    ['REDIS_HOST', 'real.example.com'],
+    ['SUPABASE_DB_HOST', 'real.example.com'],
+    ['MYSQL_REPLICA_HOSTS', 'localhost,real.example.com:3306'],
+    ['REDIS_URL', 'real.example.com:6379'],
+    ['TURSO_DATABASE_URL', 'https://real.example.com'],
+  ])('leaves out %s=%s, and says its name', async (name, value) => {
+    const s = await settingsOf(`MODE=1\n${name}='${value}'\n`)
+    expect(s.env).toEqual({ MODE: '1' })
+    expect(s.file).toBe('MODE=1\n')
+    expect(s.dropped).toEqual([name])
+  })
+
+  it.each<[string, string]>([
+    ['REDIS_URL', 'redis://localhost:6379'],
+    ['REDIS_HOST', '127.0.0.1'],
+    ['MONGO_URI', 'mongodb://u:p@127.0.0.1:27017/app'],
+    ['CACHE_URL', 'redis://[::1]:6379'],
+    ['DATABASE_URL', 'file:./dev.db'],
+    ['DATABASE_URL', 'sqlite:///./dev.db'],
+    ['DB_SOCKET_HOST', '/var/run/db'],
+    ['BASE_URL', 'https://app.example.com'],
+    ['SMTP_HOST', 'mail.example.com'],
+  ])('keeps %s=%s', async (name, value) => {
+    const s = await settingsOf(`${name}=${value}\n`)
+    expect(s.env).toEqual({ [name]: value })
+    expect(s.dropped).toEqual([])
+  })
+
+  it('points a host beside a Postgres address at the run’s own database', async () => {
+    const s = await settingsOf('DATABASE_URL=postgres://u:p@real.example.com/app\nDB_HOST=real.example.com\n')
+    expect(s.env).toEqual({ DATABASE_URL: 'postgres://u:p@localhost:5432/app', DB_HOST: 'localhost' })
   })
 })
 

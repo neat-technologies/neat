@@ -3,8 +3,9 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { findComposeFile, type ComposeService } from '../extract/shared.js'
-import { isCommitted } from './context.js'
-import { readQaConfig } from './qa-config.js'
+import { isCommitted, isCommittedFile } from './context.js'
+import { withoutOutsideDatabases } from './outside-address.js'
+import { QA_CONFIG_PATH, readQaConfig } from './qa-config.js'
 import { isOfficialPostgres, SEEDED_DB } from './seeded-postgres.js'
 import type { Settings, SettingsDatabase } from './settings-run.js'
 
@@ -109,7 +110,7 @@ function partOf(name: string): { prefix: string; part: Part } | null {
 function useDatabase(values: Values, repo: { postgres: boolean; aliases: string[] }): SettingsDatabase | null {
   const names = Object.keys(values)
   const kind = names.filter((n) => KIND.test(n)).map((n) => values[n]!.toLowerCase()).find((v) => v !== '')
-  const generic = kind === undefined ? repo.postgres : /postg|^pg$/.test(kind)
+  const generic = kind === undefined ? repo.postgres || names.some((n) => readAddress(values[n]!) !== null) : /postg|^pg$/.test(kind)
   const addresses = new Map<string, Address>()
   for (const name of names) {
     const read = readAddress(values[name]!)
@@ -203,8 +204,9 @@ interface Sources {
 }
 
 function resolve(from: Sources): Settings {
-  const values: Values = { ...from.example, ...from.compose, ...from.qa }
-  const database = useDatabase(values, from.repo)
+  const given: Values = { ...from.example, ...from.compose, ...from.qa }
+  const database = useDatabase(given, from.repo)
+  const { values, dropped } = withoutOutsideDatabases(given)
   const madeUp: string[] = []
   const left: string[] = []
   for (const name of Object.keys(values)) {
@@ -221,8 +223,8 @@ function resolve(from: Sources): Settings {
     env[name] = name === 'HOST' && /^(?:localhost|127\.0\.0\.1|::1)$/.test(value) ? '0.0.0.0' : value
   }
   const others = new Set(database ? [] : from.repo.other)
-  for (const value of Object.values(values)) for (const [re, kind] of OTHER_ADDRESS) if (re.test(value)) others.add(kind)
-  return { env, file: from.exampleFile ? envFile(values) : null, exampleFile: from.exampleFile, madeUp, left, database, otherDatabases: [...others] }
+  for (const value of Object.values(given)) for (const [re, kind] of OTHER_ADDRESS) if (re.test(value)) others.add(kind)
+  return { env, file: from.exampleFile ? envFile(values) : null, exampleFile: from.exampleFile, madeUp, left, dropped, database, otherDatabases: [...others] }
 }
 
 async function readExample(dir: string, same?: string | null): Promise<{ file: string | null; values: Values }> {
@@ -239,7 +241,7 @@ async function readExample(dir: string, same?: string | null): Promise<{ file: s
 async function readSources(dir: string): Promise<Sources> {
   const example = await readExample(dir)
   const services = await readCompose(dir)
-  const qa = await readQaConfig(dir)
+  const qa = (await isCommittedFile(dir, QA_CONFIG_PATH)) ? await readQaConfig(dir) : ({ ok: false } as const)
   return { qa: qa.ok ? (qa.config.app?.env ?? {}) : {}, compose: composeEnv(services, dir, example.values), example: example.values, exampleFile: example.file, repo: await repoDatabase(dir, services) }
 }
 

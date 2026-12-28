@@ -8,6 +8,8 @@ import { MultiDirectedGraph } from 'graphology'
 import { evaluateGateProviders, type GateConditionProvider, type GateContext, type GateProviderResult } from '../src/gate-providers.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
+import { inOrder } from '../src/sandbox/app.js'
+import { readInCopy, writeInCopy } from '../src/sandbox/context.js'
 import { exampleSettingsWay, stoppedByKeyAlone } from '../src/sandbox/second-way.js'
 import { withoutSchemaCommands } from '../src/sandbox/settings-run.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
@@ -23,6 +25,8 @@ interface Behaviour {
   database?: boolean
   broken?: boolean
   migrationsFail?: boolean
+  /** What its app prints on stdout, after what it prints on stderr. */
+  then?: string
   /** A command its tests call and the image doesn't have. */
   absent?: string
   /** What the app prints when it stops for want of a setting. */
@@ -52,7 +56,7 @@ const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, stdout: '
 /** A Docker that builds a side by reading its context, and runs what `behaviour.json` says it does. */
 function docker() {
   const images = new Map<string, { side: Side; env: Record<string, string>; build: string }>()
-  const exited = new Map<string, string>()
+  const exited = new Map<string, { err: string; out?: string }>()
   const log: string[] = []
   const exec: Exec = async (_cmd, args) => {
     const after = (flag: string): string => args[args.indexOf(flag) + 1]!
@@ -65,7 +69,11 @@ function docker() {
       images.set(after('--tag'), { side, env, build: pkg.scripts.build })
       return ok()
     }
-    if (args[0] === 'logs') return ok({ stderr: exited.get(args[1]!) ?? '' })
+    if (args[0] === 'logs') {
+      const { err = '', out = '' } = exited.get(args[args.length - 1]!) ?? {}
+      const timed = (text: string, second: number): string => text.split('\n').slice(0, -1).map((l, i) => `2026-01-01T00:00:0${second}.${String(i).padStart(9, '0')}Z ${l}\n`).join('')
+      return ok({ stderr: timed(err, 1), stdout: timed(out, 2) })
+    }
     if (args[0] === 'inspect') {
       const name = args[args.length - 1]!
       if (args.join(' ').includes('OOMKilled')) return ok({ stdout: 'false\n' })
@@ -83,6 +91,8 @@ function docker() {
       return ok({ stdout: requests.startsWith('[') ? JSON.stringify((JSON.parse(requests) as unknown[]).map(() => ({ status: 200 }))) : '' })
     }
     const db = after('--network').startsWith('container:')
+    if (command.includes('seed')) log.push(`seed ${command}`)
+    if (command.includes('seed')) return ok({ code: image.side.scripts?.[command.split(' ').at(-1)!] ? 0 : 1 })
     if (command.includes('db:migrate')) {
       log.push('migrations')
       return ok({ code: image.side.migrationsFail ? 1 : 0 })
@@ -92,7 +102,7 @@ function docker() {
     const missing = (image.side.needs ?? []).filter((n) => !image.env[n])
     const works = !image.side.broken && missing.length === 0 && (!image.side.database || db)
     log.push(`${app ? 'app' : 'tests'}${Object.keys(image.env).length > 0 ? ' with settings' : ''}${db ? ' on a database' : ''}: ${works}`)
-    if (app && !works) exited.set(after('--name'), missing.length > 0 && !image.side.broken ? (image.side.says ?? `Error: ${missing[0]} is required\n`) : 'TypeError: x is not a function\n')
+    if (app && !works) exited.set(after('--name'), missing.length > 0 && !image.side.broken ? { err: image.side.says ?? `Error: ${missing[0]} is required\n`, out: image.side.then } : { err: 'TypeError: x is not a function\n' })
     return ok({ code: app || works ? 0 : 1, stderr: !app && image.side.absent ? `sh: 1: ${image.side.absent}: not found\n` : '' })
   }
   return { exec, log, images }
@@ -103,9 +113,12 @@ const routes = (): GateContext['headGraph'] => {
   g.addNode('route:x', { id: 'route:x', type: NodeType.RouteNode, name: 'GET /x', service: 'made-up', method: 'GET', pathTemplate: '/x', path: 's.js' })
   return g as unknown as GateContext['headGraph']
 }
-async function gate(check: 'tests' | 'routes', base: Side, head: Side, changedPaths: string[] = []) {
-  const { exec, log, images } = docker()
+type Wrap = (exec: Exec) => Exec
+async function gate(check: 'tests' | 'routes', base: Side, head: Side, changedPaths: string[] = [], o: { wrap?: Wrap; prepare?: (ctx: GateContext) => Promise<void> } = {}) {
+  const { exec: plain, log, images } = docker()
+  const exec = o.wrap ? o.wrap(plain) : plain
   const ctx = { baseDir: await checkout(base), headDir: await checkout(head), baseGraph: routes(), headGraph: routes(), changedPaths } as unknown as GateContext
+  await o.prepare?.(ctx)
   const provider = check === 'tests' ? sandboxTestsProvider({ exec }) : sandboxRoutesProvider({ exec })
   const { evaluated } = await evaluateGateProviders([provider], ctx, { again: exampleSettingsWay({ exec }) })
   return { ...evaluated[0]!.condition, log, images }
@@ -262,13 +275,15 @@ describe('a check that boots the app, with example settings (neat#2485)', () => 
 describe('an app that says what stopped it', () => {
   it.each([
     'Error: NEW_KEY is required\n    at Object.<anonymous> (/app/s.js:3:9)\n\nNode.js v22.1.0\n',
-    "> x@1.0.0 start\n> node s.js\n\n/app/s.js:1\nif (!process.env.NEW_KEY) throw new Error('NEW_KEY is required')\n                          ^\n\nError: NEW_KEY is required\n    at x (/app/s.js:1:33)\n\nnpm error Lifecycle script failed\n",
+    "> x@1.0.0 start\n> node s.js\n\n/app/s.js:1\nif (!process.env.NEW_KEY) throw new Error('NEW_KEY is required')\n                          ^\n\nError: NEW_KEY is required\n    at x (/app/s.js:1:33)\n\nNode.js v26.1.0\nnpm error Lifecycle script `start` failed with error:\nnpm error code 1\nnpm error path /app\nnpm error command failed\nnpm error command sh -c node s.js\n",
     'Invalid environment variables: {\n  NEW_KEY: [ "Required" ]\n}\n',
     'Invalid environment variables:\n  NEW_KEY\n',
     'KeyError: NEW_KEY not set\n',
     "KeyError: 'NEW_KEY'\n",
     'Missing required environment variable: NEW_KEY\n',
     'Error: Please provide a valid NEW_KEY in the environment\n',
+    'Missing NEW_KEY\n ELIFECYCLE  Command failed with exit code 1.\n',
+    'Missing NEW_KEY\nerror Command failed with exit code 1.\ninfo Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.\n',
   ])('is read as the key alone: %j', (out) => expect(stoppedByKeyAlone(out, ['NEW_KEY'])).toBe(true))
 
   it.each([
@@ -277,7 +292,137 @@ describe('an app that says what stopped it', () => {
     "TypeError: Cannot read properties of undefined (reading 'NEW_KEY')\n",
     'Invalid environment variables: {\n  NEW_KEY: [ "Required" ],\n  OTHER_KEY: [ "Required" ]\n}\n',
     '',
+    // An app that warns about the key and carries on to another break.
+    'NEW_KEY is not set\nnpm error Missing script: "serve"\nnpm error\n',
+    'NEW_KEY is not set\n ELIFECYCLE  TypeError: x is not a function\n',
+    'npm error Missing script: "serve"\nNEW_KEY is not set\n',
+    'Missing NEW_KEY\nSegmentation fault (core dumped)\n',
+    'Missing NEW_KEY\nPort 3000 is already in use\n',
+    'Missing NEW_KEY\nKilled\n',
+    'NEW_KEY is not set\nDatabase schema is out of date\n',
+    'NEW_KEY is not set\nlistening on 3000\n',
   ])('is not: %j', (out) => expect(stoppedByKeyAlone(out, ['NEW_KEY'])).toBe(false))
+})
+
+describe('what an app printed, in order', () => {
+  it('joins the two streams by when Docker recorded each line', () => {
+    expect(inOrder('2026-01-01T00:00:01.5Z b\n2026-01-01T00:00:03Z d\n', '2026-01-01T00:00:01.25Z a\n2026-01-01T00:00:02.000000001Z   c\n')).toEqual(['a', 'b', '  c', 'd'])
+    expect(inOrder('', '')).toEqual([])
+  })
+  it('gives no answer for a line with no time', () => expect(inOrder('b\n', '2026-01-01T00:00:01Z a\n')).toBeNull())
+})
+
+describe('what the review of the second way found (neat#2496)', () => {
+  const linked = (name: string, to: string) => async (ctx: GateContext): Promise<void> => {
+    await fs.rm(path.join(ctx.headDir, name), { force: true })
+    await fs.symlink(to, path.join(ctx.headDir, name))
+    spawnSync('git', ['add', '-A'], { cwd: ctx.headDir })
+  }
+  const outside = async (text: string): Promise<string> => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-outside-'))
+    dirs.push(dir)
+    await fs.writeFile(path.join(dir, 'file'), text)
+    return path.join(dir, 'file')
+  }
+
+  it('never writes through a link the repo put in its checkout', async () => {
+    const ignore = await outside('HOST FILE\n')
+    const side: Side = { example: 'MODE=dev\n', needs: ['MODE'] }
+    await gate('tests', side, side, [], { prepare: linked('.dockerignore', ignore) })
+    expect(await fs.readFile(ignore, 'utf8')).toBe('HOST FILE\n')
+
+    const text = JSON.stringify({ name: 'v', scripts: { start: 'node s.js', test: 'x', build: 'prisma db push && x' } })
+    const pkg = await outside(text)
+    const db: Side = { example: EXAMPLE, needs: ['MODE'], database: true }
+    await gate('routes', db, db, [], { prepare: linked('package.json', pkg) })
+    expect(await fs.readFile(pkg, 'utf8')).toBe(text)
+  })
+
+  it('replaces a link in the file’s place and refuses a linked folder on the way', async () => {
+    const file = await outside('HOST FILE\n')
+    const copy = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-copy-'))
+    dirs.push(copy)
+    await fs.symlink(file, path.join(copy, '.env'))
+    await fs.symlink(path.dirname(file), path.join(copy, 'dir'))
+    expect(await readInCopy(copy, '.env')).toBeNull()
+    expect(await readInCopy(copy, 'dir/file')).toBeNull()
+    await writeInCopy(copy, '.env', 'A=1\n')
+    expect(await readInCopy(copy, '.env')).toBe('A=1\n')
+    await writeInCopy(copy, 'new/folder/x', 'x')
+    expect(await readInCopy(copy, 'new/folder/x')).toBe('x')
+    for (const rel of ['dir/file', 'dir/new', '../x', 'new']) await expect(writeInCopy(copy, rel, 'x'), rel).rejects.toThrow('could not be written')
+    expect(await fs.readFile(file, 'utf8')).toBe('HOST FILE\n')
+    expect(await fs.readdir(path.dirname(file))).toEqual(['file'])
+  })
+
+  it('is a fail when the other stream says something after the key', async () => {
+    const r = await gate('routes', { example: 'A=1\n' }, { example: 'A=1\nMAIL_API_KEY=\n', needs: ['MAIL_API_KEY'], says: 'MAIL_API_KEY is not set\n', then: 'Database schema is out of date\n' })
+    expect(r.status, r.detail).toBe('fail')
+    expect(r.coverage?.note).toContain('`MAIL_API_KEY`')
+  })
+
+  /** Head's `nth` migration run ends this way; base's comes first. */
+  const migration = (nths: number[], end: Partial<ExecResult>): Wrap => (exec) => {
+    let n = 0
+    return async (c, a, o) => (a[0] === 'run' && a.join(' ').includes('db:migrate') && nths.includes(++n) ? ok(end) : exec(c, a, o))
+  }
+  it.each<[string, Partial<ExecResult>]>([
+    ['Docker could not start', { code: 125 }],
+    ['ran out of time', { code: null, timedOut: true }],
+    ['was killed', { code: 137 }],
+  ])('never fails a change for a migration that %s', async (_what, end) => {
+    const side: Side = { example: EXAMPLE, needs: ['MODE'], database: true }
+    for (const check of ['tests', 'routes'] as const) {
+      const r = await gate(check, side, side, [], { wrap: migration([2], end) })
+      expect(r.status, r.detail).toBe('unknown')
+    }
+  })
+  it('runs a failed migration again on a new database before it counts', async () => {
+    const side: Side = { example: EXAMPLE, needs: ['MODE'], database: true }
+    for (const check of ['tests', 'routes'] as const) {
+      const once = await gate(check, side, side, [], { wrap: migration([2], { code: 1 }) })
+      expect(once.status, once.detail).toBe('pass')
+      const twice = await gate(check, side, side, [], { wrap: migration([2, 3], { code: 1 }) })
+      expect(twice.status, twice.detail).toBe('fail')
+    }
+  })
+
+  it('says so when the app starts on base with the settings and not with the change', async () => {
+    const side: Side = { example: EXAMPLE, needs: ['MODE'], database: true }
+    const r = await gate('routes', side, { ...side, broken: true })
+    expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
+    expect(r.coverage?.note).toBe("base's app starts with .env.example and an empty Postgres, and this change's does not")
+    expect(r.detail).toContain("base's app starts with them, and this change's does not")
+  })
+
+  it('does not pass a flaky break because the change also added a setting', async () => {
+    let n = 0
+    const third: Wrap = (exec) => async (c, a, o) => {
+      const r = await exec(c, a, o)
+      return a[0] === 'run' && r.code === 1 && ++n === 3 ? { ...r, code: 0 } : r
+    }
+    const r = await gate('tests', { example: 'A=1\n' }, { example: 'A=1\nLOG_LEVEL=info\n', broken: true }, [], { wrap: third })
+    expect(n).toBe(4)
+    expect(r.status, r.detail).toBe('fail')
+  })
+
+  it('does not fail a change that renames or removes the seed script', async () => {
+    const side: Side = { example: EXAMPLE, needs: ['MODE'], database: true, scripts: { seed: 'x' } }
+    const renamed = await gate('tests', side, { ...side, scripts: { 'db:seed': 'x' } })
+    expect(renamed.status, renamed.detail).toBe('pass')
+    expect(renamed.log.filter((l) => l.startsWith('seed'))).toEqual(['seed npm run seed', 'seed npm run db:seed'])
+    const removed = await gate('tests', side, { ...side, scripts: {} })
+    expect(removed.status, removed.detail).toBe('pass')
+  })
+
+  it('does not make the database every Postgres already has', async () => {
+    const example = 'DATABASE_URL=postgres://u:p@localhost/app\nADMIN_URL=postgres://u:p@localhost/postgres\nOTHER_URL=postgres://u:p@localhost/other\n'
+    const made: string[] = []
+    const side: Side = { example, needs: ['DATABASE_URL'], database: true }
+    const r = await gate('tests', side, side, [], { wrap: (exec) => async (c, a, o) => (a[0] === 'exec' && a.includes('createdb') ? (made.push(a.at(-1)!), ok()) : exec(c, a, o)) })
+    expect(r.status, r.detail).toBe('pass')
+    expect(made).toEqual(['other', 'other'])
+  })
 })
 
 describe('a second look', () => {

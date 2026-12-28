@@ -54,6 +54,8 @@ export interface ComposeBootOptions {
     dockerfile: (image: string) => string
     env: (serviceName: string) => Record<string, string>
   }
+  /** Told each container's name before it is made, so a stopped run removes it. */
+  onContainer?: (name: string) => void
   readyTimeoutMs?: number
   buildTimeoutMs?: number
   /** Seconds a portless service must run without exiting. Section 7 says 5. */
@@ -310,6 +312,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     const { volumes, ports } = await inspectImage(exec, image)
     const args = serviceRunArgs({ service: run, image, name: container, network, ...(asRoot ? { user: UNPRIVILEGED_USER } : {}), tmpfs: asRoot ? volumes : [], id, limits: { pids: 512 } })
     containers.push(container)
+    o.onContainer?.(container)
     const started = await exec('docker', args, { timeoutMs: 60_000 })
     let state: ServiceState
     const port = run.expose[0] ?? ports[0]

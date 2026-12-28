@@ -49,7 +49,7 @@ async function testsAgain(p: GateConditionProvider, ctx: GateContext, first: Gat
   const run = newRun(ctx, () => settings, { base, baseNotFound: onBase.notFound })
   const result = await checkWith(p, ctx, run)
   if (result.status === 'pass') return noted(result, { settings, run })
-  if (result.status === 'unknown') return tried(first, settings, run, ctx.headDir)
+  if (result.status === 'unknown') return tried(first, settings, run, ctx.headDir, "base's tests pass with them, and this change's gave no answer")
   return testsWithAdded(p, ctx, noted(result, { settings, run }), settings)
 }
 
@@ -60,7 +60,10 @@ async function testsWithAdded(p: GateConditionProvider, ctx: GateContext, first:
   if (!added) return unnamed(first, await newlyRead(ctx), kept)
   const run = newRun(ctx, (dir) => (dir === ctx.headDir ? added.settings : base), { alone: true })
   const result = await checkWith(p, ctx, run)
-  if (result.status === 'pass') return noted(result, { settings: added.settings, run, set: added.added })
+  // Head failed before these were added, so one pass could be a flaky break's: twice in a row, or it stands.
+  if (result.status === 'pass' && (await checkWith(p, ctx, newRun(ctx, run.forDir, { alone: true }))).status === 'pass') {
+    return noted(result, { settings: added.settings, run, set: added.added })
+  }
   return stillFailing(first, added)
 }
 
@@ -81,12 +84,15 @@ async function appAgain(p: GateConditionProvider, ctx: GateContext, first: GateP
     if (head.status !== 'unknown') return noted(head, { settings, run })
     const step = run.failed.get(ctx.headDir)
     if (step) return failed(first, `the repo's own ${step} ${step === 'seed' ? 'fails' : 'fail'} on an empty database with this change, and ${step === 'seed' ? 'works' : 'work'} on base`, { settings, run })
-    if (head.reason === undefined || !NOT_BOOTED.has(head.reason)) return tried(first, settings, run, ctx.headDir)
+    if (head.reason === undefined || !NOT_BOOTED.has(head.reason)) return tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's gave no answer")
+    // Said on whatever answer follows: base started and this change didn't.
+    const ranWith = `${settings.exampleFile ?? "the repo's committed settings"}${settings.database ? ' and an empty Postgres' : ''}`
+    first = withNote(tried(first, settings, run, ctx.headDir, "base's app starts with them, and this change's does not"), `base's app starts with ${ranWith}, and this change's does not`)
   }
 
   // Base's app starts and head's doesn't.
   const added = await readAddedSettings(ctx.baseDir, ctx.headDir, base !== null)
-  if (!added) return unnamed(first, await newlyRead(ctx), null)
+  if (!added) return unnamed(first, await newlyRead(ctx), base === null ? null : first)
   const run = newRun(ctx, (dir) => (dir === ctx.headDir ? added.settings : base))
   const result = await checkWith(p, ctx, run)
   if (result.status === 'pass') return noted(result, { settings: added.settings, run, set: added.added })
@@ -104,7 +110,19 @@ const TROUBLE = /error|exception|fail|cannot|can't|could ?n[o']t|unable|missing|
 // `ECONNREFUSED` and the like.
 const ERRNO = /\bE[A-Z]{4,}\b/
 // What a runtime or a package manager prints around an error, and never the error itself.
-const AROUND = /^\s*(?:at .+|File ".+", line \d+.*|\^+|Node\.js v[\d.]+|Traceback \(most recent call last\):|throw .*|raise .*|npm (?:ERR!|error)(?: .*)?|.*ELIFECYCLE.*|error Command failed with exit code \d+\.?)\s*$/
+const AROUND = /^\s*(?:at .+|File ".+", line \d+.*|\^+|Node\.js v[\d.]+|Traceback \(most recent call last\):|throw .*|raise .*)\s*$/
+// The only text that may follow the line that names the key: the error's own stack frames, Node's
+// version, and the fixed lines npm, pnpm and Yarn print when a script fails.
+const FIXED = [
+  /^\s+at .+:\d+:\d+\)?$/,
+  /^\s+at .+\((?:<anonymous>|native)\)$/,
+  /^Node\.js v\d+\.\d+\.\d+$/,
+  /^npm (?:ERR!|error)(?: (?:code (?:1|ELIFECYCLE)|errno 1|path \/\S*|location \/\S*|workspace \S+|command failed|command sh -c .+|Lifecycle script `[\w:.-]+` failed with error:|\S+@\S+ [\w:.-]+: `.+`|Exit status 1|Failed at the \S+@\S+ [\w:.-]+ script\.|This is probably not a problem with npm\. There is likely additional logging output above\.|A complete log of this run can be found in:(?: \/\S+)?|\s*\/\S+\.log))?$/,
+  /^\s?ELIFECYCLE\s+Command failed(?: with exit code 1)?\.$/,
+  /^error Command failed with exit code 1\.$/,
+  /^info Visit https:\/\/yarnpkg\.com\/en\/docs\/cli\/run for documentation about this command\.$/,
+]
+const fixed = (line: string): boolean => FIXED.some((re) => re.test(line.trimEnd()))
 // `Invalid environment variables:`, with the settings on the lines below.
 const HEADING = /^\W*(?:(?:\w*Error|error)\W+)?(?:invalid|missing|required)(?: or \w+)?(?: required)? (?:environment|env|config(?:uration)?)(?: variables?| vars?)?\W*$/i
 // Every word a line that names the key may hold besides it: enough to say a setting is missing, and
@@ -124,11 +142,14 @@ export function stoppedByKeyAlone(output: string, keys: readonly string[]): bool
   let named = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    if (line.trim() === '' || AROUND.test(line)) continue
+    if (!/[^\s{}[\](),;]/.test(line) || fixed(line)) continue
+    if (!named && AROUND.test(line)) continue
     // Node quotes the line that threw, with a caret below it.
-    if (/^\s*\^+\s*$/.test(lines[i + 1] ?? '')) continue
+    if (!named && /^\s*\^+\s*$/.test(lines[i + 1] ?? '')) continue
     const own = keys.filter((k) => new RegExp(`(?<![A-Za-z0-9_])${k}(?![A-Za-z0-9_])`).test(line))
     if (own.length === 0) {
+      // An app that warns about the key and carries on looks like one the key stopped.
+      if (named) return false
       if ((TROUBLE.test(line) || ERRNO.test(line)) && !HEADING.test(line)) return false
       continue
     }
@@ -160,6 +181,8 @@ function fitted(names: readonly string[], write: (list: string) => string): stri
 const NOT_MADE_UP = "NEAT doesn't make up keys for outside services"
 const needsKey = (names: readonly string[]): string => fitted(names, (list) => `needs ${list}, which NEAT doesn't make up, and that may be why`)
 
+const left = (s: Settings): string[] => (s.dropped.length > 0 ? [`left out ${code(s.dropped)}, which ${s.dropped.length === 1 ? 'leads' : 'lead'} to a database outside the run`] : [])
+
 /** What a run with settings says of itself: what must be set before deploying, then what it ran with. Names and paths only. */
 function said(o: { settings: Settings; run: SettingsRun; set?: readonly string[] }): string[] {
   const { settings, run } = o
@@ -167,6 +190,7 @@ function said(o: { settings: Settings; run: SettingsRun; set?: readonly string[]
     ...(o.set ? [fitted(o.set, (list) => `needs ${list} set before you deploy`)] : []),
     `ran with ${settings.exampleFile ?? "the repo's committed settings"}${settings.database ? ' and an empty Postgres' : ''}`,
     ...(run.ran.size > 0 ? [`after the repo's own ${[...run.ran].join(' and ')}`] : []),
+    ...left(settings),
     ...(settings.madeUp.length > 0 ? [`NEAT made up ${code(settings.madeUp)}`] : []),
   ]
 }
@@ -188,13 +212,14 @@ function withNote(result: GateProviderResult, note: string): GateProviderResult 
 }
 
 /** The first answer, with what the second way tried and what may still be missing. */
-function tried(first: GateProviderResult, settings: Settings, run: SettingsRun, dir: string): GateProviderResult {
+function tried(first: GateProviderResult, settings: Settings, run: SettingsRun, dir: string, came = 'it still did not work'): GateProviderResult {
   const step = run.failed.get(dir)
   const missing = [
     ...(settings.otherDatabases.length > 0 ? [`the repo needs ${settings.otherDatabases.join(' and ')}, which NEAT doesn't provide`] : []),
+    ...left(settings),
     ...(settings.left.length > 0 ? [`its example has no value for ${code(settings.left)}`] : []),
   ]
-  const what = `NEAT also tried ${settings.exampleFile ?? "the repo's committed settings"}${settings.database ? ' and an empty Postgres' : ''}, and ${step ? `the repo's own ${step} failed` : 'it still did not work'}`
+  const what = `NEAT also tried ${settings.exampleFile ?? "the repo's committed settings"}${settings.database ? ' and an empty Postgres' : ''}, and ${step ? `the repo's own ${step} failed` : came}`
   return { ...first, detail: [`${first.detail}; ${what}`, ...missing].join('; ') }
 }
 

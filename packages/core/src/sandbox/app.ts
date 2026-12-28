@@ -26,6 +26,7 @@ import { monorepoGlobs } from './test-scope.js'
 import { currentSettingsRun, leaveSchemaOut, withSettingsEnv, writeSettings, type EmptyDatabase } from './settings-run.js'
 import { BuildContextError, copyBuildContext, envNote } from './context.js'
 import { readQaConfig } from './qa-config.js'
+import { withoutOutsideDatabases } from './outside-address.js'
 import { planImage, toolsLayerFailed, withBuildStep, type PlanOptions } from './runtime.js'
 
 // Boots a checkout's app in the sandbox and calls it (#1777). The app runs on a Docker network
@@ -307,8 +308,18 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 const LOG_CAP = 256 * 1024
 /** All an exited app printed, and whether that is all of it. Read inside the run and never kept (section 11). */
 async function printed(exec: Exec, container: string): Promise<{ output: string; whole: boolean }> {
-  const r = await exec('docker', ['logs', container], { timeoutMs: 10_000, outputCap: LOG_CAP })
-  return { output: `${r.stdout}\n${r.stderr}`, whole: r.code === 0 && !r.timedOut && r.stdout.length < LOG_CAP && r.stderr.length < LOG_CAP }
+  const r = await exec('docker', ['logs', '--timestamps', container], { timeoutMs: 10_000, outputCap: LOG_CAP })
+  const lines = inOrder(r.stdout, r.stderr)
+  return { output: (lines ?? []).join('\n'), whole: lines !== null && r.code === 0 && !r.timedOut && r.stdout.length < LOG_CAP && r.stderr.length < LOG_CAP }
+}
+
+/** Two streams' lines in the order Docker recorded them, without their timestamps. Null when a line has none. */
+export function inOrder(stdout: string, stderr: string): string[] | null {
+  const read = `${stdout.replace(/\n$/, '')}\n${stderr.replace(/\n$/, '')}`.split('\n').filter((l) => l !== '')
+  const lines = read.map((l) => /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z ?(.*)$/s.exec(l))
+  if (lines.some((m) => m === null)) return null
+  // Fixed-width digits, so they sort as text. Equal times keep each stream's own order.
+  return lines.map((m) => ({ at: `${m![1]}.${(m![2] ?? '').padEnd(9, '0')}`, text: m![3]! })).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).map((l) => l.text)
 }
 
 async function exposedPort(dockerfile: string): Promise<number | null> {
@@ -468,7 +479,7 @@ export async function withSandboxedApp<T>(
     const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
     if (way && settings?.database) {
       database = await way.database({ exec, dir, settings: { ...settings, database: settings.database }, run: way, image, limits, network, ...(user ? { user } : {}), hold: (kind, name) => void (kind === 'container' ? resources.containers : resources.networks).push(name) })
-      if (!database.ok && database.why === 'database') return fail('database-failed', "the run's empty database did not become ready")
+      if (!database.ok && database.why === 'database') return fail('database-failed', database.unfinished ? `the repo's own ${database.unfinished} did not run to an end in the sandbox` : "the run's empty database did not become ready")
       if (!database.ok) return fail('migrations-failed', `the repo's own ${database.why === 'seed' ? 'seed' : 'migrations'} failed on an empty database`)
       host = database.container
     }
@@ -484,7 +495,7 @@ export async function withSandboxedApp<T>(
       if (before.image) runImage = before.image
       extraEnv = before.env ?? {}
     }
-    const env = { PORT: String(port), ...(appConfig.env ?? {}), ...(settings?.env ?? {}), ...extraEnv }
+    const env = { PORT: String(port), ...(settings ? withoutOutsideDatabases(appConfig.env ?? {}).values : (appConfig.env ?? {})), ...(settings?.env ?? {}), ...extraEnv }
     reportStep('boot')
     const started = Date.now()
     const start = await exec('docker', appArgs({ image: runImage, name: appName, network: database?.ok ? database.network : network, command, env, limits, user }), {

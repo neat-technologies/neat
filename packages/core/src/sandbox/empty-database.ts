@@ -53,7 +53,16 @@ export async function planMigrations(dir: string): Promise<string[] | null> {
   return null
 }
 
-/** The repo's own seed, read from base for both sides. */
+/** The seed for the side at `dir`: base's choice, or the side's own when the change renamed or removed that one. */
+export async function seedFor(baseDir: string, dir: string): Promise<string[] | null> {
+  const seed = await planSeed(baseDir)
+  if (!seed || dir === baseDir) return seed
+  const { scripts, prismaSeed } = await scriptsOf(dir)
+  const has = seed[1] === 'run' ? typeof scripts[seed[2]!] === 'string' : prismaSeed
+  return has ? seed : planSeed(dir)
+}
+
+/** A repo's own seed. */
 export async function planSeed(baseDir: string): Promise<string[] | null> {
   const { scripts, prismaSeed } = await scriptsOf(baseDir)
   const script = firstScript(scripts, ['db:seed', 'seed', 'seed:run'])
@@ -66,6 +75,17 @@ export async function planSeed(baseDir: string): Promise<string[] | null> {
  * that uses it joins its network namespace, so `localhost:5432` is this database (section 11).
  */
 export async function emptyDatabase(o: EmptyDatabaseOptions): Promise<EmptyDatabase> {
+  let made = await prepare(o)
+  // A step that failed fails again on a new database before it counts, as a failing test does.
+  if (!made.ok && made.why !== 'database') made = await prepare(o)
+  if (!made.ok && made.why !== 'database') o.run.failed.set(o.dir, made.why)
+  return made
+}
+
+// Docker couldn't start the container, or something outside it killed the process.
+const NOT_THE_STEPS: ReadonlySet<number | null> = new Set([125, 137, null])
+
+async function prepare(o: EmptyDatabaseOptions): Promise<EmptyDatabase> {
   const { exec } = o
   const db = o.settings.database
   const plan = planComposeBoot({
@@ -78,33 +98,32 @@ export async function emptyDatabase(o: EmptyDatabaseOptions): Promise<EmptyDatab
     o.hold('network', own)
     if (!(await createInternalNetwork(exec, own))) return { ok: false, why: 'database', teardown: async () => undefined }
   }
-  const boot = await bootCompose({ exec, checkout: o.dir, services, network: o.network ?? own! })
+  const boot = await bootCompose({ exec, checkout: o.dir, services, network: o.network ?? own!, onContainer: (name) => o.hold('container', name) })
   const teardown = async (): Promise<void> => {
     await boot.teardown()
     if (own) await removeNetwork(exec, own)
   }
-  const failed = async (why: 'database' | PreparedStep): Promise<EmptyDatabase> => {
+  const failed = async (why: 'database' | PreparedStep, unfinished?: PreparedStep): Promise<EmptyDatabase> => {
     await teardown()
-    return { ok: false, why, teardown: async () => undefined }
+    return { ok: false, why, ...(unfinished ? { unfinished } : {}), teardown: async () => undefined }
   }
   const started = boot.services[0]
-  if (started?.container) o.hold('container', started.container)
   if (!started || started.state !== 'ready') return failed('database')
   for (const name of db.databases.slice(1)) {
+    // Every Postgres has this one already.
+    if (name === 'postgres') continue
     const made = await exec('docker', ['exec', started.container, 'createdb', '-U', db.user, name], { timeoutMs: 30_000 })
     if (made.code !== 0) return failed('database')
   }
   const network = `container:${started.container}`
-  const steps: Array<[PreparedStep, string[] | null]> = [['migrations', await planMigrations(o.dir)], ['seed', await planSeed(o.run.baseDir)]]
+  const steps: Array<[PreparedStep, string[] | null]> = [['migrations', await planMigrations(o.dir)], ['seed', await seedFor(o.run.baseDir, o.dir)]]
   for (const [step, command] of steps) {
     if (!command) continue
     const name = `neat-sandbox-${step}-${randomBytes(6).toString('hex')}`
     o.hold('container', name)
     const r = await runInSandbox(exec, { image: o.image, name, command, network, limits: o.limits, env: o.settings.env, ...(o.user ? { user: o.user } : {}) })
-    if (r.code !== 0 || r.timedOut) {
-      o.run.failed.set(o.dir, step)
-      return failed(step)
-    }
+    if (r.timedOut || r.outOfMemory || NOT_THE_STEPS.has(r.code)) return failed('database', step)
+    if (r.code !== 0) return failed(step)
     o.run.ran.add(step)
   }
   return { ok: true, network, container: started.container, teardown }
