@@ -378,6 +378,8 @@ Not built. Deniz decided the order and the staging rules on 2026-12-28 (neat#257
 2. With none connected, an empty Postgres, MySQL, MongoDB or Redis, filled by the project's own setup. Whether NEAT may start one the repo doesn't name is question 12.
 3. With neither, the run names what is missing.
 
+NEAT offers a kind as a staging connection only once it has a way to copy it. MySQL, MongoDB and Redis have none, so they aren't offered yet and such a project gets step 2. Connecting one before then would do worse than connecting nothing: its checks would be `unknown` where an empty database could have answered.
+
 "None connected" means the project has no staging service of that kind. A connected service that can't be provided is a different case (question 4). Until it is answered the run doesn't move to step 2, and the check is `unknown`.
 
 **The seeded database (section 10).** `testData.database` in base's `.neat/recon.yml` names one source. When it says `seeded`, `cases` run on that database as section 10 says, and this order isn't used for them. Which database the other checks get in such a project is question 7. Until it is answered, `seeded` stays for `cases` only. A database the repo's own compose file starts is section 7's, and where it ranks beside a connected staging service is part of the same question.
@@ -401,7 +403,7 @@ Not built. Deniz decided the order and the staging rules on 2026-12-28 (neat#257
 - **What the run says.** Every answer names each service it used and how: staging, a copy, or an empty database. It says so on a pass, a fail and an `unknown`. A direct connection also says whether writes were allowed. Names only, never a value or an address (section 2). The closed field a host reads (`ranWith`, neat#2496) needs a value for each of the three, and a worker sends one only after the control plane accepts it.
 - **Something is still missing.** The check names the service and the setting, by name, that the app or tests asked for. It is never a pass. Whether it is a `fail` when the change is what added the need is question 5. Until it is answered it is `unknown`.
 
-**The reason each `unknown` carries.** All are listed in [`no-regression-gate.md`](./no-regression-gate.md) section 5, and none is new:
+**The reason each `unknown` carries.** All are names listed in [`no-regression-gate.md`](./no-regression-gate.md) section 5. `base-unrun`, `service-exited` and `stub-missed-host` cover more here than they do today, and that section says what:
 
 | When | Reason | Side |
 |---|---|---|

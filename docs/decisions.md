@@ -8401,16 +8401,7 @@ The ruling, as written in neat#2578: "connected staging services first, basic te
 
 This changes one earlier ruling. On 2026-12-27 (neat#2485) a run could use example settings and an empty database, never "a customer's or any outside database, or network access from the repo's own code". The staging rules read as an exception to that for connected staging services. Deniz hasn't said so in those words, so it is question 14. The rest of that ruling stands: never a real `.env`, and never a passing repo made slower or given another answer by an example value.
 
-On 2026-12-28 Deniz also raised an idea, in these words:
-
-> or how about
->
-> we take their db
-> copy it into our own supabase
-> and use that for recon
-> then delete it
-
-It is quoted as an idea he raised. It isn't an approval of the variants measured below, and which one to build, if any, is question 2.
+Another way to get a copy was proposed on 28 December: put the staging database into a Supabase project of NEAT's, run against that, then delete it. It is a proposal, not an approval of the variants measured below. Which one to build, if any, is question 2.
 
 ### Experiment
 
@@ -8446,7 +8437,7 @@ Both Postgres gaps closed in the independent rerun, once the right to call the f
 |---|---|
 | Whole stack as published, images already there | 25 s, about 1.1 GB of memory, 2.1 GB of images |
 | The parts an app calls (database, auth, REST, storage, gateway) as published | 12 s, about 290 MB |
-| The same parts under section 1's rules, on a network closed to the internet and to other networks | 15 s, about 410 MB, in the one run whose restore worked |
+| The same parts under section 1's rules | 15 s, about 410 MB, in the one run whose restore worked |
 
 Its database image doesn't start as root without capabilities, or as user 65534. It starts as its own user, given by number, with a tmpfs for its data.
 
@@ -8491,7 +8482,7 @@ With structure only, no existing user can sign in and every table is empty. The 
 | Ready | not measured. The project has to report healthy first | 15 s, measured once |
 | Cost | by the hour for each project, a part hour charged as a whole one | the run's machine, already there |
 | Closest to the customer's | the same hosted service | its open-source release, which can be behind |
-| Network | the app has to reach it, outside the run's network | closed to the internet and to other networks |
+| Network | the app has to reach it, outside the run's network | the run's own, under section 1 |
 | Deleting | Supabase's guide says deletion is permanent and takes backups with it. Its data processing terms allow 30 days, backup copies included | gone with the containers, and with the machine |
 | After a crash | a project is left until something deletes it by its recorded id | the machine has its own deadline, whether or not NEAT is running |
 
@@ -8507,7 +8498,8 @@ The first point is Deniz's. The others are proposed, and none of them settles an
 6. **What a copy lacks is named** in the run's note.
 7. **The app and its tests share one plan,** made from base.
 8. **Each kind has its own least memory.** 640 MB is not enough for MySQL and 256 MB is not enough for MongoDB.
-9. **Every `unknown` carries a reason that is already listed.** Section 12 says which.
+9. **Every `unknown` carries a reason from the list.** Section 12 says which. Three of them cover more than they do today, so their definitions change.
+10. **MySQL, MongoDB and Redis aren't offered as staging connections** until one has a way to be copied. Until then a connected one would leave a check `unknown` where an empty database could have answered it.
 
 **What happens to the existing pieces**
 
@@ -8526,7 +8518,7 @@ The first point is Deniz's. The others are proposed, and none of them settles an
 Where a recommendation is given, it is this ADR's and not a decision.
 
 1. **May NEAT hold people's personal data, even for one run?** Rows from staging can be real customers'. (A) No: a copy is structure only. (B) Yes, only when the customer turns rows on. (C) Yes, by default. Structure alone is quick and holds nobody's data, but no existing user can sign in and every table is empty. A copy on the run's disk may also leave traces there until the machine is deleted. No recommendation: this comes first, because every question about copies depends on it.
-2. **Where does a copy live?** (A) A Supabase project on NEAT's account. This is the closest to the idea quoted above, and wasn't tried. (B) Supabase's open-source stack in the run's machine, measured above. (C) The provider's own branch where the customer has it, and (B) for the rest. Recommended: C. And does NEAT make a copy at all where the service offers none? The ruling says "where the service offers one".
+2. **Where does a copy live?** (A) A Supabase project on NEAT's account. This is the closest to the 28 December proposal, and wasn't tried. (B) Supabase's open-source stack in the run's machine, measured above. (C) The provider's own branch where the customer has it, and (B) for the rest. Recommended: C. And does NEAT make a copy at all where the service offers none? The ruling says "where the service offers one".
 3. **May the app read a staging Postgres directly?** (A) No, only through a copy. (B) Yes with a read-only user, and the run says that two kinds of write can't be ruled out. (C) Only when the customer allows writes. Recommended: A, which is narrower than the ruling's "Without one, Recon only reads".
 4. **What happens when a connected service can't be used?** (A) The check is `unknown` and says why. (B) The run uses an empty database and says so. Recommended: A.
 5. **A change adds a need that nothing in the run meets.** (A) `unknown`, naming it. (B) A `fail`, because the change is what stopped the app. Recommended: A.
