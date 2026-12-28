@@ -1,4 +1,4 @@
-import type { GateCoverageNote, GateRanWith, GateUnknownReason } from '@neat.is/types'
+import { SET_BEFORE_DEPLOY_MAX, SET_BEFORE_DEPLOY_NAME, type GateCoverageNote, type GateRanWith, type GateUnknownReason } from '@neat.is/types'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
@@ -88,7 +88,14 @@ async function upheld(p: GateConditionProvider, ctx: GateContext, first: GatePro
   if (again.did !== 'works') return said(stillFailing(added.before, added.names, 'it passed once and not a second time'))
   const without = await once((dir) => (dir === ctx.headDir ? added.base : used!.run.forDir(dir)))
   // An app has to stop the way it did before: anything else is another problem.
-  if (without.did === 'broken' && (without.r.status === 'fail' || outcomeOf(without.r) === outcomeOf(added.without))) return said(found)
+  if (without.did === 'broken' && (without.r.status === 'fail' || outcomeOf(without.r) === outcomeOf(added.without))) {
+    // The pass is only as good as its warning, so one that can't carry it is not given.
+    const names = added.names.added
+    const odd = names.filter((n) => !SET_BEFORE_DEPLOY_NAME.test(n))
+    if (odd.length > 0) return said({ ...found, result: unknown(result, 'no-runtime-plan', `it passes only with settings this change adds, and NEAT can't pass on ${odd.length === 1 ? 'the name' : 'the names'} ${code(odd)}: a name needs capitals, digits and underscores, and at most 64 characters`) })
+    if (names.length > SET_BEFORE_DEPLOY_MAX) return said({ ...found, result: unknown(result, 'capacity', `it passes only with settings this change adds, and NEAT can name ${SET_BEFORE_DEPLOY_MAX} of them at most, not ${names.length}`) })
+    return { ...said(found), setBeforeDeploy: names }
+  }
   const passed = `with ${code(added.names.added)}, which this change adds to its example settings, it passed twice`
   const before = added.before.result
   const ends = (how: (list: string) => string, result: GateProviderResult): GateProviderResult => said({ result, used, lead: (chars) => fitted(added.names.added, how, chars) })

@@ -258,7 +258,7 @@ function filed(p: GateConditionProvider, result: GateProviderResult): EvaluatedC
   }
   // The provider's name wins over whatever `run` returned. Its reason (only on an
   // unknown, as the schema holds), its coverage note, and the tests check's testRunner and
-  // testNeeds (beside the reasons that allow them, neat#2441) and its ranWith ride along unchanged.
+  // testNeeds (beside the reasons that allow them, neat#2441) and its ranWith and setBeforeDeploy ride along unchanged.
   const condition: GateCondition = {
     name: p.name,
     status: result.status,
@@ -267,6 +267,7 @@ function filed(p: GateConditionProvider, result: GateProviderResult): EvaluatedC
     ...(result.coverage ? { coverage: gateCoverageFor(result.status, result.coverage) } : {}),
     ...(result.status === 'unknown' ? gateTestFields(result) : {}),
     ...(result.ranWith ? { ranWith: result.ranWith } : {}),
+    ...(result.status === 'pass' && result.setBeforeDeploy ? { setBeforeDeploy: result.setBeforeDeploy } : {}),
   }
   return {
     condition,

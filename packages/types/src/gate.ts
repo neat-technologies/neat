@@ -164,6 +164,9 @@ export type GateTestNeeds = z.infer<typeof GateTestNeedsSchema>
 // What a check's answer ran with beyond the repo as it is (sandbox-qa.md section 11), so a host can say it in fixed words.
 export const GateRanWithSchema = z.enum(['example-settings', 'empty-database'])
 export type GateRanWith = z.infer<typeof GateRanWithSchema>
+/** A setting's name as a pass may tell somebody to set it, and how many one pass may name. */
+export const SET_BEFORE_DEPLOY_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
+export const SET_BEFORE_DEPLOY_MAX = 20
 const TEST_NEEDS_REASONS: ReadonlySet<string> = new Set(['no-tests-ran', 'failing-on-base', 'base-unrun', 'tests-need-database'])
 
 /**
@@ -214,6 +217,17 @@ export const GateConditionSchema = z
       .max(2)
       .refine((r) => new Set(r).size === r.length, { message: 'ranWith names each once' })
       .optional(),
+    // Only on a pass: the settings the change adds that have to be set before it is deployed.
+    setBeforeDeploy: z
+      .array(z.string().regex(SET_BEFORE_DEPLOY_NAME))
+      .min(1)
+      .max(SET_BEFORE_DEPLOY_MAX)
+      .refine((r) => new Set(r).size === r.length, { message: 'setBeforeDeploy names each once' })
+      .optional(),
+  })
+  .refine((c) => c.setBeforeDeploy === undefined || c.status === 'pass', {
+    message: 'setBeforeDeploy is only set on a pass',
+    path: ['setBeforeDeploy'],
   })
   .refine((c) => c.reason === undefined || c.status === 'unknown', {
     message: 'reason is only set on an unknown condition',

@@ -159,9 +159,12 @@ async function gate(check: Check, base: Side, head: Side, changedPaths: string[]
   const note = c.coverage?.note ?? ''
   const says = /(?:ran with|started once with|starts with) \S/.test(note)
   expect(c.ranWith, note).toEqual(says ? ['example-settings', ...(note.includes('an empty Postgres') ? ['empty-database'] : [])] : undefined)
+  expect(c.setBeforeDeploy !== undefined, note).toBe(c.status === 'pass' && note.includes('before you deploy'))
   const verdict = { conditions: [GateConditionSchema.parse(c)], findings: [], passed: false }
   expect(verdict.conditions[0]!.ranWith).toEqual(c.ranWith)
-  expect(conditionsOf({ verdict } as unknown as GateRunRecord)[0]!.ranWith).toEqual(c.ranWith)
+  expect(verdict.conditions[0]!.setBeforeDeploy).toEqual(c.setBeforeDeploy)
+  const sent = conditionsOf({ verdict } as unknown as GateRunRecord)[0]!
+  expect([sent.ranWith, sent.setBeforeDeploy]).toEqual([c.ranWith, c.setBeforeDeploy])
   return { ...c, log, images }
 }
 
@@ -560,7 +563,18 @@ describe.each(CHECKS)('what holds for every check’s second way: %s', (check) =
     const r = await gate(check, plain, adds({ needs: ['NEW_MODE'] }))
     expect(r.status, r.detail).toBe('pass')
     expect(r.coverage?.note).toContain('needs `NEW_MODE` set before you deploy; ran with .env.example')
+    expect(r.setBeforeDeploy).toEqual(['NEW_MODE'])
     expect(r.log.slice(-3).map((l) => l.replace(/^\w+/, ''))).toEqual([' with settings: true', ' with settings: true', ': false'])
+  })
+
+  it('gives no pass whose settings it can not name', async () => {
+    const many = (n: number): string[] => Array.from({ length: n }, (_, i) => `NEW_${i}`)
+    const long = 'N'.repeat(65)
+    for (const [names, reason] of [[many(20), undefined], [many(21), 'capacity'], [['newMode'], 'no-runtime-plan'], [['NEW_MODE', long], 'no-runtime-plan']] as const) {
+      const r = await gate(check, plain, adds({ example: `A=1\n${names.map((n) => `${n}=v\n`).join('')}`, needs: [...names] }))
+      expect(r, r.detail).toMatchObject(reason ? { status: 'unknown', reason } : { status: 'pass', setBeforeDeploy: names })
+      if (reason) expect(r.detail).toContain('it passes only with settings this change adds')
+    }
   })
 
   it('does not credit the setting for a head that only failed at first', async () => {
