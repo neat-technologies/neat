@@ -13,11 +13,12 @@ import { servesPage } from './page-answer.js'
 // 401 or 404, and that is the app working.
 //
 // An erroring route only fails the condition when it is a regression. When head has errors,
-// the base checkout is booted the same way and asked every call head was, in the same order. A
-// route that errors on both was already broken and is counted, not failed. If base cannot be
-// booted there is nothing to compare against, and the condition is unknown. A route that errors
-// on head alone is asked once more of a fresh start of head's app, with all the others, and
-// fails the condition only when it errors again (sandbox-qa.md section 5, Flakes; neat#2510).
+// the base checkout is booted the same way and asked the same calls. A route that errors on
+// both was already broken and is counted, not failed. If base cannot be booted there is
+// nothing to compare against, and the condition is unknown. Before a route that answered on
+// base fails the condition, a fresh start of head's app is asked the same calls base was. Only
+// a route that errors again fails it; otherwise it is unknown, never a pass (sandbox-qa.md
+// section 5, Flakes; neat#2510).
 //
 // Only safe methods are called unless the caller opts in to more, and only ever against the
 // app inside the sandbox. There is no URL to configure, so there is no live system to hit.
@@ -65,7 +66,7 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'stopped-on-both' | 'rerun-calls-failed' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
@@ -74,9 +75,7 @@ export interface SandboxRoutesEvidence {
   errored: ErroredRoute[]
   // How many routes error on head and on base alike.
   alreadyErroring: number
-  // How many routes head's app never got to before it stopped by itself, as base's did too.
-  notReached?: number
-  // Head's second run, only when a route errored on head alone: how many of those errored again.
+  // Head's second run, made before a fail: how many routes errored on head alone, and how many of those again.
   rerun?: { first: number; again: number }
   // Routes never called because their template is on the destructive-GET list. Capped like
   // `errored`; `skippedCount` is the full count.
@@ -108,11 +107,6 @@ export function fillPathTemplate(template: string): string {
     .replace(/:[A-Za-z_][A-Za-z0-9_]*\??|\{[^}]+\}|\[[^\]]+\]|<[^>]+>/g, '1')
   return filled.startsWith('/') ? filled : `/${filled}`
 }
-
-const isError = (status: AppStatus): boolean => status === null || status >= 500
-
-/** Where a run's answers end: every call from here on went without one. */
-const answersEnd = (statuses: readonly AppStatus[]): number => statuses.reduce<number>((end, s, i) => (s === null ? end : i + 1), 0)
 
 const withLeadingSlash = (template: string): string => (template.startsWith('/') ? template : `/${template}`)
 
@@ -167,16 +161,12 @@ export function routePlan(
   return { calls, skipped, pages }
 }
 
-/** What head's app answered, and what came of holding it against base's. Calls are by their place in the list. */
+/** What head's app answered, what base answered to the calls that errored, and head's second try at those. */
 interface HeadRun {
   responses: AppResponse[] | null
   bootMs: number
-  base?: { ok: true; statuses: AppStatus[] | null } | { ok: false; failure: BootFailure }
-  /** Erroring on head and not on base. */
-  fresh?: number[]
-  /** Of those, the ones head's app got to, or that base's app was still up to answer. */
-  reached?: number[]
-  again?: { refused: { failure: BootFailure; detail: string } } | { both: null } | { both: number[]; missed: number }
+  base?: { ok: true; value: AppStatus[] | null } | { ok: false; failure: BootFailure }
+  again?: { refused: { failure: BootFailure; detail: string } } | { statuses: AppStatus[] | null }
 }
 
 export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateConditionProvider {
@@ -209,43 +199,29 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }
         const appOptions = { exec, limits, installScripts: options.installScripts }
         const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
+        const isError = (status: number | null): boolean => status === null || status >= 500
 
-        const erring = (statuses: readonly AppStatus[]): number[] => calls.flatMap((_c, i) => (isError(statuses[i] ?? null) ? [i] : []))
-
-        const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app): Promise<HeadRun> => {
+        const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => {
           const responses = await app.send(wire(calls))
           const first = { responses, bootMs: app.bootMs }
-          if (responses === null) return first
-          const statuses = responses.map((r) => r.status)
-          const onHead = erring(statuses)
-          if (onHead.length === 0) return first
-          // Something errors on head. Ask base every call to see which of them are new. Head's app
-          // makes room for base's, and its image is kept for a second run.
-          const headStopped = await app.stopped()
+          const failing = calls.filter((_call, i) => responses !== null && isError(responses[i]?.status ?? null))
+          if (failing.length === 0) return first
+          // Something errors on head. Ask base the same calls to see which of them are new. Head's
+          // app makes room for base's; its image is kept for the second start.
           await app.stop()
-          const base = await withSandboxedApp(ctx.baseDir, appOptions, async (b) => ({ statuses: await b.call(wire(calls)), stopped: await b.stopped() }))
+          const base = await withSandboxedApp(ctx.baseDir, appOptions, (b) => b.call(wire(failing)))
           for (const n of base.notes) notes.add(n)
-          if (!base.ok) return { ...first, base }
-          const { statuses: onBase, stopped: baseStopped } = base.value
-          if (onBase === null) return { ...first, base: { ok: true, statuses: null } }
-          const fresh = onHead.filter((i) => !isError(onBase[i] ?? null))
-          // An app that stops by itself on both sides leaves its last routes uncalled on both.
-          const uncalled = (own: readonly AppStatus[], stopped: boolean): number => (stopped && baseStopped ? answersEnd(own) : calls.length)
-          const reached = fresh.filter((i) => i < uncalled(statuses, headStopped))
-          const compared = { ...first, base: { ok: true as const, statuses: onBase }, fresh, reached }
-          if (reached.length === 0) return compared
+          const answered = base.ok && base.value !== null && base.value.some((s) => !isError(s))
+          if (!answered) return { ...first, base }
+          // Some are. Head gets what base got, a fresh start and only those calls, before any is a fail.
           const refused = await app.restart()
-          if (refused) return { ...compared, again: { refused } }
-          const second = await app.call(wire(calls))
-          if (second === null) return { ...compared, again: { both: null } }
-          const end = uncalled(second, await app.stopped())
-          return { ...compared, again: { both: reached.filter((i) => isError(second[i] ?? null) && i < end), missed: reached.filter((i) => i >= end).length } }
+          return { ...first, base, again: refused ? { refused } : { statuses: await app.call(wire(failing)) } }
         })
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
           return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure }, bootFailureReason(ran.failure))
         }
-        const { responses, bootMs, base, fresh = [], reached = [], again } = ran.value
+        const { responses, bootMs, base, again }: HeadRun = ran.value
         if (responses === null) {
           // The driver is NEAT's: calls that couldn't be made are its side (neat#2238).
           return result('unknown', 'the app booted, but the route calls could not be made', {
@@ -303,7 +279,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             baseFailure: base.failure,
           }, bootFailureReason(base.failure))
         }
-        const baseStatuses = base.statuses
+        const baseStatuses = base.value
         if (baseStatuses === null) {
           return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and the calls to base could not be made`, {
             ...counts,
@@ -312,47 +288,44 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             outcome: 'base-calls-failed',
           }, 'sandbox-unavailable')
         }
-        const describe = (i: number): ErroredRoute => ({
-          method: calls[i]!.method,
-          pathTemplate: calls[i]!.pathTemplate,
-          status: statuses[i] ?? null,
+        const second = again && 'statuses' in again ? again.statuses : null
+        const compared = onHead.map(({ call, status }, i) => ({
+          method: call.method,
+          pathTemplate: call.pathTemplate,
+          status,
           baseStatus: baseStatuses[i] ?? null,
-          standIn: calls[i]!.standIn,
-        })
-        const alreadyErroring = onHead.length - fresh.length
-        const both = again && 'both' in again ? again.both : null
-        const missed = fresh.length - reached.length + (again && 'missed' in again ? again.missed : 0)
+          standIn: call.standIn,
+        }))
+        const first = compared.filter((r) => !isError(r.baseStatus))
+        const errored = compared.filter((r, i) => !isError(r.baseStatus) && second !== null && isError(second[i] ?? null))
+        const alreadyErroring = compared.length - first.length
         const evidence = {
           ...counts,
-          errored: (both ?? []).map(describe).slice(0, ERRORED_CAP),
+          errored: errored.slice(0, ERRORED_CAP),
           alreadyErroring,
-          ...(missed > 0 ? { notReached: missed } : {}),
-          ...(both ? { rerun: { first: reached.length, again: both.length } } : {}),
+          ...(second ? { rerun: { first: first.length, again: errored.length } } : {}),
         }
-        if (fresh.length === 0) {
+        if (first.length === 0) {
           return result('judged', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
             ...evidence,
             outcome: 'passed',
           })
         }
-        const newly = `${reached.length} of ${calls.length} routes error on head and did not on base (5xx or no answer)`
-        const stops = `the app stopped by itself while its routes were called, on base and on head, before it got to ${missed} of ${calls.length} on head, so they can't be put on this change`
-        if (reached.length === 0) return result('unknown', stops, { ...evidence, outcome: 'stopped-on-both' }, 'service-exited')
+        const newly = `${first.length} of ${calls.length} routes error on head and did not on base (5xx or no answer)`
         if (again && 'refused' in again) {
           return result('unknown', `${newly}, and head's app could not be started a second time to check: ${again.refused.detail}`, { ...evidence, outcome: again.refused.failure }, bootFailureReason(again.refused.failure))
         }
-        if (both === null) {
+        if (second === null) {
           return result('unknown', `${newly}, and the calls could not be made a second time to check`, { ...evidence, outcome: 'rerun-calls-failed' }, 'sandbox-unavailable')
         }
-        if (both.length > 0) {
-          const once = reached.length - both.length
-          return result('fail', `${both.length} of ${calls.length} routes error on head and did not on base (5xx or no answer), and error again on a second run${once > 0 ? `; ${once} more errored the first time only` : ''}`, {
-            ...evidence,
-            outcome: 'failed',
-          })
+        if (errored.length === 0) {
+          return result('unknown', `${newly}. They errored once and answered on the second try, from a fresh start asked only the calls that had errored, so NEAT can't say whether this change broke them`, { ...evidence, outcome: 'quarantined' }, 'quarantined')
         }
-        if (missed > 0) return result('unknown', `${newly}, and none again on a second run; ${stops}`, { ...evidence, outcome: 'stopped-on-both' }, 'service-exited')
-        return result('unknown', `${newly}. Started and called a second time, none did, so it can't be put on this change`, { ...evidence, outcome: 'quarantined' }, 'quarantined')
+        const once = first.length - errored.length
+        return result('fail', `${errored.length} of ${calls.length} routes error on head and did not on base (5xx or no answer), and error again on a second start${once > 0 ? `; ${once} more errored once and answered on the second try` : ''}`, {
+          ...evidence,
+          outcome: 'failed',
+        })
       })()
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).

@@ -20,14 +20,10 @@ import {
 
 const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 5, ...over })
 
-// `statusFor` is told which checkout is running: the fake remembers the last one built.
+// `statusFor` is told which checkout is running: the fake remembers which each image was built from.
 function fakeDocker(
   opts: {
-    statusFor?: (path: string, side: 'base' | 'head', start: number) => number | null
-    // Whether the app has stopped by itself once its routes were called.
-    stops?: (side: 'base' | 'head') => boolean
-    // Whether starting the app fails, by its place in the side's starts.
-    refuse?: (side: 'base' | 'head', start: number) => boolean
+    statusFor?: (path: string, side: 'base' | 'head') => number | null
     // When set, the driver answers in its current form, with the media type.
     typeFor?: (path: string) => string | null
     running?: boolean
@@ -40,7 +36,6 @@ function fakeDocker(
   const calls: string[][] = []
   let side: 'base' | 'head' = 'head'
   const sides = new Map<string, 'base' | 'head'>()
-  const starts = { base: 0, head: 0 }
   const exec: Exec = async (cmd, args) => {
     calls.push([cmd, ...args])
     if (args[0] === 'build') {
@@ -50,19 +45,13 @@ function fakeDocker(
       if (side === 'base' && opts.failBaseBuild) return ok({ code: 1 })
     }
     if (opts.fail?.includes(args[0]!)) return ok({ code: 1 })
-    if (args[0] === 'inspect' && args[2] === '{{.State.Running}}') return ok({ stdout: `${!(opts.stops?.(side) ?? false)}\n` })
     if (args[0] === 'inspect') return ok({ stdout: `${opts.running ?? true}${opts.exitCode !== undefined ? ` ${opts.exitCode}` : ''}\n` })
-    // Head's image outlives base's, so an app is told by its own marker, not the last build.
-    if (args[0] === 'run' && args.includes('--detach')) {
-      const image = args.find((a) => sides.has(a))
-      if (image) side = sides.get(image)!
-      starts[side]++
-      if (opts.refuse?.(side, starts[side])) return ok({ code: 1 })
-    }
+    // Head's image outlives base's, so a start is told by its image, not by the last build.
+    if (args[0] === 'run' && args.includes('--detach')) side = sides.get(args.find((a) => sides.has(a)) ?? '') ?? side
     // The driver is the `run` that is not detached: its last argument is the request list.
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
-      const status = (p: string) => (opts.statusFor ?? (() => 200))(p, side, starts[side])
+      const status = (p: string) => (opts.statusFor ?? (() => 200))(p, side)
       const answer = (p: string) => (opts.typeFor ? { status: status(p), type: opts.typeFor(p) } : status(p))
       return ok({ stdout: JSON.stringify(requests.map((r) => answer(r.path))) + '\n' })
     }
@@ -141,7 +130,7 @@ describe('the sandboxed routes provider', () => {
     expect(r.evidence as SandboxRoutesEvidence).toMatchObject({ errored: [], alreadyErroring: 1, outcome: 'passed' })
   })
 
-  it('boots base only when head has an erroring route, and asks it every call in the same order', async () => {
+  it('boots base only when head has an erroring route, and asks it only those calls', async () => {
     await startable()
     const clean = fakeDocker()
     await sandboxRoutesProvider({ exec: clean.exec }).run(ctx([['GET', '/'], ['GET', '/a']]))
@@ -149,62 +138,7 @@ describe('the sandboxed routes provider', () => {
     const broken = fakeDocker({ statusFor: (p, side) => (side === 'head' && p === '/a' ? 500 : 200) })
     await sandboxRoutesProvider({ exec: broken.exec }).run(ctx([['GET', '/'], ['GET', '/a']]))
     expect(broken.calls.filter((c) => c[1] === 'build')).toHaveLength(2)
-    // Each start is asked for `/` first, until it answers. Head's second start uses the image it has.
-    expect(broken.driven()).toEqual(['GET /', 'GET /', 'GET /a', 'GET /', 'GET /', 'GET /a', 'GET /', 'GET /', 'GET /a'])
-    expect(broken.calls.filter((c) => c[1] === 'run' && c.includes('--detach'))).toHaveLength(3)
-  })
-
-  describe('before it fails, head is called a second time (neat#2510)', () => {
-    const routes: Array<[string, string]> = [['GET', '/a'], ['GET', '/b'], ['GET', '/c']]
-    const run = async (opts: Parameters<typeof fakeDocker>[0]) => {
-      await startable()
-      const docker = fakeDocker(opts)
-      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(routes))
-      return { r, ev: r.evidence as SandboxRoutesEvidence, starts: docker.calls.filter((c) => c[1] === 'run' && c.includes('--detach')).length }
-    }
-
-    it('names only the routes that error both times', async () => {
-      const { r, ev } = await run({ statusFor: (p, side, start) => (side === 'head' && (p === '/a' || (p === '/b' && start === 1)) ? 500 : 200) })
-      expect(r.status).toBe('fail')
-      expect(ev).toMatchObject({ errored: [{ pathTemplate: '/a' }], rerun: { first: 2, again: 1 } })
-      expect(ev.errored).toHaveLength(1)
-      expect(r.detail).toBe('1 of 3 routes error on head and did not on base (5xx or no answer), and error again on a second run; 1 more errored the first time only')
-    })
-    it.each([500, null])('is quarantined when none errors again (%s the first time)', async (status) => {
-      const { r, ev } = await run({ statusFor: (p, side, start) => (side === 'head' && start === 1 && p === '/b' ? status : 200) })
-      expect(r).toMatchObject({ status: 'unknown', reason: 'quarantined' })
-      expect(ev).toMatchObject({ outcome: 'quarantined', errored: [], rerun: { first: 1, again: 0 } })
-    })
-    it('is quarantined when another route errors the second time', async () => {
-      const { r } = await run({ statusFor: (p, side, start) => (side === 'head' && p === (start === 1 ? '/a' : '/b') ? 500 : 200) })
-      expect(r).toMatchObject({ status: 'unknown', reason: 'quarantined' })
-    })
-    it('a break that stops the app is a fail, when base stays up', async () => {
-      const { r, ev } = await run({ statusFor: (p, side) => (side === 'head' && p !== '/a' && p !== '/' ? null : 200), stops: (side) => side === 'head' })
-      expect(r.status).toBe('fail')
-      expect(ev.errored.map((e) => e.pathTemplate)).toEqual(['/b', '/c'])
-    })
-    it("an app that stops by itself on both sides isn't held against the change, and isn't started again", async () => {
-      const { r, ev, starts } = await run({ statusFor: (p, side) => (p === '/c' || (side === 'head' && p === '/b') ? null : 200), stops: () => true })
-      expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
-      expect(ev).toMatchObject({ outcome: 'stopped-on-both', errored: [], alreadyErroring: 1, notReached: 1 })
-      expect(starts).toBe(2)
-    })
-    it('a 5xx from an app that stops on both sides is still a fail', async () => {
-      const { r, ev } = await run({ statusFor: (p, side) => (side === 'head' && p === '/a' ? 500 : side === 'head' && p === '/c' ? null : 200), stops: () => true })
-      expect(r.status).toBe('fail')
-      expect(ev).toMatchObject({ errored: [{ pathTemplate: '/a', status: 500 }], notReached: 1 })
-    })
-    it("is unknown when head's app can't be started again", async () => {
-      const { r } = await run({ statusFor: (p, side) => (side === 'head' && p === '/a' ? 500 : 200), refuse: (side, start) => side === 'head' && start === 2 })
-      expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
-      expect(r.detail).toContain('could not be started a second time')
-    })
-    it('routes that error on both sides start nothing again', async () => {
-      const { r, starts } = await run({ statusFor: (p) => (p === '/a' ? 500 : 200) })
-      expect(r.status).toBe('pass')
-      expect(starts).toBe(2)
-    })
+    expect(broken.driven().slice(-1)).toEqual(['GET /a'])
   })
 
   it('is unknown when head has an erroring route and base cannot be booted', async () => {

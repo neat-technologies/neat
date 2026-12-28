@@ -75,8 +75,6 @@ export interface BootedApp {
   call(requests: AppRequest[]): Promise<AppStatus[] | null>
   // The same calls, with the answer to each request's `contains` question.
   send(requests: AppRequest[]): Promise<AppResponse[] | null>
-  // Whether the app's container has ended on its own. False when Docker can't say.
-  stopped(): Promise<boolean>
   // End the app's container and keep its image, for `restart`.
   stop(): Promise<void>
   // Start the app again in a fresh container from the same image, and wait until it answers.
@@ -522,10 +520,6 @@ export async function withSandboxedApp<T>(
     const app: BootedApp = {
       send,
       call: async (requests) => (await send(requests))?.map((response) => response.status) ?? null,
-      stopped: async () => {
-        const state = await exec('docker', ['inspect', '--format', '{{.State.Running}}', appName], { timeoutMs: 10_000 }).catch(() => null)
-        return state?.code === 0 && state.stdout.trim().startsWith('false')
-      },
       stop: () => removeContainer(exec, appName),
       restart: async () => {
         await removeContainer(exec, appName)
