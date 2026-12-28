@@ -150,13 +150,12 @@ export const OTEL_PREFIX = '/home/node/.neat-otel'
  * unprivileged user, never root: the image already holds the repo's code, and no root step runs
  * after that (sandbox-qa.md section 1). otel-node goes into a directory of its own, never the app's
  * node_modules (npm in a pnpm or Yarn tree re-resolves and rebuilds the app's own dependencies,
- * neat#2375), fetched with no user, project or global npm config, from the public registry. Node 26's image
- * keeps the home folder to its owner, and a compose service runs as another user, so others may pass through it.
+ * neat#2375), fetched with no user, project or global npm config, from the public registry.
  */
 export function attachDockerfile(image: string): string {
   return [
     `FROM ${image}`,
-    `RUN test ! -e ${OTEL_PREFIX} && chmod o+x ${path.posix.dirname(OTEL_PREFIX)} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && : > ${OTEL_PREFIX}/.npm-globalconfig && npm install ${neatFetchFlags(OTEL_PREFIX)} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
+    `RUN test ! -e ${OTEL_PREFIX} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && : > ${OTEL_PREFIX}/.npm-globalconfig && npm install ${neatFetchFlags(OTEL_PREFIX)} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
     '',
   ].join('\n')
 }
