@@ -6,7 +6,7 @@ import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { DEFAULT_LIMITS, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { withSandboxedApp } from '../src/sandbox/app.js'
-import { browserDockerfile, findBrowsers, fromImage, planImage, planTests, withBuildStep } from '../src/sandbox/runtime.js'
+import { browserDockerfile, findBrowsers, fromImage, planImage, planTests, PLAYWRIGHT_NODE_IMAGE, withBuildStep } from '../src/sandbox/runtime.js'
 import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
 
 // The planned Node image (sandbox-qa.md section 3, neat#2375): an app that starts from its start
@@ -16,10 +16,11 @@ import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/
 
 const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 5, ...over })
 
-function recordingDocker(opts: { failBrowsers?: boolean } = {}) {
+function recordingDocker(opts: { failBrowsers?: boolean; noImages?: boolean } = {}) {
   const dockerfiles: string[] = []
   const runs: string[][] = []
   const exec: Exec = async (_cmd, args) => {
+    if (opts.noImages && (args[0] === 'pull' || args[0] === 'image')) return ok({ code: 1 })
     if (args[0] === 'build') {
       const file = args[args.indexOf('--file') + 1]!
       const text = await fs.readFile(file, 'utf8')
@@ -135,12 +136,16 @@ describe('browsers for tests that drive one', () => {
       [
         'FROM node:22-slim',
         'USER root',
-        'RUN test ! -e /opt/neat-playwright && install -d -o root -g root -m 0755 /opt/neat-playwright && cd /opt/neat-playwright && : > /opt/neat-playwright/.npm-globalconfig && npm install --no-save --no-package-lock --no-audit --no-fund --prefix /opt/neat-playwright --userconfig=/dev/null --globalconfig=/opt/neat-playwright/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null --ignore-scripts playwright-core@1.50.0 && node /opt/neat-playwright/node_modules/playwright-core/cli.js install-deps chromium && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright node /opt/neat-playwright/node_modules/playwright-core/cli.js install chromium && rm -rf /opt/neat-playwright && chmod -R a+rX /ms-playwright',
+        // Its own Node: on 26, an older playwright-core never finishes unpacking (neat#2504).
+        `COPY --from=${PLAYWRIGHT_NODE_IMAGE} /usr/local/bin/node /opt/neat-node`,
+        'RUN test ! -e /opt/neat-playwright && install -d -o root -g root -m 0755 /opt/neat-playwright && cd /opt/neat-playwright && : > /opt/neat-playwright/.npm-globalconfig && npm install --no-save --no-package-lock --no-audit --no-fund --prefix /opt/neat-playwright --userconfig=/dev/null --globalconfig=/opt/neat-playwright/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null --ignore-scripts playwright-core@1.50.0 && /opt/neat-node /opt/neat-playwright/node_modules/playwright-core/cli.js install-deps chromium && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright /opt/neat-node /opt/neat-playwright/node_modules/playwright-core/cli.js install chromium && rm -rf /opt/neat-playwright /opt/neat-node && chmod -R a+rX /ms-playwright',
         'ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright',
         '',
       ].join('\n'),
     )
-    expect(text).not.toContain('COPY')
+    // Nothing of the repo's: the one COPY is from the official Node image, by digest.
+    expect(text.match(/^COPY .*/gm)).toEqual([`COPY --from=${PLAYWRIGHT_NODE_IMAGE} /usr/local/bin/node /opt/neat-node`])
+    expect(PLAYWRIGHT_NODE_IMAGE).toMatch(/^node:24-slim@sha256:[a-f0-9]{64}$/)
     expect(text).not.toContain('/tmp')
   })
 
@@ -161,13 +166,24 @@ describe('browsers for tests that drive one', () => {
       let repoIn = false
       let user = 'root'
       for (const line of chain.join('\n').split('\n')) {
-        if (/^COPY /.test(line)) repoIn = true
+        // Node from the official image is not the repo's; every other COPY counts as its code.
+        if (/^COPY /.test(line) && line !== `COPY --from=${PLAYWRIGHT_NODE_IMAGE} /usr/local/bin/node /opt/neat-node`) repoIn = true
         const u = line.match(/^USER (\S+)/)
         if (u) user = u[1]!
         if (repoIn) expect(user, `root after the repo's COPY: ${line}`).not.toBe('root')
       }
       expect(repoIn).toBe(true)
     }
+  })
+
+  it("is unknown, and says so, when the image of NEAT's own Node can't be fetched", async () => {
+    await write('package.json', { scripts: { test: 'playwright test' }, devDependencies: { '@playwright/test': '1.50.0' } })
+    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
+    const docker = recordingDocker({ noImages: true })
+    const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
+    expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect(r.detail).toContain("could not fetch the Node image it installs the tests' browsers with")
+    expect(docker.dockerfiles).toEqual([])
   })
 
   it('runs the tests in the browser layer, offline as always', async () => {
