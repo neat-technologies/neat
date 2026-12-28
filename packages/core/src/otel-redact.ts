@@ -1,4 +1,13 @@
-import { DbErrorMessages, maskStatementAttributes as maskShared, redactDbErrorText, redactGrpcErrorText, type DbErrorSpan } from '@neat.is/types/redact'
+import {
+  DbErrorMessages,
+  isRedactedText,
+  maskStatementAttributes as maskShared,
+  redactDbErrorText,
+  redactGrpcErrorText,
+  stackMessageText,
+  type DbErrorSpan,
+} from '@neat.is/types/redact'
+import { SPAN_TEXT_KEYS, type SpanCut } from './otlp-limits.js'
 import type { OtlpKeyValue, OtlpSpan, OtlpTracesRequest } from './otlp-wire.js'
 
 // Ingest-side database redaction (otel-ingest.md, §Ingest redacts database
@@ -26,7 +35,6 @@ const daemonMemory = new DbErrorMessages()
 
 const ERROR_TEXT_KEYS = ['exception.message', 'exception.stacktrace'] as const
 // Span attributes the rules rewrite: a failed gRPC call's copy of its error text.
-const SPAN_TEXT_KEYS = ['grpc.error_message', 'rpc.grpc.status_message'] as const
 
 function stringOf(kv: OtlpKeyValue | undefined): string | undefined {
   return typeof kv?.value?.stringValue === 'string' ? kv.value.stringValue : undefined
@@ -48,6 +56,24 @@ interface SpanRef {
   view: DbErrorSpan
   // How many messages the trace's memory held when the first pass read it.
   knownAtFirstPass: number
+  // What the size limits took from the span, if anything.
+  cut?: SpanCut
+  // Whether the first pass redacted anything on the span.
+  redacted?: boolean
+}
+
+// A cut can take the part of a text that ties it to a database error. When a cut
+// text could be hiding one, the span's own texts are what it is matched against,
+// so all of them go.
+function ownTexts(ref: SpanRef, dbErrorKnown: boolean): string[] {
+  const { cut, view } = ref
+  if (!cut || !(cut.droppedDbError || (cut.errorText && dbErrorKnown))) return []
+  const texts = [view.status?.message, ...SPAN_TEXT_KEYS.map((k) => view.attributes?.[k] as string | undefined)]
+  for (const ev of view.events ?? []) {
+    const stack = ev.attributes?.['exception.stacktrace']
+    texts.push(ev.attributes?.['exception.message'] as string | undefined, typeof stack === 'string' ? stackMessageText(stack) : undefined)
+  }
+  return texts.filter((t): t is string => typeof t === 'string' && !isRedactedText(t))
 }
 
 // Only a span with a status message, an exception event, `exception.*` of its
@@ -72,7 +98,7 @@ function viewOf(span: OtlpSpan): DbErrorSpan | undefined {
 // A copy of the span carrying the redacted status and exception text, or
 // undefined when nothing changed. The request body itself is never written to.
 function redactedCopy(ref: SpanRef): OtlpSpan | undefined {
-  const { wire, view } = ref
+  const { wire, view, cut } = ref
   let changed = false
   const status =
     wire.status && view.status && view.status.message !== wire.status.message
@@ -99,8 +125,10 @@ function redactedCopy(ref: SpanRef): OtlpSpan | undefined {
     let evChanged = false
     const attributes = (ev.attributes ?? []).map((kv) => {
       if (!(ERROR_TEXT_KEYS as readonly string[]).includes(kv.key)) return kv
-      const next = redacted[kv.key]
-      if (typeof next !== 'string' || stringOf(kv) === next) return kv
+      const text = redacted[kv.key]
+      if (typeof text !== 'string' || stringOf(kv) === text) return kv
+      const note = kv.key === 'exception.stacktrace' ? cut?.stackNotes.get(ev) : undefined
+      const next = note !== undefined && !text.includes(note) ? `${text}\n${note}` : text
       evChanged = true
       return { key: kv.key, value: { stringValue: next } }
     })
@@ -123,6 +151,7 @@ function redactedCopy(ref: SpanRef): OtlpSpan | undefined {
 export function redactDbErrorsInRequest(
   body: OtlpTracesRequest,
   memory: DbErrorMessages = daemonMemory,
+  cuts?: ReadonlyMap<OtlpSpan, SpanCut>,
 ): Map<OtlpSpan, OtlpSpan> {
   const replaced = new Map<OtlpSpan, OtlpSpan>()
   const refs: SpanRef[] = []
@@ -130,7 +159,7 @@ export function redactDbErrorsInRequest(
     for (const ss of rs.scopeSpans ?? []) {
       for (const wire of ss.spans ?? []) {
         const view = viewOf(wire)
-        if (view) refs.push({ wire, trace: wire.traceId ?? '', view, knownAtFirstPass: 0 })
+        if (view) refs.push({ wire, trace: wire.traceId ?? '', view, knownAtFirstPass: 0, cut: cuts?.get(wire) })
       }
     }
   }
@@ -138,14 +167,17 @@ export function redactDbErrorsInRequest(
   for (const ref of refs) {
     const known = [...memory.known(ref.trace || undefined)]
     ref.knownAtFirstPass = known.length
-    memory.remember(ref.trace || undefined, redactDbErrorText(ref.view, known))
+    const redacted = redactDbErrorText(ref.view, [...known, ...ownTexts(ref, known.length > 0)])
+    ref.redacted = redacted.length > 0
+    // A cut message is remembered as it was sent, without the note.
+    memory.remember(ref.trace || undefined, ref.cut?.droppedDbError || ref.redacted ? [...(ref.cut?.asSent ?? []), ...redacted] : redacted)
     redactGrpcErrorText(ref.view)
   }
   for (const ref of refs) {
     // Only a span whose trace learned a message after its first pass can
     // match anything new.
     const known = [...memory.known(ref.trace || undefined)]
-    if (known.length > ref.knownAtFirstPass) redactDbErrorText(ref.view, known)
+    if (known.length > ref.knownAtFirstPass || (ref.cut && ref.redacted)) redactDbErrorText(ref.view, [...known, ...ownTexts(ref, true)])
     const copy = redactedCopy(ref)
     if (copy) replaced.set(ref.wire, copy)
   }

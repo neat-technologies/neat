@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parse as parseYaml } from 'yaml'
+import { parseYaml, readingFile } from '../safe-parse.js'
 import type { ServiceNode } from '@neat.is/types'
 
 export interface PackageJson {
@@ -338,7 +338,7 @@ export async function readJson<T>(filePath: string): Promise<T> {
 
 export async function readYaml<T>(filePath: string): Promise<T> {
   const raw = await fs.readFile(filePath, 'utf8')
-  return parseYaml(raw) as T
+  return readingFile(filePath, () => parseYaml(raw)) as T
 }
 
 export async function exists(p: string): Promise<boolean> {

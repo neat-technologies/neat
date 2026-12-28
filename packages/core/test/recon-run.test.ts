@@ -80,6 +80,34 @@ describe('verdicts', () => {
     expect(unknown.conditions[1]).toEqual({ name: 'c1', status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' })
   })
 
+  it('keeps coverage.empty on a pass that checked nothing, local and hosted, and nowhere else (neat-infra#757)', () => {
+    const local = viewOfGateRun({
+      verdict: {
+        conditions: [
+          { name: 'ui', status: 'pass', detail: 'no pages to visit', coverage: { note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' } },
+          { name: 'routes', status: 'pass', detail: 'called 3 routes', coverage: { note: 'routes called', covered: 3, total: 3 } },
+        ],
+        findings: [],
+        passed: true,
+      },
+    })
+    expect(local.conditions).toEqual([
+      { name: 'ui', status: 'pass', source: 'oracle', empty: 'nothing-to-check' },
+      { name: 'routes', status: 'pass', source: 'oracle' },
+    ])
+    const hosted = viewOfHostedRun({
+      id: 'run_2',
+      status: 'completed',
+      verdict: 'passed',
+      conditions: [
+        { name: 'recon-observed-breaks', status: 'pass', source: 'oracle', coverage: { note: 'x', empty: 'no-production-graph' } },
+        { name: 'steps', status: 'unknown', source: 'oracle', coverage: { note: 'x', empty: 'nothing-to-check' } },
+        { name: 'cases', status: 'pass', source: 'oracle', coverage: { note: 'x', empty: 'made-up' } },
+      ],
+    } as never)
+    expect(hosted.conditions.map((c) => c.empty)).toEqual(['no-production-graph', undefined, undefined])
+  })
+
   it("maps K1's run, and keeps only the fields the view carries", () => {
     const v = viewOfHostedRun({
       id: 'run_1',

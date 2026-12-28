@@ -464,10 +464,12 @@ describe('n8n poll window: each execution is counted once (ADR-299 decision 2)',
       runConnectorPoll(connector, { projectDir: KIT, credentials: { apiKey: API_KEY }, since, until }, graph, resolve)
     await at('2026-12-01T12:00:00.000Z', '2026-12-01T12:01:00.000Z')
     expect(connector.lastReport).toMatchObject({ pending: N8N_MAX_PENDING, lost: 3 })
+    expect(connector.pollWarning()).toBe('some executions not read: 3 it was following can no longer be followed')
     await at('2026-12-01T12:01:00.000Z', '2026-12-01T12:02:00.000Z')
     expect(connector.lastReport).toMatchObject({ pending: N8N_MAX_PENDING, lost: 0 })
     await at('2026-12-01T12:02:00.000Z', '2026-12-01T12:03:00.000Z')
     expect(connector.lastReport?.lost).toBe(0)
+    expect(connector.pollWarning()).toBeUndefined()
     expect(warnings.filter((w) => w.includes('lost'))).toHaveLength(1)
   })
 
@@ -485,6 +487,7 @@ describe('n8n poll window: each execution is counted once (ADR-299 decision 2)',
       createN8nResolveTarget(graph),
     )
     expect(connector.lastReport).toMatchObject({ pagesRead: 1, truncated: true })
+    expect(connector.pollWarning()).toBe('older executions not read: the poll stopped at its page limit')
     expect(warnings.join('\n')).toContain('page cap')
     expect(warnings.join('\n')).not.toContain(API_KEY)
   })

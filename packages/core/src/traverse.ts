@@ -2372,7 +2372,9 @@ function declaredOutboundCallees(
 }
 
 function normalizeRoute(s: string): string {
-  return s.replace(/\/+$/, '').toLowerCase()
+  let end = s.length
+  while (end > 0 && s[end - 1] === '/') end--
+  return s.slice(0, end).toLowerCase()
 }
 function routeMatches(declared: string, incident: string): boolean {
   const a = normalizeRoute(declared)

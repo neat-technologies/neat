@@ -1,0 +1,82 @@
+
+ RUN  v3.2.7 /w
+
+ ❯ v.test.js (5 tests | 4 failed) 29ms
+   ✓ ok 1ms
+   × sync 10ms
+     → spawnSync jq ENOENT
+   × sync2 4ms
+     → spawnSync jq ENOENT
+   × suite > shell 7ms
+     → Command failed: jq --version
+/bin/sh: 1: jq: not found
+
+   × suite > async 6ms
+     → spawn jq ENOENT
+
+ Test Files  2 failed (2)
+      Tests  4 failed | 1 passed (5)
+   Start at  01:11:40
+   Duration  439ms (transform 41ms, setup 0ms, collect 26ms, tests 29ms, environment 1ms, prepare 186ms)
+
+
+/bin/sh: 1: jq: not found
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  vs.test.js [ vs.test.js ]
+Error: spawnSync jq ENOENT
+ ❯ vs.test.js:2:13
+      1| import {test} from 'vitest';import {execFileSync} from 'node:child_pro…
+      2| execFileSync('jq',['.'])
+       |             ^
+      3| test('ok',()=>{})
+      4| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/5]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  v.test.js > sync
+Error: spawnSync jq ENOENT
+ ❯ v.test.js:3:30
+      1| import {test,describe,expect} from 'vitest';import {execFileSync,execS…
+      2| test('ok',()=>{})
+      3| test('sync',()=>{execFileSync('jq',['.'])})
+       |                              ^
+      4| test('sync2',()=>{execFileSync('jq',['.'])})
+      5| describe('suite',()=>{test('shell',()=>{execSync('jq --version')})
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/5]⎯
+
+ FAIL  v.test.js > sync2
+Error: spawnSync jq ENOENT
+ ❯ v.test.js:4:31
+      2| test('ok',()=>{})
+      3| test('sync',()=>{execFileSync('jq',['.'])})
+      4| test('sync2',()=>{execFileSync('jq',['.'])})
+       |                               ^
+      5| describe('suite',()=>{test('shell',()=>{execSync('jq --version')})
+      6| test('async',async()=>{await new Promise((r,j)=>spawn('jq').on('error'…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/5]⎯
+
+ FAIL  v.test.js > suite > shell
+Error: Command failed: jq --version
+/bin/sh: 1: jq: not found
+
+ ❯ v.test.js:5:49
+      3| test('sync',()=>{execFileSync('jq',['.'])})
+      4| test('sync2',()=>{execFileSync('jq',['.'])})
+      5| describe('suite',()=>{test('shell',()=>{execSync('jq --version')})
+       |                                                 ^
+      6| test('async',async()=>{await new Promise((r,j)=>spawn('jq').on('error'…
+      7| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/5]⎯
+
+ FAIL  v.test.js > suite > async
+Error: spawn jq ENOENT
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/5]⎯
+

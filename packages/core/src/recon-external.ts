@@ -27,6 +27,7 @@ import {
   type IncidentCard,
   type IncidentExternalCheck,
   type RouteNode,
+  isPageRoute,
 } from '@neat.is/types'
 import type { ZodIssue } from 'zod'
 import type { NeatGraph } from './graph.js'
@@ -291,7 +292,9 @@ function placeOne(index: PlaceIndex, on: ExternalQaTarget | undefined): External
       (r: RouteNode) => byMethod(r) && templateMatchesPath(r.pathTemplate, declared),
     ]) {
       const hits = routes.filter(match)
-      if (hits.length > 0) return only(hits.map((r) => r.id))
+      // A declared page is the answer only when no other route is, so it never makes one ambiguous.
+      const others = hits.filter((r) => !isPageRoute(r))
+      if (hits.length > 0) return only((others.length > 0 ? others : hits).map((r) => r.id))
     }
     return unplaced('not-in-graph')
   }

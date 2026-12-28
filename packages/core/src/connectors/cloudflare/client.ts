@@ -30,6 +30,8 @@ export async function queryWorkerInvocations(
   config: CloudflareConnectorConfig,
   window: TelemetryWindow,
   fetchImpl: typeof fetch = fetch,
+  // Told when the answer carries no events list, which isn't the same as no events (connectors.md §8).
+  onUnread?: (warning: string) => void,
 ): Promise<CloudflareTelemetryEvent[]> {
   const token = ctx.credentials.apiToken
   if (typeof token !== 'string' || token.length === 0) {
@@ -97,6 +99,7 @@ export async function queryWorkerInvocations(
     console.warn(
       '[neat connector] cloudflare: telemetry query returned success:true but no result.events.events array — the response shape may have changed; treating as zero events this tick',
     )
+    onUnread?.('invocations not read: Cloudflare answered without an events list')
     return []
   }
   return events

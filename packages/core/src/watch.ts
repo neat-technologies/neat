@@ -10,6 +10,7 @@ import { ensureCompatLoaded } from './compat.js'
 import { discoverServices, addServiceNodes } from './extract/services.js'
 import { isComposeFileName, isContainerFile } from './extract/shared.js'
 import { addServiceAliases } from './extract/aliases.js'
+import { withSharedManifests } from './extract/k8s-manifests.js'
 import { addFiles } from './extract/files.js'
 import { addSymbols } from './extract/symbols.js'
 import { addScreens } from './extract/screens.js'
@@ -229,6 +230,10 @@ export function classifyChange(relPath: string, specFiles?: ReadonlySet<string>)
   // manifests and tool configs never are.
   if (isFlagFileCandidate) phases.add('n8n')
 
+  // An .mdx file can be a Next.js page (static-extraction.md, "Next.js pages"). It is no source
+  // file to any other phase.
+  if (base.endsWith('.mdx')) phases.add('routes')
+
   if (/\.ya?ml$/.test(base) && !isComposeFileName(base)) {
     // Generic yaml — could be an ORM file, k8s manifest, or random config.
     // Cheap to run databases + configs; if it was infra, the dir-name check
@@ -250,7 +255,12 @@ interface RunPhasesResult {
   durationMs: number
 }
 
-export async function runExtractPhases(
+/** Re-run the given extraction phases, as one pass. */
+export function runExtractPhases(...args: Parameters<typeof runPhases>): Promise<RunPhasesResult> {
+  return withSharedManifests(() => runPhases(...args))
+}
+
+async function runPhases(
   graph: NeatGraph,
   scanPath: string,
   phases: Set<ExtractPhase>,
@@ -296,7 +306,7 @@ export async function runExtractPhases(
     edgesAdded += r.edgesAdded
   }
   if (phases.has('imports')) {
-    const r = await addImports(graph, services)
+    const r = await addImports(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
     // The edited file's package imports were retired with its other edges.

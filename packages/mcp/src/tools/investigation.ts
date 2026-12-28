@@ -403,7 +403,7 @@ export function routeNamedIn(text: string): { method: string; path: string } | u
   return m ? { method: m[1]!.toUpperCase(), path: m[2]! } : undefined
 }
 
-const segments = (p: string): string[] => p.replace(/\/+$/, '').split('/').filter((x) => x.length > 0)
+const segments = (p: string): string[] => p.split('/').filter((x) => x.length > 0)
 const isParam = (seg: string): boolean => seg.startsWith(':') || seg.startsWith('{') || seg === '*'
 
 /**

@@ -30,31 +30,132 @@ export interface StackFrame {
 // keying on syntax, which ADR-158 §6 permits; keying on the language that uses
 // the syntax is what it forbids.
 interface FrameShape {
-  re: RegExp
-  file: number // capture-group index of the file path
-  line: number // capture-group index of the line number
-  fn?: number // capture-group index of the function name, when the shape carries one
+  // The frame on a line, or null when the line isn't one of this shape.
+  read: (line: string) => StackFrame | null
   // For a shape that puts the function on the line before the file line: read the
   // function name off that previous line with this pattern's first capture group.
   fnOnPreviousLine?: RegExp
   deepest: 'first' | 'last'
 }
 
+/** A shape one pattern reads: group 1 the file, group 2 the line, group 3 the function when it carries one. */
+function pattern(re: RegExp): FrameShape['read'] {
+  return (line) => {
+    const m = re.exec(line)
+    return m ? { file: m[1]!, line: Number(m[2]), ...(m[3] ? { fn: m[3] } : {}) } : null
+  }
+}
+
+// The `at ...` shapes. A name or a file runs up to a line break of any kind (a line
+// here is split at `\n` alone, so it can hold the others), while the space around them
+// can hold one. `from` is where the text after `at ` begins, past the space from
+// `space`, and `to` is the next break. An `at ` in reach of the one before it is
+// covered by it, so each stretch between breaks is read from its first.
+interface AtText {
+  space: number
+  from: number
+  to: number
+}
+
+const LINE_BREAK = /[\r\u2028\u2029]/g
+
+function readAt(line: string, read: (at: AtText) => StackFrame | null): StackFrame | null {
+  const start = /\bat(\s+)/g
+  let to = -1
+  for (let m = start.exec(line); m; m = start.exec(line)) {
+    const from = start.lastIndex
+    if (from <= to) continue
+    to = execFrom(LINE_BREAK, line, from)?.index ?? line.length
+    const frame = read({ space: from - m[1]!.length, from, to })
+    if (frame) return frame
+  }
+  return null
+}
+
+function execFrom(re: RegExp, line: string, from: number): RegExpExecArray | null {
+  re.lastIndex = from
+  return re.exec(line)
+}
+
+const isLineBreak = (c: string | undefined): boolean => c === '\r' || c === '\u2028' || c === '\u2029'
+
+/** `at <func> (<path>:<line>:<col>)` */
+function readNamedCall(line: string): StackFrame | null {
+  return readAt(line, ({ space, from, to }) => {
+    const read = (nameFrom: number, nameTo: number, file: number): StackFrame | null => {
+      const fileTo = execFrom(LINE_BREAK, line, file)?.index ?? line.length
+      const end = /:(\d+):\d+\)/.exec(line.slice(file + 1, fileTo))
+      return end ? { file: line.slice(file, file + 1 + end.index), line: Number(end[1]), fn: line.slice(nameFrom, nameTo) } : null
+    }
+    // The function's name ends at the first space that a bracket follows.
+    const open = /(?<!\s)\s+\(/.exec(line.slice(from, to))
+    const first = open && open.index > 0 ? from + open.index : -1
+    const named = first === -1 ? null : read(from, first, first + open![0].length)
+    if (named) return named
+    // Or at the space that holds the break, with the bracket past it.
+    if (to < line.length) {
+      let end = to
+      while (end > from && isSpace(line[end - 1])) end--
+      const over = end > from ? execFrom(/\s+\(/y, line, end) : null
+      const frame = over && read(from, end, end + over[0].length)
+      if (frame) return frame
+    }
+    // With space to spare, one of it can stand for a name that isn't there.
+    if (line[from] !== '(') return null
+    let blank = from - 2
+    while (blank > space && isLineBreak(line[blank])) blank--
+    return blank > space ? read(blank, blank + 1, from + 1) : null
+  })
+}
+
+const isSpace = (c: string | undefined): boolean => c !== undefined && /\s/.test(c)
+
+/** `at <path>:<line>:<col>` */
+function readAnonymousCall(line: string): StackFrame | null {
+  return readAt(line, ({ space, from, to }) => {
+    const end = /:(\d+):\d+/.exec(line.slice(from + 1, to))
+    if (end) return { file: line.slice(from, from + 1 + end.index), line: Number(end[1]) }
+    const bare = from - 1 > space && !isLineBreak(line[from - 1]) ? execFrom(/:(\d+):\d+/y, line, from) : null
+    return bare ? { file: line[from - 1]!, line: Number(bare[1]) } : null
+  })
+}
+
+/** `at <qualified.method>(<File.ext>:<line>)` */
+function readMethodCall(line: string): StackFrame | null {
+  // The run of characters `word` opens a bracket at `open`: the file is what follows it,
+  // up to the run's last `.<ext>:<line>)`.
+  const read = (word: string, start: number, open: number, name: number): StackFrame | null => {
+    const inside = word.slice(open + 1)
+    let end: RegExpExecArray | null = null
+    for (const m of inside.matchAll(/\.\w+:(\d+)\)/g)) if (m.index > 0) end = m
+    if (!end) return null
+    return { file: inside.slice(0, end.index + end[0].indexOf(':')), line: Number(end[1]), fn: line.slice(name, start + open) }
+  }
+  return readAt(line, ({ space, from, to }) => {
+    const words = /\S+/g
+    for (let word = execFrom(words, line, from); word && word.index < to; word = words.exec(line)) {
+      const open = word[0].indexOf('(', word.index === from ? 1 : 0)
+      const frame = open === -1 ? null : read(word[0], word.index, open, from)
+      if (frame) return frame
+    }
+    if (from - 1 <= space || isLineBreak(line[from - 1]) || line[from] !== '(') return null
+    return read(execFrom(/\S+/y, line, from)![0], from, 0, from - 1)
+  })
+}
+
 const FRAME_SHAPES: readonly FrameShape[] = [
   // `File "<path>", line <N>, in <func>` — the "most recent call last" shape.
-  { re: /File "([^"]+)", line (\d+)(?:, in (\S+))?/, file: 1, line: 2, fn: 3, deepest: 'last' },
+  { read: pattern(/File "([^"]+)", line (\d+)(?:, in (\S+))?/), deepest: 'last' },
   // `at <func> (<path>:<line>:<col>)` — named call frame, most recent first.
-  { re: /\bat\s+(.+?)\s+\((.+?):(\d+):\d+\)/, file: 2, line: 3, fn: 1, deepest: 'first' },
+  { read: readNamedCall, deepest: 'first' },
   // `at <path>:<line>:<col>` — anonymous call frame, most recent first.
-  { re: /\bat\s+(.+?):(\d+):\d+/, file: 1, line: 2, deepest: 'first' },
+  { read: readAnonymousCall, deepest: 'first' },
   // `at <qualified.method>(<File.ext>:<line>)` — JVM-style, most recent first.
-  { re: /\bat\s+(.+?)\((\S+\.\w+):(\d+)\)/, file: 2, line: 3, fn: 1, deepest: 'first' },
+  { read: readMethodCall, deepest: 'first' },
   // A two-line frame, most recent first: `<func>(<args>)` on one line, then an
   // indented `<path>:<line>` with an optional ` +0x<offset>` on the next.
   {
-    re: /^\s+(\S+\.\w+):(\d+)(?: \+0x[0-9a-f]+)?\s*$/,
-    file: 1,
-    line: 2,
+    read: pattern(/^\s+(\S+\.\w+):(\d+)(?: \+0x[0-9a-f]+)?\s*$/),
     fnOnPreviousLine: /^(\S.*)\([^()]*\)\s*$/,
     deepest: 'first',
   },
@@ -103,18 +204,10 @@ interface OrientedFrame {
 
 function matchFrame(line: string, previous: string | undefined): OrientedFrame | null {
   for (const shape of FRAME_SHAPES) {
-    const m = shape.re.exec(line)
-    if (!m) continue
-    const file = m[shape.file]
-    const lineNo = Number(m[shape.line])
-    if (!file || !Number.isFinite(lineNo)) continue
-    const fn =
-      shape.fn !== undefined
-        ? m[shape.fn]
-        : shape.fnOnPreviousLine && previous !== undefined
-          ? shape.fnOnPreviousLine.exec(previous)?.[1]
-          : undefined
-    return { frame: { file, line: lineNo, ...(fn ? { fn } : {}) }, deepest: shape.deepest }
+    const frame = shape.read(line)
+    if (!frame || !frame.file || !Number.isFinite(frame.line)) continue
+    const fn = frame.fn ?? (previous === undefined ? undefined : shape.fnOnPreviousLine?.exec(previous)?.[1])
+    return { frame: { ...frame, ...(fn ? { fn } : {}) }, deepest: shape.deepest }
   }
   return null
 }
