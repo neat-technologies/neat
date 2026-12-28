@@ -39,7 +39,7 @@ neat gate --base <checkout> --head <checkout> \
   - The seed is the base's, and only on the base side, where it is read.
   - An OpenAPI spec is the code's own description, and the repository's own tests may read it, so each side keeps its copy. One that a rule the base gained names, and that neither side has, comes with the rule.
   - When any of these files is behind a link, on any side, nothing is laid over and the head is compared with the base itself, as it is with no merge base named. So it is when the merge base named is the head itself.
-  - A step, case or recorded flow the base gained together with the code it checks fails on both sides of an older branch, so its check is `unknown` with `failing-on-base` (or `recording-stale`) until the branch takes the base in. Compared with the base itself, it fails there too.
+  - A step, case or recorded flow the base gained together with the code it checks fails on both sides of an older branch, so its check doesn't pass until the branch takes the base in: `unknown` with `failing-on-base` (or `recording-stale`), or for a step a plain `fail` without both `app.start` and a compose file, since it is then never compared with base. Compared with the base itself, it doesn't pass either.
 
 ## 2. Placement
 
