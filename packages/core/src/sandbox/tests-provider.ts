@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import {
   DEFAULT_LIMITS,
   buildImage,
@@ -26,6 +26,10 @@ import {
 import { browserDockerfile, fromImage, planTests, toolsLayerFailed, type SandboxRuntime } from './runtime.js'
 import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
+import { planFromCi } from './ci/image.js'
+import type { CiJobPlan, CiTestsEvidence } from './ci/plan.js'
+import { testsPassed } from './ci/ran.js'
+import { runTestsWithCi } from './ci/tests.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
 import { commandsNotFound, missingCommandNote } from './missing-command.js'
 import { rerunFailed, RERUN_RESERVE_MS, type KeptRun, type TestsRerun } from './tests-rerun.js'
@@ -91,6 +95,8 @@ export interface SandboxTestsEvidence {
   base?: { outcome: SandboxTestsOutcome; exitCode: number | null }
   // What ran under the run's scope (neat#2217): the workspaces a blast-radius run tested and the ones it left out, or why it ran full.
   scope?: { kind: 'full'; why?: string } | { kind: 'workspaces'; workspaces: string[]; of: number; skipped: SkippedWorkspace[]; skippedLeftOut?: number }
+  // The repo's own CI job for its tests, and whether this answer is from its commands (ADR-326).
+  ci?: CiTestsEvidence
 }
 
 export interface SandboxTestsOptions {
@@ -99,7 +105,7 @@ export interface SandboxTestsOptions {
   installScripts?: boolean
   /** The run's scope (NEAT_GATE_SCOPE, sandbox-qa.md section 5): blast-radius narrows a workspace monorepo's tests. Full when absent. */
   scope?: GateScope
-  /** When the run's time is up (epoch ms, NEAT_GATE_DEADLINE): a failing run is repeated only when it fits. */
+  /** When the run's time is up (epoch ms, NEAT_GATE_DEADLINE): a failing run is repeated only when it fits, and CI's turn leaves the later checks their share. */
   deadline?: number
   /** Whether the failed tests are named. NAME_FAILED_TESTS unless a test sets it. */
   nameFailedTests?: boolean
@@ -213,7 +219,7 @@ const NEEDS_DATABASE = "the tests need a database, and the sandbox's test run do
 const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran', 'no-test-command', 'no-runtime-plan', 'build-failed', 'repo-timeout'])
 
 export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateConditionProvider {
-  const exec = options.exec ?? spawnExec
+  const docker = options.exec ?? spawnExec
   const namesOf = (options.nameFailedTests ?? NAME_FAILED_TESTS) ? failedTests : () => undefined
 
   // Every unknown carries its reason from the closed list (no-regression-gate.md section 5), so a
@@ -239,19 +245,22 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       const kept: { head?: KeptRun } = {}
       // The commands each side's run says weren't found, and how to ask head's image which it lacks.
       const notFound = { head: [] as string[], base: [] as string[] }
+      // On CI's turn, the folders its job runs in, on either side: its dependencies are declared there.
+      let ciDirs: string[] = []
       let probe: { lacks(names: string[], timeoutMs: number): Promise<ReadonlySet<string>>; stop(): Promise<void> } | undefined
       // One checkout's tests, to a result. Head always; base only when head's fail (below).
       // Under blast-radius, the workspaces the change reaches, read from head and used on both sides.
       const scope = await planScope(ctx, options.scope ?? 'full')
-      const side = async (dir: string, onBase = false): Promise<GateProviderResult> => {
+      // With `ci`, that job's commands instead of today's, through an `exec` that keeps its time.
+      const side = async (dir: string, onBase = false, ci: CiJobPlan | null = null, exec: Exec = docker): Promise<GateProviderResult> => {
         const blank = { runtime: null, exitCode: null, buildMs: null, runMs: null }
         if (!(await dockerAvailable(exec))) {
           return result('unknown', 'Docker is not available, so the tests could not run', { ...blank, outcome: 'no-docker' })
         }
         const limits = (sized ??= { ...DEFAULT_LIMITS, ...(await testRunSize(exec)), ...options.limits })
-        const planned = await planTests(dir, { installScripts: options.installScripts })
+        const planned = ci ? await planFromCi(dir, ci) : await planTests(dir, { installScripts: options.installScripts })
         if (!planned.ok) {
-          return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: planned.noTests ? 'no-test-command' : 'no-plan' })
+          return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: 'noTests' in planned ? 'no-test-command' : 'no-plan' })
         }
         const { plan } = planned
         const id = randomBytes(6).toString('hex')
@@ -388,6 +397,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               outcome: 'out-of-memory',
             })
           }
+          if (run.code === 0 && ci && !testsPassed(output)) {
+            return emptyPass('tests', "the commands didn't show a test passing", { note: 'tests run', covered: 0, empty: 'nothing-to-check' }, { evidence: { ...ran, outcome: 'no-tests-ran' } satisfies SandboxTestsEvidence })
+          }
           const noneRan = plan.runtime === 'python' && (run.code === PYTHON_NO_TESTS_EXIT || (run.code === 0 && plan.testRunner === 'unittest' && ranNoTests(output)))
           if (run.code === 0 && !noneRan) {
             return result('judged', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`, {
@@ -429,10 +441,29 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           if (kept.head?.remove !== remove) await remove()
         }
       }
-      try {
+      const rerun = (first: GateProviderResult, leftMs: number): Promise<GateProviderResult> =>
+        rerunFailed(first, kept.head, { leftMs, runTimeoutMs: (sized ?? { ...DEFAULT_LIMITS, ...options.limits }).runTimeoutMs, reasons: TESTS_UNKNOWN_REASON, namesOf })
+      // NEAT's own rules, whole. Their pass or fail is the answer (ADR-326).
+      const today = async (): Promise<GateProviderResult> => {
         const compared = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
-        const leftMs = options.deadline === undefined ? Infinity : options.deadline - Date.now()
-        const judged = await rerunFailed(compared, kept.head, { leftMs, runTimeoutMs: (sized ?? { ...DEFAULT_LIMITS, ...options.limits }).runTimeoutMs, reasons: TESTS_UNKNOWN_REASON, namesOf })
+        return rerun(compared, options.deadline === undefined ? Infinity : options.deadline - Date.now())
+      }
+      try {
+        // The seam for the repo's own CI (ADR-326), tried when those rules had nothing to run. A run
+        // narrowed to workspaces, or one without install scripts, never reads it.
+        const judged =
+          scope.kind === 'workspaces' || options.installScripts === false
+            ? await today()
+            : await runTestsWithCi(ctx, {
+                ci: (which, job, within) => {
+                  ciDirs = [ctx.headDir, ctx.baseDir].flatMap((dir) => [...new Set(job.steps.map((s) => s.cwd))].map((cwd) => path.join(dir, cwd)))
+                  return side(which === 'head' ? ctx.headDir : ctx.baseDir, which === 'base', job, within(docker))
+                },
+                today,
+                compare: compareWithBase,
+                rerun,
+                deadline: options.deadline,
+              })
         // The verdict is settled. The note is only added to it, and only in time nothing else needs.
         const noteMs = Math.min(NOTE_TIMEOUT_MS, (options.deadline ?? Infinity) - Date.now() - RERUN_RESERVE_MS)
         const noteEnds = Date.now() + noteMs
@@ -445,7 +476,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
                   return askMs < NOTE_NEEDS_MS - NOTE_REMOVE_MS ? new Set() : probe!.lacks(names, askMs)
                 }
                 const packages = async (dir: string): Promise<string[]> => [dir, ...((await readWorkspaces(dir)) ?? []).map((w) => path.join(dir, w.dir))]
-                const packageDirs = [...(await packages(ctx.headDir)), ...(await packages(ctx.baseDir))]
+                const packageDirs = [...(await packages(ctx.headDir)), ...(await packages(ctx.baseDir)), ...ciDirs]
                 return missingCommandNote({ notFound: notFound.head, onBase: notFound.base, headDir: ctx.headDir, baseDir: ctx.baseDir, packageDirs, lacks })
               })
             : null

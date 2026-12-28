@@ -59,6 +59,16 @@ export interface PlanOptions {
   // Deniz 2026-11-30): packages that compile on install need them, and they only ever run in
   // the build container, which has no host mounts and no host environment and is thrown away.
   installScripts?: boolean
+  // The runtime to plan for, when the caller knows which one the tests need (ci/image.ts). A
+  // checkout that holds both is read as Node otherwise.
+  runtime?: SandboxRuntime
+  // The version to plan it at, instead of the checkout's own: a Node major, or Python's 3.x.
+  version?: string
+  // Node only: the tests run by some other command than the `test` script, so a package that depends on
+  // Playwright gets its browser with or without one.
+  otherTestCommand?: boolean
+  // Node only: the commands need pnpm or Yarn, whatever the checkout's own package manager is.
+  corepack?: boolean
 }
 
 // The current Node LTS (nodejs/Release schedule.json: 26 since 2026-10-28), and the newest planned.
@@ -66,7 +76,7 @@ const NODE_LTS_MAJOR = 26
 const OLDEST_NODE_MAJOR = 18
 // Every major planned, the ones a range picks from in order: LTS lines newest first, then the rest.
 const NODE_MAJORS = [26, 24, 22, 20, 18, 25, 23, 21, 19]
-const NODE_CODENAMES: Record<string, number> = { hydrogen: 18, iron: 20, jod: 22, krypton: 24, lithium: 26 }
+export const NODE_CODENAMES: Record<string, number> = { hydrogen: 18, iron: 20, jod: 22, krypton: 24, lithium: 26 }
 // Node 25 and later ship no corepack, so NEAT fetches this one for pnpm and Yarn.
 const COREPACK_VERSION = '0.37.0'
 const COREPACK_DIR = '/opt/neat-corepack'
@@ -126,7 +136,7 @@ export function toolsLayerFailed(build: { stdout: string; stderr: string }): boo
  * The build copy as a git repository with one commit: `.git` never enters the context, and an install
  * script or a test may ask git about the checkout it's in. A commit that fails leaves it without one.
  */
-const GIT_REPO_STEP =
+export const GIT_REPO_STEP =
   "RUN git init -q && { git add -A && git -c user.name=ci -c user.email=ci@localhost -c commit.gpgsign=false commit -q --allow-empty -m checkout || true; }"
 
 // The pnpm major for each lockfile version. 9.0 is read by 9 and every later one; from 11 on, a
@@ -179,8 +189,8 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
   let install = `npm ${(await exists(path.join(dir, 'package-lock.json'))) ? 'ci' : 'install'} --no-audit --no-fund${noScripts}`
   if (pm === 'pnpm') install = `pnpm install --${(await exists(path.join(dir, 'pnpm-lock.yaml'))) ? '' : 'no-'}frozen-lockfile${noScripts}`
   else if (pm === 'yarn') install = `yarn install${noScripts}`
-  const corepack = pm !== 'npm'
-  const major = await nodeMajor(dir, pkg)
+  const corepack = pm !== 'npm' || opts.corepack === true
+  const major = opts.version ? Number(opts.version) : await nodeMajor(dir, pkg)
   const pnpm = pm === 'pnpm' ? await pnpmMajor(dir, pkg) : null
   // A root with no test script: its workspaces' own (sandbox-qa.md section 3).
   const members = hasTests ? null : await readWorkspaces(dir)
@@ -217,7 +227,7 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
             : 'package.json has no test script',
       startCommand: hasStart ? [pm, 'start'] : null,
       buildCommand: hasStart && hasBuild ? [pm, 'run', 'build'] : null,
-      browsers: await findBrowsers(dir),
+      browsers: await findBrowsers(dir, opts.otherTestCommand),
     },
   }
 }
@@ -265,9 +275,10 @@ export async function lockedPlaywrightVersions(dir: string): Promise<string[] | 
  * Whether the checkout's tests drive a browser, and which: the first package, the root and then
  * each workspace, that has a test script and depends on Playwright. Chromium always; Firefox and
  * WebKit when that package's Playwright config mentions them. The version is the one playwright-core
- * the lockfile resolved, accepted only as a strict exact version. Null when no package does.
+ * the lockfile resolved, accepted only as a strict exact version. Null when no package does. With `otherTestCommand` a
+ * package needs no test script.
  */
-export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
+export async function findBrowsers(dir: string, otherTestCommand = false): Promise<BrowserSetup | null> {
   const globs = await monorepoGlobs(dir)
   const dirs = [dir, ...(globs ? await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!'))) : [])]
   for (const abs of dirs) {
@@ -280,7 +291,7 @@ export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
       continue
     }
     const test = pkg.scripts?.test
-    if (typeof test !== 'string' || test.trim() === '' || test.includes('no test specified')) continue
+    if (!otherTestCommand && (typeof test !== 'string' || test.trim() === '' || test.includes('no test specified'))) continue
     const deps = new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})])
     if (!PLAYWRIGHT_PACKAGES.some((p) => deps.has(p))) continue
     let config = ''
@@ -479,7 +490,7 @@ function uvSyncFlags(pyproject: string): string {
   ].join('')
 }
 
-async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
+async function planPython(dir: string, opts: PlanOptions): Promise<SandboxImagePlanResult | null> {
   const pyproject = await readText(path.join(dir, 'pyproject.toml'))
   const hasSetup = await exists(path.join(dir, 'setup.py'))
   const requirements: string[] = []
@@ -491,7 +502,7 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
   const hasTests = layout.root !== null
 
   const pinned = (await readText(path.join(dir, '.python-version')))?.match(/^3\.(\d{1,2})/)
-  const version = pinned ? `3.${pinned[1]}` : DEFAULT_PYTHON
+  const version = opts.version ? opts.version : pinned ? `3.${pinned[1]}` : DEFAULT_PYTHON
   const installable = hasSetup || (pyproject !== null && /^\[(project|build-system)\]/m.test(pyproject))
 
   let mentionsPytest = pyproject?.includes('pytest') ?? false
@@ -556,8 +567,8 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
  */
 export async function planImage(dir: string, opts: PlanOptions = {}): Promise<SandboxImagePlanResult> {
   return (
-    (await planNode(dir, opts)) ??
-    (await planPython(dir)) ?? { ok: false, reason: 'no supported runtime was found (Node and Python are supported)' }
+    (opts.runtime === 'python' ? null : await planNode(dir, opts)) ??
+    (opts.runtime === 'node' ? null : await planPython(dir, opts)) ?? { ok: false, reason: 'no supported runtime was found (Node and Python are supported)' }
   )
 }
 

@@ -42,7 +42,7 @@ export async function missingCommandNote(o: {
   onBase: readonly string[]
   headDir: string
   baseDir: string
-  /** Every package's directory on either side. */
+  /** Every package's directory on either side, both roots included, and the folders CI's job runs in. */
   packageDirs: readonly string[]
   lacks(names: string[]): Promise<ReadonlySet<string>>
 }): Promise<string | null> {
@@ -54,7 +54,7 @@ export async function missingCommandNote(o: {
     if (!HOSTED_RUNNER_COMMANDS.has(name) && !installed.has(name)) continue
     if ((await exists(path.join(o.headDir, name))) || (await exists(path.join(o.baseDir, name)))) continue
     if (await declaredDependency(name, o.packageDirs)) continue
-    if ((await pythonDependency(name, o.headDir)) || (await pythonDependency(name, o.baseDir))) continue
+    if (await pythonDependency(name, o.packageDirs)) continue
     asked.push(name)
   }
   if (asked.length === 0) return null
@@ -143,8 +143,13 @@ const PYTHON_COMMANDS_OF: Readonly<Record<string, readonly string[]>> = {
   awscli: ['aws'],
 }
 
-/** Whether a checkout's Python manifests name the command's package, anywhere but in a comment. */
-async function pythonDependency(name: string, dir: string): Promise<boolean> {
+/** Whether any of the folders' Python manifests names the command's package, anywhere but in a comment. */
+async function pythonDependency(name: string, dirs: readonly string[]): Promise<boolean> {
+  for (const dir of new Set(dirs)) if (await inPythonManifests(name, dir)) return true
+  return false
+}
+
+async function inPythonManifests(name: string, dir: string): Promise<boolean> {
   const top = await fs.readdir(dir).catch(() => [])
   const nested = await fs.readdir(path.join(dir, 'requirements')).catch(() => [])
   const files = [
