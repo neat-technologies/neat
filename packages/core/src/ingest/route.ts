@@ -2,6 +2,7 @@ import {
   EdgeType,
   NodeType,
   ROUTE_STATUS_CODES_LIMIT,
+  isPageRoute,
   routeId,
   serviceId,
   type GraphEdge,
@@ -158,17 +159,23 @@ export function findRouteNodeByRequestPath(
   serviceName: string,
   method: string | undefined,
   requestPath: string,
+  // A call from another service never reaches a page, so it leaves pages out (neat#2452).
+  options: { pages?: boolean } = {},
 ): string | undefined {
   const segs = requestPath.split('/').filter((x) => x.length > 0)
   const m = method?.toUpperCase()
   const matches: string[] = []
+  // Declared pages are looked at only when no other route matches, so `/:slug` never makes an
+  // API route's match ambiguous (otel-ingest.md, ADR-253's join).
+  const pages: string[] = []
   graph.forEachNode((id, attrs) => {
     const a = attrs as RouteNode & { type?: string }
     if (a.type !== NodeType.RouteNode || a.service !== serviceName) return
     if (m && a.method !== 'ALL' && a.method !== m) return
-    if (templateSegmentsMatch(a.pathTemplate, segs)) matches.push(id)
+    if (templateSegmentsMatch(a.pathTemplate, segs)) (isPageRoute(a) ? pages : matches).push(id)
   })
-  return matches.length === 1 ? matches[0] : undefined
+  const from = matches.length > 0 || options.pages === false ? matches : pages
+  return from.length === 1 ? from[0] : undefined
 }
 
 // The HTTP methods a route can be keyed on. A span whose method falls outside

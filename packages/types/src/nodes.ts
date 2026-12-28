@@ -440,8 +440,25 @@ export const RouteNodeSchema = z.object({
   // module-constant prefix.
   prefixSource: z.literal('settings-default').optional(),
   prefixSettings: z.array(z.string()).optional(),
+  // A page a web framework declares (Next.js `page.*`, `pages/**`), answered to a person's
+  // browser and never an API client (static-extraction.md, "Next.js pages", neat#2452).
+  // Absent on every other route, an observed-first one included.
+  page: z.literal(true).optional(),
 })
 export type RouteNode = z.infer<typeof RouteNodeSchema>
+
+/** Whether a node is a declared page, which every reader of API routes leaves alone (static-extraction.md). */
+export function isPageRoute(node: { type?: unknown; page?: unknown }): boolean {
+  return node.type === NodeType.RouteNode && node.page === true
+}
+
+/**
+ * The type a policy or a condition judges a node by: its own, except a declared page, which is no
+ * `RouteNode` to a rule written about routes (policy-evaluation.md, neat#2452).
+ */
+export function policyNodeType(node: { type?: unknown; page?: unknown }): string {
+  return isPageRoute(node) ? 'RouteNode:page' : String(node.type)
+}
 
 // GraphQLOperationNode — a named GraphQL operation at
 // (service, operationType, operationName) granularity (ADR-122 /

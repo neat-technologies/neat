@@ -4,6 +4,7 @@ import type { ExtractedConfidenceKind, GraphEdge, RouteNode } from '@neat.is/typ
 import {
   EdgeType,
   NodeType,
+  isPageRoute,
   Provenance,
   confidenceForExtracted,
   passesExtractedFloor,
@@ -122,7 +123,7 @@ function buildRouteIndex(graph: NeatGraph): Map<string, RouteRow[]> {
   const idx = new Map<string, RouteRow[]>()
   graph.forEachNode((id, a) => {
     const n = a as RouteNode & { type: string }
-    if (n.type !== NodeType.RouteNode) return
+    if (n.type !== NodeType.RouteNode || isPageRoute(n)) return
     const svc = serviceId(n.service)
     const list = idx.get(svc) ?? []
     list.push({ normalizedPath: normalizePathTemplate(n.pathTemplate), method: n.method, routeNodeId: id })

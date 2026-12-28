@@ -6622,6 +6622,11 @@
                 }
               }
             },
+            "page": {
+              "_optional": {
+                "_literal": true
+              }
+            },
             "path": {
               "_optional": "_string"
             },

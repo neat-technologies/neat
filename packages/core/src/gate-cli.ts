@@ -11,10 +11,10 @@ import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
-import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
+import { SAFE_METHODS, sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { openApiCheckRules, sandboxOpenApiProvider } from './sandbox/openapi-provider.js'
 import { loadPolicyFile } from './policy.js'
-import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs, withSuiteChecks } from './sandbox/recon-suite.js'
+import { gateSuiteFromBase, readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs, suiteFromUnnamedBase, withholdUnnamedSkips, withSuiteChecks } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
@@ -157,22 +157,28 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * a checkout has recorded traffic. The openapi check is only there when the head's policy.json
  * has an `openapi` rule covering `violated`.
  */
-export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown): Promise<GateConditionProvider[]> {
+export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
   // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
   const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv() })]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
-  // a change can't skip routes for itself (recon-suite.md section 5).
-  const baseSuite = await readReconSuite(baseDir)
+  // a change can't skip routes for itself (recon-suite.md section 5). A relaxation is taken only from a known base.
+  const baseRead = await readReconSuite(baseDir)
+  const named = gateSuiteFromBase()
+  const baseSuite = named ? baseRead : suiteFromUnnamedBase(baseRead)
+  const guarded = (list: GateConditionProvider[]) => (named ? list : withholdUnnamedSkips(list, baseSuite))
+  // Base's methods can only add to what the routes check calls here.
+  const baseMethods = base.ok ? base.config.routes?.methods : undefined
+  const methods = named || !baseMethods ? baseMethods : [...new Set([...SAFE_METHODS, ...baseMethods])]
   const headSuite = await readReconSuite(headDir)
   const denyWords = suiteDenyWords(baseSuite)
-  providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))
+  providers.push(...guarded([sandboxRoutesProvider({ methods, denyWords })]))
   // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs head's rules opt
   // in. A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
   const headPolicies = await loadPolicyFile(path.join(headDir, 'policy.json')).catch(() => [])
   if (openApiCheckRules(headPolicies).length > 0) {
-    providers.push(sandboxOpenApiProvider({ policies: headPolicies, methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))
+    providers.push(...guarded([sandboxOpenApiProvider({ policies: headPolicies, methods, denyWords })]))
   }
   // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
   // selection, so every accepted flow runs (recon-flows.md section 5).
@@ -180,7 +186,7 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   // A malformed QA file still gets the check, so it shows up as unknown and is not skipped.
   const declared = [base, head].some((qa) => !qa.ok || (qa.config.steps?.length ?? 0) > 0)
   if (declared || callerSteps !== undefined) {
-    providers.push(sandboxStepsProvider({ flows, denyWords, ...(callerSteps !== undefined ? { steps: callerSteps } : {}) }))
+    providers.push(...guarded([sandboxStepsProvider({ flows, denyWords, ...(callerSteps !== undefined ? { steps: callerSteps } : {}) })]))
   }
   // Cases (sandbox-qa.md section 9): added when either side declares them, or a QA file is malformed.
   if ([base, head].some((qa) => !qa.ok || (qa.config.cases?.length ?? 0) > 0)) providers.push(sandboxCasesProvider())
@@ -188,30 +194,30 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   providers.push(n8nWorkflowsProvider())
   const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
   if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
-  // A Recon QA agent pass's findings (recon-findings.md): the agent's call is advisory, and the
-  // replay with no model is what can block. Both are left out when no pass was handed over.
-  if (agentPass !== undefined) {
-    providers.push(reconAgentProvider({ pass: agentPass }), reconReproProvider({ pass: agentPass, denyWords }))
-  }
   // Recon's graph oracles (recon-oracles.md): both sides booted beside their own neat-sink, the
   // same traffic sent, and the run's spans read into a scratch graph per side. In the run only
   // when there is traffic to send.
-  providers.push(...reconOracleProviders({ denyWords, flows, methods: base.ok ? base.config.routes?.methods : undefined }))
+  providers.push(...guarded(reconOracleProviders({ denyWords, flows, methods })))
   // Recon's UI conditions (recon-ui.md). They decide from both graphs whether they're in the run
   // (`applies`), and say why not in a run note: no platform, or no UI driver yet.
   const resolved = resolveReconSuite({ preset: { budgets: { minutes: 30, fixAttempts: 0 }, personas: [], platforms: [] }, base: baseSuite, head: headSuite })
   providers.push(
-    ...sandboxUiProviders({
+    ...guarded(sandboxUiProviders({
       suitePlatforms: resolved.suite.platforms,
       checks: resolved.suite.checks,
       denyWords,
       flows,
       ...(resolved.malformed.length > 0 ? { suiteMalformed: resolved.malformed.map((m) => `${m.reason} (${m.side})`).join('; ') } : {}),
-      methods: base.ok ? base.config.routes?.methods : undefined,
-    }),
+      methods,
+    })),
     // Recorded UI flows, replayed on base and head with no model (ADR-320, recon-ui-flows.md).
     sandboxUiReplayProvider({ checks: resolved.suite.checks }),
   )
+  // A Recon QA agent pass's findings (recon-findings.md), run last so a long replay can't take the other checks'
+  // time: it stops itself before the gate's deadline. The agent's call is advisory; the replay is what can block.
+  if (agentPass !== undefined) {
+    providers.push(reconAgentProvider({ pass: agentPass }), reconReproProvider({ pass: agentPass, denyWords, ...(deadline !== undefined ? { deadline } : {}) }))
+  }
   const taken = new Set(providers.map((p) => p.name))
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...withSuiteChecks(providers, resolved.suite.checks)]
 }
@@ -355,9 +361,11 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   // `violated` check as held by it; without it a `block` rule covering `violated` fails closed
   // (formal-proofs.md section 7).
   const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => {
-    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass) : gateProviders.list()
+    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass, deadline) : gateProviders.list()
+    // The agent findings' replay runs after the proof checks too, so it can't take their time (recon-findings.md section 3).
+    const replay = checks.filter((p) => p.name === 'recon-agent' || p.name === 'recon-repro')
     return [
-      ...checks,
+      ...checks.filter((p) => !replay.includes(p)),
       ...(await formalGateProviders({
         headDir,
         sandbox: { openapiViolated: checks.some((p) => p.name === 'openapi') },
@@ -365,6 +373,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
         ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
         ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
       })),
+      ...replay,
     ]
   }
   // Only the ceilings the caller set: an unset one is measured at its default and only warns (ADR-325).
