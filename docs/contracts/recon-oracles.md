@@ -114,6 +114,13 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
 
 - **A pass says what the run saw** (neat#2397). An oracle that found nothing could have seen little. So `recon-errors` and `recon-divergences` never pass with a bare "nothing new": their detail counts what each side's spans showed, by kind. That's server spans and how many of them carried a route, outbound calls, database calls, and messaging spans. Their evidence carries the same counts as `observed: { base, head }`. A side that saw no database calls, or no routed server span, says so in those words, so a pass on an app the attach couldn't fully see reads as what it is.
 - **What counts as an error** (`recon-errors`). An incident in the head scratch errors file, keyed by `(affectedNode, incident kind, dependencyNode)` (`incidentKindOf`, ADR-306), with no matching key in the base scratch errors file. The message is never part of the key: a message carrying a changing value (an id, a time) would make every head error new, and it never appears in a verdict anyway. One request's failure usually records several keys (the caller's 5xx, the callee's 5xx, the failing call). They count as distinct, and the detail gives the count and the affected node ids.
+- **An error on a route that worked on base** (`recon-errors`, neat#2543). That key holds a service or a file, never a route, so an old error on one route would hide a new one on another. An error whose key base also has is therefore compared by route as well. It is new only when the run shows the same thing working on base:
+  - **Its route is known on both sides.** The route is the one ingest joins to the nearest server span above the failing span, in the same trace and service. Two routes are the same when their service, method and template are, with parameter names ignored. A request path is never used as a route, so an id in a path can't make one.
+  - **Base never raised that key on that route,** and every error base raised with that key has a known route.
+  - **Base saw it work there.** For an error in the app's own handling, base answered that route without an error at least once. For a failed call, base made a call to the same dependency on that route that raised no error. A request base cut off before its status shows nothing working.
+  - **It happens twice.** Both sides start again, with their own sinks, and the error has to be new by these same rules in that second attempt too. Only a run that would otherwise pass, with such an error, pays for the second attempt.
+
+  Anything else can't be told apart and keeps the answer it had by key alone: an error outside a request, a route base didn't serve, a call base never saw succeed, a call to a host ingest gives no node, a run of 4xx answers (it is counted per peer, not per request), a second attempt that didn't show it, or one that couldn't be made in the time left. The detail then says how many errors were counted per service, or that one didn't come back. Counts are never compared: one more or one fewer call to a route that already failed is the same error. Neither is the message. So a route that already failed on base can start failing for another reason of the same kind unseen.
 - **The divergence delta** (`recon-divergences`). `newDivergences` over `computeDivergences(base scratch, { incidents: base incidents })` and the same for head. The type set is the built-in divergence condition's, so the two conditions agree on what counts.
 - **The production set** (`recon-observed-breaks`). The production set of [`recon-coverage.md`](./recon-coverage.md) §1, read once when the run starts:
   - OBSERVED edges in the production environment that are traffic edges or served operations;
@@ -138,7 +145,7 @@ The same rule as [`sandbox-qa.md`](./sandbox-qa.md) §2, because the verdict is 
 - **Allowed:** counts, node ids, edge keys, divergence types, and incident kinds.
 - **Never:** an error message, a span attribute value, a request or response body, a header, a URL with its query, or a screenshot.
 
-`recon-errors` names the affected nodes and the kind of each new incident (`5xx`, `exception`, `grpc-failure`, `transport`), never its message.
+`recon-errors` names the affected nodes and the kind of each new incident (`5xx`, `exception`, `grpc-failure`, `transport`), never its message. It names a route only by the node id the checkout's own code declares. A route known only from spans is counted without its name, because its template is a span attribute.
 
 ## 5. Determinism
 
