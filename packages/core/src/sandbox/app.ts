@@ -166,7 +166,7 @@ export type AppRunResult<T> =
 export type AppNotStarted = { ok: false; failure: BootFailure; detail: string; notes: string[]; vague?: true }
 
 // Failures of the machine or of NEAT's part, or that don't say how far the app got.
-const VAGUE: ReadonlySet<BootFailure> = new Set(['no-docker', 'context-failed', 'sandbox-failed', 'start-failed', 'build-timed-out'])
+const VAGUE: ReadonlySet<BootFailure> = new Set(['no-docker', 'context-failed', 'sandbox-failed', 'start-failed', 'build-timed-out', 'out-of-memory'])
 // Killed, as when memory runs out: it can hit either side at any step.
 const KILLED = /exited (?:with code )?137\b/
 

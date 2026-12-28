@@ -18,6 +18,8 @@ interface Side {
   exits?: number
   logs?: string
   silent?: boolean
+  /** Docker says the container ran out of memory. */
+  oom?: boolean
   dockerfile?: string
 }
 type Routes = Array<[method: string, template: string]>
@@ -66,9 +68,9 @@ async function run(sides: { head: Side; base: Side }, opts: { routes?: Routes; o
     if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'root\n' })
     if (args[0] === 'logs') return ok({ stderr: sides[up].logs ?? '' })
     if (args[0] === 'inspect') {
-      const { exits } = sides[up]
+      const { exits, oom = false } = sides[up]
       if (args.includes('{{.State.ExitCode}}')) return ok({ stdout: `${exits ?? 0}\n` })
-      return ok({ stdout: exits === undefined ? 'true 0\n' : `false ${exits}\n` })
+      return ok({ stdout: exits === undefined ? `true 0 ${oom}\n` : `false ${exits} ${oom}\n` })
     }
     if (args[0] === 'run' && args.includes('--detach')) up = images.get(args.find((a) => images.has(a))!)!
     else if (args[0] === 'run') return ok({ stdout: JSON.stringify((JSON.parse(args[args.length - 1]!) as unknown[]).map(() => (sides[up].silent ? null : 200))) + '\n' })
@@ -110,6 +112,7 @@ describe('routes when the app cannot start and only handlers that serve every me
     ['base fails at another build command', BUILD, { build: { command: 'npm install' } }, "can't say it stops in the same way"],
     ['the build command exits with another code', BUILD, { build: { command: 'npm run build', code: 2 } }, "can't say it stops in the same way"],
     ['base builds and then exits', BUILD, { exits: 1 }, "can't say it stops in the same way"],
+    ["base's app exits with the same code after running out of memory", { exits: 1 }, { exits: 1, oom: true }, "can't say it stops in the same way"],
     ['base exits with another code', { exits: 1 }, { exits: 2 }, "can't say it stops in the same way"],
     ['base exits and head never answers', { silent: true }, { exits: 1 }, "can't say it stops in the same way"],
     ["base's build fails once, as from a short network fault, and then starts", BUILD, { build: { command: 'npm run build', times: 1 } }, "base's app starts"],
@@ -123,7 +126,10 @@ describe('routes when the app cannot start and only handlers that serve every me
   })
 
   it.each<[string, Side]>([
-    ['was killed', { exits: 137 }],
+    ['was killed', { exits: 137, oom: true }],
+    ['ran out of memory in a child process and exited 1', { exits: 1, oom: true }],
+    ['ran out of memory in a child process and never answered', { silent: true, oom: true }],
+    ['exited 137 by itself', { exits: 137 }],
     ['had its build killed', { build: { command: 'npm run build', code: 137 } }],
     ['ran out of time to build', { buildTimesOut: true }],
     ["failed in the repo's own Dockerfile, where no step is named", { dockerfile: 'FROM node:20\nRUN x\n', build: { command: 'x' } }],
