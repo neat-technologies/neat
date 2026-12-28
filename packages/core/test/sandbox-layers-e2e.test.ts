@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { buildImage, createInternalNetwork, removeBuild, removeContainer, removeNetwork, spawnExec } from '../src/sandbox/docker.js'
+import { buildImage, createInternalNetwork, removeBuild, removeContainer, removeNetwork, spawnExec, UNPRIVILEGED_USER } from '../src/sandbox/docker.js'
 import { OTEL_PREFIX, attachDockerfile, otlpEnv } from '../src/sandbox/recon-oracle-run.js'
 import { browserDockerfile, planImage, withBuildStep } from '../src/sandbox/runtime.js'
 import { POSTGRES_IMAGE } from '../src/sandbox/seeded-postgres.js'
@@ -93,6 +93,23 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     expect(launched.stdout + launched.stderr).toContain('launched ok')
     const owner = await docker(['run', '--rm', base, 'sh', '-c', 'test ! -e /opt/neat-playwright && test ! -e /opt/neat-node && echo tool-removed'])
     expect(owner.stdout).toContain('tool-removed')
+  }, 900_000)
+
+  // A compose service runs as another user than the image's own, and Node 26's image keeps /home/node to its owner.
+  it('loads the attach layer on Node 26 as the user a compose service runs as', async () => {
+    const root = await scratch()
+    const app = path.join(root, 'plain')
+    const layer = path.join(root, 'plain-attach')
+    await fs.mkdir(app)
+    await fs.mkdir(layer)
+    const image = `neat-e2e-${id}-plain-26`
+    const a = await build('FROM node:26-slim\nUSER node\n', app, image)
+    expect(a.code, a.stderr).toBe(0)
+    const o = await build(attachDockerfile(image), layer, `${image}-otel`)
+    expect(o.code, o.stderr).toBe(0)
+    const r = await docker(['run', '--rm', '--network', 'none', '--cap-drop', 'ALL', '--user', UNPRIVILEGED_USER, '-e', `NODE_OPTIONS=${otlpEnv('plain').NODE_OPTIONS}`, `${image}-otel`, 'node', '-e', "console.log('started')"])
+    expect(r.stdout, r.stderr).toContain('started')
+    expect(r.code).toBe(0)
   }, 900_000)
 
   it("loads otel-node from outside a pnpm workspace's tree and traces the app's own http and pg", async () => {

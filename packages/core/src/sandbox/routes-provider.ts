@@ -107,10 +107,35 @@ const PAGE_TEMPLATE_CAP = 200
 // Stand-in values for path parameters, across the template styles the extractors emit:
 // `:id`, `{id}`, `[id]`, `<int:id>` and `*`.
 export function fillPathTemplate(template: string): string {
-  const filled = template
-    .replace(/\[\.\.\.[^\]]+\]|\*+/g, 'x')
-    .replace(/:[A-Za-z_][A-Za-z0-9_]*\??|\{[^}]+\}|\[[^\]]+\]|<[^>]+>/g, '1')
+  const rest = fillClosed(template, /\[\.\.\.|\*+/g, 'x')
+  const filled = fillClosed(rest, /:[A-Za-z_][A-Za-z0-9_]*\??|[{[<]/g, '1')
   return filled.startsWith('/') ? filled : `/${filled}`
+}
+
+const CLOSES: Readonly<Record<string, string>> = { '{': '}', '[': ']', '<': '>' }
+
+// Each match of `opens` becomes `value`. One that starts with a bracket runs to the
+// closing bracket, with something in between, or isn't a match.
+function fillClosed(text: string, opens: RegExp, value: string): string {
+  const unclosed = new Set<string>()
+  let out = ''
+  let done = 0
+  for (let m = opens.exec(text); m; m = opens.exec(text)) {
+    let end = opens.lastIndex
+    const close = CLOSES[m[0][0]!]
+    if (close) {
+      const at = unclosed.has(close) ? -1 : text.indexOf(close, end)
+      if (at === -1) unclosed.add(close)
+      if (at <= end) {
+        opens.lastIndex = m.index + 1
+        continue
+      }
+      end = at + 1
+    }
+    out += text.slice(done, m.index) + value
+    done = opens.lastIndex = end
+  }
+  return out + text.slice(done)
 }
 
 const withLeadingSlash = (template: string): string => (template.startsWith('/') ? template : `/${template}`)

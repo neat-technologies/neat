@@ -88,19 +88,24 @@ describe('the filtered copy a build reads', () => {
 
   it('copies no env file from a directory git does not know, and only the examples from one the gate wrote from a commit', async () => {
     for (const rel of ['.env', '.env.example', 'tests/api/.env']) await write(rel)
-    expect(await copyBuildContext(dir, path.join(out, 'plain'))).toEqual({ envCopied: [], envLeftOut: [] })
+    expect(await copyBuildContext(dir, path.join(out, 'plain'))).toMatchObject({ envCopied: [], envLeftOut: [] })
     expect(await copied(path.join(out, 'plain'))).toEqual([])
     markWrittenFromTree(dir)
-    expect(await copyBuildContext(dir, path.join(out, 'tree'))).toEqual({ envCopied: ['.env.example'], envLeftOut: ['.env', 'tests/api/.env'] })
+    expect(await copyBuildContext(dir, path.join(out, 'tree'))).toMatchObject({ envCopied: ['.env.example'], envLeftOut: ['.env', 'tests/api/.env'] })
     expect(await copied(path.join(out, 'tree'))).toEqual(['.env.example'])
   })
 
-  it('copies a symbolic link as a link, never the file it points at', async () => {
+  it('copies a symbolic link that stays inside as a link, and leaves out and names one that leads outside', async () => {
     const outside = path.join(out, 'host-secret')
     await fs.writeFile(outside, 'secret')
-    await fs.symlink(outside, path.join(dir, 'link'))
-    await copyBuildContext(dir, path.join(out, 'ctx'))
-    expect((await fs.lstat(path.join(out, 'ctx', 'link'))).isSymbolicLink()).toBe(true)
+    await write('real/a.txt')
+    for (const [name, target] of [['stays', 'real/a.txt'], ['real/up', '../real'], ['absolute', outside], ['climbs', '../x'], ['here', '.'], ['through', 'here/../..'], ['dangling', 'gone']] as const) await fs.symlink(target, path.join(dir, name))
+    const report = await copyBuildContext(dir, path.join(out, 'ctx'))
+    expect(await copied(path.join(out, 'ctx'))).toEqual(['dangling', 'here', 'real/a.txt', 'real/up', 'stays'])
+    for (const kept of ['stays', 'real/up', 'here', 'dangling']) expect((await fs.lstat(path.join(out, 'ctx', kept))).isSymbolicLink(), kept).toBe(true)
+    expect(report.linksLeftOut).toEqual(['absolute', 'climbs', 'through'])
+    expect(envNote(report)).toBe('3 symbolic links leaving the checkout not copied: absolute, climbs, through')
+    expect(envNote(report)).not.toContain(out)
   })
 
   describe('in a git checkout', () => {

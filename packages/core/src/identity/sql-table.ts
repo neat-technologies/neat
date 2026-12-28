@@ -31,6 +31,50 @@ export function tableFromSqlStatement(sql: string): string | null {
   return m ? m[1]! : null
 }
 
+const NAME_RUN = /[\w$]+/g
+const COMPARED = /"? ?(?:[=<>]|!=|\b(?:is|in|like)\b)/iy
+const COMPARED_AFTER_DOLLAR = /\$(?=(?:is|in|like)\b)/gi
+
+// The names a predicate compares, lowercased, in order: an identifier, quoted or
+// not and with or without its table, before a comparison. Whitespace in `where` is
+// already single spaces. Each run of name characters is read once as a name and
+// once as the name a qualifier leads to.
+function comparedNames(where: string): string[] {
+  const names: string[] = []
+  // Where the comparison after the name starting at `start` ends, and the name.
+  const read = (start: number, end: number): { name: string; next: number } | null => {
+    COMPARED.lastIndex = end
+    if (COMPARED.test(where)) return { name: where.slice(start, end), next: COMPARED.lastIndex }
+    // `$` is a name character and a word boundary, so a keyword can follow it directly.
+    const run = where.slice(start, end)
+    let cut = 0
+    for (const m of run.matchAll(COMPARED_AFTER_DOLLAR)) cut = m.index + 1
+    if (cut === 0) return null
+    COMPARED.lastIndex = start + cut
+    return COMPARED.test(where) ? { name: run.slice(0, cut), next: COMPARED.lastIndex } : null
+  }
+  const runAt = new RegExp(NAME_RUN)
+  for (let m = runAt.exec(where); m; m = runAt.exec(where)) {
+    const end = m.index + m[0].length
+    let found: { name: string; next: number } | null = null
+    const dot = where[end] === '"' ? end + 1 : end
+    if (where[dot] === '.') {
+      const start = where[dot + 1] === '"' ? dot + 2 : dot + 1
+      if (/[a-z_]/i.test(where[start] ?? '')) {
+        runAt.lastIndex = start
+        found = read(start, start + runAt.exec(where)![0].length)
+      }
+    }
+    if (!found) {
+      const letter = m[0].search(/[a-z_]/i)
+      if (letter !== -1) found = read(m.index + letter, end)
+    }
+    if (found) names.push(found.name.toLowerCase())
+    runAt.lastIndex = found ? found.next : end
+  }
+  return names
+}
+
 // The columns a SQL statement TOUCHES, for the OBSERVED column-grain attributes
 // (ADR-157 §2) — the column sibling of `tableFromSqlStatement` above. Production
 // statements are parameterized (values redacted to `$1`), but the column NAMES
@@ -64,23 +108,13 @@ export function columnsFromSqlStatement(sql: string): string[] {
   const isCol = (c: string | null): c is string => c !== null
   const cols = (list: string): string[] => [...new Set(list.split(',').map(bare).filter(isCol))]
   const whereCols = (w: string | undefined): string[] =>
-    w
-      ? [
-          ...new Set(
-            [
-              ...w.matchAll(
-                /(?:"?[\w$]+"?\.)?"?([a-z_][\w$]*)"?\s*(?:=|<|>|<=|>=|<>|!=|\bis\b|\bin\b|\blike\b)/gi,
-              ),
-            ]
-              .map((match) => match[1]!.toLowerCase())
-              .filter((c) => !/^(and|or|not|null)$/i.test(c)),
-          ),
-        ]
-      : []
+    w ? [...new Set(comparedNames(w).filter((c) => !/^(and|or|not|null)$/i.test(c)))] : []
 
   let m: RegExpExecArray | null
-  if ((m = /\binsert\s+into\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?\s*\(([^)]*)\)/i.exec(s))) {
-    return cols(m[1]!)
+  if ((m = /\binsert\s+into\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?\s*\(/i.exec(s))) {
+    const from = m.index + m[0].length
+    const close = s.indexOf(')', from)
+    if (close !== -1) return cols(s.slice(from, close))
   }
   if ((m = /\bupdate\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?\s+set\s+(.+?)(?:\bwhere\b(.+))?$/i.exec(s))) {
     const set = m[1]!
@@ -92,7 +126,10 @@ export function columnsFromSqlStatement(sql: string): string[] {
   if ((m = /\bdelete\s+from\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?(?:\s+where\b(.+))?$/i.exec(s))) {
     return whereCols(m[1] ?? undefined)
   }
-  if ((m = /\bselect\s+(.+?)\s+from\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?(?:\s+where\b(.+))?$/i.exec(s))) {
+  // Only the first SELECT: what has to follow it is the same for a later one.
+  const select = s.search(/\bselect\s/i)
+  if (select === -1) return []
+  if ((m = /^select\s+(.+?)\s+from\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?(?:\s+where\b(.+))?$/i.exec(s.slice(select)))) {
     if (m[1]!.trim() === '*') return [] // SELECT * — no column list to attribute
     return [...new Set([...cols(m[1]!), ...whereCols(m[2] ?? undefined)])]
   }

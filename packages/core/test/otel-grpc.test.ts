@@ -138,6 +138,19 @@ describe('startOtelGrpcReceiver', () => {
     expect(collected[1].parentSpanId).toBe('1111111111111111')
   })
 
+  it('tells the sender about a span refused for an oversized name', async () => {
+    const { TraceService } = loadClientStub()
+    const client = new TraceService(receiver.address, grpc.credentials.createInsecure())
+    const [rs] = SAMPLE_GRPC_REQUEST.resource_spans
+    const named = { ...rs, scope_spans: [{ spans: [{ ...rs!.scope_spans[0]!.spans[0]!, name: 'n'.repeat(70_000) }] }] }
+    const response = await new Promise<unknown>((resolve, reject) => {
+      ;(client as unknown as { Export: Function }).Export({ resource_spans: [named] }, (err: grpc.ServiceError | null, res: unknown) => (err ? reject(err) : resolve(res)))
+    })
+    client.close()
+    expect(response).toMatchObject({ partial_success: { rejected_spans: '1', error_message: expect.stringContaining('refused') } })
+    expect(collected).toHaveLength(0)
+  })
+
   it('binds on an ephemeral port (port=0) and reports the resolved address', async () => {
     expect(receiver.address).toMatch(/^0\.0\.0\.0:\d+$/)
     const port = Number(receiver.address.split(':')[1])

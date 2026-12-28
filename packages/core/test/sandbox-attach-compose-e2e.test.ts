@@ -6,6 +6,7 @@ import path from 'node:path'
 import { extractFromDirectory } from '../src/extract.js'
 import { makeGraph } from '../src/graph.js'
 import { runReconOracles } from '../src/sandbox/recon-oracle-run.js'
+import { planImage } from '../src/sandbox/runtime.js'
 
 // A compose topology whose root service loads its own otel-node from its start (neat#2448). The sandbox
 // attaches its own beside it either way. With a current copy the run is judged on routed spans and passes;
@@ -20,11 +21,11 @@ afterAll(async () => {
   for (const d of dirs) await fs.rm(d, { recursive: true, force: true })
 })
 
-async function app(root: string, side: string, ownVersion: string): Promise<string> {
+async function app(root: string, side: string, ownVersion: string, node: string): Promise<string> {
   const dir = path.join(root, side, 'shop')
   await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
   // The start as `neat init` writes it for an ES-module app.
-  await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'shop', private: true, type: 'module', scripts: { start: 'node --import @neat.is/otel-node/register server.js' }, dependencies: { express: '4.21.2', '@neat.is/otel-node': ownVersion } }, null, 2))
+  await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'shop', private: true, type: 'module', engines: { node }, scripts: { start: 'node --import @neat.is/otel-node/register server.js' }, dependencies: { express: '4.21.2', '@neat.is/otel-node': ownVersion } }, null, 2))
   await fs.writeFile(path.join(dir, 'server.js'), "import express from 'express'\nconst app = express()\napp.get('/orders/:id', (req, res) => res.json({ id: req.params.id }))\napp.listen(3000)\n")
   await fs.writeFile(path.join(dir, 'docker-compose.yml'), 'services:\n  shop:\n    build: .\n    ports:\n      - "3000:3000"\n')
   await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ app: { port: 3000, ready: { path: '/orders/1', timeoutSeconds: 120 } }, steps: [{ name: 'order', request: { method: 'GET', path: '/orders/7' }, expect: { status: 200 } }] }))
@@ -34,11 +35,12 @@ async function app(root: string, side: string, ownVersion: string): Promise<stri
 }
 
 describe.skipIf(!run)('a compose root service that loads its own otel-node, in real Docker (neat#2448)', () => {
-  const judge = async (ownVersion: string) => {
+  const judge = async (ownVersion: string, node = '26') => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-attach-compose-'))
     dirs.push(root)
-    const baseDir = await app(root, 'base', ownVersion)
-    const headDir = await app(root, 'head', ownVersion)
+    const baseDir = await app(root, 'base', ownVersion, node)
+    const headDir = await app(root, 'head', ownVersion, node)
+    expect(JSON.stringify(await planImage(headDir))).toContain(`FROM node:${node}-slim`)
     const baseGraph = makeGraph()
     const headGraph = makeGraph()
     await extractFromDirectory(baseGraph, baseDir, { source: 'e2e', announce: false })
@@ -46,8 +48,9 @@ describe.skipIf(!run)('a compose root service that loads its own otel-node, in r
     return runReconOracles({ baseDir, headDir, baseGraph, headGraph, changedPaths: [] } as never)
   }
 
-  it('attaches beside its own 0.14.1 and judges it on routed spans: all three pass', async () => {
-    const r = await judge('0.14.1')
+  // Node 26's image keeps /home/node to its owner; 22's doesn't.
+  it.each(['26', '22'])('attaches beside its own 0.14.1 on Node %s and judges it on routed spans: all three pass', async (node) => {
+    const r = await judge('0.14.1', node)
     for (const name of ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const) {
       expect(r[name], `${name}: ${JSON.stringify(r[name])}`).toMatchObject({ status: 'pass' })
     }

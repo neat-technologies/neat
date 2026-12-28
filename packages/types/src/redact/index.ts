@@ -19,4 +19,4 @@ export {
   type RedactOptions,
 } from './db-error.js'
 export { MAX_STATEMENT_CHARS, dialectOf, maskJsonStatement, maskSqlStatement } from './sql-mask.js'
-export { maskStatementAttributes } from './statement.js'
+export { maskStatementAttributes, statementsAreMasked } from './statement.js'
