@@ -4,7 +4,7 @@ import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type App
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
 import { planQaSteps, type DeniedStep } from './flow-steps.js'
-import { composeFileOf, withComposeTopology } from './compose-run.js'
+import { composeFileOf, withComposeTopology, withWhy } from './compose-run.js'
 
 // The gate's `steps` condition (#1777): run the QA steps a repo or its agent declared against
 // the head checkout's app in the sandbox, and report pass or fail for each one.
@@ -184,11 +184,11 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
         if (compose) {
           const ran = await withComposeTopology(exec, ctx.headDir, compose, async (topology) => {
             const graded: StepResult[] = []
-            const unjudged: Array<{ name: string; service: string; reason?: GateUnknownReason; detail: string }> = []
+            const unjudged: Array<{ name: string; service: string; reason?: GateUnknownReason; detail: string; mayBeWhy?: string }> = []
             for (const { step, from } of toRun) {
               const target = topology.target(step.service)
               if (!target.ok) {
-                unjudged.push({ name: step.name, service: target.service, ...(target.reason ? { reason: target.reason } : {}), detail: target.detail })
+                unjudged.push({ name: step.name, service: target.service, ...(target.reason ? { reason: target.reason } : {}), detail: target.detail, ...(target.mayBeWhy ? { mayBeWhy: target.mayBeWhy } : {}) })
                 continue
               }
               graded.push(gradeStep(step, (await target.send(toRequest(step))) ?? { status: null, contains: null }, from))
@@ -209,11 +209,12 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           }
           if (unjudged.length > 0) {
             const first = unjudged[0]!
-            return {
+            const mayBeWhy = unjudged.find((u) => u.mayBeWhy)?.mayBeWhy
+            return withWhy({
               ...result('unknown', `${unjudged.length} QA ${unjudged.length === 1 ? 'step' : 'steps'} couldn't be judged: ${first.name}: ${first.detail}`, { ...evidence, outcome: 'not-ready' }),
               // compose-run names whose each unjudged step is; with none, NEAT's runner couldn't place it.
               reason: first.reason ?? 'sandbox-unavailable',
-            }
+            }, mayBeWhy)
           }
           return result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { ...evidence, outcome: 'passed' })
         }
