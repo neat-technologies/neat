@@ -253,6 +253,27 @@ export function countStatusCode(
   return counts
 }
 
+/**
+ * How a serving span names its route: the template it can be trusted for, else the concrete path it was
+ * asked for. `unverified` is a template that can't produce the span's own path.
+ */
+function servedTemplate(span: ParsedSpan): { template?: string; path?: string; unverified: boolean } {
+  const spanTemplate = nextApiRouteTemplate(span) ?? span.httpRoute
+  const concretePath = serverRequestPath(span)
+  const unverified =
+    spanTemplate !== undefined && concretePath !== undefined && templateProducesPath(spanTemplate, concretePath) === false
+  const template = unverified ? undefined : spanTemplate
+  return { template, path: template ? undefined : concretePath, unverified }
+}
+
+/** The RouteNode a serving span's request joined, read from a graph the span is already in. Mints nothing. */
+export function servedRouteNode(graph: NeatGraph, span: ParsedSpan): string | undefined {
+  if (!spanServesHttpRoute(span.kind, span.httpMethod)) return undefined
+  const { template, path } = servedTemplate(span)
+  if (template) return findRouteNodeByHttpRoute(graph, span.service, span.httpMethod, template)
+  return path ? findRouteNodeByRequestPath(graph, span.service, span.httpMethod, path) : undefined
+}
+
 /** Returns the route the served request matched, for the sequence ledger (recon-flows.md section 2). */
 export function ingestServerRoute(s: SpanIngest): string | undefined {
   const { ctx, span, ts, isError, durationMs, errorDetail, callSiteEvidence } = s
@@ -271,12 +292,7 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
   // the request was served by (a mount prefix the instrumentation lost, a 404
   // carrying a middleware's path). It is set aside and the span joins by its
   // path, never minting, and the edge says so (otel-ingest.md, #2271).
-  const spanTemplate = nextApiRouteTemplate(span) ?? span.httpRoute
-  const concretePath = serverRequestPath(span)
-  const routeUnverified =
-    spanTemplate !== undefined && concretePath !== undefined && templateProducesPath(spanTemplate, concretePath) === false
-  const fusionRoute = routeUnverified ? undefined : spanTemplate
-  const requestPath = fusionRoute ? undefined : concretePath
+  const { template: fusionRoute, path: requestPath, unverified: routeUnverified } = servedTemplate(span)
   if (
     (fusionRoute || requestPath) &&
     spanServesHttpRoute(span.kind, span.httpMethod)

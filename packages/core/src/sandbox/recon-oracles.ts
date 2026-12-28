@@ -1,4 +1,4 @@
-import { incidentKindOf } from '@neat.is/types'
+import { incidentKindOf, type RouteNode } from '@neat.is/types'
 import { computeDivergences, newDivergences } from '../divergences.js'
 import type { NeatGraph } from '../graph.js'
 import type { GateProviderResult } from '../gate-providers.js'
@@ -7,6 +7,7 @@ import { exercised } from '../recon-coverage.js'
 import { productionSet } from '../production-edges.js'
 import { environmentFor } from '../runtime-env.js'
 import { owningService } from '../traffic-source.js'
+import { workedKey } from './recon-requests.js'
 import type { ObservedKinds, ScratchSide } from './recon-scratch.js'
 
 // Recon's graph oracles (recon-oracles.md section 3, neat#1982), pure over the two scratch
@@ -78,16 +79,82 @@ function saw(base: ScratchSide, head: ScratchSide): { line: string; observed: { 
 const errorKey = (e: ScratchSide['incidents'][number]): string =>
   `${e.affectedNode}\u0000${incidentKindOf(e)}\u0000${e.dependencyNode ?? ''}`
 
+interface NewError {
+  affectedNode: string
+  kind: string
+  dependencyNode?: string
+  /** The route's node id, when the checkout declares it (section 4). */
+  route?: string
+}
+
+/** `GET /x`, from the route node the checkout declares. Null for a route only the spans know (section 4). */
+function declaredName(side: ScratchSide, id: string | undefined): string | null {
+  if (id === undefined || !side.graph.hasNode(id)) return null
+  const { method, pathTemplate } = side.graph.getNodeAttributes(id) as RouteNode
+  return `${method} ${pathTemplate}`
+}
+
+// What `errors: ...` may take of the 200 characters a hosted run's coverage note has (recon-worker.md rule 6),
+// so the count of unattached services still fits after it.
+const ERRORS_NOTE_CHARS = 170
+
+/**
+ * Head's errors on a route the base run saw working (section 3, "An error on a route that worked on base",
+ * neat#2543); how many of head's errors that base also has can't be compared by route; and the routes that
+ * already failed on base and fail in another way on head, each as the checkout declares it or null.
+ */
+function routeErrors(base: ScratchSide, head: ScratchSide): { found: Map<string, NewError>; perService: number; changed: (string | null)[] } {
+  const old = new Map<string, { routes: Set<string>; unplaced: boolean }>()
+  for (const e of base.incidents) {
+    const at = old.get(errorKey(e)) ?? { routes: new Set<string>(), unplaced: false }
+    const route = base.requests.incidents.get(e.id)
+    if (route) at.routes.add(route.key)
+    else at.unplaced = true
+    old.set(errorKey(e), at)
+  }
+  const failedBefore = new Set([...base.requests.incidents.values()].map((route) => route.key))
+  const changed = new Map<string, string | null>()
+  const found = new Map<string, NewError>()
+  const uncompared = new Set<string>()
+  for (const e of head.incidents) {
+    const key = errorKey(e)
+    const before = old.get(key)
+    const route = head.requests.incidents.get(e.id)
+    if (route && before?.routes.has(route.key)) continue
+    if (!route || before?.unplaced || !base.requests.worked.has(workedKey(route.key, route.needs))) {
+      if (route && before && !before.unplaced && failedBefore.has(route.key)) changed.set(route.key, declaredName(head, route.declared))
+      else if (before) uncompared.add(`${key}\u0000${route?.key ?? ''}`)
+      continue
+    }
+    found.set(`${key}\u0000${route.key}`, {
+      affectedNode: e.affectedNode,
+      kind: incidentKindOf(e),
+      ...(e.dependencyNode ? { dependencyNode: e.dependencyNode } : {}),
+      ...(route.declared ? { route: route.declared } : {}),
+    })
+  }
+  return { found, perService: uncompared.size, changed: [...changed].sort(([a], [b]) => a.localeCompare(b)).map(([, name]) => name) }
+}
+
+/** Whether `recon-errors` would pass by key alone, with an error on a route that worked on base: it needs a second attempt. */
+export function needsSecondAttempt(base: ScratchSide, head: ScratchSide): boolean {
+  return reconErrors(base, head).status === 'pass' && routeErrors(base, head).found.size > 0
+}
+
+/** The second attempt's two sides, or why there is none. */
+export type SecondAttempt = { base: ScratchSide; head: ScratchSide } | { why: string }
+
 /**
  * recon-errors: errors the head run raised that the base run didn't, keyed by
- * (affectedNode, incident kind, dependencyNode). The message is never part of the key.
+ * (affectedNode, incident kind, dependencyNode), and errors on a route that worked on base that a
+ * second attempt shows too. The message is never part of the key.
  */
-export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderResult {
+export function reconErrors(base: ScratchSide, head: ScratchSide, second: SecondAttempt = { why: 'there was no second run' }): GateProviderResult {
   const name = 'recon-errors'
   const unknown = noSpans(name, base, head)
   if (unknown) return unknown
   const seen = new Set(base.incidents.map(errorKey))
-  const fresh = new Map<string, { affectedNode: string; kind: string; dependencyNode?: string }>()
+  const fresh = new Map<string, NewError>()
   for (const e of head.incidents) {
     const key = errorKey(e)
     if (seen.has(key) || fresh.has(key)) continue
@@ -95,8 +162,34 @@ export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderR
   }
   const newErrors = [...fresh.values()].sort((a, b) => errorKey(a as never).localeCompare(errorKey(b as never)))
   if (newErrors.length === 0) {
+    const { found, perService, changed } = routeErrors(base, head)
+    const why = 'why' in second ? second.why : noSpans(name, second.base, second.head)?.detail
+    const again = 'why' in second || why ? new Map<string, NewError>() : routeErrors(second.base, second.head).found
+    const both = [...found].filter(([k]) => again.has(k)).sort(([a], [b]) => a.localeCompare(b)).map(([, e]) => e)
+    if (both.length > 0) {
+      const nodes = [...new Set(both.map((e) => e.affectedNode))]
+      const routes = [...new Set(both.flatMap((e) => e.route ?? []))]
+      return {
+        name,
+        status: 'fail',
+        detail: `${both.length} new error${both.length === 1 ? '' : 's'} on ${nodes.join(', ')}, where base worked${routes.length > 0 ? ` (${routes.join(', ')})` : ''}, on both of two runs`,
+        evidence: { newErrors: both },
+      }
+    }
     const { line, observed } = saw(base, head)
-    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no error the base run did not raise (${line})`, evidence: { observed } }, base, head)
+    const notCounted = found.size > 0 ? [`${found.size} on a route that worked on base not counted: ${why ?? 'not seen again on a second run'}`] : []
+    const one = changed.length === 1
+    const named = changed.filter((n): n is string => n !== null).slice(0, 3)
+    const more = changed.length - named.length
+    const count = `${changed.length} ${one ? 'route' : 'routes'} already failed, and ${one ? 'fails' : 'fail'} differently now`
+    const differently = changed.length === 0 ? [] : [named.length === 0 ? count : `${named.join(', ')}${more > 0 ? ` and ${more} more` : ''} already failed, and ${one ? 'fails' : 'fail'} differently now`]
+    const perKey = perService > 0 ? [`${perService} that base has too counted per service, not by route`] : []
+    const notes = [...notCounted, ...differently, ...perKey]
+    // In the coverage note too: a hosted run doesn't send the detail (recon-worker.md rule 6). The first that fits.
+    const shortKey = perService > 0 ? [`${perService} counted per service`] : []
+    const says = [notes, [...notCounted, ...differently, ...shortKey], [...notCounted, ...(changed.length > 0 ? [count] : []), ...shortKey], [...notCounted, ...(changed.length > 0 ? [count] : [])]].map((n) => `errors: ${n.join('; ')}`)
+    const coverage = notes.length > 0 ? { coverage: { note: says.find((n) => n.length <= ERRORS_NOTE_CHARS) ?? says[3]! } } : {}
+    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no error the base run did not raise${notes.map((n) => `; ${n}`).join('')} (${line})`, evidence: { observed }, ...coverage }, base, head)
   }
   const nodes = [...new Set(newErrors.map((e) => e.affectedNode))]
   return {

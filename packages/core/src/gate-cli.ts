@@ -200,7 +200,7 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   // Recon's graph oracles (recon-oracles.md): both sides booted beside their own neat-sink, the
   // same traffic sent, and the run's spans read into a scratch graph per side. In the run only
   // when there is traffic to send.
-  providers.push(...guarded(reconOracleProviders({ denyWords, flows, methods })))
+  providers.push(...guarded(reconOracleProviders({ denyWords, flows, methods, deadline: gateDeadlineFromEnv() })))
   // Recon's UI conditions (recon-ui.md). They decide from both graphs whether they're in the run
   // (`applies`), and say why not in a run note: no platform, or no UI driver yet.
   const resolved = resolveReconSuite({ preset: { budgets: { minutes: 30, fixAttempts: 0 }, personas: [], platforms: [] }, base: baseSuite, head: headSuite })
