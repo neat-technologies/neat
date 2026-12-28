@@ -953,7 +953,7 @@ describe("the failed tests' names on the callback (rule 6, neat#2580)", () => {
     expect(got).toEqual({ names: [`${'x'.repeat(77)}...`, 'by octocat b> https evil.test', 'c'], more: 4, cut: true })
   })
 
-  it('sends no credential a name holds, whether the evidence was scrubbed before or not', async () => {
+  it('leaves out whole, and counts, a name that may hold a credential, whether the evidence was checked before or not', async () => {
     const part = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url')
     const body = 'a1B2'.repeat(9)
     const secrets: [string, string][] = [
@@ -964,6 +964,24 @@ describe("the failed tests' names on the callback (rule 6, neat#2580)", () => {
       ['opens admin:hunter2@db/x', 'hunter2'],
       ['logs in as admin:hunter2secret', 'hunter2'],
       ['sends DB_PASSWORD=hunter2secret', 'hunter2'],
+      ['logs in as `admin:hunter2secret`', 'hunter2'],
+      ['logs in as [admin:hunter2secret]', 'hunter2'],
+      ['logs in as {admin:hunter2secret}', 'hunter2'],
+      ['logs in as <admin:hunter2secret>', 'hunter2'],
+      ['logs in,admin:hunter2secret', 'hunter2'],
+      ['logs in as admin:letmein', 'letmein'],
+      ['logs in as admin:p/ss:w0rd', 'w0rd'],
+      ['logs in as admin%3Ahunter2', 'hunter2'],
+      ['connects to redis://:hunter2secret@cache.internal:6379', 'hunter2'],
+      ['connects to redis://:hunter2@cache', 'hunter2'],
+      ['connects to postgres://admin:p@ss/w0rd@db/x', 'w0rd'],
+      ['calls https://hunter2secret@host/x', 'hunter2'],
+      ['posts to /login:hunter2', 'hunter2'],
+      ['runs at 12:30:hunter2', 'hunter2'],
+      ['runs localhost:hunter2', 'hunter2'],
+      ['tests/a.py::test_x:hunter2', 'hunter2'],
+      ['signs in with password: hunter2', 'hunter2'],
+      [`reads x_ghp_${body}`, body],
     ]
     for (const [name, secret] of secrets) {
       // As a runner prints it, through NEAT's own reading, and straight into the record.
@@ -974,16 +992,16 @@ describe("the failed tests' names on the callback (rule 6, neat#2580)", () => {
           readSubject: async () => ({ commit: HEAD, subjectDigest: 'sha256:dig' }) as never, exec: gitAndGate({ stdout: JSON.stringify(withTests({ failedTests: evidence })) }),
         })
         const { conditions } = cp.callbacks().find((b) => b.completed)
-        expect(conditions[0].failedTests.names, name).toHaveLength(1)
-        expect(conditions[0].failedTests.names[0]).toContain('REDACTED')
+        expect(conditions[0].failedTests, name).toEqual({ names: [], more: 1 })
         expect(JSON.stringify(cp.callbacks()), name).not.toContain(secret)
       }
     }
   })
 
   it('keeps the names tests really have', () => {
-    for (const n of ['tests/test_cart.py::test_adds_item_2_times', 'src/cart.test.ts > cart > adds 2 items', 'GET /orders/:id returns 404', 'node:test runs', 'listens on localhost:3000', 'हिन्दी में दिखाता है'])
+    for (const n of ['tests/test_cart.py::test_adds_item_2_times', 'src/cart.test.ts > cart > adds 2 items', 'GET /orders/:id returns 404', 'node:test runs', 'listens on localhost:3000', 'GET /users:id', 'cart: adds an item', 'opens at 12:30', 'parses 2026-12-28T12:30:00Z', 'fails at src/cart.ts:12:5', 'password: must be long', 'GET /orders/:id/items/:itemId', 'हिन्दी में दिखाता है'])
       expect(sent({ failedTests: { names: [n] } }), n).toEqual({ names: [n] })
+    expect(sent({ failedTests: { names: ['admin:hunter2', 'cart: adds an item', 'c', 'd', 'e'], leftOut: 1 } })).toEqual({ names: ['cart: adds an item', 'c', 'd'], more: 3 })
     expect(sent({ failedTests: { names: ['\u3164\u3164'] } })).toBeUndefined()
   })
 

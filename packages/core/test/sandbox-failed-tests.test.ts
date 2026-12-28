@@ -64,10 +64,12 @@ describe('what a name may carry', () => {
     }
   })
 
-  it('scrubs credentials, emails and home paths', () => {
+  it('scrubs emails and home paths, and leaves a name with a credential out whole, counted', () => {
     const secret = `ghp_${'a1B2'.repeat(9)}`
-    const got = names([`not ok 1 - uses ${secret}`, 'not ok 2 - calls https://bob:pa$$word@db.example.com/x', 'not ok 3 - mails jane@example.com', 'not ok 4 - reads /Users/jane/notes'].join('\n'))
-    expect(got).toEqual(['uses [REDACTED]', 'calls https://bob:[REDACTED]@db.example.com/x', 'mails [email]', 'reads ~/notes'])
+    const got = failedTests([`not ok 1 - uses ${secret}`, 'not ok 2 - calls https://bob:pa$$word@db.example.com/x', 'not ok 3 - mails jane@example.com', 'not ok 4 - reads /Users/jane/notes'].join('\n'))
+    expect(got).toEqual({ names: ['mails [email]', 'reads ~/notes'], leftOut: 2 })
+    expect(failedTests(`not ok 1 - uses ${secret}`)).toEqual({ names: [], leftOut: 1 })
+    expect(namedFailures(failedTests(`not ok 1 - uses ${secret}`))).toBe('')
   })
 
   it('never keeps the half of a line a cut left, where half a credential would go unseen', () => {

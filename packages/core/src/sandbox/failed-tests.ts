@@ -1,4 +1,4 @@
-import { redactEmails, redactSecretValues, relativizeHomePaths } from '../credential-scrub.js'
+import { REDACTED, redactEmails, redactSecretValues, relativizeHomePaths } from '../credential-scrub.js'
 
 // The names of the tests a run failed, read from the runner's own failure lines (sandbox-qa.md
 // section 2, neat#2465): node:test (TAP and spec), vitest, jest, mocha and pytest. Names only,
@@ -7,7 +7,7 @@ import { redactEmails, redactSecretValues, relativizeHomePaths } from '../creden
 
 export interface FailedTests {
   names: string[]
-  /** Failed tests named in the output past the ones kept. */
+  /** Failed tests in the output past the ones kept, those left out because their name may hold a credential among them. */
   leftOut?: number
   /** The output was cut, so there may be others. */
   cut?: true
@@ -43,17 +43,19 @@ const JS_FILE = /\.[cm]?[jt]sx?\b/
 /** The failed tests a run's output names, or undefined when it names none. */
 export function failedTests(output: string): FailedTests | undefined {
   const { lines, cut } = linesOf(output)
-  const read = [...tapFailures(lines), ...specFailures(lines), ...jsFailures(lines), ...mochaFailures(lines), ...pytestFailures(lines)]
-  const found = new Set(read.filter((n) => n.length <= READ_NAME_CHARS))
+  const lists = [...tapFailures(lines), ...specFailures(lines), ...jsFailures(lines), ...mochaFailures(lines), ...pytestFailures(lines)]
+  const found = new Set(lists.filter((n) => n.length <= READ_NAME_CHARS))
   // A suite fails because a test in it did: the test is the one to name.
   const suites = new Set<string>()
   for (const name of found) {
     for (let at = name.indexOf(' > '), level = 0; at !== -1 && level < SUITE_LEVELS; at = name.indexOf(' > ', at + 3), level++) suites.add(name.slice(0, at))
   }
   const tests = [...found].filter((n) => !suites.has(n))
-  const names = [...new Set(tests.slice(0, NAMES_SCRUBBED).map(clean))].filter((n) => n !== '')
-  if (names.length === 0) return undefined
-  const leftOut = Math.max(0, names.length - NAMES_KEPT) + Math.max(0, tests.length - NAMES_SCRUBBED)
+  const read = tests.slice(0, NAMES_SCRUBBED).map(clean)
+  const names = [...new Set(read)].filter((n): n is string => !!n)
+  const unsafe = read.filter((n) => n === undefined).length
+  if (names.length + unsafe === 0) return undefined
+  const leftOut = unsafe + Math.max(0, names.length - NAMES_KEPT) + Math.max(0, tests.length - NAMES_SCRUBBED)
   return { names: names.slice(0, NAMES_KEPT), ...(leftOut > 0 ? { leftOut } : {}), ...(cut ? { cut: true as const } : {}) }
 }
 
@@ -74,6 +76,7 @@ export function failedInBoth(a: FailedTests | undefined, b: FailedTests | undefi
 
 /** The failed tests as the Recon worker sends them beside the `tests` condition (recon-worker.md rule 6, neat#2580). */
 export interface SentFailedTests {
+  /** Empty when every one was left out: then `more` alone says how many failed. */
   names: string[]
   more?: number
   cut?: true
@@ -89,10 +92,11 @@ export function sentFailedTests(evidence: unknown): SentFailedTests | undefined 
   const first = readFailedTests(e?.failedTests)
   if (!first) return undefined
   const failed = failedInBoth(first, readFailedTests(e?.rerun?.failedTests)) ?? first
-  // Scrubbed again here, before plainName takes out the `://` and `@` the scrub looks for: this is where names leave.
-  const names = [...new Set(failed.names.map((n) => plainName(scrub(n))))].filter((n) => n !== '')
-  if (names.length === 0) return undefined
-  const more = names.length - Math.min(names.length, NAMED_IN_DETAIL) + (failed.leftOut ?? 0)
+  // Checked again here, before plainName takes out the `://` and `@` a credential is told by: this is where names leave.
+  const safe = failed.names.map(safeName)
+  const names = [...new Set(safe.map((n) => plainName(n ?? '')))].filter((n) => n !== '')
+  const more = names.length - Math.min(names.length, NAMED_IN_DETAIL) + (failed.leftOut ?? 0) + safe.filter((n) => n === undefined).length
+  if (names.length + more === 0) return undefined
   return { names: names.slice(0, NAMED_IN_DETAIL).map(shortName), ...(more > 0 ? { more } : {}), ...(failed.cut ? { cut: true as const } : {}) }
 }
 
@@ -121,17 +125,46 @@ function linesOf(output: string): { lines: string[]; cut: boolean } {
   return { lines, cut: beside.size > 0 }
 }
 
-function clean(name: string): string {
-  return scrub(name.replace(/^\/app\//, '')).replace(CONTROL, ' ').trim().slice(0, NAME_CHARS)
+/** A name as it is kept, or undefined when it is left out whole and only counted. */
+function clean(name: string): string | undefined {
+  return safeName(name.replace(/^\/app\//, ''))?.replace(CONTROL, ' ').trim().slice(0, NAME_CHARS)
 }
 
-// `user:password`, which the shared scrub takes only from a URL: before an `@`, or a value of 8 or more with a letter and
-// a digit in it. A name loses a word it could have kept, which costs less than a password on a public pull request.
-const USER_PASSWORD = /(?<![^\s"'(=/])([\w.+-]{1,64}:)(?!\[REDACTED\])(?:[^\s:@/]{1,200}@|(?=[^\s:@/]{0,200}\d)(?=[^\s:@/]{0,200}[A-Za-z])[^\s:@/]{8,200})/g
+/** The name without emails and home paths, or undefined when it may hold a credential. */
+function safeName(name: string): string | undefined {
+  return mayHoldCredential(name) ? undefined : relativizeHomePaths(redactEmails(name))
+}
 
-function scrub(name: string): string {
-  // Credentials first: a URL's `user:secret@host` would read as an email address and keep half the secret.
-  return relativizeHomePaths(redactEmails(redactSecretValues(name).replace(USER_PASSWORD, '$1[REDACTED] ')))
+// What a colon with no space after it means in an ordinary test name. Anything else may join a user to a password.
+const ORDINARY_COLONS = new RegExp(
+  [
+    // A URL with no userinfo, and a local address.
+    String.raw`(?<![\w:])[a-z][a-z0-9+.-]{1,20}:\/\/[\w.-]+(?::\d{2,5})?(?=[/?#\s,;)'"\]]|$)(?!\S*@)`,
+    String.raw`(?<![\w.:@/-])(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d{2,5}(?![\w:@])`,
+    // pytest's `a.py::Class::test`, and a file with its line.
+    String.raw`\.py(?:::[\p{L}\p{N}_]+)+`,
+    String.raw`\.(?:[cm]?[jt]sx?|py):\d+(?::\d+)?(?![\w:@])`,
+    // A time, a date with one, a ratio.
+    String.raw`(?<![\w:.-])(?:\d{4}-\d\d-\d\dT)?\d{1,2}:\d{1,2}(?::\d{2}(?:\.\d+)?)?Z?(?![\w:@])`,
+    // Node's own modules.
+    String.raw`(?<![\w:@.-])node:(?:assert|buffer|child_process|crypto|events|fs|http|https|net|os|path|process|sqlite|stream|test|timers|url|util|worker_threads)(?![\w:@])`,
+    // A route's parameters: `/orders/:id`, `/users:id`.
+    String.raw`(?<![\w:@.-])\/(?:[\w.~*{}()/-]|:[A-Za-z_]{1,32}(?![\w@:]))*`,
+  ].join('|'),
+  'gu',
+)
+const GLUED_COLON = /:\S|%3a\S/i
+const NAMED_SECRET = /(?:passw(?:or)?d|passphrase|pwd|secret|token|api[ _-]?key|credentials?)["'`\])]*\s*(?:=\s*\S|:\s*(?=\S*\d)\S)/i
+// A provider's token stuck to the word before it, where the shared scrub, which starts at a word's edge, sees none.
+const GLUED_TOKEN = /(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|[sr]k_(?:live|test)_|whsec_|AIza|npm_|AKIA|ASIA|eyJ)(?=[\w-]*\d)[\w-]{8,}/
+
+/**
+ * In doubt the answer is yes: a missing name costs little, a password on a public pull request a lot. The shared scrub
+ * would keep the rest of the name, and a rest it misjudged with it.
+ */
+function mayHoldCredential(name: string): boolean {
+  if (name.includes(REDACTED) || redactSecretValues(name) !== name) return true
+  return GLUED_COLON.test(name.replace(ORDINARY_COLONS, ' ')) || NAMED_SECRET.test(name) || GLUED_TOKEN.test(name)
 }
 
 /**
