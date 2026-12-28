@@ -84,4 +84,12 @@ describe.runIf(run)('Express routers mounted where they are required', () => {
     expect(r.status).toBe('pass')
     expect(r.evidence).toMatchObject({ called: 3 })
   }, 900_000)
+
+  it('calls a router at both paths it is mounted at, with one that mounts itself', async () => {
+    const r = await routes({
+      'server.js': server().replace("app.listen(", "app.use('/v1/orders', require('./routes/orders'))\napp.listen("),
+      'routes/orders.js': router(OK, "router.use('/items', require('./items'))", "router.use('/again', router)", 'module.exports = router'),
+    })
+    expect(r).toMatchObject({ status: 'pass', evidence: { called: 6, skipped: [] } })
+  }, 900_000)
 })
