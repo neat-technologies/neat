@@ -10,6 +10,7 @@ import { readQaConfig } from '../src/sandbox/qa-config.js'
 import {
   fillPathTemplate,
   routeCalls,
+  routePlan,
   routesApplicable,
   sandboxRoutesProvider,
   type SandboxRoutesEvidence,
@@ -26,6 +27,8 @@ function fakeDocker(
     statusFor?: (path: string, side: 'base' | 'head') => number | null
     // When set, the driver answers in its current form, with the media type.
     typeFor?: (path: string) => string | null
+    // The Location a path's redirect names.
+    locationFor?: (path: string) => string | undefined
     running?: boolean
     // The exit code `docker inspect` reports after `running`.
     exitCode?: number
@@ -52,7 +55,7 @@ function fakeDocker(
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
       const status = (p: string) => (opts.statusFor ?? (() => 200))(p, side)
-      const answer = (p: string) => (opts.typeFor ? { status: status(p), type: opts.typeFor(p) } : status(p))
+      const answer = (p: string) => (opts.typeFor || opts.locationFor ? { status: status(p), type: opts.typeFor?.(p) ?? null, location: opts.locationFor?.(p) } : status(p))
       return ok({ stdout: JSON.stringify(requests.map((r) => answer(r.path))) + '\n' })
     }
     return ok()
@@ -75,10 +78,10 @@ function graphOf(routes: Array<[string, string]>): NeatGraph {
 
 let dir: string
 let baseDir: string
-const ctx = (routes: Array<[string, string]>): GateContext => ({
+const ctx = (routes: Array<[string, string]>, onBase: Array<[string, string]> = []): GateContext => ({
   baseDir,
   headDir: dir,
-  baseGraph: makeGraph(),
+  baseGraph: graphOf(onBase),
   headGraph: graphOf(routes),
   changedPaths: [],
 })
@@ -186,14 +189,238 @@ describe('the sandboxed routes provider', () => {
     ])
   })
 
-  it('with only destructive routes it boots nothing and says why', async () => {
-    await startable()
-    const docker = fakeDocker()
-    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/logout'], ['HEAD', '/cache/purge']]))
-    expect(r.status).toBe('pass')
-    expect(r.detail).toBe('2 skipped as destructive GETs, none left to call')
-    expect((r.evidence as SandboxRoutesEvidence).skippedCount).toBe(2)
-    expect(docker.calls).toEqual([])
+  describe('routes that serve every method', () => {
+    it('calls them with GET, and fails on one the change broke', async () => {
+      await startable()
+      const docker = fakeDocker({ statusFor: (p, side) => (side === 'head' && p === '/api/orders' ? 500 : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/orders'], ['ALL', '/api/health']], [['ALL', '/api/orders']]))
+      expect(new Set(docker.driven())).toEqual(new Set(['GET /', 'GET /api/orders', 'GET /api/health']))
+      expect(r.status).toBe('fail')
+      expect((r.evidence as SandboxRoutesEvidence).errored).toMatchObject([{ method: 'GET', pathTemplate: '/api/orders', everyMethod: true }])
+      expect(r.detail).toContain('/api/orders (serves every method; NEAT called it with GET)')
+      expect(r.detail).not.toContain('GET /api/orders')
+    })
+    it('passes when they answer, a 405 to GET included', async () => {
+      await startable()
+      const docker = fakeDocker({ statusFor: (p) => (p === '/api/orders' ? 405 : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/orders']]))
+      expect(r).toMatchObject({ status: 'pass', judged: true, detail: 'called 1 route in the sandbox, none errored' })
+    })
+    it('keeps the destructive-GET rule for them, and calls a path once when GET is declared too', () => {
+      const plan = routePlan(graphOf([['ALL', '/users/:id/delete'], ['ALL', '/a'], ['GET', '/a'], ['ALL', '/logout']]))
+      expect(plan.calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /a'])
+      expect(plan.skipped.map((s) => s.pathTemplate)).toEqual(['/logout', '/users/:id/delete'])
+    })
+    it("leaves out an nginx location, which isn't the app's", () => {
+      const g = graphOf([])
+      g.addNode('n', { id: 'n', type: NodeType.RouteNode, name: 'ALL /api', service: 'web', method: 'ALL', pathTemplate: '/api', framework: 'nginx' } as never)
+      expect(routePlan(g)).toMatchObject({ calls: [], skipped: [], pages: 0, others: [] })
+    })
+  })
+
+  describe('routes it knows of and may not call', () => {
+    it.each<[string, Array<[string, string]>, string]>([
+      ['only destructive GETs', [['GET', '/logout'], ['ALL', '/cache/purge']], 'NEAT knows of 2 routes it could read and called none: 2 skipped as destructive GETs (/cache/purge (serves every method), GET /logout)'],
+      ['a destructive GET beside a write', [['GET', '/logout'], ['POST', '/hook']], 'NEAT knows of 1 route it could read and called none: 1 skipped as destructive GETs (GET /logout)'],
+    ])('is unknown, never a pass, and boots nothing: %s', async (_name, routes, detail) => {
+      await startable()
+      const docker = fakeDocker()
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(routes))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', detail, evidence: { outcome: 'none-callable', called: 0 } })
+      expect(docker.calls).toEqual([])
+    })
+    it.each<[Array<[string, string]>, string]>([
+      [[['POST', '/hook'], ['PUT', '/a'], ['PATCH', '/a'], ['DELETE', '/a']], "4 routes only write, so NEAT didn't call them"],
+      [[['POST', '/hook']], "1 route only writes, so NEAT didn't call it"],
+      [[['OPTIONS', '/a'], ['POST', '/a']], "2 routes answer neither GET nor HEAD, so NEAT didn't call them"],
+    ])('stays not applicable for an app with only write routes, and says so: %j', async (routes, why) => {
+      await startable()
+      const docker = fakeDocker()
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(routes))
+      expect(r).toMatchObject({ status: 'pass', detail: why, coverage: { note: why, empty: 'nothing-to-check' }, evidence: { called: 0 } })
+      expect(docker.calls).toEqual([])
+    })
+    it('calls a write once base allows its method', async () => {
+      await startable()
+      const docker = fakeDocker()
+      const r = await sandboxRoutesProvider({ exec: docker.exec, methods: ['GET', 'POST'] }).run(ctx([['POST', '/hook']]))
+      expect(r.status).toBe('pass')
+      expect(docker.driven()).toContain('POST /hook')
+    })
+  })
+
+  describe('a route whose prefix NEAT cannot read', () => {
+    const unplaced = (...known: Array<[string, string]>) => {
+      const g = graphOf([...known, ['ALL', '/databases']])
+      g.mergeNodeAttributes('route:svc:ALL /databases', { prefixUnresolved: true } as never)
+      return g
+    }
+    const check = async (statusFor: (p: string, side: 'base' | 'head') => number | null, known: Array<[string, string]> = [['GET', '/a']], base = unplaced(...known)) => {
+      await startable()
+      return sandboxRoutesProvider({ exec: fakeDocker({ statusFor }).exec }).run({ ...ctx([]), baseGraph: base, headGraph: unplaced(...known) })
+    }
+    const NOTE = "1 not checked for certain, because NEAT can't read the prefix it is served under (/databases (serves every method))"
+    const on = (head: number, base = 200) => (p: string, side: string) => (p === '/databases' ? (side === 'head' ? head : base) : 200)
+
+    it.each([200, 302, 401, 404])('is named and never counted as opened when it answers %i', async (status) => {
+      const r = await check(on(status))
+      expect(r).toMatchObject({ status: 'pass', judged: true, evidence: { called: 1, locked: [], uncertain: [{ pathTemplate: '/databases', status }], uncertainCount: 1 } })
+      expect(r.detail).toBe(`called 1 route in the sandbox, none errored; ${NOTE}`)
+    })
+    it.each<[string, number]>([['answers', 404], ['gives an error', 500]])('says nothing when it is alone and base %s too', async (_name, status) => {
+      const r = await check(on(status, status), [])
+      expect(r).toMatchObject({ status: 'pass', detail: `called no route it can judge: ${NOTE}`, coverage: { empty: 'nothing-to-check' }, evidence: { called: 0, alreadyErroring: 0 } })
+      expect(r).not.toHaveProperty('judged')
+    })
+    it('fails on an error base does not have, naming the address it called', async () => {
+      const r = await check(on(500))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/databases', path: '/databases', prefixUnknown: true, status: 500, baseStatus: 200 }] } })
+      expect(r.detail).toContain("/databases (called at /databases, because NEAT can't read the prefix it is served under)")
+      expect(r.evidence).not.toHaveProperty('uncertain')
+    })
+    it('keeps each answer with its route when one of several errors is on both sides', async () => {
+      const r = await check((p, side) => (p === '/databases' ? 500 : p === '/z' && side === 'head' ? 500 : 200), [['GET', '/a'], ['ALL', '/z']])
+      expect(r).toMatchObject({ status: 'fail', evidence: { called: 2, errored: [{ pathTemplate: '/z', baseStatus: 200 }], alreadyErroring: 0, uncertainCount: 1 } })
+    })
+    it('never fails one that is new', async () => {
+      const r = await check(on(500), [['GET', '/a']], graphOf([['GET', '/a']]))
+      expect(r).toMatchObject({ status: 'pass', evidence: { errored: [], uncertainCount: 1 } })
+      expect(r.evidence).not.toHaveProperty('uncounted')
+    })
+    it.each([200, 302, 404])("doesn't make a run of nothing but 404s a pass when it answers %i", async (status) => {
+      const r = await check((p) => (p === '/databases' ? status : p === '/' ? 200 : 404))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'all-not-found', called: 1, uncertainCount: 1 } })
+      expect(r.detail).toContain('called 1 route in the sandbox and it answered 404')
+    })
+    it("doesn't make 404s to routes that take an id unknown", async () => {
+      const r = await check((p) => (p === '/' ? 200 : 404), [['GET', '/users/:id']])
+      expect(r).toMatchObject({ status: 'pass', evidence: { called: 1, uncertainCount: 1 } })
+      expect(r.detail).toContain('the one declared route answered 404: NEAT had no record to open')
+    })
+    it('still fails on its own break beside nothing but 404s', async () => {
+      const r = await check((p, side) => (p === '/databases' ? (side === 'head' ? 500 : 200) : p === '/' ? 200 : 404))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/databases' }] } })
+    })
+    it("gives its service no part in the answer of a route whose path is known", async () => {
+      const g = unplaced(['GET', '/databases'], ['GET', '/a'])
+      g.addNode('other', { id: 'other', type: NodeType.RouteNode, name: '/databases', service: 'other', method: 'ALL', pathTemplate: '/databases', prefixUnresolved: true, declaredBy: 'code' } as never)
+      await startable()
+      const r = await sandboxRoutesProvider({ exec: fakeDocker({ statusFor: (p) => (p === '/databases' ? 404 : 200) }).exec }).run({ ...ctx([]), baseGraph: g, headGraph: g })
+      expect(r.status).toBe('pass')
+      expect(r.evidence).not.toHaveProperty('notChecked')
+    })
+    it('gives the call to a route whose path is known', () => {
+      const g = graphOf([['ALL', '/databases'], ['GET', '/databases']])
+      g.mergeNodeAttributes('route:svc:ALL /databases', { prefixUnresolved: true } as never)
+      const { calls } = routePlan(g)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).not.toHaveProperty('prefixUnknown')
+    })
+  })
+
+  describe('a handler that serves every method and is new', () => {
+    const bad = (p: string, side: string) => (side === 'base' ? 404 : p === '/api/hook' ? 500 : 200)
+    it('never fails the check, and is named as not counting', async () => {
+      await startable()
+      const docker = fakeDocker({ statusFor: bad })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/hook'], ['GET', '/a']], [['GET', '/a']]))
+      expect(r).toMatchObject({ status: 'pass', judged: true, evidence: { errored: [], uncounted: [{ pathTemplate: '/api/hook', status: 500 }] } })
+      expect(r.detail).toBe("called 2 routes in the sandbox, the other answered; /api/hook (serves every method; NEAT called it with GET) gave an error, which doesn't count: the route is new, and nobody declared a GET for it")
+      // Base has nothing to compare it with, so it isn't started.
+      expect(docker.calls.filter((c) => c[1] === 'build')).toHaveLength(1)
+    })
+    it('claims no evidence when it was the only route', async () => {
+      await startable()
+      const r = await sandboxRoutesProvider({ exec: fakeDocker({ statusFor: bad }).exec }).run(ctx([['ALL', '/api/hook']]))
+      expect(r).toMatchObject({ status: 'pass', coverage: { empty: 'nothing-to-check' } })
+      expect(r.judged).toBeUndefined()
+      expect(r.detail).toContain("which doesn't count")
+    })
+    it("doesn't hide another route's break", async () => {
+      await startable()
+      const docker = fakeDocker({ statusFor: (_p, side) => (side === 'head' ? 500 : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/hook'], ['GET', '/a']], [['GET', '/a']]))
+      expect(r.status).toBe('fail')
+      expect((r.evidence as SandboxRoutesEvidence).errored.map((e) => e.pathTemplate)).toEqual(['/a'])
+    })
+    it("fails on a new GET at the same path under another parameter name", async () => {
+      await startable()
+      const docker = fakeDocker({ statusFor: (p, side) => (p === '/' ? 200 : side === 'base' ? 404 : 500) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/users/:id'], ['GET', '/users/:userId']]))
+      expect(r.status).toBe('fail')
+    })
+    it('is called last, so one that takes the app down leaves the other answers standing', async () => {
+      await startable()
+      let down = false
+      const docker = fakeDocker({ statusFor: (p) => (p === '/api/hook' && (down = true), down ? null : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/hook'], ['ALL', '/api/orders'], ['GET', '/z']], [['ALL', '/api/orders'], ['GET', '/z']]))
+      expect(docker.driven().filter((c) => c !== 'GET /')).toEqual(['GET /z', 'GET /api/orders', 'GET /api/hook'])
+      expect(r).toMatchObject({ status: 'pass', judged: true, evidence: { uncounted: [{ pathTemplate: '/api/hook', status: null }] } })
+    })
+    it("on both sides and taking the app down, never hides another route's break", async () => {
+      await startable()
+      let down = false
+      const docker = fakeDocker({ statusFor: (p, side) => (p === '/' ? ((down = false), 200) : p === '/api/hook' && (down = true), down ? null : p === '/orders' && side === 'head' ? 500 : 200) })
+      const both: Array<[string, string]> = [['ALL', '/api/hook'], ['GET', '/orders']]
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(both, both))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }], alreadyErroring: 1 } })
+    })
+    it.each<[string, Array<[string, string]>]>([['new', []], ['on both sides', [['ALL', '/api/hook']]]])("%s and taking the app down, waits for a declared route's slash redirect", async (_name, hook) => {
+      await startable()
+      let down = false
+      const docker = fakeDocker({
+        statusFor: (p, side) => (p === '/' ? ((down = false), 200) : p === '/api/hook' && (down = true), down ? null : p === '/orders' ? 301 : p === '/orders/' && side === 'head' ? 500 : 200),
+        locationFor: (p) => (p === '/orders' ? '/orders/' : undefined),
+      })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/hook'], ['GET', '/orders']], [...hook, ['GET', '/orders']]))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }] } })
+    })
+    it.each<[string, Array<[string, string]>, Array<[string, string]>]>([
+      ['a GET declared beside it', [['ALL', '/api/hook'], ['GET', '/api/hook']], []],
+      ['a GET at the path on base', [['ALL', '/api/hook']], [['GET', '/api/hook']]],
+      ['a renamed parameter', [['ALL', '/api/:id']], [['ALL', '/api/:orderId']]],
+    ])('still fails with %s', async (_name, head, base) => {
+      await startable()
+      const docker = fakeDocker({ statusFor: (_p, side) => (side === 'head' ? 500 : 200) })
+      expect((await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(head, base))).status).toBe('fail')
+    })
+  })
+
+  describe('a redirect that only adds the trailing slash', () => {
+    const slash = (p: string) => (p === '/orders' ? '/orders/' : undefined)
+    const both: Array<[string, string]> = [['ALL', '/orders']]
+    it('is followed once, on head, base and head again, so a view that throws fails', async () => {
+      await startable()
+      const docker = fakeDocker({ locationFor: slash, statusFor: (p, side) => (p === '/orders' ? 301 : p === '/orders/' && side === 'head' ? 500 : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(both, both))
+      expect(r.status).toBe('fail')
+      expect((r.evidence as SandboxRoutesEvidence).errored).toMatchObject([{ method: 'GET', pathTemplate: '/orders', status: 500, baseStatus: 200, standIn: false }])
+      expect(docker.driven().filter((c) => c !== 'GET /')).toEqual(['GET /orders', 'GET /orders/', 'GET /orders', 'GET /orders/', 'GET /orders', 'GET /orders/'])
+    })
+    // A view that is 500 on both sides, while the change moves the slash.
+    it.each<[string, 'GET' | 'ALL', { base: string; head: string; other: number }]>([
+      ['the slash is turned on', 'GET', { base: '/orders', head: '/orders/', other: 301 }],
+      ['the slash is turned on, every method', 'ALL', { base: '/orders', head: '/orders/', other: 301 }],
+      ['a Django path gains the slash', 'ALL', { base: '/orders', head: '/orders/', other: 404 }],
+      ['the slash is turned off', 'GET', { base: '/orders/', head: '/orders', other: 301 }],
+    ])('compares the view on both sides when %s', async (_name, method, at) => {
+      await startable()
+      let side: 'base' | 'head' = 'head'
+      const docker = fakeDocker({
+        // `/orders` always leads to where the view is, except on a base that has it there.
+        statusFor: (p, s) => ((side = s), p === at[s] ? 500 : p === '/' ? 200 : s === 'base' ? at.other : 301),
+        locationFor: (p) => (p === '/' || p === at[side] || (side === 'base' && at.other === 404) ? undefined : at[side]),
+      })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([[method, '/orders']], [[method, '/orders']]))
+      expect(r).toMatchObject({ status: 'pass', evidence: { errored: [], alreadyErroring: 1 } })
+    })
+    it.each(['/login', '/orders/?next=1', 'http://elsewhere.example/orders/', '//elsewhere.example/orders/'])('no other redirect is followed: %s', async (to) => {
+      await startable()
+      const docker = fakeDocker({ locationFor: () => to, statusFor: (p) => (p === '/orders' ? 302 : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/orders']]))
+      expect(r.status).toBe('pass')
+      expect(docker.driven().filter((c) => c !== 'GET /')).toEqual(['GET /orders'])
+    })
   })
 
   it('does not apply with no routes: it passes, says so, and boots nothing', async () => {

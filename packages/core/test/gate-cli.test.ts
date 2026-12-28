@@ -657,7 +657,7 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
       return { ui: await by.get('ui')!.applies!(ctx), steps: steps.status, sent: (steps.evidence as { outcome: string }).outcome, routes: (routes.evidence as { outcome: string }).outcome }
     }
     try {
-      expect(await run('base')).toEqual({ ui: true, steps: 'pass', sent: 'all-denied', routes: 'no-routes' })
+      expect(await run('base')).toEqual({ ui: true, steps: 'pass', sent: 'all-denied', routes: 'none-callable' })
       // The routes check plans its calls whatever such a base lists: here it stops at an app with no way to start.
       expect(await run('none')).toEqual({ ui: true, steps: 'unknown', sent: 'all-denied', routes: 'no-start-command' })
     } finally {

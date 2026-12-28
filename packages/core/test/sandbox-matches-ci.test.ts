@@ -4,7 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
-import { exitedOverForcedUser, testRunSize, testWorkers, type Exec, type ExecResult } from '../src/sandbox/docker.js'
+import { bootFailureReason, withSandboxedApp } from '../src/sandbox/app.js'
+import { DEFAULT_LIMITS, exitedOverForcedUser, testRunSize, testWorkers, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { planImage, planTests } from '../src/sandbox/runtime.js'
 import { readWorkspaces } from '../src/sandbox/test-scope.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
@@ -219,5 +220,23 @@ describe('an exit over the user NEAT forced', () => {
     expect(await exitedOverForcedUser(logs('Error: no config'), 'c')).toBe(false)
     const notExecutable: Exec = async (_c, args) => ok(args[0] === 'inspect' ? { stdout: '126\n' } : { stderr: 'sh: 1: ./start.sh: Permission denied' })
     expect(await exitedOverForcedUser(notExecutable, 'c')).toBe(false)
+  })
+})
+
+describe("an app that stopped over a file NEAT added to its planned image (neat#2533)", () => {
+  it("is NEAT's side, and any other missing module stays the repo's", async () => {
+    await write('package.json', { scripts: { start: 'node server.js' } })
+    const side = async (missing: string, folder?: string) => {
+      const exec: Exec = async (_c, args) => {
+        if (args[0] === 'inspect') return ok({ stdout: 'false 1\n' })
+        if (args[0] === 'logs') return ok({ stderr: `Error: Cannot find module '${missing}' imported from /app/` })
+        return ok()
+      }
+      const r = await withSandboxedApp(dir, { exec, limits: DEFAULT_LIMITS, beforeStart: async ({ image }) => ({ image, ...(folder ? { folder } : {}) }) }, async () => 'up')
+      return r.ok ? 'up' : bootFailureReason(r.failure)
+    }
+    expect(await side('/neat/register.mjs', '/neat')).toBe('sandbox-unavailable')
+    expect(await side('./routes', '/neat')).toBe('service-exited')
+    expect(await side('/neat/register.mjs')).toBe('service-exited')
   })
 })
