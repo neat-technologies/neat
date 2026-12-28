@@ -943,7 +943,7 @@ describe('a run compared from where its branch was cut (rule 2, neat#2586)', () 
   })
 
   it('compares with the base when the dispatch names no cut, the base itself, or a cut with no base', async () => {
-    for (const over of [{}, { mergeBaseCommit: BASE }]) {
+    for (const over of [{}, { mergeBaseCommit: BASE }, { mergeBaseCommit: HEAD }]) {
       const { gate, fetched } = await runOn(over)
       expect(fetched.slice(-2)).toEqual([HEAD, BASE])
       expect(gate.args.join(' ')).toContain(`--base ${BASE} --head ${HEAD}`)

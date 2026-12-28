@@ -490,7 +490,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const git = (args: string[], timeoutMs = Math.min(300_000, Math.max(1, left() - CALLBACK_RESERVE_MS))) => exec('git', args, { cwd: repo, timeoutMs, env: gitEnv() })
     await fs.mkdir(repo, { recursive: true })
     // Compared from where the branch was cut, when the dispatch says where (rule 2). Without a base there are no rules to keep.
-    const cutFrom = dispatch.baseCommit && dispatch.mergeBaseCommit !== dispatch.baseCommit ? dispatch.mergeBaseCommit : undefined
+    const cutFrom = dispatch.baseCommit && dispatch.mergeBaseCommit !== dispatch.baseCommit && dispatch.mergeBaseCommit !== dispatch.commit ? dispatch.mergeBaseCommit : undefined
     const wants = [dispatch.commit, ...(dispatch.baseCommit ? [dispatch.baseCommit] : []), ...(cutFrom ? [cutFrom] : [])]
     const source = splitCloneUrl(cloneUrl)
     // The credential reaches this one fetch through the environment, never argv or the repo's config.

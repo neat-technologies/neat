@@ -376,7 +376,8 @@ async function computePrVerdict(
     await stage('clone-head', () => cloneCommit(req.cloneUrl, req.headSha, headDir))
     // The change is what the branch did since it was cut, so the code is compared from there, under the base's rules.
     let compared = req.baseSha
-    if (req.mergeBaseSha !== undefined && req.mergeBaseSha !== req.baseSha) {
+    // One that is the head itself would compare the head with itself and find nothing.
+    if (req.mergeBaseSha !== undefined && req.mergeBaseSha !== req.baseSha && req.mergeBaseSha !== req.headSha) {
       const from = req.mergeBaseSha
       const cutDir = path.join(root, 'merge-base', req.name)
       await fs.mkdir(cutDir, { recursive: true })

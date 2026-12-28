@@ -530,6 +530,8 @@ async function runRefForm(a: {
   const tmp = await fs.mkdtemp(path.join(a.deps.tmpRoot ?? os.tmpdir(), 'neat-gate-'))
   let verdict: NoRegressionGateVerdict
   let evaluated: EvaluatedCondition[] = []
+  // The commit the rules came from, when the code was compared with another.
+  let comparedUnder: { sha: string; label: string } | undefined
   try {
     let baseDir = path.join(tmp, 'base', name)
     // A sandboxed run builds and tests these copies, so they hold the whole tree as git has it,
@@ -558,7 +560,9 @@ async function runRefForm(a: {
     if (rulesSha !== undefined && rulesSha !== baseSha) {
       const rulesDir = path.join(tmp, 'rules', name)
       await copy(rulesSha, rulesDir)
-      if (await holdToBaseRules({ rulesDir, baseDir, headDir })) {
+      // A --base that is the head itself would compare the head with itself and find nothing.
+      if (baseSha !== headSha && (await holdToBaseRules({ rulesDir, baseDir, headDir }))) {
+        comparedUnder = { sha: rulesSha, label: a.rules! }
         const file = path.join(headDir, CONDITIONS_FILE)
         headConditions = (await isFile(file)) ? { file } : null
         await fs.rm(rulesDir, { recursive: true, force: true })
@@ -627,7 +631,7 @@ async function runRefForm(a: {
     ...(subject ? { subject } : {}),
     ...(advisory.length > 0 ? { advisory } : {}),
   }
-  out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree'))
+  out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree', comparedUnder))
   if (a.deps.post) {
     try {
       const posted = await a.deps.post(run, cwd)
@@ -648,13 +652,13 @@ async function firstResolving(repoRoot: string, refs: readonly string[]): Promis
 
 const STATUS_COLOR = { pass: green, fail: red, unknown: amber } as const
 
-function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string {
+function renderHuman(run: GateRun, baseLabel: string, headLabel: string, rules?: { sha: string; label: string }): string {
   const v = run.verdict
   // The wire name stays `security`; what a person reads says what it measures (ADR-291).
   const label = (name: string): string => (name === 'security' ? `security (${SECURITY_SCOPE})` : name)
   const width = Math.max(...v.conditions.map((c) => label(c.name).length))
   const lines = [
-    `${bold('neat gate')} ${dim(`base ${(run.baseSha ?? "").slice(0, 7)} (${baseLabel}), head ${headLabel}`)}`,
+    `${bold('neat gate')} ${dim(`${rules ? 'compared from' : 'base'} ${(run.baseSha ?? "").slice(0, 7)} (${baseLabel})${rules ? `, rules from ${rules.sha.slice(0, 7)} (${rules.label})` : ''}, head ${headLabel}`)}`,
     '',
     ...v.conditions.map((c) => `  ${STATUS_COLOR[c.status](c.status.padEnd(7))} ${label(c.name).padEnd(width)}  ${dim(c.detail)}${blastRadiusWarns(v, c) ? amber(` ${BLAST_RADIUS_WARNS_TEXT}`) : ''}`),
     '',

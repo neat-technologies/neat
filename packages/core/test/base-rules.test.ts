@@ -4,9 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NoRegressionGateVerdict } from '@neat.is/types'
-import { holdToBaseRules } from '../src/base-rules.js'
+import { holdToBaseRules, RECORDINGS_DIR, RULE_FILES } from '../src/base-rules.js'
 import { runGateCommand } from '../src/gate-cli.js'
 import { makeGraph } from '../src/graph.js'
+import { hasUiFlows, UI_FLOWS_DIR } from '../src/sandbox/ui-replay-run.js'
+import { readSeededDatabase } from '../src/sandbox/seeded-postgres.js'
 import { createPrVerdictRunner, parsePrVerdictRequest, type PrVerdictRequest } from '../src/pr-verdict.js'
 
 // neat#2586: a change is compared from where its branch was cut, and held to the rules its base has now.
@@ -95,6 +97,36 @@ describe("the base's rules, laid over both sides", () => {
     expect(outside.ok).toBe(true)
   })
 
+  it("takes from the base every file the rules are, and every file they point to", async () => {
+    expect(RECORDINGS_DIR).toBe(UI_FLOWS_DIR.split(path.sep).join('/'))
+    const suite = 'testData:\n  database: seeded\n  seed: db/seed.sql\n'
+    const spec = policies(policy('api', 'block', { rule: { type: 'openapi', spec: 'api/new.yaml' } }))
+    const flows = { [`${RECORDINGS_DIR}/login.json`]: 'login now', [`${RECORDINGS_DIR}/pay.json`]: 'pay' }
+    const now: Tree = { ...Object.fromEntries(RULE_FILES.map((f) => [f, `[] ${f}`])), ...flows, 'policy.json': spec, '.neat/recon.yml': suite, 'db/seed.sql': 'select 2', 'api/new.yaml': 'new' }
+    // Cut before any of it, and cut when each file held something else.
+    const then: Tree = { ...Object.fromEntries(Object.keys(now).map((f) => [f, 'then'])) }
+    delete then['api/new.yaml']
+    for (const cut of [{}, then]) {
+      const r = await held(now, cut, { ...cut, 'mine.js': '1' })
+      expect(r.ok).toBe(true)
+      for (const [f, text] of Object.entries(now)) {
+        expect(await read(r.baseDir, f), f).toBe(text)
+        // Nothing reads the seed from the head's side.
+        if (f !== 'db/seed.sql') expect(await read(r.headDir, f), f).toBe(text)
+      }
+      expect(await readSeededDatabase(r.baseDir)).toMatchObject({ ok: true, seed: { sql: 'select 2' } })
+    }
+  })
+
+  it("lays recorded flows over one file at a time, and leaves no empty folder when the base has dropped them", async () => {
+    const at = (n: string) => `${RECORDINGS_DIR}/${n}.json`
+    const r = await held({ [at('a')]: 'now', [at('b')]: 'now' }, { [at('a')]: 'then', [at('b')]: 'then', [at('gone')]: 'x' }, { [at('a')]: 'then', [at('b')]: 'edited', [at('gone')]: 'x', [at('mine')]: 'm' })
+    expect(await Promise.all(['a', 'b', 'gone', 'mine'].map((n) => read(r.baseDir, at(n))))).toEqual(['now', 'now', null, null])
+    expect(await Promise.all(['a', 'b', 'gone', 'mine'].map((n) => read(r.headDir, at(n))))).toEqual(['now', 'edited', null, 'm'])
+    const dropped = await held({}, { [at('a')]: 'x' }, { [at('a')]: 'x' })
+    expect([hasUiFlows(dropped.baseDir), hasUiFlows(dropped.headDir)]).toEqual([false, false])
+  })
+
   it('writes nothing, and says so, when a rule file is behind a link', async () => {
     const root = await tmp()
     const at = { rulesDir: path.join(root, 'rules'), baseDir: path.join(root, 'base'), headDir: path.join(root, 'head') }
@@ -178,6 +210,14 @@ describe('/pr-verdict compared from the merge base', () => {
     expect(v.changedFiles).toBe(1)
   })
 
+  it('ignores a merge base that is the head, which would find nothing', async () => {
+    const tree = { 'package.json': service({}), 'src/a.js': 'exports.v = 1\n' }
+    const { v, cloned } = await verdictOf({ [BASE]: tree, [HEAD]: { ...tree, 'src/a.js': 'exports.v = 2\n' } }, { mergeBaseSha: HEAD })
+    expect(cloned).toEqual([BASE, HEAD])
+    expect(v.changedFiles).toBe(1)
+    expect(v).not.toHaveProperty('mergeBase')
+  })
+
   it('takes a full sha in the body and nothing else', () => {
     const body = { owner: 'acme', name: 'shop', baseSha: BASE, headSha: HEAD, cloneUrl: 'https://github.com/acme/shop.git' }
     expect(parsePrVerdictRequest({ ...body, mergeBaseSha: CUT }).mergeBaseSha).toBe(CUT)
@@ -222,6 +262,19 @@ describe('neat gate --rules', () => {
     expect(seen).toEqual({ base: 'old', head: 'old', mine: '1', baseRules: 'strict', headRules: 'strict' })
     expect(JSON.parse(out.join(''))).toMatchObject({ baseSha: cut, headSha: head })
     expect(await fs.readdir(scratch)).toEqual([])
+  })
+
+  it('says what it compared from and whose rules it used, and never calls the first the base', async () => {
+    const { shallow, cut, head, base, scratch } = await setup()
+    const heading = async (from: string) => {
+      const out: string[] = []
+      await runGateCommand(['--base', from, '--head', head, '--rules', base], { cwd: shallow, tmpRoot: scratch, out: (s) => out.push(s), err: () => undefined, gate: async () => green })
+      // eslint-disable-next-line no-control-regex
+      return out.join('').replace(/\u001b\[[0-9;]*m/g, '').split('\n')[0]
+    }
+    expect(await heading(cut)).toBe(`neat gate compared from ${cut.slice(0, 7)} (${cut}), rules from ${base.slice(0, 7)} (${base}), head ${head}`)
+    // The head itself is nothing to compare from, so it is the base again.
+    expect(await heading(head)).toBe(`neat gate base ${base.slice(0, 7)} (${base}), head ${head}`)
   })
 
   it('is a usage error without both refs, or with one that is not there', async () => {

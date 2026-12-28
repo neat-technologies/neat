@@ -4,11 +4,19 @@
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { ReconSuiteSchema } from '@neat.is/types'
 import { treeLinksLeftOut } from './copy-links.js'
 import { normalizeSpecPath } from './openapi.js'
+import { parseYamlDocument } from './safe-parse.js'
 
-/** Every file a check reads its rules from, relative to the repository's root. */
+/**
+ * Every file a check reads its rules from, relative to the repository's root. Beside them: each recording in
+ * `RECORDINGS_DIR`, the seed `.neat/recon.yml` names and the specs `policy.json` names, all a rule can point to.
+ */
 export const RULE_FILES = ['policy.json', '.neat/conditions.json', '.neat/recon.yml', '.neat/qa.json', '.neat/stubs.json', '.neat/traffic.json'] as const
+
+/** Recorded UI flows, one file each (recon-ui-flows.md section 2). */
+export const RECORDINGS_DIR = '.neat/recon/ui-flows'
 
 /** A file's bytes, `null` when it isn't there, or `odd` when a link or a directory stands in its way. */
 type Read = Buffer | null | 'odd'
@@ -23,17 +31,29 @@ type Read = Buffer | null | 'odd'
  * the base itself, whose rules need no laying over.
  */
 export async function holdToBaseRules(dirs: { rulesDir: string; baseDir: string; headDir: string }): Promise<boolean> {
-  const files: string[] = [...RULE_FILES]
-  for (const spec of await specsNamed(dirs.rulesDir)) if (!files.includes(spec)) files.push(spec)
+  const recordings = new Set<string>()
+  for (const dir of [dirs.rulesDir, dirs.baseDir, dirs.headDir]) {
+    const names = await recordingsIn(dir)
+    if (names === 'odd') return false
+    for (const n of names) recordings.add(n)
+  }
+  const laid = new Set<string>([...RULE_FILES, ...recordings])
+  const seed = await seedNamed(dirs.rulesDir)
+  const files = new Set<string>([...laid, ...(seed !== undefined ? [seed] : []), ...(await specsNamed(dirs.rulesDir))])
   const writes: { dir: string; file: string; content: Buffer | null }[] = []
   for (const file of files) {
     const rules = await readPlain(dirs.rulesDir, file)
     const base = await readPlain(dirs.baseDir, file)
     const head = await readPlain(dirs.headDir, file)
     if (rules === 'odd' || base === 'odd' || head === 'odd') return false
-    // A spec is the code's own description, so each side keeps its copy. One the base has gained since is needed by
-    // the rule that came with it.
-    if (!(RULE_FILES as readonly string[]).includes(file)) {
+    // The seed is read from the base's side only, like the suite that names it (recon-suite.md section 5).
+    if (file === seed) {
+      if (rules && !same(rules, base)) writes.push({ dir: dirs.baseDir, file, content: rules })
+      continue
+    }
+    // A spec is the code's own description, and the repo's own tests may read it, so each side keeps its copy. One the
+    // base has gained since is needed by the rule that came with it.
+    if (!laid.has(file)) {
       if (rules && !base && !head) for (const dir of [dirs.baseDir, dirs.headDir]) writes.push({ dir, file, content: rules })
       continue
     }
@@ -45,6 +65,8 @@ export async function holdToBaseRules(dirs: { rulesDir: string; baseDir: string;
     const at = path.join(w.dir, ...w.file.split('/'))
     if (w.content === null) {
       await fs.rm(at, { force: true })
+      // Git keeps no empty folder, and an empty recordings folder still asks for the check.
+      if (w.file.startsWith(`${RECORDINGS_DIR}/`)) await fs.rmdir(path.dirname(at)).catch(() => undefined)
       continue
     }
     await fs.mkdir(path.dirname(at), { recursive: true })
@@ -107,6 +129,33 @@ const json = (v: unknown): Buffer => Buffer.from(`${JSON.stringify(v, null, 2)}\
 function parse(b: Buffer): unknown {
   try {
     return JSON.parse(b.toString('utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+/** The recordings a checkout holds, or `odd` when its folder is a link, a file, or behind one. */
+async function recordingsIn(dir: string): Promise<string[] | 'odd'> {
+  if (treeLinksLeftOut(dir).some((l) => l === RECORDINGS_DIR || RECORDINGS_DIR.startsWith(`${l}/`))) return 'odd'
+  let at = dir
+  for (const part of RECORDINGS_DIR.split('/')) {
+    at = path.join(at, part)
+    const s = await fs.lstat(at).catch(() => null)
+    if (!s) return []
+    if (!s.isDirectory()) return 'odd'
+  }
+  const left = treeLinksLeftOut(dir).filter((l) => path.posix.dirname(l) === RECORDINGS_DIR)
+  return [...(await fs.readdir(at)).map((n) => `${RECORDINGS_DIR}/${n}`), ...left].filter((f) => f.endsWith('.json'))
+}
+
+/** The `.sql` file the base's suite fills a seeded database with. The schema holds it inside the repository. */
+async function seedNamed(rulesDir: string): Promise<string | undefined> {
+  const read = await readPlain(rulesDir, '.neat/recon.yml')
+  if (!Buffer.isBuffer(read)) return undefined
+  try {
+    const doc = parseYamlDocument(read.toString('utf8'), { logLevel: 'silent', uniqueKeys: true })
+    const suite = ReconSuiteSchema.safeParse(doc.toJS() ?? {})
+    return suite.success ? suite.data.testData?.seed : undefined
   } catch {
     return undefined
   }
