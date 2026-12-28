@@ -111,10 +111,11 @@ async function nodeMajor(dir: string, pkg: { engines?: { node?: unknown }; volta
 }
 
 /**
- * The tools a CI runner has and a slim base image doesn't: git, and what a native module compiles
- * with. As root, before the checkout enters (sandbox-qa.md section 1).
+ * The tools a CI runner has and a slim base image doesn't: git, what a native module compiles with,
+ * and the ones tests call by name. As root, before the checkout enters (sandbox-qa.md section 1).
  */
-const TOOLS_STEP = 'apt-get update && apt-get install -y --no-install-recommends git ca-certificates make g++'
+const TOOLS_STEP = 'apt-get update && apt-get install -y --no-install-recommends git ca-certificates make g++ ' +
+  'curl wget gnupg openssl openssh-client unzip zip xz-utils bzip2 file procps patch jq'
 const toolsLayer = (extra = ''): string => `RUN ${TOOLS_STEP}${extra} && rm -rf /var/lib/apt/lists/*`
 
 /** Whether a failed build stopped at NEAT's own tools layer, which docker's error quotes: NEAT's side. */

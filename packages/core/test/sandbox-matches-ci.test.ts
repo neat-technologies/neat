@@ -65,6 +65,7 @@ describe('the planned image', () => {
     for (const p of [node, python]) {
       const lines = p.ok ? p.plan.dockerfile.split('\n') : []
       const tools = lines.findIndex((l) => /apt-get install .* git .*make g\+\+/.test(l))
+      for (const name of ['curl', 'gnupg', 'openssh-client', 'procps', 'jq']) expect(lines[tools]!.split(' ')).toContain(name)
       expect(tools).toBeGreaterThan(0)
       expect(tools).toBeLessThan(lines.findIndex((l) => l.startsWith('USER ')))
       expect(tools).toBeLessThan(lines.findIndex((l) => l.startsWith('COPY ')))
