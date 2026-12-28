@@ -1,4 +1,4 @@
-import type { GateCoverageNote, GateUnknownReason } from '@neat.is/types'
+import type { GateCoverageNote, GateRanWith, GateUnknownReason } from '@neat.is/types'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
@@ -348,7 +348,8 @@ function said({ result, used, lead, ran }: Answer): GateProviderResult {
   // The check's own note last: this is what a hosted run keeps.
   const { note: before, ...measure }: GateCoverageNote = result.coverage ?? { note: '' }
   const both = before === '' ? note : `${note}; ${before}`
-  return { ...result, detail, coverage: { ...measure, note: both.length <= NOTE_CHARS ? both : note } } as GateProviderResult
+  const ranWith: GateRanWith[] = used ? [...(used.settings.exampleFile !== null || Object.keys(used.settings.env).length > 0 ? (['example-settings'] as const) : []), ...(used.settings.database ? (['empty-database'] as const) : [])] : []
+  return { ...result, detail, coverage: { ...measure, note: both.length <= NOTE_CHARS ? both : note }, ...(ranWith.length > 0 ? { ranWith } : {}) } as GateProviderResult
 }
 
 /** The first answer, with what the second way tried and what may still be missing. */

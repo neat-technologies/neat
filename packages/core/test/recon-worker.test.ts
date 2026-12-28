@@ -110,6 +110,33 @@ describe('recon worker (recon-worker.md)', () => {
     ])
   })
 
+  it('carries ranWith on any status, and leaves only that off when the control plane answers 400 (rule 6, neat#2485)', async () => {
+    const ranWith = ['example-settings', 'empty-database'] as const
+    const gateRecord = record({
+      verdict: {
+        conditions: [
+          { name: 'tests', status: 'pass', detail: 'x', coverage: { note: 'ran with .env.example' }, ranWith: ['example-settings'] },
+          { name: 'routes', status: 'fail', detail: 'x', ranWith: [...ranWith] },
+          { name: 'steps', status: 'unknown', detail: 'x', reason: 'failing-on-base', ranWith: [...ranWith] },
+        ],
+        findings: [],
+        passed: false,
+      },
+    })
+    const send = async (refuses: boolean) => {
+      const cp = fakeCp((c) => (refuses && c.url.endsWith('rcn_abc') && c.body.includes('"ranWith"') ? { status: 400, body: { error: 'invalid recon request' } } : { status: 200, body: {} }))
+      expect(await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(gateRecord) }) })).toBe(0)
+      return cp.callbacks().filter((b) => b.completed)
+    }
+    const [taken, ...none] = await send(false)
+    expect(none).toEqual([])
+    expect(taken.conditions.map((c: { ranWith?: string[] }) => c.ranWith)).toEqual([['example-settings'], ranWith, ranWith])
+    const refused = await send(true)
+    expect(refused).toHaveLength(2)
+    expect(refused[1].conditions).toEqual(taken.conditions.map(({ ranWith: _ranWith, ...c }: { ranWith?: string[] }) => c))
+    expect(refused[1].conditions[2].reason).toBe('failing-on-base')
+  })
+
   it('sends them on the terminal callback, and leaves them off with the reason when the control plane answers 400 (rule 7)', async () => {
     const cp = fakeCp((c) => {
       if (!c.url.endsWith('rcn_abc')) return { status: 200, body: {} }

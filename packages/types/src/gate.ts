@@ -161,6 +161,9 @@ export type GateTestRunner = z.infer<typeof GateTestRunnerSchema>
 // What a tests run showed it needed and the sandbox didn't give it.
 export const GateTestNeedsSchema = z.enum(['database'])
 export type GateTestNeeds = z.infer<typeof GateTestNeedsSchema>
+// What a check's answer ran with beyond the repo as it is (sandbox-qa.md section 11), so a host can say it in fixed words.
+export const GateRanWithSchema = z.enum(['example-settings', 'empty-database'])
+export type GateRanWith = z.infer<typeof GateRanWithSchema>
 const TEST_NEEDS_REASONS: ReadonlySet<string> = new Set(['no-tests-ran', 'failing-on-base', 'base-unrun', 'tests-need-database'])
 
 /**
@@ -204,6 +207,13 @@ export const GateConditionSchema = z
     // Only beside `no-tests-ran`, `failing-on-base`, `base-unrun` or `tests-need-database`: what the run showed the tests
     // needed and didn't have.
     testNeeds: GateTestNeedsSchema.optional(),
+    // On any status: what the runs behind the answer were given, each once.
+    ranWith: z
+      .array(GateRanWithSchema)
+      .min(1)
+      .max(2)
+      .refine((r) => new Set(r).size === r.length, { message: 'ranWith names each once' })
+      .optional(),
   })
   .refine((c) => c.reason === undefined || c.status === 'unknown', {
     message: 'reason is only set on an unknown condition',

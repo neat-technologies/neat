@@ -3,10 +3,11 @@ import { spawnSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { NodeType } from '@neat.is/types'
+import { GateConditionSchema, NodeType, type GateRunRecord } from '@neat.is/types'
 import { MultiDirectedGraph } from 'graphology'
 import { evaluateGateProviders, type GateConditionProvider, type GateContext, type GateProviderResult } from '../src/gate-providers.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
+import { conditionsOf } from '../src/recon-worker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 import { inOrder } from '../src/sandbox/app.js'
 import { readPlainFile, writeInCopy } from '../src/sandbox/context.js'
@@ -153,7 +154,15 @@ async function gate(check: Check, base: Side, head: Side, changedPaths: string[]
   const ctx = { baseDir: await checkout(base), headDir: await checkout(head), baseGraph: routes(), headGraph: routes(), changedPaths } as unknown as GateContext
   await o.prepare?.(ctx)
   const { evaluated } = await evaluateGateProviders([o.provider?.(exec) ?? provide(check, exec)], ctx, { again: exampleSettingsWay({ exec }) })
-  return { ...evaluated[0]!.condition, log, images }
+  const c = evaluated[0]!.condition
+  // Whatever the check and the status: the field is there exactly when the note says what it ran with, and reaches the verdict and the callback.
+  const note = c.coverage?.note ?? ''
+  const says = /(?:ran with|started once with|starts with) \S/.test(note)
+  expect(c.ranWith, note).toEqual(says ? ['example-settings', ...(note.includes('an empty Postgres') ? ['empty-database'] : [])] : undefined)
+  const verdict = { conditions: [GateConditionSchema.parse(c)], findings: [], passed: false }
+  expect(verdict.conditions[0]!.ranWith).toEqual(c.ranWith)
+  expect(conditionsOf({ verdict } as unknown as GateRunRecord)[0]!.ranWith).toEqual(c.ranWith)
+  return { ...c, log, images }
 }
 
 const EXAMPLE = 'DATABASE_URL=postgres://<USER>:<PASS>@localhost:5432/<DB>\nMODE=dev\nAUTH_SECRET=\n'
@@ -525,6 +534,7 @@ describe.each(CHECKS)('what holds for every check’s second way: %s', (check) =
     for (const r of [same, broke]) {
       expect(r.coverage?.note).toContain(RAN)
       expect(r.detail).toContain(RAN)
+      expect(r.ranWith).toEqual(['example-settings', 'empty-database'])
     }
   })
 
@@ -542,7 +552,7 @@ describe.each(CHECKS)('what holds for every check’s second way: %s', (check) =
       }
     }
     const r = await gate(check, needy, { ...needy, ...(check === 'tests' ? { broken: true } : {}) }, [], { provider: silent })
-    expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'base-unrun' })
+    expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'base-unrun', ranWith: ['example-settings', 'empty-database'] })
     expect(r.coverage?.note).toContain(RAN)
   })
 
