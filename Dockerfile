@@ -26,7 +26,10 @@ COPY packages/core/package.json packages/core/
 COPY packages/mcp/package.json packages/mcp/
 COPY demo/service-a/package.json demo/service-a/
 COPY demo/service-b/package.json demo/service-b/
-RUN npm ci
+# Several tree-sitter packages compile here at the same time, and by default each
+# downloads Node's headers into one shared folder, where one can read a file
+# another is still writing. The Node image already has the headers: use those.
+RUN npm_config_nodedir=/usr/local npm ci
 
 COPY packages packages
 RUN npx turbo run build --filter=@neat.is/core --filter=@neat.is/mcp
