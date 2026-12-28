@@ -296,6 +296,11 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   `pages/api`, Django views and `app.all` handlers are `ALL` routes. NEAT calls
   each once with GET, and a 4xx is still an answer. One the change adds never
   fails the check.
+- **A route base never answered isn't compared.** When the change errors on a
+  route that base gave no answer at all, `routes` can't tell whether the change
+  broke it. With no other failure the check is `unknown` (`nothing-judged`) and
+  names the route: look at it. If the app stopped answering, the detail says
+  so.
 - **`ui` fails when a page that loaded on base breaks on head.** It names the
   page by route template or flow step: fix the page, not the test.
   `visual-unproven` is NEAT's gap, never the change's.
