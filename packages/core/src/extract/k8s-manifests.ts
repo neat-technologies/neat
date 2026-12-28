@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { parseAllYamlDocuments, TextLimitError } from '../safe-parse.js'
@@ -60,8 +61,23 @@ async function walkYamlFiles(start: string, depth = 0, max = 5): Promise<string[
   return out
 }
 
+const passReads = new AsyncLocalStorage<Map<string, Promise<readonly K8sManifestFile[]>>>()
+
+/** Run one extraction pass, in which the phases that read a scan root's manifests share one read of them. */
+export function withSharedManifests<T>(pass: () => Promise<T>): Promise<T> {
+  return passReads.run(new Map(), pass)
+}
+
+/** The Kubernetes manifests under `scanPath`, read once per pass. */
+export function k8sManifests(scanPath: string): Promise<readonly K8sManifestFile[]> {
+  const reads = passReads.getStore()
+  const read = reads?.get(scanPath) ?? readK8sManifests(scanPath)
+  reads?.set(scanPath, read)
+  return read
+}
+
 /**
- * Parse every YAML file under `scanPath` once and keep the few fields the alias and infra phases use
+ * Parse every YAML file under `scanPath` and keep the few fields the alias and infra phases use
  * of its Kubernetes resources. Each parsed document is let go before the next file is read, so a
  * repository of large manifests never has them all in memory.
  */

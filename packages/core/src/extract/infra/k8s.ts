@@ -4,7 +4,7 @@ import { recordExtractionError } from '../errors.js'
 import { EdgeType, serviceId } from '@neat.is/types'
 import type { InfraNode, ServiceNode } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
-import { K8S_KIND_TO_INFRA_KIND, readK8sManifests, type K8sManifestFile } from '../k8s-manifests.js'
+import { K8S_KIND_TO_INFRA_KIND, k8sManifests } from '../k8s-manifests.js'
 import { toPosix } from '../calls/shared.js'
 import { emitPlatformResourceEdge, lineContaining, makeInfraNode } from './shared.js'
 import { declared } from '../declare.js'
@@ -33,11 +33,10 @@ const WORKLOAD_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet'])
 export async function addK8sResources(
   graph: NeatGraph,
   scanPath: string,
-  manifests?: readonly K8sManifestFile[],
 ): Promise<{ nodesAdded: number; edgesAdded: number }> {
   let nodesAdded = 0
   let edgesAdded = 0
-  for (const { file, resources, error } of manifests ?? (await readK8sManifests(scanPath))) {
+  for (const { file, resources, error } of await k8sManifests(scanPath)) {
     if (error) recordExtractionError('infra k8s', path.relative(scanPath, file), error)
     const relFile = toPosix(path.relative(scanPath, file))
     // Read again only for the line of a declared image, which needs the text and not its parse.

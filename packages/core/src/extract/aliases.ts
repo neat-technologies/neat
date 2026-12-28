@@ -4,7 +4,7 @@ import type { ServiceNode } from '@neat.is/types'
 import { NodeType } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { recordExtractionError } from './errors.js'
-import { readK8sManifests, type K8sManifestFile, type K8sResource } from './k8s-manifests.js'
+import { k8sManifests, type K8sResource } from './k8s-manifests.js'
 import {
   exists,
   findComposeFile,
@@ -160,13 +160,12 @@ function k8sServiceTarget(
   return null
 }
 
-function collectK8sAliases(
+async function collectK8sAliases(
   graph: NeatGraph,
   scanPath: string,
   serviceIndex: Map<string, string>,
-  manifests: readonly K8sManifestFile[],
-): void {
-  for (const { file, resources, error } of manifests) {
+): Promise<void> {
+  for (const { file, resources, error } of await k8sManifests(scanPath)) {
     if (error) recordExtractionError('aliases k8s', path.relative(scanPath, file), error)
     for (const resource of resources) {
       if (!K8S_KINDS_WITH_HOSTNAMES.has(resource.kind)) continue
@@ -177,15 +176,13 @@ function collectK8sAliases(
   }
 }
 
-/** `manifests` is `readK8sManifests` of the same scan root, for a caller that shares it with the infra phase. */
 export async function addServiceAliases(
   graph: NeatGraph,
   scanPath: string,
   services: DiscoveredService[],
-  manifests?: readonly K8sManifestFile[],
 ): Promise<void> {
   const byName = indexServicesByName(services)
   await collectComposeAliases(graph, scanPath, byName)
   await collectDockerfileAliases(graph, services)
-  collectK8sAliases(graph, scanPath, byName, manifests ?? (await readK8sManifests(scanPath)))
+  await collectK8sAliases(graph, scanPath, byName)
 }
