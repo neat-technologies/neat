@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import path from 'node:path'
 import { killGroup, sandboxStopping, watchChild } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
 
@@ -453,17 +454,80 @@ export async function imageUser(exec: Exec, image: string, name: string, id: str
 // What a program says when it was refused something root would have been allowed.
 const REFUSED = /\bEACCES\b|\bEPERM\b|permission denied|operation not permitted|must be (?:run|started|executed) (?:as|by) root/i
 
+/** What NEAT says of an image it forced to UNPRIVILEGED_USER that stopped before it was ready (sandbox-qa.md section 3). */
+export const FORCED_USER_MAY_BE_WHY = 'NEAT runs this image as an unprivileged user, not the one it asks for; that may be why it stopped.'
+
+interface TarEntry { type: string; mode: number; uid: number; gid: number; body: string }
+
+// The first file or folder of a tar stream, past any extended header before it.
+function firstTarEntry(tar: string): TarEntry | null {
+  for (let at = 0; at + 512 <= tar.length; ) {
+    const field = (from: number, to: number) => tar.slice(at + from, at + to).replace(/[\0 ]+$/, '')
+    if (field(257, 262) !== 'ustar') return null
+    const [mode, uid, gid, size] = [field(100, 108), field(108, 116), field(116, 124), field(124, 136)].map((n) => parseInt(n, 8))
+    if ([mode, uid, gid, size].some((n) => !Number.isFinite(n))) return null
+    const type = field(156, 157)
+    if (type !== 'x' && type !== 'g') return { type, mode: mode!, uid: uid!, gid: gid!, body: tar.slice(at + 512, at + 512 + size!) }
+    at += 512 + Math.ceil(size! / 512) * 512
+  }
+  return null
+}
+
+// Read out of the stopped container by Docker itself, so nothing of the image's runs. Never kept.
+async function entryIn(exec: Exec, container: string, file: string): Promise<TarEntry | null> {
+  const r = await exec('docker', ['cp', `${container}:${file}`, '-'], { timeoutMs: 10_000 })
+  return firstTarEntry(r.stdout)
+}
+
+/** The home folder of the user an image asks for: its own passwd entry, else root's usual one. Null when it can't be told. */
+async function homeOfImageUser(exec: Exec, container: string, image: string): Promise<string | null> {
+  const inspected = await exec('docker', ['image', 'inspect', '--format', '{{.Config.User}}', image], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  const user = inspected.stdout.trim().split(':')[0] || '0'
+  const passwd = (await entryIn(exec, container, '/etc/passwd'))?.body ?? ''
+  const row = passwd.split('\n').map((l) => l.split(':')).find((f) => f[0] === user || (/^\d+$/.test(user) && f[2] === String(Number(user))))
+  const home = row?.[5] ?? (user === 'root' || Number(user) === 0 ? '/root' : '')
+  return /^\/[\w.-][\w./-]*$/.test(home) && !home.includes('..') ? home.replace(/\/+$/, '') : null
+}
+
+const MAX_NAMED_PATHS = 5
+
+/** Whether the output names something in the image user's home folder that is there and that NEAT's user can't read. */
+async function namesUnreadableHomePath(exec: Exec, container: string, image: string, output: string): Promise<boolean> {
+  const home = await homeOfImageUser(exec, container, image)
+  if (!home) return false
+  const [forcedUid, forcedGid] = UNPRIVILEGED_USER.split(':').map(Number)
+  const closed = (e: TarEntry): boolean => {
+    const bits = e.uid === forcedUid ? e.mode >> 6 : e.gid === forcedGid ? e.mode >> 3 : e.mode
+    // A folder has to be entered, a file read. A link says nothing of what it points at.
+    return e.type === '5' ? (bits & 1) === 0 : e.type === '0' || e.type === '' ? (bits & 4) === 0 : false
+  }
+  const escaped = home.replace(/[.]/g, '\\$&')
+  const named = [...output.matchAll(new RegExp(`(?<![\\w./-])${escaped}(?:/[\\w.@+-]+)+`, 'g'))].map((m) => m[0].replace(/\.+$/, ''))
+  for (const file of [...new Set(named)].filter((f) => !f.split('/').includes('..')).slice(0, MAX_NAMED_PATHS)) {
+    const entry = await entryIn(exec, container, file)
+    if (!entry) continue
+    if (closed(entry)) return true
+    for (let dir = path.posix.dirname(file); dir.length >= home.length; dir = path.posix.dirname(dir)) {
+      const above = await entryIn(exec, container, dir)
+      if (above && closed(above)) return true
+    }
+  }
+  return false
+}
+
 /**
  * Whether a container NEAT forced to UNPRIVILEGED_USER exited over that (sandbox-qa.md section 3):
- * its output shows a refused permission. Read here, never kept.
+ * its output shows a refused permission, or names something in the image user's home folder that NEAT's
+ * user can't read. Read here, never kept.
  */
-export async function exitedOverForcedUser(exec: Exec, container: string): Promise<boolean> {
+export async function exitedOverForcedUser(exec: Exec, container: string, image: string): Promise<boolean> {
   // 126: the command can't be executed, almost always a script without its executable bit, which root
   // couldn't run either. The repo's (sandbox-qa.md section 3).
   const exit = await exec('docker', ['inspect', '--format', '{{.State.ExitCode}}', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
   if (exit.stdout.trim() === '126') return false
   const logs = await exec('docker', ['logs', '--tail', '200', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
-  return REFUSED.test(`${logs.stdout}\n${logs.stderr}`)
+  const output = `${logs.stdout}\n${logs.stderr}`
+  return REFUSED.test(output) || (await namesUnreadableHomePath(exec, container, image, output))
 }
 
 /**

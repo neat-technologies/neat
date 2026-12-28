@@ -111,7 +111,7 @@ describe('withComposeTopology', () => {
     await extractFromDirectory(graph, dir, { announce: false })
     const cases = await sandboxCasesProvider({ exec }).run({ baseDir: dir, headDir: dir, baseGraph: graph, headGraph: graph, changedPaths: [] })
     expect(JSON.stringify(cases.evidence)).toContain(why)
-    expect(sent(cases)).toBe(`external hosts stubbed; ${note}`)
+    expect(sent(cases)).toBe(`${note}; external hosts stubbed`)
     const recon = await runReconOracles({ baseDir: dir, headDir: dir, baseGraph: graph, headGraph: graph, changedPaths: [] }, { exec })
     expect(recon['recon-errors']).toMatchObject({ status: 'unknown', reason: 'service-exited', detail: expect.stringContaining(note) })
     expect(Object.values(recon).map(sent)).toEqual([note, note, note])

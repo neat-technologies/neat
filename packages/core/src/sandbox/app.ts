@@ -10,6 +10,7 @@ import {
   createInternalNetwork,
   dockerAvailable,
   exitedOverForcedUser,
+  FORCED_USER_MAY_BE_WHY,
   exitedOverNeatFiles,
   imageRunsAsRoot,
   UNPRIVILEGED_USER,
@@ -82,7 +83,7 @@ export interface BootedApp {
   // Start the app again in a fresh container from the same image, and wait until it answers.
   // Null when it did, else why not. For an app booted with nothing beside it (no `beforeStart`).
   // It stops waiting after `timeoutMs`, when that is less than the app's own ready time.
-  restart(timeoutMs?: number): Promise<{ failure: BootFailure; detail: string } | null>
+  restart(timeoutMs?: number): Promise<{ failure: BootFailure; detail: string; mayBeWhy?: string } | null>
   bootMs: number
   // The app's internal Docker network and its address on it, for a second container that drives
   // it from the same network (the UI driver, recon-ui.md section 2). Never reachable from outside.
@@ -153,7 +154,7 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason {
 // Dockerfile built without stage labels.
 export type AppRunResult<T> =
   | { ok: true; value: T; notes: string[] }
-  | { ok: false; failure: BootFailure; detail: string; notes: string[] }
+  | { ok: false; failure: BootFailure; detail: string; /** What NEAT changed that may be why it stopped, for the coverage note. */ mayBeWhy?: string; notes: string[] }
 
 /**
  * An optional seam before the app starts (sandbox-qa.md sections 8 and 9): given the app's built
@@ -329,7 +330,7 @@ export async function withSandboxedApp<T>(
 ): Promise<AppRunResult<T>> {
   const { exec, limits } = options
   const notes: string[] = []
-  const fail = (failure: BootFailure, detail: string): AppRunResult<T> => ({ ok: false, failure, detail, notes })
+  const fail = (failure: BootFailure, detail: string, mayBeWhy?: string): AppRunResult<T> => ({ ok: false, failure, detail, ...(mayBeWhy ? { mayBeWhy } : {}), notes })
 
   if (!(await dockerAvailable(exec))) return fail('no-docker', 'Docker is not available')
   const qa = await readQaConfig(dir)
@@ -485,8 +486,12 @@ export async function withSandboxedApp<T>(
     // Whose image it was, for the ruling on a planned image's side: NEAT's plan, or the repo's own Dockerfile.
     const imageBy = useRepoDockerfile ? "the repo's own Dockerfile" : buildFirst && planned.ok && planned.plan.buildCommand ? "NEAT's planned image, built with the package's build script" : "NEAT's planned image"
     let bootMs = 0
-    const refusal = (failure: BootFailure, detail: string): { failure: BootFailure; detail: string } => ({ failure, detail })
-    const boot = async (withinMs = Infinity): Promise<{ failure: BootFailure; detail: string } | null> => {
+    // It stopped, as a user its image didn't ask for: said in the detail, and beside it for the coverage note.
+    const refusal = (failure: BootFailure, detail: string): { failure: BootFailure; detail: string; mayBeWhy?: string } =>
+      user !== undefined && (failure === 'app-exited' || failure === 'user-refused')
+        ? { failure, detail: `${detail}. ${FORCED_USER_MAY_BE_WHY}`, mayBeWhy: FORCED_USER_MAY_BE_WHY }
+        : { failure, detail }
+    const boot = async (withinMs = Infinity): Promise<{ failure: BootFailure; detail: string; mayBeWhy?: string } | null> => {
       reportStep('boot')
       const started = Date.now()
       const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
@@ -494,7 +499,7 @@ export async function withSandboxedApp<T>(
       })
       // 126 and 127 are Docker saying the image's command can't be run or isn't there: the repo's
       // image, so the repo's side (service-exited). Any other refusal is the sandbox's.
-      const overUser = async (): Promise<boolean> => user !== undefined && (await exitedOverForcedUser(exec, appName))
+      const overUser = async (): Promise<boolean> => user !== undefined && (await exitedOverForcedUser(exec, appName, image))
       const refused = `the app was refused something its image's own user is allowed, because the sandbox runs it as an unprivileged user (${startedBy})`
       if (start.code === 126 || start.code === 127) {
         return refusal('app-exited', `the app's command could not be run in its image (docker exit ${start.code}; ${startedBy}, in ${imageBy})`)
@@ -529,7 +534,7 @@ export async function withSandboxedApp<T>(
       return null
     }
     const booted = await boot()
-    if (booted) return fail(booted.failure, booted.detail)
+    if (booted) return fail(booted.failure, booted.detail, booted.mayBeWhy)
 
     const send = (requests: AppRequest[], timeoutMs = Infinity): Promise<AppResponse[] | null> => drive(requests, Math.min(limits.runTimeoutMs, timeoutMs))
     const app: BootedApp = {

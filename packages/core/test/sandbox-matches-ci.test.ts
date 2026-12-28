@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { GateContext } from '../src/gate-providers.js'
+import type { GateContext, GateProviderResult } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
+import { coverageOf } from '../src/recon-worker.js'
 import { bootFailureReason, withSandboxedApp } from '../src/sandbox/app.js'
+import { withWhy } from '../src/sandbox/compose-run.js'
 import { DEFAULT_LIMITS, exitedOverForcedUser, testRunSize, testWorkers, type Exec, type ExecResult } from '../src/sandbox/docker.js'
+import { sandboxReplayProvider } from '../src/sandbox/replay-provider.js'
+import { sandboxStepsProvider } from '../src/sandbox/steps-provider.js'
 import { planImage, planTests } from '../src/sandbox/runtime.js'
 import { readWorkspaces } from '../src/sandbox/test-scope.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
@@ -215,11 +219,100 @@ describe('an exit over the user NEAT forced', () => {
   it('is read from the output, and only from words that say a permission was refused', async () => {
     const logs = (stderr: string): Exec => async () => ok({ stderr })
     for (const line of ["Error: EACCES: permission denied, open '/data/db'", 'chown: /var/lib/x: Operation not permitted', 'this service must be run as root']) {
-      expect(await exitedOverForcedUser(logs(line), 'c')).toBe(true)
+      expect(await exitedOverForcedUser(logs(line), 'c', 'i')).toBe(true)
     }
-    expect(await exitedOverForcedUser(logs('Error: no config'), 'c')).toBe(false)
+    expect(await exitedOverForcedUser(logs('Error: no config'), 'c', 'i')).toBe(false)
     const notExecutable: Exec = async (_c, args) => ok(args[0] === 'inspect' ? { stdout: '126\n' } : { stderr: 'sh: 1: ./start.sh: Permission denied' })
-    expect(await exitedOverForcedUser(notExecutable, 'c')).toBe(false)
+    expect(await exitedOverForcedUser(notExecutable, 'c', 'i')).toBe(false)
+  })
+
+  // One tar entry, as `docker cp <container>:<path> -` writes it, with the extended header Docker may put first.
+  const tar = (e: { type?: string; mode?: number; uid?: number; body?: string }): string => {
+    const block = (type: string, mode: number, uid: number, body: string) => {
+      const o = (n: number, w: number) => `${n.toString(8).padStart(w - 1, '0')}\0`
+      const head = `${'x'.padEnd(100, '\0')}${o(mode, 8)}${o(uid, 8)}${o(uid, 8)}${o(body.length, 12)}${o(0, 12)}        ${type}${'\0'.repeat(100)}ustar\0`.padEnd(512, '\0')
+      return head + body.padEnd(Math.ceil(body.length / 512) * 512, '\0')
+    }
+    return block('x', 0o644, 0, '30 mtime=1700000000.123456789\n') + block(e.type ?? '0', e.mode ?? 0o644, e.uid ?? 0, e.body ?? '')
+  }
+  const passwd = 'root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000::/home/app:/bin/sh\n'
+  const home = { '/root': { type: '5', mode: 0o700 }, '/root/.c': { type: '5', mode: 0o755 }, '/root/.c/list': {} }
+  const said = (stderr: string, files: Record<string, Parameters<typeof tar>[0]>, user = '', withPasswd = true) => {
+    const calls: string[][] = []
+    const exec: Exec = async (_c, args) => {
+      calls.push(args)
+      if (args[0] === 'logs') return ok({ stderr })
+      if (args[0] === 'image') return ok({ stdout: `${user}\n` })
+      if (args[0] !== 'cp') return ok()
+      const file = args[1]!.replace(/^c:/, '')
+      const entry = file === '/etc/passwd' && withPasswd ? { body: passwd } : files[file]
+      return entry ? ok({ stdout: tar(entry) }) : ok({ code: 1, stderr: 'Could not find the file' })
+    }
+    return exitedOverForcedUser(exec, 'c', 'i').then((sign) => ({ sign, calls }))
+  }
+  it("is read from a file it names in the image user's home folder, only when it is there and NEAT's user can't read it", async () => {
+    const line = 'list not found: /root/.c/list.'
+    expect((await said(line, home)).sign).toBe(true)
+    expect((await said(line, home, 'root:root')).sign).toBe(true)
+    expect((await said(line, home, '0', false)).sign).toBe(true)
+    // Not there; there and readable; readable folder, closed file; closed folder in between.
+    expect((await said(line, { '/root': home['/root'] })).sign).toBe(false)
+    const open = { '/root': { type: '5', mode: 0o755 }, '/root/.c': { type: '5', mode: 0o755 } }
+    expect((await said(line, { ...open, '/root/.c/list': {} })).sign).toBe(false)
+    expect((await said(line, { ...open, '/root/.c/list': { mode: 0o600 } })).sign).toBe(true)
+    expect((await said(line, { ...open, '/root/.c/list': { mode: 0o600, uid: 65534 } })).sign).toBe(false)
+    expect((await said(line, { ...open, '/root/.c': { type: '5', mode: 0o700 }, '/root/.c/list': {} })).sign).toBe(true)
+    // The home folder of a user the image names; and names of nothing in it.
+    expect((await said('no /home/app/list', { '/home/app': { type: '5', mode: 0o750 }, '/home/app/list': {} }, 'app')).sign).toBe(true)
+    for (const other of ['no /srv/root/.c/list', 'cwd /root', 'no /root/../etc/list', 'no /rooted/list', 'list not found']) expect((await said(other, home)).sign).toBe(false)
+    expect((await said('no /root/.c/list', home, 'app')).sign).toBe(false)
+  })
+
+  it('starts nothing to look, and asks for a few paths at most', async () => {
+    const { calls } = await said(Array.from({ length: 50 }, (_, i) => `no /root/f${i}`).join('\n'), home)
+    expect(new Set(calls.map((c) => c[0]))).toEqual(new Set(['inspect', 'logs', 'image', 'cp']))
+    expect(calls.filter((c) => c[0] === 'cp').length).toBeLessThanOrEqual(6)
+  })
+
+  it('says in every check that a changed user may be why the app stopped, first in the note, and changes no reason', async () => {
+    const why = 'NEAT runs this image as an unprivileged user, not the one it asks for; that may be why it stopped.'
+    await write('Dockerfile', 'FROM node:22-slim\nCOPY . .\nCMD ["node","x"]\n')
+    await write('.neat/qa.json', { steps: [{ name: 'home', request: { path: '/' } }] })
+    await write('.neat/traffic.json', { requests: [{ method: 'GET', path: '/a' }] })
+    let user = ''
+    let logs = 'list not found'
+    let start = 0
+    const exec: Exec = async (_c, args) => {
+      if (args[0] === 'inspect') return ok({ stdout: 'false 1\n' })
+      if (args[0] === 'logs') return ok({ stderr: logs })
+      if (args[0] === 'image') return ok({ stdout: `${user}\n` })
+      if (args[0] === 'run' && args.includes('--detach')) return ok({ code: start })
+      return ok()
+    }
+    const all = async () => {
+      const g = ctx()
+      return [await sandboxStepsProvider({ exec }).run(g), await sandboxReplayProvider({ exec }).run(g)]
+    }
+    const note = (r: GateProviderResult) => coverageOf(r.coverage, r.status)?.note
+    for (const r of await all()) {
+      expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited', detail: expect.stringContaining(why) })
+      expect(note(r)).toBe(why)
+    }
+    logs = 'EACCES: permission denied'
+    for (const r of await all()) expect([r.reason, note(r)]).toEqual(['sandbox-unavailable', why])
+    // Docker couldn't run the command: still the repo's, and the user may still be why.
+    start = 127
+    for (const r of await all()) expect([r.reason, note(r)]).toEqual(['service-exited', why])
+    start = 0
+    // The image's own numeric user: NEAT changed nothing.
+    user = '1000'
+    for (const r of await all()) expect([r.reason, note(r)]).toEqual(['service-exited', undefined])
+  })
+
+  it('keeps a note that has other words within what a hosted run sends', () => {
+    const r = (note: string) => withWhy({ name: 'x', status: 'unknown', detail: '', coverage: { note, covered: 1, total: 2 } }, 'why')
+    expect(r('called 1 of 2').coverage).toEqual({ note: 'why; called 1 of 2', covered: 1, total: 2 })
+    expect(r('n'.repeat(196)).coverage?.note).toBe('why')
   })
 })
 
