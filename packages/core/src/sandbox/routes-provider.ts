@@ -94,7 +94,7 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | 'none-answered' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
@@ -107,6 +107,10 @@ export interface SandboxRoutesEvidence {
   // Capped like `errored`; `notComparedCount` is the full count.
   notCompared?: ErroredRoute[]
   notComparedCount?: number
+  // Handlers that serve every method and gave no answer on head or on base. They don't count in `called`.
+  // Capped like `errored`; `unansweredCount` is the full count.
+  unanswered?: Array<{ pathTemplate: string }>
+  unansweredCount?: number
   // The routes that errored on head alone and weren't seen to do it twice. Capped like `errored`.
   unconfirmed?: ErroredRoute[]
   // Head's second run, made before a fail: how many routes errored on head alone, and how many of those again.
@@ -354,6 +358,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       const notes = new Set<string>()
       // What the answer doesn't cover, for the detail and the coverage note. `short` leaves the names out.
       let uncovered: { full: string; short: string } | undefined
+      let silentHandlers: { full: string; short: string } | undefined
       const out = await (async (): Promise<GateProviderResult> => {
         const plan = routePlan(ctx.headGraph, options.methods, options.denyWords, await startedServices(ctx.headDir, ctx.headGraph))
         const isNew = newEveryMethod(ctx.baseGraph)
@@ -444,7 +449,9 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         // base doesn't have says something, by the same rules as for any other route.
         const says = (r: (typeof at)[number]): boolean => isError(r.status) && !isNew(r.call) && !(base?.ok && base.value !== null && isError(onBase(r.call)))
         const unsure = at.filter((r) => r.call.prefixUnknown && !says(r))
-        const asked = at.filter((r) => !unsure.includes(r))
+        // Nobody declared a GET for these, and no answer on either side says nothing about the change.
+        const mute = at.filter((r) => r.call.everyMethod && !unsure.includes(r) && !isNew(r.call) && r.status === null && base?.ok && base.value !== null && onBase(r.call) === null)
+        const asked = at.filter((r) => !unsure.includes(r) && !mute.includes(r))
         const total = asked.length
         const notCertain = `${unsure.length} not checked for certain, because NEAT can't read the prefix ${unsure.length === 1 ? 'it is' : 'they are'} served under (${named(unsure.map((r) => r.call), false)})`
         const locked = asked
@@ -470,6 +477,16 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
                 uncertainCount: unsure.length,
               }
             : {}),
+          ...(mute.length > 0 ? { unanswered: mute.slice(0, ERRORED_CAP).map((r) => ({ pathTemplate: r.call.pathTemplate })), unansweredCount: mute.length } : {}),
+        }
+        if (mute.length > 0) {
+          const say = (who: string): string => `${who} gave no answer on head or on base, which doesn't count: nobody declared a GET for ${mute.length === 1 ? 'it' : 'them'}`
+          silentHandlers = { full: say(named(mute.map((r) => r.call))), short: say(`${mute.length} ${mute.length === 1 ? 'handler' : 'handlers'} that ${mute.length === 1 ? 'serves' : 'serve'} every method`) }
+          // Leaving them out must not make a pass in which no route was checked. An error left over is judged below.
+          if (!asked.some((r) => !isNew(r.call) && r.status !== 404)) {
+            if (unsure.length > 0) notes.add(notCertain)
+            return result('unknown', 'NEAT checked no route: none that somebody declared answered anything but a 404', { ...counts, errored: [], alreadyErroring: 0, outcome: 'none-answered' }, 'nothing-judged')
+          }
         }
         if (total === 0) {
           const why = `called no route it can judge: ${notCertain}`
@@ -598,12 +615,13 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       })()
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).
-      const said = [...(uncovered ? [uncovered.full] : []), ...notes]
+      const tails = [uncovered, silentHandlers].filter((t) => t !== undefined)
+      const said = [...tails.map((t) => t.full), ...notes]
       const detail = [out.detail, ...said].join('; ')
-      if (!uncovered) return { ...out, detail }
-      const note = (tail: string): string => [...(out.coverage ? [out.coverage.note] : []), tail].join('; ')
-      const full = note(uncovered.full)
-      return { ...out, detail, coverage: { ...out.coverage, note: full.length <= NOTE_MAX ? full : note(uncovered.short) } } as GateProviderResult
+      if (tails.length === 0) return { ...out, detail }
+      const note = (size: 'full' | 'short'): string => [...(out.coverage ? [out.coverage.note] : []), ...tails.map((t) => t[size])].join('; ')
+      const full = note('full')
+      return { ...out, detail, coverage: { ...out.coverage, note: full.length <= NOTE_MAX ? full : note('short') } } as GateProviderResult
     },
   }
 }

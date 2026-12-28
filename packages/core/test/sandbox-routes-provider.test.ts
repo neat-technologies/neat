@@ -164,6 +164,41 @@ describe('the sandboxed routes provider', () => {
     })
   })
 
+  describe('a handler that serves every method and gives no answer', () => {
+    const check = async (statusFor: (p: string, side: 'base' | 'head') => number | null, others: Array<[string, string]> = [['GET', '/a']], fresh: Array<[string, string]> = []) => {
+      await startable()
+      const both: Array<[string, string]> = [...others, ['ALL', '/api/hook']]
+      return sandboxRoutesProvider({ exec: fakeDocker({ statusFor }).exec }).run(ctx([...both, ...fresh], both))
+    }
+    const hook = (rest: number | null) => (p: string) => (p === '/api/hook' ? null : p === '/' ? 200 : rest)
+    const NOTE = "/api/hook (serves every method; NEAT called it with GET) gave no answer on head or on base, which doesn't count: nobody declared a GET for it"
+    it('is named and not counted when neither side answers', async () => {
+      const r = await check(hook(200))
+      expect(r).toMatchObject({ status: 'pass', judged: true, detail: `called 1 route in the sandbox, none errored; ${NOTE}`, coverage: { note: NOTE }, evidence: { called: 1, unanswered: [{ pathTemplate: '/api/hook' }], unansweredCount: 1 } })
+      expect(r.evidence).not.toHaveProperty('notCompared')
+    })
+    it('is unknown when it gives a 500 on head and base never answered', async () => {
+      const r = await check((p, side) => (p === '/api/hook' && side === 'head' ? 500 : hook(200)(p)))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'not-compared', notCompared: [{ pathTemplate: '/api/hook', status: 500 }] } })
+      expect(r.evidence).not.toHaveProperty('unanswered')
+    })
+    it.each<[string, Array<[string, string]>, number | null, Array<[string, string]>]>([
+      ['it is the only route', [], 200, []],
+      ['a declared route answers nothing either', [['GET', '/a']], null, []],
+      ['the others answer only 404', [['GET', '/a'], ['GET', '/users/:id']], 404, []],
+      ['the others are records that do not exist', [['GET', '/users/:id']], 404, []],
+      ['only a new handler answers', [], 200, [['ALL', '/api/new']]],
+    ])('never makes a pass in which no route was checked: %s', async (_name, others, rest, fresh) => {
+      const r = await check(hook(rest), others, fresh)
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { unansweredCount: 1 } })
+      expect(r.detail).toContain(NOTE)
+    })
+    it("doesn't hide another route's break", async () => {
+      const r = await check((p, side) => (p === '/a' && side === 'head' ? null : hook(200)(p)))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/a' }] } })
+    })
+  })
+
   it('boots base only when head has an erroring route, and asks it only those calls', async () => {
     await startable()
     const clean = fakeDocker()
@@ -399,7 +434,8 @@ describe('the sandboxed routes provider', () => {
       const docker = fakeDocker({ statusFor: (p, side) => (p === '/' ? ((down = false), 200) : p === '/api/hook' && (down = true), down ? null : p === '/orders' && side === 'head' ? 500 : 200) })
       const both: Array<[string, string]> = [['ALL', '/api/hook'], ['GET', '/orders']]
       const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(both, both))
-      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }], alreadyErroring: 0, notCompared: [{ pathTemplate: '/api/hook' }] } })
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }], alreadyErroring: 0, unanswered: [{ pathTemplate: '/api/hook' }] } })
+      expect(r.evidence).not.toHaveProperty('notCompared')
     })
     it.each<[string, Array<[string, string]>]>([['new', []], ['on both sides', [['ALL', '/api/hook']]]])("%s and taking the app down, waits for a declared route's slash redirect", async (_name, hook) => {
       await startable()
