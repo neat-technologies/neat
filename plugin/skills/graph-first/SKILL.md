@@ -265,10 +265,12 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   the repo is reported for the user to fix. Pass it on; don't work around it.
 - **`app.start` decides which app starts.** When base's `.neat/qa.json` sets
   `app.start`, every check starts that app, compose file or not, without the
-  compose services. An app that needs their database then reads `unknown`, with
-  a note. A step or case that names a compose `service` still goes to the
-  compose services. A step that
-  fails the same way on base reads `unknown` (`failing-on-base`), and the note
+  compose services. An app that needs their database can fail the same way on
+  base and head, and `routes` and `replay` then still pass. The `routes` detail
+  counts the routes that error on both sides. A `replay` pass doesn't show it:
+  it proves only that nothing changed, not that the app worked. A step or case
+  that names a compose `service` still goes to the compose services. A step
+  that fails the same way on base reads `unknown` (`failing-on-base`), and the note
   says the app ran without the compose file's services: name the compose
   `service` in the step. A change to `app.start` takes effect once it merges;
   until then a check may read `unknown` and say so.
