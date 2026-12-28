@@ -322,18 +322,18 @@ export function neatFetchFlags(dir: string): string {
 }
 
 /**
- * The browser base image (sandbox-qa.md section 3): FROM the plain runtime image, before any of the
+ * The browser base image (sandbox-qa.md section 3): the plan's own `base` lines, before any of the
  * repo's content enters, so its root steps run with nothing of the repo's to steer them. NEAT
  * fetches playwright-core at the locked version into a root-owned directory that must not exist
  * yet, installs the system libraries and the browsers, and removes the tool. The tests image is
  * then built FROM this one. Throws for a setup with no valid version.
  */
-export function browserDockerfile(baseImage: string, setup: BrowserSetup): string {
+export function browserDockerfile(base: string, setup: BrowserSetup): string {
   if (setup.version === null || !EXACT_VERSION.test(setup.version)) throw new Error('no valid Playwright version to install browsers for')
   const names = setup.browsers.filter((b) => b === 'chromium' || b === 'firefox' || b === 'webkit').join(' ')
   const cli = `${PLAYWRIGHT_NODE} ${PLAYWRIGHT_TOOL_DIR}/node_modules/playwright-core/cli.js`
   return [
-    `FROM ${baseImage}`,
+    base.trimEnd(),
     'USER root',
     `COPY --from=${PLAYWRIGHT_NODE_IMAGE} /usr/local/bin/node ${PLAYWRIGHT_NODE}`,
     [
@@ -352,11 +352,32 @@ export function browserDockerfile(baseImage: string, setup: BrowserSetup): strin
   ].join('\n')
 }
 
-/** The planned Dockerfile built FROM another image in place of its own first `FROM`. */
-export function fromImage(dockerfile: string, image: string): { dockerfile: string; base: string } | null {
-  const m = dockerfile.match(/^FROM (\S+)\n/)
-  if (!m) return null
-  return { dockerfile: `FROM ${image}\n${dockerfile.slice(m[0].length)}`, base: m[1]! }
+/**
+ * A planned Node Dockerfile split for tests that drive a browser (sandbox-qa.md section 3, neat#2562): `base`,
+ * its root steps, for browserDockerfile, and `tests`, the tests image FROM `browserImage`. The install stays a
+ * stage of the plain image, word for word the app image's own first steps, so whichever is built second takes it
+ * from the cache, and an app never runs in an image with a browser. Only what the unprivileged user owns is
+ * copied over. pnpm hard-links its files from its store and a copy loses that (462 MB became 793), so a pnpm
+ * install runs on the browser base itself. Null for a Dockerfile with another shape.
+ */
+export function splitForBrowsers(dockerfile: string, browserImage: string): { base: string; tests: string } | null {
+  const at = dockerfile.indexOf('\nUSER node\n')
+  if (!/^FROM \S+\n/.test(dockerfile) || at === -1) return null
+  const base = dockerfile.slice(0, at + 1)
+  const rest = dockerfile.slice(at + 1)
+  if (/^RUN pnpm install /m.test(rest)) return { base, tests: `FROM ${browserImage}\n${rest}` }
+  const tests = [
+    dockerfile.replace(/^(FROM \S+)\n/, '$1 AS installed\n').trimEnd(),
+    `FROM ${browserImage}`,
+    // A later stage starts without the variables the first one set; the base's own came with it.
+    ...rest.split('\n').filter((line) => line.startsWith('ENV ')),
+    'WORKDIR /app',
+    'USER node',
+    'COPY --from=installed --chown=node:node /home/node /home/node',
+    'COPY --from=installed --chown=node:node /app /app',
+    '',
+  ].join('\n')
+  return { base, tests }
 }
 
 /** The planned image with the package's build after the install, for an app that starts from its start script. */

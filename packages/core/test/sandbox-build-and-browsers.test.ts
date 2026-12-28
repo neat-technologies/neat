@@ -6,7 +6,7 @@ import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { DEFAULT_LIMITS, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { withSandboxedApp } from '../src/sandbox/app.js'
-import { browserDockerfile, findBrowsers, fromImage, planImage, planTests, PLAYWRIGHT_NODE_IMAGE, withBuildStep } from '../src/sandbox/runtime.js'
+import { browserDockerfile, findBrowsers, planImage, planTests, PLAYWRIGHT_NODE_IMAGE, splitForBrowsers, withBuildStep } from '../src/sandbox/runtime.js'
 import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
 
 // The planned Node image (sandbox-qa.md section 3, neat#2375): an app that starts from its start
@@ -120,7 +120,7 @@ describe('browsers for tests that drive one', () => {
       await fs.rm(path.join(dir, 'pnpm-lock.yaml'), { force: true })
       expect(await findBrowsers(dir)).toMatchObject({ version: null })
     }
-    expect(() => browserDockerfile('img:1', { browsers: ['chromium'], version: '1.50.0;id', why: null })).toThrow()
+    expect(() => browserDockerfile('FROM img:1\n', { browsers: ['chromium'], version: '1.50.0;id', why: null })).toThrow()
   })
 
   it('gives no browser to a repo with no Playwright, or one whose Playwright package has no tests', async () => {
@@ -131,7 +131,7 @@ describe('browsers for tests that drive one', () => {
   })
 
   it("builds the browsers into a base image before the repo enters, with NEAT's own fetched Playwright", () => {
-    const text = browserDockerfile('node:22-slim', { browsers: ['chromium'], version: '1.50.0', why: null })
+    const text = browserDockerfile('FROM node:22-slim\n', { browsers: ['chromium'], version: '1.50.0', why: null })
     expect(text).toBe(
       [
         'FROM node:22-slim',
@@ -157,9 +157,13 @@ describe('browsers for tests that drive one', () => {
     const tests = await planTests(dir)
     const app = await planImage(dir)
     if (!tests.ok || !app.ok) throw new Error('no plan')
+    const split = splitForBrowsers(tests.plan.dockerfile, 'browsers')!
+    const npm = splitForBrowsers(tests.plan.dockerfile.replace(/^RUN pnpm install .*$/m, 'RUN npm ci'), 'browsers')!
+    expect(npm.tests).toContain('COPY --from=installed')
     const { attachDockerfile } = await import('../src/sandbox/recon-oracle-run.js')
     const chains = [
-      [browserDockerfile('node:20-slim', tests.plan.browsers!), fromImage(tests.plan.dockerfile, 'browsers')!.dockerfile],
+      [browserDockerfile(split.base, tests.plan.browsers!), split.tests],
+      [browserDockerfile(npm.base, tests.plan.browsers!), npm.tests],
       [withBuildStep(app.plan.dockerfile, app.plan.buildCommand), attachDockerfile('app')],
     ]
     for (const chain of chains) {
@@ -174,6 +178,47 @@ describe('browsers for tests that drive one', () => {
       }
       expect(repoIn).toBe(true)
     }
+  })
+
+  it('installs once for the tests and the app, and gives the app no browser (neat#2562)', async () => {
+    await write('package.json', { scripts: { start: 'next start', build: 'next build', test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
+    await write('package-lock.json', { packages: { 'node_modules/playwright-core': { version: '1.50.0' } } })
+    const docker = recordingDocker()
+    await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
+    await withSandboxedApp(dir, { exec: docker.exec, limits: DEFAULT_LIMITS }, async () => 'up')
+    const steps = (text: string): string[] => text.split('\n').filter((l) => l !== '' && !l.startsWith('LABEL ')).map((l) => l.replace(' AS installed', ''))
+    const [browsers, tests, app] = docker.dockerfiles.map(steps)
+    const install = app!.indexOf('RUN npm ci --no-audit --no-fund')
+    expect(install).toBeGreaterThan(0)
+    // Docker takes a step from the cache only when every step before it is the same.
+    expect(tests!.slice(0, install + 1)).toEqual(app!.slice(0, install + 1))
+    expect(tests!.filter((l) => l.startsWith('RUN ')).length).toBe(app!.filter((l) => l.startsWith('RUN ')).length - 1)
+    const root = app!.indexOf('USER node')
+    expect(browsers!.slice(0, root)).toEqual(app!.slice(0, root))
+    expect(app!.join('\n')).not.toMatch(/playwright|browsers/)
+  })
+
+  it("installs a pnpm repo on the browser base itself, since a copy loses pnpm's links", async () => {
+    await write('package.json', { scripts: { test: 'node --test' } })
+    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
+    const plan = await planTests(dir)
+    if (!plan.ok) throw new Error('no plan')
+    const split = splitForBrowsers(plan.plan.dockerfile, 'browsers')!
+    expect(split.tests).toMatch(/^FROM browsers\nUSER node\n/)
+    expect(split.tests).toContain('RUN pnpm install --frozen-lockfile\n')
+    expect(split.tests).not.toContain('--from=')
+  })
+
+  it("splits only a planned Node image, and keeps the variables set after the repo's copy", async () => {
+    await write('package.json', { scripts: { test: 'node --test' } })
+    const plan = await planTests(dir)
+    if (!plan.ok) throw new Error('no plan')
+    const split = splitForBrowsers(plan.plan.dockerfile.replace('COPY --chown=node:node . .\n', (c) => `${c}ENV A="1"\n`), 'browsers')!
+    expect(split.base).not.toMatch(/USER node|COPY|ENV A/)
+    expect(split.tests.split('\nFROM browsers\n')[1]).toBe(
+      'ENV A="1"\nWORKDIR /app\nUSER node\nCOPY --from=installed --chown=node:node /home/node /home/node\nCOPY --from=installed --chown=node:node /app /app\n',
+    )
+    expect(splitForBrowsers('FROM python:3.12-slim\nRUN x\n', 'browsers')).toBeNull()
   })
 
   it("is unknown, and says so, when the image of NEAT's own Node can't be fetched", async () => {
