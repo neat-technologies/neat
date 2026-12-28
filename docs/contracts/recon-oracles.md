@@ -115,6 +115,11 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
 
 - **A pass says what the run saw** (neat#2397). An oracle that found nothing could have seen little. So `recon-errors` and `recon-divergences` never pass with a bare "nothing new": their detail counts what each side's spans showed, by kind. That's server spans and how many of them carried a route, outbound calls, database calls, and messaging spans. Their evidence carries the same counts as `observed: { base, head }`. A side that saw no database calls, or no routed server span, says so in those words, so a pass on an app the attach couldn't fully see reads as what it is.
 - **What counts as an error** (`recon-errors`). An incident in the head scratch errors file, keyed by `(affectedNode, incident kind, dependencyNode)` (`incidentKindOf`, ADR-306), with no matching key in the base scratch errors file. The message is never part of the key: a message carrying a changing value (an id, a time) would make every head error new, and it never appears in a verdict anyway. One request's failure usually records several keys (the caller's 5xx, the callee's 5xx, the failing call). They count as distinct, and the detail gives the count and the affected node ids.
+- **An error is known by its route too** (`recon-errors`, neat#2543). The key alone can't tell two routes apart when the error names only its service, or a file that holds both, so an old error on one route hid a new one on the other. Each run span is given the route of its nearest server span with an `http.route` (method and template, parameter names dropped), itself included.
+  - **An error whose key base raised, but never on that route, is judged on its own.** It fails only when the second run confirms it: head raised it on that route in both of its runs, and base in neither of its own. Until then the check passes, with a note that names the route: "head raised an error on GET /orders that base raised only elsewhere, seen once". So an error that comes and goes can't block a change that did nothing, and what was seen is never dropped.
+  - **Only on a route base served.** On a route base's run has no server span for, a new or renamed one, the key alone decides, as before: an old error reached by a new way isn't new.
+  - **When base's own error has no route**, it may have been on any of them, so the key alone decides.
+  - The detail and the evidence name the method and the route template. An error whose key base raised nowhere needs no route, and is judged as before.
 - **The divergence delta** (`recon-divergences`). `newDivergences` over `computeDivergences(base scratch, { incidents: base incidents })` and the same for head. The type set is the built-in divergence condition's, so the two conditions agree on what counts.
 - **The production set** (`recon-observed-breaks`). The production set of [`recon-coverage.md`](./recon-coverage.md) §1, read once when the run starts:
   - OBSERVED edges in the production environment that are traffic edges or served operations;
@@ -136,7 +141,7 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
 ## 4. What may appear in a verdict
 
 The same rule as [`sandbox-qa.md`](./sandbox-qa.md) §2, because the verdict is posted on public pull requests.
-- **Allowed:** counts, node ids, edge keys, divergence types, and incident kinds.
+- **Allowed:** counts, node ids, edge keys, divergence types, incident kinds, and the method and template of a route.
 - **Never:** an error message, a span attribute value, a request or response body, a header, a URL with its query, or a screenshot.
 
 `recon-errors` names the affected nodes and the kind of each new incident (`5xx`, `exception`, `grpc-failure`, `transport`), never its message.
