@@ -8,6 +8,16 @@ export type { N8nWorkflow }
 // `@n8n/n8n-nodes-langchain.agent`, `n8n-nodes-somepkg.thing`.
 export const N8N_NODE_TYPE = /^(@[^/]+\/)?n8n-nodes-[^.]+\./
 
+/**
+ * The community package a step's type comes from, or null for n8n's own nodes (ADR-293
+ * decision 10): `n8n-nodes-foo.bar` is `n8n-nodes-foo`. A type with another prefix
+ * (`CUSTOM.x`, a node loaded from a folder) names no package.
+ */
+export function communityPackageOf(type: string): string | null {
+  const name = N8N_NODE_TYPE.exec(type)?.[0].slice(0, -1)
+  return !name || name === 'n8n-nodes-base' || name.startsWith('@n8n/') ? null : name
+}
+
 // Content detection (ADR-293 decision 12): an object with a `nodes` array and a
 // `connections` object, every node carrying a string `name` and `type` and a
 // numeric `typeVersion`, and at least one type naming an n8n node package.

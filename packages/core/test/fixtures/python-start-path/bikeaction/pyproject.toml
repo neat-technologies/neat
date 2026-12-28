@@ -1,0 +1,18 @@
+[project]
+name="bikeaction.org"
+version="0.0.0"
+requires-python = "==3.13.*"
+dependencies = [
+    "asgiref>=3.8.1",
+    "beautifulsoup4>=4.13.3",
+    "celery[redis]>=5.4.0",
+    "channels[daphne]>=4.2.0",
+    "cmarkgfm>=2024.11.20",
+    "discord-py-interactions>=5.14.0",
+]
+
+[dependency-groups]
+deploy = [
+]
+dev = [
+]

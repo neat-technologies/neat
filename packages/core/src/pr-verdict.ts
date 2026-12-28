@@ -58,13 +58,16 @@ import {
   type GateFinding,
   type GateFindingLocus,
   type GateInput,
+  type BlastRadiusCeiling,
   type NoRegressionGateVerdict,
 } from '@neat.is/types'
 import { defaultCloneCommit, scrubCloneToken, type CloneCommit } from './connectors/hosted-repos.js'
 import { computeDivergences, newDivergences } from './divergences.js'
 import { divergenceFindingId, vulnerabilityFindingId, vulnerabilityTarget } from './findings-ledger.js'
 import { scanDiffGraphs } from './security-diff.js'
+import { forgetTree, leavesRepository, linksNote, treeLinksLeftOut } from './copy-links.js'
 import { extractFromDirectory } from './extract.js'
+import { refusedNote } from './extract/scan-guard.js'
 import { makeGraph, type NeatGraph } from './graph.js'
 import { stagedCountForCommit } from './staged.js'
 import { getObservedDependencies } from './traverse.js'
@@ -106,6 +109,8 @@ export interface PrVerdictRequest {
    */
   changedFiles?: string[]
   tone?: 'loud' | 'professional'
+  /** The project's own blast-radius ceilings, each present only when set (ADR-325). */
+  gate?: { blastRadius: BlastRadiusCeiling }
 }
 
 export interface PrVerdictResult {
@@ -125,6 +130,33 @@ export interface PrVerdictResult {
   durationMs: number
 }
 
+/** Why a verdict's clone failed (action-hosted-seam.md, neat#2486). `timeout` and `aborted` are NEAT's side and retryable. */
+export type CloneFailure = 'timeout' | 'aborted' | 'not-found' | 'no-access' | 'bad-ref' | 'other'
+
+const TIMED_OUT = /request timed out|clone timed out after|\bETIMEDOUT\b|\bESOCKETTIMEDOUT\b/i
+const CONNECTION = /\baborted\b|\bECONNRESET\b|socket hang up|\bEPIPE\b|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bENETUNREACH\b|\bEHOSTUNREACH\b|premature close/i
+const MISSING = /not our ref|not available locally|no such|unknown revision|could not find/i
+
+/** Classify a clone error by its kind, then its HTTP status, then its text. Anything unrecognised is `other`. */
+export function cloneFailureOf(err: unknown): CloneFailure {
+  const e = err as { code?: unknown; name?: unknown; message?: unknown; data?: { statusCode?: unknown } } | null
+  const code = typeof e?.code === 'string' ? e.code : typeof e?.name === 'string' ? e.name : ''
+  const message = typeof e?.message === 'string' ? e.message : String(err ?? '')
+  if (code === 'HttpError') {
+    const status = Number(e?.data?.statusCode)
+    if (status === 401 || status === 403) return 'no-access'
+    if (status === 404) return 'not-found'
+    if (status === 429 || status >= 500) return 'aborted'
+    return 'other'
+  }
+  if (code === 'CommitNotFetchedError' || code === 'NotFoundError') return 'not-found'
+  if (code === 'InvalidRefNameError' || code === 'InvalidOidError' || code === 'InvalidFilepathError') return 'bad-ref'
+  if (TIMED_OUT.test(message) || TIMED_OUT.test(code)) return 'timeout'
+  if (CONNECTION.test(message) || CONNECTION.test(code)) return 'aborted'
+  if (MISSING.test(message)) return 'not-found'
+  return 'other'
+}
+
 /** A verdict that could not be produced, carrying the HTTP status the route answers with. */
 export class PrVerdictError extends Error {
   constructor(
@@ -133,6 +165,8 @@ export class PrVerdictError extends Error {
     readonly stage?: PrVerdictStage,
     /** For a 400: the schema's issues, returned as `details`. */
     readonly details?: unknown,
+    /** For a failed clone: why, beside the unchanged text (neat#2486). */
+    readonly cloneFailure?: CloneFailure,
   ) {
     super(message)
     this.name = 'PrVerdictError'
@@ -213,7 +247,7 @@ async function holdProofs(
   // The clone is the repository's root, so its conditions file is read there and never
   // from a directory above the checkout.
   const conditionsFile = path.join(headDir, CONDITIONS_FILE)
-  const hasConditions = await fs.stat(conditionsFile).then((st) => st.isFile(), () => false)
+  const hasConditions = (await fs.stat(conditionsFile).then((st) => st.isFile(), () => false)) || (await leavesRepository(headDir, conditionsFile))
   const budget = Math.floor(budgetMs)
   const capped = given?.timeoutMs === undefined || budget < given.timeoutMs
   const prove: ProveOptions = { ...given, timeoutMs: Math.max(1, Math.min(given?.timeoutMs ?? budget, budget)) }
@@ -317,7 +351,8 @@ async function computePrVerdict(
     } catch (err) {
       if (err instanceof PrVerdictError) throw err
       const why = scrubCloneToken((err as Error).message ?? String(err)).slice(0, 300)
-      throw new PrVerdictError(`${name} failed — ${why}`, 422, name)
+      const cloning = name === 'clone-base' || name === 'clone-head'
+      throw new PrVerdictError(`${name} failed: ${why}`, 422, name, undefined, cloning ? cloneFailureOf(err) : undefined)
     } finally {
       if (timer) clearTimeout(timer)
     }
@@ -336,8 +371,8 @@ async function computePrVerdict(
     // project — REST, MCP, the persist loop, the event bus — can reach them.
     const baseGraph = makeGraph()
     const headGraph = makeGraph()
-    await stage('extract-base', () => extract(baseGraph, baseDir, extractOpts))
-    await stage('extract-head', () => extract(headGraph, headDir, extractOpts))
+    const baseRead = await stage('extract-base', () => extract(baseGraph, baseDir, extractOpts))
+    const headRead = await stage('extract-head', () => extract(headGraph, headDir, extractOpts))
 
     const base = graphFromExport(baseGraph.export())
     const head = graphFromExport(headGraph.export())
@@ -414,6 +449,7 @@ async function computePrVerdict(
       // services ride the findings (ADR-291 ruling 3).
       observedEdges: observedEdgesAt(ctx.liveGraph, touched),
       uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base], checkoutDirProbe([headDir, baseDir])),
+      refusedFiles: refusedIn(baseRead, headRead),
       gate: ctx.gate,
       extra,
     })
@@ -426,7 +462,8 @@ async function computePrVerdict(
     const evidence = prEvidence(ctx.liveGraph, touched, ctx.productionEnv)
     const withEvidence = { ...withStaged, ...evidence }
     // Run notes: the providers' and the unlinked workspace imports (ADR-291). Notes never affect `passed`.
-    const notes = [...providerNotes, ...(unlinkedNote ? [unlinkedNote] : [])]
+    const links = linksNote([...new Set([...treeLinksLeftOut(baseDir), ...treeLinksLeftOut(headDir)])])
+    const notes = [...providerNotes, ...(unlinkedNote ? [unlinkedNote] : []), ...(links ? [links] : [])]
     const gate = notes.length > 0 ? { ...withEvidence, coverage: { complete: true, notes } } : withEvidence
 
     const { marker, body: rendered } = renderVerdict({
@@ -458,6 +495,7 @@ async function computePrVerdict(
       durationMs: now() - startedAt,
     }
   } finally {
+    forgetTree(root)
     await fs.rm(root, { recursive: true, force: true }).catch(() => {})
   }
 }
@@ -499,8 +537,8 @@ export async function changedPathsBetween(baseDir: string, headDir: string): Pro
 
 // ── the no-regression gate verdict (ADR-277) ─────────────────────────────────
 
-// The blast-radius ceiling when the caller configures none. Proposed defaults; the caller
-// (the action's workflow, a host) overrides via GateInput.blastRadius.
+// The blast-radius ceiling for each limit the caller doesn't set. Exceeding one of these only
+// warns (ADR-325); a limit set through GateInput.blastRadius blocks.
 const DEFAULT_BLAST_RADIUS = { maxFiles: 50, maxServices: 10 }
 
 // What the security condition measures, said wherever it is shown (ADR-291 ruling 1).
@@ -727,6 +765,9 @@ export interface GateVerdictInput {
   // Changed source files (an extension NEAT extracts) that match no file in either
   // graph, so the change reaches code NEAT can't see (#1855). Absent or empty: none.
   uncoveredPaths?: string[]
+  // Files either extraction refused as past a limit in safe-parse.ts. With any, a condition that
+  // would pass is `unknown`, except `tests`, which doesn't read the graph.
+  refusedFiles?: string[]
   gate?: GateInput
   // Conditions from gate providers (gate-providers.ts). One named after a built-in
   // replaces it in place and always counts; the rest follow the four, and only the
@@ -751,8 +792,15 @@ export function advisoryConditionNames(evaluated: readonly EvaluatedCondition[])
   return [...new Set(evaluated.filter((e) => !e.required && !BUILTIN_CONDITION_NAMES.includes(e.condition.name)).map((e) => e.condition.name))]
 }
 
+// The files either side's extraction refused. An injected extractor may return nothing.
+function refusedIn(...reads: Array<{ refusedFiles?: string[] } | undefined>): string[] {
+  return [...new Set(reads.flatMap((r) => r?.refusedFiles ?? []))].sort()
+}
+
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
-  const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
+  // Each ceiling is set or not set on its own (ADR-325). An unset one is measured at its default.
+  const set = input.gate?.blastRadius
+  const ceiling = { maxFiles: set?.maxFiles ?? DEFAULT_BLAST_RADIUS.maxFiles, maxServices: set?.maxServices ?? DEFAULT_BLAST_RADIUS.maxServices }
   const counted = input.introducedDivergences.filter(isCountedDivergence)
   // A card whose every call site fails the fix's option precondition (security-card.md
   // §2d, ADR-292), or whose advisory is limited to an OS this service doesn't build for
@@ -766,7 +814,9 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   // evaluated: unknown, which fails closed (ADR-277), naming the files (#1855).
   const uncovered = input.uncoveredPaths ?? []
   const reachFiles = input.affectedFiles + (input.dependentFiles ?? 0)
-  const over = reachFiles > ceiling.maxFiles || input.affectedServices > ceiling.maxServices
+  const overFiles = reachFiles > ceiling.maxFiles
+  const overServices = input.affectedServices > ceiling.maxServices
+  const over = overFiles || overServices
   const fileCount =
     input.dependentFiles === undefined
       ? `${input.affectedFiles} file(s)`
@@ -819,8 +869,22 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
     }
   }
 
-  const builtins = [blastRadius, tests, noNewDivergence, security]
-  const extra = input.extra ?? []
+  // Blast radius warns instead of blocking when it is not unknown and exceeds no ceiling the
+  // caller set (ADR-325). graph-uncovered stays blocking: that is missing coverage, not size.
+  const blastAdvisory =
+    !blastUnknown &&
+    (over || (input.refusedFiles ?? []).length === 0) &&
+    !(set?.maxFiles !== undefined && set?.maxServices !== undefined) &&
+    !(overFiles && set?.maxFiles !== undefined) &&
+    !(overServices && set?.maxServices !== undefined)
+
+  const refused = input.refusedFiles ?? []
+  const unread = (c: GateCondition): GateCondition =>
+    refused.length === 0 || c.status !== 'pass' || c.name === 'tests'
+      ? c
+      : { name: c.name, status: 'unknown', reason: 'graph-uncovered', detail: `${c.detail}; ${refusedNote(refused)}` }
+  const builtins = [blastRadius, tests, noNewDivergence, security].map(unread)
+  const extra = (input.extra ?? []).map((e) => ({ ...e, condition: unread(e.condition) }))
   // One name, one condition (no-regression-gate.md section 5), whichever entry point
   // built `extra`: runGateProviders refuses duplicates, and so does this, so a direct
   // caller can't have two conditions under one name decide the verdict differently.
@@ -835,14 +899,20 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const builtinNames = new Set(builtins.map((c) => c.name))
   const added = extra.filter((e) => !builtinNames.has(e.condition.name))
   conditions.push(...added.map((e) => e.condition))
-  const counting = [...conditions.slice(0, builtins.length), ...added.filter((e) => e.required).map((e) => e.condition)]
+  // A provider that replaced the built-in blast radius always counts (section 5).
+  const advisoryBlast = blastAdvisory && !byName.has(blastRadius.name)
+  const counting = [
+    ...conditions.slice(0, builtins.length).filter((c) => !(advisoryBlast && c.name === blastRadius.name)),
+    ...added.filter((e) => e.required).map((e) => e.condition),
+  ]
+  const advisory = [...(advisoryBlast ? [blastRadius.name] : []), ...advisoryConditionNames(extra)]
   const findings: GateFinding[] = [
     ...counted.map(divergenceFinding),
     ...introducedVulns.map(vulnerabilityFinding).filter((f): f is GateFinding => f !== null),
     ...input.observedBreaks.map((b) => observedBreakFinding(b)),
     ...(input.observedEdges ?? []).slice(0, MAX_OBSERVED_EDGE_FINDINGS).map(observedEdgeFinding),
   ]
-  return { conditions, findings, passed: counting.every((c) => c.status === 'pass') }
+  return { conditions, findings, passed: counting.every((c) => c.status === 'pass'), ...(advisory.length > 0 ? { advisory } : {}) }
 }
 
 // ── the no-regression gate over two checkouts, for the CI path (ADR-277) ──────
@@ -901,9 +971,9 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   const baseGraph = makeGraph()
   const headGraph = makeGraph()
   reportStage('extract:base')
-  await extract(baseGraph, input.baseDir, extractOpts)
+  const baseRead = await extract(baseGraph, input.baseDir, extractOpts)
   reportStage('extract:head')
-  await extract(headGraph, input.headDir, extractOpts)
+  const headRead = await extract(headGraph, input.headDir, extractOpts)
   reportStage('compare')
 
   const introducedDivergences = newDivergences(
@@ -954,6 +1024,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     affectedServices: reach.services.length,
     observedEdges,
     uncoveredPaths,
+    refusedFiles: refusedIn(baseRead, headRead),
     gate: input.gate,
     extra,
   })

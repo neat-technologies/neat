@@ -29,25 +29,53 @@ import { promises as fs } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml'
 import { GUIDE_FILENAME, readSkillAsset } from './hooks-cli.js'
+import { migrateNeatEnv, NEAT_MCP_ENV_MARKER } from './mcp-entry-env.js'
 
 // The MCP server NEAT registers with Codex. The invocation matches the Claude
-// skill (`npx -y @neat.is/mcp`); NEAT_CORE_URL is the canonical env var the MCP
-// server reads for the daemon URL, defaulting to the local daemon.
+// skill (`npx -y @neat.is/mcp`). No daemon address (ADR-321): the server serves the
+// project the Codex session starts in, so one user-level table serves every repo. The
+// env carries only NEAT's installer marker, so a later run knows a NEAT_CORE_URL
+// beside it is the user's own.
 export const CODEX_MCP_SERVER = {
   command: 'npx',
   args: ['-y', '@neat.is/mcp'],
-  env: { NEAT_CORE_URL: 'http://localhost:8080' },
+  env: { ...NEAT_MCP_ENV_MARKER },
 } as const
 
-// The canonical `[mcp_servers.neat]` block, rendered deterministically. All
-// values are fixed constants with no TOML-special characters, so a template is
-// exact; the block is re-parsed and verified before anything is written.
-export const CODEX_NEAT_BLOCK = [
-  '[mcp_servers.neat]',
-  'command = "npx"',
-  'args = ["-y", "@neat.is/mcp"]',
-  'env = { NEAT_CORE_URL = "http://localhost:8080" }',
-].join('\n')
+// The canonical `[mcp_servers.neat]` block for a fresh config, rendered
+// deterministically; the block is re-parsed and verified before anything is written.
+export const CODEX_NEAT_BLOCK = renderNeatBlock(CODEX_MCP_SERVER)
+
+/** NEAT's table for a given entry. Values go through JSON quoting, which is a valid TOML basic string. */
+export function renderNeatBlock(entry: { command: string; args: readonly string[]; env: Readonly<Record<string, string>> }): string {
+  const env = Object.entries(entry.env).map(([k, v]) => `${/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k)} = ${JSON.stringify(v)}`)
+  return [
+    '[mcp_servers.neat]',
+    `command = ${JSON.stringify(entry.command)}`,
+    `args = [${entry.args.map((a) => JSON.stringify(a)).join(', ')}]`,
+    `env = { ${env.join(', ')} }`,
+  ].join('\n')
+}
+
+/** NEAT's existing table from a config's text, or undefined (an empty or malformed file has none). */
+function parseNeatTable(raw: string): unknown {
+  try {
+    return ((parseToml(raw) as Record<string, unknown>).mcp_servers as Record<string, unknown> | undefined)?.neat
+  } catch {
+    return undefined
+  }
+}
+
+/** The entry this run writes over an existing one: NEAT's earlier pin removed, the user's kept (ADR-321). */
+export function codexNeatEntry(existing: unknown): { entry: { command: string; args: string[]; env: Record<string, string> }; removed?: string; kept?: string } {
+  const prior = existing && typeof existing === 'object' ? (existing as { env?: Record<string, unknown> }).env : undefined
+  const migrated = migrateNeatEnv(prior)
+  return {
+    entry: { command: CODEX_MCP_SERVER.command, args: [...CODEX_MCP_SERVER.args], env: migrated.env },
+    ...(migrated.removed ? { removed: migrated.removed } : {}),
+    ...(migrated.kept ? { kept: migrated.kept } : {}),
+  }
+}
 
 // Stable delimiters around NEAT's graph-first block in AGENTS.md, so a re-run
 // replaces only NEAT's block and never the user's own guidance.
@@ -104,34 +132,35 @@ function isNeatChildHeader(line: string): boolean {
 // against the original parse, and any mismatch falls back to a full smol-toml
 // round-trip that is guaranteed to preserve every key. Either way an unverified
 // config is never returned.
-export function upsertCodexConfig(raw: string): { text: string; changed: boolean } {
+export function upsertCodexConfig(raw: string): { text: string; changed: boolean; removed?: string; kept?: string } {
   const trimmed = raw.trim()
   const parsed = (trimmed.length > 0 ? parseToml(raw) : {}) as Record<string, unknown>
 
   // Already exactly what we'd write? Report no change without reformatting.
   const existingServers = (parsed.mcp_servers ?? {}) as Record<string, unknown>
-  const spliced = spliceNeatBlock(raw)
+  // NEAT's table, migrated from whatever it held (ADR-321).
+  const { entry, removed, kept } = codexNeatEntry(existingServers.neat)
+  const spliced = spliceNeatBlock(raw, renderNeatBlock(entry))
 
   let text: string
-  if (verifyPreserved(raw, spliced, parsed)) {
+  if (verifyPreserved(raw, spliced, parsed, entry)) {
     text = spliced
   } else {
     // Fallback: the real serializer. Preserves every key; loses only comments
     // and exact layout. Used only when the splice can't be proven lossless.
     const merged = {
       ...parsed,
-      mcp_servers: { ...existingServers, neat: CODEX_MCP_SERVER },
+      mcp_servers: { ...existingServers, neat: entry },
     }
     text = stringifyToml(merged)
     if (!text.endsWith('\n')) text += '\n'
   }
 
-  return { text, changed: text !== raw }
+  return { text, changed: text !== raw, ...(removed ? { removed } : {}), ...(kept ? { kept } : {}) }
 }
 
 // Textual splice of the neat block, boundary-detected by table headers.
-function spliceNeatBlock(raw: string): string {
-  const block = CODEX_NEAT_BLOCK
+function spliceNeatBlock(raw: string, block: string): string {
   const lines = raw.length > 0 ? raw.split('\n') : []
 
   const start = lines.findIndex(isNeatHeader)
@@ -168,6 +197,7 @@ function verifyPreserved(
   raw: string,
   spliced: string,
   original: Record<string, unknown>,
+  entry: unknown,
 ): boolean {
   let next: Record<string, unknown>
   try {
@@ -179,7 +209,7 @@ function verifyPreserved(
   const origServers = (original.mcp_servers ?? {}) as Record<string, unknown>
   const nextServers = (next.mcp_servers ?? {}) as Record<string, unknown>
 
-  if (!isDeepStrictEqual(nextServers.neat, CODEX_MCP_SERVER)) return false
+  if (!isDeepStrictEqual(nextServers.neat, entry)) return false
   for (const name of Object.keys(origServers)) {
     if (name === 'neat') continue
     if (!isDeepStrictEqual(nextServers[name], origServers[name])) return false
@@ -269,7 +299,7 @@ export async function runCodex(opts: CodexOptions): Promise<{ exitCode: number }
   }
 
   // A malformed existing config is a hard stop — no partial write.
-  let config: { text: string; changed: boolean }
+  let config: ReturnType<typeof upsertCodexConfig>
   try {
     config = upsertCodexConfig(configRaw)
   } catch (err) {
@@ -294,8 +324,10 @@ export async function runCodex(opts: CodexOptions): Promise<{ exitCode: number }
         : '    already up to date — [mcp_servers.neat] matches',
     )
     if (config.changed) {
-      for (const line of CODEX_NEAT_BLOCK.split('\n')) console.log(`      ${line}`)
+      for (const line of renderNeatBlock(codexNeatEntry(parseNeatTable(configRaw)).entry).split('\n')) console.log(`      ${line}`)
     }
+    if (config.removed) console.log(`    and drop the NEAT_CORE_URL an earlier NEAT wrote (${config.removed}), which sent every project to one daemon`)
+    if (config.kept) console.log(`    keeping the NEAT_CORE_URL you set (${config.kept})`)
     console.log('')
     console.log(`  Project instructions: ${agentsPath}`)
     console.log(
@@ -304,8 +336,8 @@ export async function runCodex(opts: CodexOptions): Promise<{ exitCode: number }
         : '    already up to date — graph-first block matches',
     )
     console.log('')
-    console.log('The MCP server reads NEAT_CORE_URL for the daemon URL — edit that value in')
-    console.log('the generated table to point Codex at a non-default daemon.')
+    console.log('The MCP server serves the project each Codex session starts in. To aim it at one')
+    console.log('daemon from everywhere instead, set NEAT_CORE_URL in the table yourself.')
     return { exitCode: 0 }
   }
 
@@ -314,6 +346,8 @@ export async function runCodex(opts: CodexOptions): Promise<{ exitCode: number }
     await fs.mkdir(path.dirname(configPath), { recursive: true })
     await fs.writeFile(configPath, config.text, 'utf8')
     console.log(`neat codex: wrote [mcp_servers.neat] to ${configPath}`)
+    if (config.removed) console.log(`neat codex: removed the NEAT_CORE_URL an earlier NEAT wrote (${config.removed}), which sent every project to one daemon`)
+    if (config.kept) console.log(`neat codex: kept the NEAT_CORE_URL you set (${config.kept}); remove it to have each project's session read its own graph`)
   } else {
     console.log(`neat codex: ${configPath} already has NEAT's MCP server`)
   }
@@ -327,8 +361,8 @@ export async function runCodex(opts: CodexOptions): Promise<{ exitCode: number }
   }
 
   console.log('')
-  console.log('restart Codex to pick up the new MCP server. NEAT_CORE_URL in the table')
-  console.log('points the server at the local daemon — edit it for a non-default one.')
+  console.log('restart Codex to pick up the new MCP server. It serves the project each session')
+  console.log('starts in; set NEAT_CORE_URL in the table yourself only to aim it at one daemon.')
   return { exitCode: 0 }
 }
 

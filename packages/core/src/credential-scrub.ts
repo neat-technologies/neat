@@ -1,4 +1,5 @@
 import type { ErrorEvent } from '@neat.is/types'
+import { capStack, capText, IDENTITY_KEYS, isOver } from './text-cap.js'
 
 // The credential scrub for incident records (#1182, #1184, #1187). One
 // definition, applied where a record is written (appendRuntimeIncident, which
@@ -102,18 +103,75 @@ const CRED_NAME =
 const quotedLiteral = (n: number): string =>
   `(["'\`])(?!\\[REDACTED\\]\\${n})(?!\\$\\{)(?:(?!\\${n})[^\\\\\\n]|\\\\.)+\\${n}`
 
-const VALUE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+// A rule is a pattern with its replacement, or a function that reads the text in a
+// single pass. credential-scrub-equivalence.test.ts holds each function to the
+// pattern that states its rule.
+type ValueRule = readonly [RegExp, string] | ((text: string) => string)
+
+/** The JWT rule: header.payload.signature, each part a run of base64url characters. */
+function redactJwts(text: string): string {
+  const header = /[A-Za-z0-9_-]+/g
+  const rest = /\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/y
+  const start = /\beyJ/g
+  let out = ''
+  let last = 0
+  for (let run = header.exec(text); run; run = header.exec(text)) {
+    const end = run.index + run[0].length
+    if (text[end] !== '.') continue
+    rest.lastIndex = end
+    if (!rest.test(text)) continue
+    start.lastIndex = run.index
+    const at = start.exec(text)?.index
+    if (at === undefined || end - at < 'eyJ'.length + 8) continue
+    out += text.slice(last, at) + REDACTED
+    last = rest.lastIndex
+    header.lastIndex = last
+  }
+  return last === 0 ? text : out + text.slice(last)
+}
+
+const PROVIDER_PREFIX = /\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|(?:sk|rk)_(?:live|test)_|sk-|AIza|npm_|AKIA|ASIA)/g
+const PROVIDER_TOKEN =
+  /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/y
+
+/** Provider tokens with a fixed, recognisable prefix. */
+function redactProviderTokens(text: string): string {
+  const prefix = new RegExp(PROVIDER_PREFIX)
+  const token = new RegExp(PROVIDER_TOKEN)
+  const notDigitless = /[^A-Za-z_-]/g
+  let out = ''
+  let last = 0
+  // An `sk-` token must hold a digit. Up to here the run is known to have none.
+  let digitlessUntil = 0
+  for (let m = prefix.exec(text); m; m = prefix.exec(text)) {
+    const at = m.index
+    prefix.lastIndex = at + 1
+    if (m[0] === 'sk-') {
+      if (at < digitlessUntil) continue
+      notDigitless.lastIndex = at
+      const next = notDigitless.exec(text)
+      if (!next || !/[0-9]/.test(next[0])) {
+        digitlessUntil = next?.index ?? text.length
+        continue
+      }
+    }
+    token.lastIndex = at
+    if (!token.test(text)) continue
+    out += text.slice(last, at) + REDACTED
+    last = token.lastIndex
+    prefix.lastIndex = last
+  }
+  return last === 0 ? text : out + text.slice(last)
+}
+
+const VALUE_RULES: readonly ValueRule[] = [
   // PEM private key blocks, through the END line or the end of a truncated log.
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, REDACTED],
-  // JWTs (header.payload.signature, both base64url JSON objects).
-  [/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, REDACTED],
-  // Provider tokens with a fixed, recognisable prefix.
-  [
-    /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g,
-    REDACTED,
-  ],
-  // The password in a URL's userinfo: scheme://user:secret@host.
-  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/?#"'<>]+:)[^\s@/?#"'<>]+@/gi, `$1${REDACTED}@`],
+  redactJwts,
+  redactProviderTokens,
+  // The password in a URL's userinfo: scheme://user:secret@host. The scheme is read
+  // back from the `://`.
+  [/:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)([^\s:@/?#"'<>]+:)[^\s@/?#"'<>]+@/gi, `://$1${REDACTED}@`],
   // Query parameters that carry a credential: ?token=, &access_token=, presigned
   // S3/GCS signatures. `key` covers Google's `?key=` API keys.
   [
@@ -135,9 +193,10 @@ const VALUE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // them: NPM_TOKEN=..., AWS_SECRET_ACCESS_KEY=... A value that goes on into a
   // call, an index or a member (`API_TOKEN = os.environ.get("API_TOKEN", "...")`,
   // `SECRET_KEY = os.environ["SECRET_KEY"]`) is an expression, not the secret, so
-  // it is left for the patterns below that read the literal inside it.
+  // it is left for the patterns below that read the literal inside it. The
+  // lookahead finds the credential word; the name is then the whole run.
   [
-    /\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Z0-9_]*)(\s*=\s*)(["']?)[^\s"'([{]+\3(?![\w$.([{"'])/g,
+    /\b(?=[A-Z0-9_]*?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?))([A-Z0-9_]+)(\s*=\s*)(["']?)[^\s"'([{]+\3(?![\w$.([{"'])/g,
     `$1$2$3${REDACTED}$3`,
   ],
   // A credential name given a quoted literal in source, as an evidence snippet
@@ -178,7 +237,7 @@ const VALUE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 /** A string with any credential-shaped value inside it replaced by `[REDACTED]`. */
 export function redactSecretValues(text: string): string {
   let out = text
-  for (const [pattern, replacement] of VALUE_PATTERNS) out = out.replace(pattern, replacement)
+  for (const rule of VALUE_RULES) out = typeof rule === 'function' ? rule(out) : out.replace(rule[0], rule[1])
   return out
 }
 
@@ -209,8 +268,9 @@ export function redactSecretValues(text: string): string {
 const USER_SEGMENT = String.raw`[^\s\/\\"'` + '`' + String.raw`)\]},;]+`
 const PATH_BOUNDARY = String.raw`[\s\/\\"'` + '`' + String.raw`)\]},;]`
 const NOT_AFTER_PATH_CHAR = String.raw`(?<![A-Za-z0-9._~-])`
-// Right after a URL's `<scheme>://<authority>`, where the path begins.
-const URL_AFTER_AUTHORITY = String.raw`(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s\/]*)`
+// A home prefix whose slash comes right after a URL's `<scheme>://<authority>`,
+// where the path begins.
+const urlHome = (home: string): string => String.raw`\/(?=${home})(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s\/]*\/)${home}`
 // A user segment inside a percent-encoded path: stops at the next escape, a
 // query or fragment delimiter, or whitespace.
 const ENCODED_SEGMENT = String.raw`[^%\s&#\/\\?"']+`
@@ -229,8 +289,8 @@ const HOME_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // left anchor above (no path character before the slash) misses
   // `vscode://file/Users/alice/x`; these match a home prefix that directly follows
   // `<scheme>://<authority>`. `file:///Users/alice` is already caught above.
-  [new RegExp(`${URL_AFTER_AUTHORITY}\\/(?:Users|home)\\/${USER_SEGMENT}`, 'gi'), '~'],
-  [new RegExp(`${URL_AFTER_AUTHORITY}\\/root(?=${PATH_BOUNDARY}|$)`, 'gi'), '~'],
+  [new RegExp(urlHome(`(?:Users|home)\\/${USER_SEGMENT}`), 'gi'), '~'],
+  [new RegExp(urlHome(`root(?=${PATH_BOUNDARY}|$)`), 'gi'), '~'],
   // A home path percent-encoded into a query or fragment
   // (`?path=%2FUsers%2Falice%2Fapp.ts`, `C%3A%5CUsers%5Calice`).
   [new RegExp(`%2F(?:Users|home)%2F${ENCODED_SEGMENT}`, 'gi'), '~'],
@@ -250,11 +310,24 @@ export function relativizeHomePaths(text: string): string {
 // before it is stored (ADR-287). Kept apart from redactSecretValues on purpose:
 // an email is not a credential, and the ledgers and edge snippets that value
 // scrub serves keep their text as it is. Idempotent: the placeholder holds no `@`.
-const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g
+const EMAIL_LOCAL_CHAR = /[A-Za-z0-9._%+-]/
 
 /** A string with every email address in it replaced by `[email]`. */
 export function redactEmails(text: string): string {
-  return text.replace(EMAIL_PATTERN, '[email]')
+  // Read out from each `@`: the local part is the run before it.
+  const domain = /@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/y
+  let out = ''
+  let last = 0
+  for (let at = text.indexOf('@'); at !== -1; at = text.indexOf('@', Math.max(at + 1, last))) {
+    let start = at
+    while (start > last && EMAIL_LOCAL_CHAR.test(text[start - 1]!)) start--
+    if (start === at) continue
+    domain.lastIndex = at
+    if (!domain.test(text)) continue
+    out += `${text.slice(last, start)}[email]`
+    last = domain.lastIndex
+  }
+  return last === 0 ? text : out + text.slice(last)
 }
 
 // How far past a clip point the scrub still reads. A credential that starts
@@ -280,19 +353,21 @@ export function redactAndClip(text: string, max: number): { text: string; cut: n
 
 type AttrValue = ReturnType<typeof sanitizeAttributes>[string]
 
-function redactAttrValue(v: AttrValue): AttrValue {
-  if (typeof v === 'string') return redactSecretValues(v)
+function redactAttrValue(v: AttrValue, cap: typeof capText): AttrValue {
+  if (typeof v === 'string') return cap(redactSecretValues(v)).text
   if (Array.isArray(v) && v.some((x) => typeof x === 'string')) {
-    return (v as unknown[]).map((x) => (typeof x === 'string' ? redactSecretValues(x) : x)) as AttrValue
+    return (v as unknown[]).map((x) => (typeof x === 'string' ? cap(redactSecretValues(x)).text : x)) as AttrValue
   }
   return v
 }
 
 /**
- * An incident record with its credential-bearing attributes dropped and any
- * credential-shaped value in its message, stack trace, or remaining attributes
- * redacted. Returns the record itself when there is nothing to change, so a
- * clean record costs no copy.
+ * An incident record with its credential-bearing attributes dropped, any
+ * credential-shaped value in its message, detail, stack trace, or remaining attributes
+ * redacted, and each of those texts held to the size cap (text-cap.ts), which a record
+ * written before the cap can be over. An identity over it is dropped rather than cut.
+ * Returns the record itself when there is nothing to change, so a clean record costs
+ * no copy.
  */
 export function scrubIncidentEvent<T extends ErrorEvent>(ev: T): T {
   let changed = false
@@ -302,7 +377,12 @@ export function scrubIncidentEvent<T extends ErrorEvent>(ev: T): T {
     const kept = sanitizeAttributes(ev.attributes)
     if (Object.keys(kept).length !== Object.keys(ev.attributes).length) changed = true
     for (const [k, v] of Object.entries(kept)) {
-      const red = redactAttrValue(v)
+      if (IDENTITY_KEYS.has(k) && (Array.isArray(v) ? (v as unknown[]).some(isOver) : isOver(v))) {
+        delete kept[k]
+        changed = true
+        continue
+      }
+      const red = redactAttrValue(v, k === 'exception.stacktrace' ? capStack : capText)
       if (red !== v && JSON.stringify(red) !== JSON.stringify(v)) {
         kept[k] = red
         changed = true
@@ -312,17 +392,13 @@ export function scrubIncidentEvent<T extends ErrorEvent>(ev: T): T {
     else delete out.attributes
   }
 
-  if (typeof ev.errorMessage === 'string') {
-    const msg = redactSecretValues(ev.errorMessage)
-    if (msg !== ev.errorMessage) {
-      out.errorMessage = msg
-      changed = true
-    }
-  }
-  if (typeof ev.exceptionStacktrace === 'string') {
-    const st = redactSecretValues(ev.exceptionStacktrace)
-    if (st !== ev.exceptionStacktrace) {
-      out.exceptionStacktrace = st
+  const texts = [['errorMessage', capText], ['errorDetail', capText], ['exceptionStacktrace', capStack]] as const
+  for (const [field, cap] of texts) {
+    const text = ev[field]
+    if (typeof text !== 'string') continue
+    const red = cap(redactSecretValues(text)).text
+    if (red !== text) {
+      out[field] = red
       changed = true
     }
   }

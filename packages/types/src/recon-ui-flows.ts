@@ -62,6 +62,12 @@ export const UiFlowRecordingSchema = z
     start: z.union([z.literal('app'), z.string().regex(/^\/\S{0,199}$/)]),
     inputs: z.record(INPUT, z.string().max(200)).default({}),
     allow: z.array(UiDestructiveClassSchema).default([]),
+    /**
+     * The routes the flow reaches beyond its start, as `METHOD /template` (recon-ui-flows.md §4b), so
+     * blast radius can pick it. Optional: a flow that names none is picked by its start route, and one
+     * with no footprint in the graph always runs.
+     */
+    reach: z.array(z.object({ method: z.string().regex(/^[A-Z]+$/), path: z.string().regex(/^\/\S{0,199}$/) }).strict()).max(40).default([]),
     steps: z.array(UiFlowStepSchema).max(60),
     anchors: z
       .object({ present: z.array(ELEMENT).default([]), absent: z.array(ELEMENT).default([]) })
@@ -95,3 +101,12 @@ export const UiDriverReplayOutputSchema = z
   })
   .strict()
 export type UiDriverReplayOutput = z.infer<typeof UiDriverReplayOutputSchema>
+
+/** A flow the graph says is missing: a new route no recording starts at or reaches (recon-ui-flows.md §4b). Never a verdict. */
+export const UiFlowDraftSchema = z.object({
+  method: z.string(),
+  path: z.string(),
+  service: z.string(),
+  reason: z.literal('new-route-without-flow'),
+})
+export type UiFlowDraft = z.infer<typeof UiFlowDraftSchema>

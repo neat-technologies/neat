@@ -71,6 +71,27 @@ describe('extraction leaves test fixtures out', () => {
     expect(nodesOf(g, NodeType.GrpcMethodNode)).toEqual([])
   })
 
+  it('leaves out a fixture app the workspace globs match, and its routes', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-fixtures-ws-'))
+    try {
+      await write(root, {
+        'package.json': JSON.stringify({ name: 'mono', private: true, workspaces: ['packages/**', 'test/fixtures/*'] }),
+        'packages/api/package.json': PKG('api'),
+        'packages/api/app.js': EXPRESS('/live'),
+        'packages/api/test/fixtures/shop/package.json': PKG('shop'),
+        'packages/api/test/fixtures/shop/server.js': EXPRESS('/orders'),
+        'test/fixtures/other/package.json': PKG('other'),
+        'test/fixtures/other/server.js': EXPRESS('/other'),
+      })
+      const g = graph()
+      await extractFromDirectory(g, root)
+      expect(nodesOf(g, NodeType.ServiceNode).map((n) => (n as { name: string }).name)).toEqual(['api'])
+      expect(nodesOf(g, NodeType.RouteNode).map((n) => (n as RouteNode).pathTemplate)).toEqual(['/live'])
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('still reads a fixture when the scan is rooted inside it', async () => {
     const g = graph()
     await extractFromDirectory(g, path.join(dir, 'api/test/fixtures/shop'))

@@ -1,0 +1,16 @@
+{
+  "app": {
+    "start": "npx turbo build --filter=@neat.is/core^... && cd packages/core && npx tsup --no-dts && node dist/server.cjs",
+    "port": 8080,
+    "ready": {
+      "path": "/health",
+      "timeoutSeconds": 240
+    },
+    "env": {
+      "HOST": "0.0.0.0",
+      "NEAT_SCAN_PATH": "../../demo",
+      "NEAT_AUTH_TOKEN": "sandbox",
+      "NEAT_PUBLIC_READ": "true"
+    }
+  }
+}

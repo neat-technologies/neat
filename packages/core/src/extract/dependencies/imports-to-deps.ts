@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs'
+import { isBuiltin } from 'node:module'
 import path from 'node:path'
 import type Parser from 'tree-sitter'
 import type { DependencyNode, GraphEdge } from '@neat.is/types'
@@ -14,7 +15,7 @@ import {
 import type { NeatGraph } from '../../graph.js'
 import { isTestPath, type DiscoveredService } from '../shared.js'
 import { recordExtractionError } from '../errors.js'
-import { loadSourceFiles, toPosix } from '../calls/shared.js'
+import { ensureFileNode, loadSourceFiles, toPosix } from '../calls/shared.js'
 import {
   collectGoImports,
   collectJsImports,
@@ -25,12 +26,15 @@ import {
   makeJsParser,
   makePyParser,
   parseSource,
+  resolveAcrossPackages,
   resolveJsImport,
   type RawImport,
   type RawPyImport,
 } from '../imports.js'
+import { buildWorkspaceIndex, type WorkspaceIndex } from '../workspace-imports.js'
 import { normalizePypiName } from './resolved.js'
 import { GO_STDLIB } from './go-mod.js'
+import { n8nCodeImports } from '../n8n/code-imports.js'
 import { findPythonDistribution, pythonTopLevelModules } from '../dependency-symbols/locate.js'
 
 // First-party imports of a package become EXTRACTED `file ──IMPORTS──▶ dep:`
@@ -46,7 +50,8 @@ import { findPythonDistribution, pythonTopLevelModules } from '../dependency-sym
 interface Hit {
   depId: string
   line: number
-  snippet: string
+  // Absent for an n8n code step, whose code is never stored.
+  snippet?: string
   specifier: string
   bindings: string[]
 }
@@ -82,6 +87,12 @@ function depsOf(graph: NeatGraph, serviceId: string): Map<string, Map<string, st
   return out
 }
 
+// The file that resolved a service's dependency, from its DEPENDS_ON edge.
+function manifestOf(graph: NeatGraph, serviceId: string, depId: string): string | undefined {
+  const id = extractedEdgeId(serviceId, depId, EdgeType.DEPENDS_ON)
+  return graph.hasEdge(id) ? (graph.getEdgeAttributes(id) as GraphEdge).evidence?.file : undefined
+}
+
 // `lodash/template` → `lodash`, `@scope/pkg/sub` → `@scope/pkg`. Null for a
 // relative, absolute or `node:` specifier, none of which is a package.
 function npmPackageName(specifier: string): string | null {
@@ -100,6 +111,7 @@ async function jsHits(
   importerDir: string,
   service: DiscoveredService,
   tsPaths: Awaited<ReturnType<typeof loadTsPathConfig>>,
+  workspace: () => Promise<WorkspaceIndex | null>,
 ): Promise<Hit[]> {
   const hits: Hit[] = []
   for (const imp of imports) {
@@ -111,6 +123,9 @@ async function jsHits(
     // A tsconfig path alias that resolves inside the service is first-party,
     // even when its prefix looks like a package name.
     if ((await resolveJsImport(imp.specifier, importerDir, service.dir, tsPaths)) !== null) continue
+    // Another package of the workspace is first-party too: its edge is a file import, never a dependency's (neat#2482).
+    const ws = await workspace()
+    if (ws && (await resolveAcrossPackages(imp.specifier, service, tsPaths, ws)) !== null) continue
     hits.push({ depId, line: imp.line, snippet: imp.snippet, specifier: imp.specifier, bindings: imp.bindings ?? [] })
   }
   return hits
@@ -194,6 +209,9 @@ export async function addDependencyImports(
   let edgesAdded = 0
   let edgesRemoved = 0
 
+  let index: WorkspaceIndex | null = null
+  // Without a scan root nothing is linked between packages, so nothing is first-party by that route either.
+  const workspace = async (): Promise<WorkspaceIndex | null> => (scanPath ? (index ??= await buildWorkspaceIndex(services, scanPath)) : null)
   for (const service of services) {
     const svcName = service.pkg.name
     if (!svcName || !graph.hasNode(service.node.id)) continue
@@ -227,8 +245,9 @@ export async function addDependencyImports(
     const goModule = golang.size
       ? ((await fs.readFile(path.join(service.dir, 'go.mod'), 'utf8').catch(() => '')).match(/^\s*module\s+"?([^\s"]+)"?/m)?.[1] ?? null)
       : null
-    const tsPaths = npm.size ? await loadTsPathConfig(service.dir) : null
+    const tsPaths = npm.size ? await loadTsPathConfig(service.dir, scanPath) : null
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
+    const found: { importer: string; relFile: string; hits: Hit[] }[] = []
 
     for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
       // Test files don't make a package reachable from what runs (ADR-065 §1).
@@ -255,13 +274,37 @@ export async function addDependencyImports(
           if (!npm.size) continue
           const imports: RawImport[] = []
           parseWith(jsParser, file.content, collectJsImports, imports)
-          hits = await jsHits(imports, npm, path.dirname(file.path), service, tsPaths)
+          hits = await jsHits(imports, npm, path.dirname(file.path), service, tsPaths, workspace)
         } else continue
       } catch (err) {
         recordExtractionError('dependency imports', file.path, err)
         continue
       }
+      found.push({ importer, relFile, hits })
+    }
 
+    // The code steps of the service's n8n exports. They run in the n8n install, so a
+    // version speaks for them only when the lockfile that resolved it resolved n8n too
+    // (static-extraction.md, "Code nodes").
+    const n8nId = npm.get('n8n')
+    const n8nLock = n8nId ? manifestOf(graph, service.node.id, n8nId) : undefined
+    if (n8nLock) {
+      for (const { relPath, imports } of await n8nCodeImports(service)) {
+        const hits: Hit[] = []
+        for (const { specifier, line, bindings } of imports) {
+          const name = isBuiltin(specifier) ? null : npmPackageName(specifier)
+          const depId = name ? npm.get(name) : undefined
+          if (depId && manifestOf(graph, service.node.id, depId) === n8nLock) hits.push({ depId, line, specifier, bindings: bindings ?? [] })
+        }
+        if (hits.length === 0) continue
+        // A security pass skips the n8n phase, so the export may have no file node yet.
+        const file = ensureFileNode(graph, svcName, service.node.id, relPath)
+        edgesAdded += file.edgesAdded
+        found.push({ importer: file.fileNodeId, relFile: relPath, hits })
+      }
+    }
+
+    for (const { importer, relFile, hits } of found) {
       // One edge per (file, dependency): the earliest line, every binding, and each
       // import's own specifier, line and bindings.
       const perDep = new Map<string, Hit>()
@@ -301,7 +344,7 @@ export async function addDependencyImports(
           evidence: {
             file: relFile,
             line: h.line,
-            snippet: h.snippet,
+            ...(h.snippet !== undefined ? { snippet: h.snippet } : {}),
             specifier: h.specifier,
             ...(importSites.length > 1 ? { importSites } : {}),
             bindings: [...new Set(h.bindings)].sort(),

@@ -2,6 +2,7 @@
 // `ReconDispatch`). Only the fields the worker reads; the rest is ignored.
 
 import { z } from 'zod'
+import { BlastRadiusCeilingSchema } from './gate.js'
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/)
 const repoPart = z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine((s) => s !== '.' && s !== '..')
@@ -22,5 +23,12 @@ export const ReconWorkerDispatchSchema = z.object({
   callbackToken: z.string().min(1).optional(),
   /** The run's revision when it was dispatched; the first callback's compare-and-swap names it. */
   revision: z.number().int().nonnegative().optional(),
+  /** The project's own blast-radius ceilings, each present only when set (ADR-325), for `neat gate --sandbox`. */
+  blastRadius: BlastRadiusCeilingSchema.optional(),
+  /** An agent pass's findings the attempt holds, fetched from `url` with the run's credential (recon-worker.md rule 12). */
+  findings: z.object({ count: z.number().int().nonnegative(), url: z.string().url() }).optional(),
+  // Present with any value, the run takes no relaxation from base's files (recon-worker.md rule 5). A
+  // string, not an enum, so a value this worker doesn't know still parses and fails closed.
+  suiteFrom: z.string().min(1).max(64).optional(),
 })
 export type ReconWorkerDispatch = z.infer<typeof ReconWorkerDispatchSchema>

@@ -16,6 +16,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { EdgeEvidence, ExtractionCoverage } from '@neat.is/types'
 import { appendLedgerRecords } from '../ledger-write.js'
+import { TextLimitError } from '../safe-parse.js'
 
 export interface ExtractionError {
   // Producer name (e.g. "http", "services", "infra docker-compose"). Stable
@@ -34,6 +35,8 @@ export interface ExtractionError {
   // Discriminator for `errors.ndjson` consumers — separates extract failures
   // from OTel error events that share the same file (ADR-033).
   source: 'extract'
+  // The file was past a limit in safe-parse.ts, so nothing in it was read.
+  refused?: true
 }
 
 const sink: ExtractionError[] = []
@@ -47,6 +50,8 @@ export function recordExtractionError(
   err: unknown,
 ): void {
   const e = err instanceof Error ? err : new Error(String(err))
+  const refused = e instanceof TextLimitError
+  if (refused && e.file) file = e.file
   sink.push({
     producer,
     file,
@@ -54,10 +59,19 @@ export function recordExtractionError(
     stack: e.stack,
     ts: new Date().toISOString(),
     source: 'extract',
+    ...(refused ? { refused: true as const } : {}),
   })
   // Visible warn preserved (pre-ADR-065 callers logged this). Banners
   // aggregate, but per-file context still useful for tail -f sessions.
   console.warn(`[neat] ${producer} skipped ${file}: ${e.message}`)
+}
+
+// The files a pass refused as past a limit, each once, relative to the scan with forward slashes.
+export function refusedFilesOf(errors: readonly ExtractionError[], scanPath: string): string[] {
+  const shown = errors
+    .filter((e) => e.refused)
+    .map((e) => (path.isAbsolute(e.file) ? path.relative(scanPath, e.file) : e.file).split(path.sep).join('/') || '.')
+  return [...new Set(shown)].sort()
 }
 
 // Drain all queued errors. Idempotent — subsequent calls return an empty
@@ -119,6 +133,7 @@ export async function writeExtractionHealth(
   errors: ExtractionError[],
   healthPath: string,
   now: string = new Date().toISOString(),
+  routePrefixGaps: UnresolvedRoutePrefixNote[] = [],
 ): Promise<void> {
   const byProducer: Record<string, number> = {}
   for (const e of errors) byProducer[e.producer] = (byProducer[e.producer] ?? 0) + 1
@@ -127,6 +142,14 @@ export async function writeExtractionHealth(
     byProducer,
     files: errors.slice(0, HEALTH_FILE_SAMPLE).map((e) => e.file),
     updatedAt: now,
+  }
+  // Absent on a pass with no gap, so a service with no Python mounts reads as
+  // it always has.
+  if (routePrefixGaps.length > 0) {
+    coverage.unresolvedRoutePrefixes = {
+      count: routePrefixGaps.length,
+      items: routePrefixGaps.slice(0, HEALTH_FILE_SAMPLE),
+    }
   }
   await fs.mkdir(path.dirname(healthPath), { recursive: true })
   await fs.writeFile(healthPath, JSON.stringify(coverage), 'utf8')
@@ -169,6 +192,33 @@ export function isStrictExtractionEnabled(): boolean {
 export function formatExtractionBanner(count: number): string {
   if (count === 1) return `[neat] 1 file skipped due to parse errors`
   return `[neat] ${count} files skipped due to parse errors`
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// #2270: route mount prefixes left unresolved.
+//
+// A FastAPI / Flask route under a mount prefix NEAT can't resolve statically (an
+// env-only value, a computed string) keeps the prefix the per-file reader
+// composes, so its RouteNode won't fuse with the span's full path. The gap is
+// recorded here with its reason rather than guessed, and lands on the
+// extraction-health sidecar (`coverage.unresolvedRoutePrefixes` on /health).
+
+export interface UnresolvedRoutePrefixNote {
+  service: string
+  file: string
+  line: number
+  expression: string
+  reason: string
+}
+
+const routePrefixSink: UnresolvedRoutePrefixNote[] = []
+
+export function noteUnresolvedRoutePrefix(note: UnresolvedRoutePrefixNote): void {
+  routePrefixSink.push(note)
+}
+
+export function drainUnresolvedRoutePrefixes(): UnresolvedRoutePrefixNote[] {
+  return routePrefixSink.splice(0, routePrefixSink.length)
 }
 
 // ─────────────────────────────────────────────────────────────────────────

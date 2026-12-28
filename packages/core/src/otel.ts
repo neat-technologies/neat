@@ -16,6 +16,16 @@ import {
 } from './otlp-wire.js'
 import { normalizeEnv } from '@neat.is/types'
 import { tableFromSqlStatement, columnsFromSqlStatement } from './identity/sql-table.js'
+import {
+  ingestRedactionEnabled,
+  maskStatementAttributes,
+  redactDbErrorsInRequest,
+  statementPairKey,
+} from './otel-redact.js'
+import { limitOtlpRequest, refusedMessage, type SpanCut } from './otlp-limits.js'
+import { capText, cutNote } from './text-cap.js'
+import { redactSecretValues } from './credential-scrub.js'
+import { MAX_STATEMENT_CHARS, statementsAreMasked, type DbErrorMessages } from '@neat.is/types/redact'
 
 export type { OtlpTracesRequest } from './otlp-wire.js'
 
@@ -76,6 +86,8 @@ export interface ParsedSpan {
   // Convenience accessors for the attributes #8 cares about.
   dbSystem?: string
   dbName?: string
+  // `db.namespace` as sent (semconv 1.26+); ingest maps it to a database name.
+  dbNamespace?: string
   // The collection a `db.system: mongodb` span operated on (ADR-148). The
   // mongodb / mongoose instrumentation sets `db.collection.name` in the stable
   // convention, `db.mongodb.collection` in the older one — read the first, fall
@@ -92,6 +104,14 @@ export interface ParsedSpan {
   // subquery degrade, or a shape the parser doesn't read). Merged onto the
   // `sql-table` node as OBSERVED column attributes in handleSpan.
   dbColumns?: string[]
+  // The nested-span pairing key for this span's statement (ingest/db-span-pair.ts):
+  // a hash of the statement's shape taken before its literals were masked, so the
+  // pairing is the same with ingest redaction on or off (otel-ingest.md, #2384).
+  dbStatementKey?: string
+  // A Prisma engine query span with no `db.system` (Prisma before 6: scope
+  // `prisma`, name `prisma:engine:db_query`, only `db.statement`). Ingest maps
+  // it onto the service's declared Prisma datasource (otel-ingest.md, #2271).
+  prismaQuery?: boolean
   // The served route + method off a SERVER span (#576). `http.route` is the
   // templated path the router matched (`/users/{id}`); the method is the stable
   // `http.request.method`, falling back to the legacy `http.method`. handleSpan
@@ -525,8 +545,45 @@ function grpcFromHttpRoute(
   return { rpcService: m[1]!, rpcMethod: m[2]! }
 }
 
-export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
+// Prisma's own instrumentation scope and its engine query span name, the pair
+// that identifies a host-less Prisma query (otel-ingest.md, #2271).
+const PRISMA_SCOPE = 'prisma'
+const PRISMA_DB_QUERY_SPAN = 'prisma:engine:db_query'
+
+export interface ParseOtlpOptions {
+  // Ingest redaction of database error text and statement literals
+  // (otel-ingest.md, #2384). Defaults to NEAT_INGEST_REDACT_DB, on unless off.
+  redact?: boolean
+  // The per-trace memory of redacted messages. Defaults to the daemon's own.
+  memory?: DbErrorMessages
+  // Told how many spans the size limits refused, when any were, for the reply.
+  onRefused?: (spans: number) => void
+}
+
+// Finishes the cut of a statement over the size limit, once it has been read and masked.
+// Masking keeps only its own first part, and would read the note as SQL. A statement that
+// isn't masked (a Redis command, or masking turned off) is scrubbed whole and cut. One that
+// is can read the same after it, when its start holds no literal.
+function capStatements(attrs: Record<string, AttributeValue>, cut: SpanCut, asRead: Record<string, AttributeValue>, masked: boolean): void {
+  for (const [key, sent] of cut.statements) {
+    const text = attrs[key]
+    if (typeof text !== 'string') continue
+    const read = Math.min(String(asRead[key]).length, MAX_STATEMENT_CHARS)
+    attrs[key] = !masked ? capText(redactSecretValues(sent)).text : `${text} ${cutNote(sent.length - read, sent.length)}`
+  }
+}
+
+export function parseOtlpRequest(request: OtlpTracesRequest, opts: ParseOtlpOptions = {}): ParsedSpan[] {
   const out: ParsedSpan[] = []
+  // First of all, so nothing below reads a field past the size limit
+  // (otel-ingest.md, §Ingest caps the size of a text field).
+  const { body, cuts, refused } = limitOtlpRequest(request)
+  if (refused > 0) opts.onRefused?.(refused)
+  // Before anything reads a span: every door calls this function, and every
+  // sink reads what it returns (otel-ingest.md, §Ingest redacts database error
+  // text and statement literals before anything is stored).
+  const redact = opts.redact ?? ingestRedactionEnabled()
+  const replaced = redact ? redactDbErrorsInRequest(body, opts.memory, cuts) : undefined
   for (const rs of body.resourceSpans ?? []) {
     const resourceAttrs = attrsToRecord(rs.resource?.attributes)
     // OTel spec requires SDKs to set `service.name`, but customised exporters
@@ -548,8 +605,10 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
         : undefined
 
     for (const ss of rs.scopeSpans ?? []) {
-      for (const span of ss.spans ?? []) {
+      for (const original of ss.spans ?? []) {
+        const span = replaced?.get(original) ?? original
         const attrs = attrsToRecord(span.attributes)
+        const cut = cuts.get(original)
         // Opentracing / Jaeger gRPC spans name the method in the operation name, not
         // rpc.* — recover it so the gRPC method fusion reaches them (#1427).
         const grpcFromName = grpcFromSpanName(attrs, span.name)
@@ -566,6 +625,16 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
               ? (attrs['db.query.text'] as string)
               : undefined
         const dbSystemName = normalizeDbSystem(attrs)
+        // Read from the unmasked statement here, then mask: the table, the
+        // columns and the pairing key never see the masked text.
+        // A cut statement names neither: the part left out can hold a join.
+        const wholeSql = cut && cut.statements.size > 0 ? undefined : dbSqlText
+        const dbTableFromSql = wholeSql ? (tableFromSqlStatement(wholeSql) ?? undefined) : undefined
+        const dbColumnsFromSql = wholeSql ? columnsFromSqlStatement(wholeSql) : undefined
+        const dbStatementKey = dbSqlText !== undefined ? statementPairKey(dbSqlText) : undefined
+        const asRead = cut ? { ...attrs } : attrs
+        if (redact) maskStatementAttributes(attrs, ss.scope?.name)
+        if (cut) capStatements(attrs, cut, asRead, redact && statementsAreMasked(asRead, ss.scope?.name))
         // The ORM's own resolved table, emitted directly as `db.sql.table` (old
         // semconv) or, for a relational system, `db.collection.name` (new semconv).
         // Ground truth — no SELECT*/join/CTE parse degradation. mongodb keeps
@@ -593,14 +662,22 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
           attributes: attrs,
           dbSystem: dbSystemName,
           dbName: typeof attrs['db.name'] === 'string' ? (attrs['db.name'] as string) : undefined,
+          // The stable name current instrumentations emit; what it means per
+          // engine is ingest's call (databaseNameFromNamespace, #2379).
+          dbNamespace: typeof attrs['db.namespace'] === 'string' ? (attrs['db.namespace'] as string) : undefined,
           dbCollection:
             typeof attrs['db.collection.name'] === 'string'
               ? (attrs['db.collection.name'] as string)
               : typeof attrs['db.mongodb.collection'] === 'string'
                 ? (attrs['db.mongodb.collection'] as string)
                 : undefined,
-          dbTable: directDbTable ?? (dbSqlText ? (tableFromSqlStatement(dbSqlText) ?? undefined) : undefined),
-          dbColumns: dbSqlText ? columnsFromSqlStatement(dbSqlText) : undefined,
+          dbTable: directDbTable ?? dbTableFromSql,
+          dbColumns: dbColumnsFromSql,
+          ...(dbStatementKey !== undefined ? { dbStatementKey } : {}),
+          prismaQuery:
+            ss.scope?.name === PRISMA_SCOPE && span.name === PRISMA_DB_QUERY_SPAN && dbSystemName === undefined
+              ? true
+              : undefined,
           httpRoute:
             typeof attrs['http.route'] === 'string' ? (attrs['http.route'] as string) : undefined,
           httpMethod:
@@ -668,9 +745,17 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
 export interface OtelReceiver {
   app: FastifyInstance
   // Resolves once every span enqueued so far has been handed to opts.onSpan.
-  // Test seam — production code never awaits this.
+  // The daemon's stop() awaits it after closing the listener; tests use it too.
   flushPending: () => Promise<void>
+  // Spans accepted but not yet applied: queued, plus any a handler is still on.
+  pendingCount: () => number
+  // Empty both queues and return pendingCount() as it was. A handler already
+  // running can't be cancelled; this only stops the spans behind it.
+  dropPending: () => number
 }
+
+/** The receiver plus its queue controls, as buildOtelReceiver returns it. */
+export type OtelReceiverApp = FastifyInstance & Omit<OtelReceiver, 'app'>
 
 // Lazy-loaded protobuf decoder for ExportTraceServiceRequest. The bundled
 // .proto tree at packages/core/proto/ is shared with the gRPC receiver
@@ -776,7 +861,7 @@ function decompressorForEncoding(encoding: string): Transform | null {
 
 export async function buildOtelReceiver(
   opts: BuildOtelReceiverOptions,
-): Promise<FastifyInstance & { flushPending: () => Promise<void> }> {
+): Promise<OtelReceiverApp> {
   const app = Fastify({
     logger: false,
     bodyLimit: opts.bodyLimit ?? 16 * 1024 * 1024,
@@ -864,6 +949,8 @@ export async function buildOtelReceiver(
   // observable effect.
   const queue: ParsedSpan[] = []
   let draining = false
+  // Spans a handler has taken off a queue and not yet finished with.
+  let inFlight = 0
   let drainPromise: Promise<void> = Promise.resolve()
 
   const drain = async (): Promise<void> => {
@@ -872,10 +959,13 @@ export async function buildOtelReceiver(
     try {
       while (queue.length > 0) {
         const span = queue.shift()!
+        inFlight++
         try {
           await opts.onSpan(span)
         } catch (err) {
           console.warn(`[neat] otel handler error: ${(err as Error).message}`)
+        } finally {
+          inFlight--
         }
       }
     } finally {
@@ -906,6 +996,7 @@ export async function buildOtelReceiver(
     try {
       while (projectQueue.length > 0) {
         const { project, span } = projectQueue.shift()!
+        inFlight++
         try {
           if (opts.onProjectSpan) {
             await opts.onProjectSpan(project, span)
@@ -914,6 +1005,8 @@ export async function buildOtelReceiver(
           }
         } catch (err) {
           console.warn(`[neat] otel handler error: ${(err as Error).message}`)
+        } finally {
+          inFlight--
         }
       }
     } finally {
@@ -1050,7 +1143,8 @@ export async function buildOtelReceiver(
     if (!result.ok) {
       return reply.code(result.code).send({ error: result.error })
     }
-    const spans = parseOtlpRequest(result.body)
+    let refused = 0
+    const spans = parseOtlpRequest(result.body, { onRefused: (n) => (refused = n) })
     for (const s of spans) warnLegacyEndpoint(s.service)
     if (opts.onErrorSpanSync) await writeErrorSpans(spans, opts.onErrorSpanSync)
     enqueue(spans)
@@ -1063,8 +1157,12 @@ export async function buildOtelReceiver(
     // so a routable span in a mixed batch still lands.
     if (opts.classifyBareRoutability) {
       const { rejected, message } = opts.classifyBareRoutability(spans)
-      if (rejected > 0) return sendOtlpPartial(reply, result.flavor, rejected, message)
+      if (rejected > 0) {
+        const why = refused > 0 ? `${message ?? ''} ${refusedMessage(refused)}`.trim() : message
+        return sendOtlpPartial(reply, result.flavor, rejected + refused, why)
+      }
     }
+    if (refused > 0) return sendOtlpPartial(reply, result.flavor, refused, refusedMessage(refused))
     return sendOtlpSuccess(reply, result.flavor)
   })
 
@@ -1086,11 +1184,13 @@ export async function buildOtelReceiver(
     if (!result.ok) {
       return reply.code(result.code).send({ error: result.error })
     }
-    const spans = parseOtlpRequest(result.body)
+    let refused = 0
+    const spans = parseOtlpRequest(result.body, { onRefused: (n) => (refused = n) })
     const projectWriter = opts.onProjectErrorSpanSync
     if (projectWriter) await writeErrorSpans(spans, (span) => projectWriter(project, span), project)
     else if (opts.onErrorSpanSync) await writeErrorSpans(spans, opts.onErrorSpanSync, project)
     enqueueProject(project, spans)
+    if (refused > 0) return sendOtlpPartial(reply, result.flavor, refused, refusedMessage(refused))
     return sendOtlpSuccess(reply, result.flavor)
   })
 
@@ -1098,13 +1198,20 @@ export async function buildOtelReceiver(
   // separate handle. The cast goes through `unknown` because Fastify's typing
   // is parameterised over the raw server type and the simple intersection
   // confuses TS's structural narrowing.
-  const decorated = app as unknown as FastifyInstance & { flushPending: () => Promise<void> }
+  const decorated = app as unknown as OtelReceiverApp
   decorated.flushPending = async () => {
     // Settle both drain chains, then loop until both queues are fully empty
     // (a span enqueued mid-flush would otherwise be missed).
     while (queue.length > 0 || draining || projectQueue.length > 0 || projectDraining) {
       await Promise.all([drainPromise, projectDrainPromise])
     }
+  }
+  decorated.pendingCount = () => queue.length + projectQueue.length + inFlight
+  decorated.dropPending = () => {
+    const n = decorated.pendingCount()
+    queue.length = 0
+    projectQueue.length = 0
+    return n
   }
   return decorated
 }
