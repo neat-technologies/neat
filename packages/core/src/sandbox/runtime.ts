@@ -303,6 +303,10 @@ export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
 export const BROWSERS_PATH = '/ms-playwright'
 /** Where NEAT's own playwright-core goes while it runs: root-owned, made fresh, removed after. */
 export const PLAYWRIGHT_TOOL_DIR = '/opt/neat-playwright'
+// The Node that runs it, whatever Node the repo is on: on Node 26, playwright-core 1.59 and older
+// never finishes unpacking a browser (neat#2504). Node 24.24.0, by the digest of its multi-arch index.
+export const PLAYWRIGHT_NODE_IMAGE = 'node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202'
+const PLAYWRIGHT_NODE = '/opt/neat-node'
 
 /**
  * npm flags for a package NEAT fetches itself into `dir` (sandbox-qa.md section 1): the public
@@ -326,10 +330,11 @@ export function neatFetchFlags(dir: string): string {
 export function browserDockerfile(baseImage: string, setup: BrowserSetup): string {
   if (setup.version === null || !EXACT_VERSION.test(setup.version)) throw new Error('no valid Playwright version to install browsers for')
   const names = setup.browsers.filter((b) => b === 'chromium' || b === 'firefox' || b === 'webkit').join(' ')
-  const cli = `node ${PLAYWRIGHT_TOOL_DIR}/node_modules/playwright-core/cli.js`
+  const cli = `${PLAYWRIGHT_NODE} ${PLAYWRIGHT_TOOL_DIR}/node_modules/playwright-core/cli.js`
   return [
     `FROM ${baseImage}`,
     'USER root',
+    `COPY --from=${PLAYWRIGHT_NODE_IMAGE} /usr/local/bin/node ${PLAYWRIGHT_NODE}`,
     [
       `test ! -e ${PLAYWRIGHT_TOOL_DIR}`,
       `install -d -o root -g root -m 0755 ${PLAYWRIGHT_TOOL_DIR}`,
@@ -338,7 +343,7 @@ export function browserDockerfile(baseImage: string, setup: BrowserSetup): strin
       `npm install ${neatFetchFlags(PLAYWRIGHT_TOOL_DIR)} --ignore-scripts playwright-core@${setup.version}`,
       `${cli} install-deps ${names}`,
       `PLAYWRIGHT_BROWSERS_PATH=${BROWSERS_PATH} ${cli} install ${names}`,
-      `rm -rf ${PLAYWRIGHT_TOOL_DIR}`,
+      `rm -rf ${PLAYWRIGHT_TOOL_DIR} ${PLAYWRIGHT_NODE}`,
       `chmod -R a+rX ${BROWSERS_PATH}`,
     ].reduce((line, step) => (line ? `${line} && ${step}` : `RUN ${step}`), ''),
     `ENV PLAYWRIGHT_BROWSERS_PATH=${BROWSERS_PATH}`,
