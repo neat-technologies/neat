@@ -94,14 +94,14 @@ describe('browsers for tests that drive one', () => {
     await write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n')
     await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
     await write('apps/api/package.json', { name: 'api', scripts: { test: 'node --test' } })
-    await write('apps/site/package.json', { name: 'site', scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '^1.50.0' } })
+    await write('apps/site/package.json', { name: 'site', scripts: { test: 'playwright test' }, devDependencies: { '@playwright/test': '^1.50.0' } })
     expect(await findBrowsers(dir)).toEqual({ browsers: ['chromium'], version: '1.50.0', why: null })
     await write('apps/site/playwright.config.ts', "projects: [{ use: devices['Desktop Firefox'] }, { use: devices['Desktop Safari'] }]")
     expect(await findBrowsers(dir)).toEqual({ browsers: ['chromium', 'firefox', 'webkit'], version: '1.50.0', why: null })
   })
 
   it('reads the version from npm and Yarn lockfiles too', async () => {
-    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { playwright: '1.49.1' } })
+    await write('package.json', { scripts: { test: 'playwright test' }, devDependencies: { playwright: '1.49.1' } })
     await write('package-lock.json', { packages: { '': {}, 'node_modules/playwright-core': { version: '1.49.1' } } })
     expect(await findBrowsers(dir)).toMatchObject({ version: '1.49.1' })
     await fs.rm(path.join(dir, 'package-lock.json'))
@@ -110,7 +110,7 @@ describe('browsers for tests that drive one', () => {
   })
 
   it('accepts only one strict exact version from the lockfile, and says why otherwise', async () => {
-    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { playwright: '1' } })
+    await write('package.json', { scripts: { test: 'playwright test' }, devDependencies: { playwright: '1' } })
     expect(await findBrowsers(dir)).toMatchObject({ version: null, why: expect.stringContaining('no lockfile') })
     await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0') + PNPM_LOCK('1.51.0').split('packages:')[1])
     expect(await findBrowsers(dir)).toMatchObject({ version: null, why: expect.stringContaining('more than one') })
@@ -147,7 +147,7 @@ describe('browsers for tests that drive one', () => {
   it('never runs a root step after the repo has entered the image, in any planned chain (sandbox-qa.md section 1)', async () => {
     // Every chain NEAT plans: the browser base then the tests image, and the app image (with its
     // build) then the attach layer. Once a COPY of the checkout has happened, no USER root may follow.
-    await write('package.json', { scripts: { start: 'next start', build: 'next build', test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
+    await write('package.json', { scripts: { start: 'next start', build: 'next build', test: 'playwright test' }, devDependencies: { '@playwright/test': '1.50.0' } })
     await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
     const tests = await planTests(dir)
     const app = await planImage(dir)
@@ -171,7 +171,7 @@ describe('browsers for tests that drive one', () => {
   })
 
   it('runs the tests in the browser layer, offline as always', async () => {
-    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
+    await write('package.json', { scripts: { test: 'playwright test' }, devDependencies: { '@playwright/test': '1.50.0' } })
     await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
     const docker = recordingDocker()
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
@@ -185,7 +185,7 @@ describe('browsers for tests that drive one', () => {
   })
 
   it("is unknown on NEAT's side, never a fail, when the browsers cannot be installed", async () => {
-    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
+    await write('package.json', { scripts: { test: 'playwright test' }, devDependencies: { '@playwright/test': '1.50.0' } })
     await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
     const docker = recordingDocker({ failBrowsers: true })
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
@@ -196,7 +196,7 @@ describe('browsers for tests that drive one', () => {
   })
 
   it("is unknown on NEAT's side, with no browser build, when the lockfile gives no valid version", async () => {
-    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
+    await write('package.json', { scripts: { test: 'playwright test' }, devDependencies: { '@playwright/test': '1.50.0' } })
     const docker = recordingDocker()
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
     expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })

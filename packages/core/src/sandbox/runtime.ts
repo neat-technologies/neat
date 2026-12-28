@@ -3,6 +3,7 @@ import path from 'node:path'
 import semver from 'semver'
 import { parse as parseToml } from 'smol-toml'
 import { expandWorkspaceGlobs } from '../extract/services.js'
+import { checkoutReaches, runsEachTest, testScriptReaches } from './playwright-use.js'
 import { everyWorkspace, monorepoGlobs, packageManagerOf, readWorkspaces, scopedTestCommand } from './test-scope.js'
 import type { GateTestRunner } from '@neat.is/types'
 
@@ -263,13 +264,16 @@ export async function lockedPlaywrightVersions(dir: string): Promise<string[] | 
 
 /**
  * Whether the checkout's tests drive a browser, and which: the first package, the root and then
- * each workspace, that has a test script and depends on Playwright. Chromium always; Firefox and
+ * each workspace, that depends on Playwright and has a test script that can reach it. Chromium always; Firefox and
  * WebKit when that package's Playwright config mentions them. The version is the one playwright-core
  * the lockfile resolved, accepted only as a strict exact version. Null when no package does.
  */
 export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
   const globs = await monorepoGlobs(dir)
   const dirs = [dir, ...(globs ? await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!'))) : [])]
+  // The root's test script runs more in the workspaces than each one's own tests, or may.
+  let rootReaches = false
+  let namedInCode: boolean | null = null
   for (const abs of dirs) {
     const raw = await readText(path.join(abs, 'package.json'))
     if (raw === null) continue
@@ -281,8 +285,11 @@ export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
     }
     const test = pkg.scripts?.test
     if (typeof test !== 'string' || test.trim() === '' || test.includes('no test specified')) continue
+    const reaches = testScriptReaches(pkg)
+    if (abs === dir) rootReaches = reaches && !runsEachTest(test)
     const deps = new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})])
     if (!PLAYWRIGHT_PACKAGES.some((p) => deps.has(p))) continue
+    if (!reaches && !rootReaches && !(namedInCode ??= await checkoutReaches(dir))) continue
     let config = ''
     for (const name of PLAYWRIGHT_CONFIGS) config += (await readText(path.join(abs, name))) ?? ''
     const browsers: BrowserSetup['browsers'] = ['chromium']
