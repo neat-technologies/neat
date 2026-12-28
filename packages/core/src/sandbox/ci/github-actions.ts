@@ -2,7 +2,7 @@ import { minimatch } from 'minimatch'
 import { isImageReference } from '../compose-plan.js'
 import type { CiFiles, CiJobPlan, CiMatrixChoice, CiPackageManager, CiPathFilter, CiRead, CiRuntime, CiRuntimeName, CiService, CiStep, CiSuite, CiTool, CiUnread, CiUnreadWhy } from './plan.js'
 import { condition, resolveText, WORKSPACE, type Scope } from './expressions.js'
-import { blocker, bySuite, classify, ignoresFailure, limitedTo, splitScript, suiteOf, suiteRank, usesGitHistory, usesRunnerVariable, type Unit } from './shell.js'
+import { blocker, bySuite, classify, ignoresFailure, installsOnly, limitedTo, splitScript, suiteOf, suiteRank, usesGitHistory, usesRunnerVariable, type Unit } from './shell.js'
 import { isRec, own, parseCiYaml, scalarText, type Rec } from './yaml.js'
 
 // The GitHub Actions reader (sandbox-qa.md section 3, ADR-326). Pure: it is given the workflow
@@ -274,8 +274,9 @@ interface JobState {
   runtimes: CiRuntime[]
   pm: CiPackageManager | null
   tools: CiTool[]
-  steps: Array<CiStep & { at: number }>
-  unread: Array<Omit<CiUnread, 'tests'> & { at: number; tests: boolean }>
+  steps: Array<CiStep & { at: number; order: number }>
+  /** `order` counts commands read so far, so two commands of one step can be told apart. */
+  unread: Array<Omit<CiUnread, 'tests'> & { at: number; tests: boolean; order: number }>
 }
 
 function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy } | { plan: CiJobPlan | null; lost: CiUnread[] } {
@@ -292,6 +293,9 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
   if (runs === 'no') return { plan: null, lost: [] }
   if (!onLinux(own(raw, 'runs-on'), scope(jobEnv))) return { why: 'not-linux' }
 
+  const jobMayFail = own(raw, 'continue-on-error')
+  if (jobMayFail !== undefined && jobMayFail !== null && condition(jobMayFail, scope(jobEnv)) !== 'no') return { why: 'ignored-failure' }
+
   const st: JobState = { runtimes: [], pm: null, tools: [], steps: [], unread: [] }
   const container = own(raw, 'container')
   if (container !== undefined && container !== null) {
@@ -299,7 +303,7 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
     const image = resolveText(scalarText(named) ?? '', scope(jobEnv))
     const official = image.ok ? image.text.match(/^(?:docker\.io\/)?(?:library\/)?(node|python|golang):v?(\d+(?:\.\d+)*)/) : null
     if (official) st.runtimes.push({ name: official[1] === 'golang' ? 'go' : (official[1] as CiRuntimeName), version: official[2]!, file: null })
-    else st.unread.push({ file, job, why: 'own-container', at: 0, tests: false })
+    else st.unread.push({ file, job, why: 'own-container', at: 0, tests: false, order: 0 })
   }
 
   const defaults = runDefaults(own(raw, 'defaults')) ?? {}
@@ -311,7 +315,7 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
   for (const [i, step] of steps.slice(0, MAX_STEPS).entries()) {
     if (!isRec(step)) continue
     const at = i + 1
-    const lose = (why: CiUnreadWhy, tests = false): void => void st.unread.push({ file, job, step: at, why, at, tests })
+    const lose = (why: CiUnreadWhy, tests = false): void => void st.unread.push({ file, job, step: at, why, at, tests, order: st.steps.length })
     const uses = scalarText(own(step, 'uses'))
     const run = scalarText(own(step, 'run'))
     const stepValues = own(step, 'env')
@@ -385,7 +389,7 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
   // Tests that all sit in a dot folder are the repo's own tooling's.
   const beside = isBeside(file, job, resolvedOr(own(raw, 'name'), scope(jobEnv))) || (tests.length > 0 && tests.every((t) => /^\.[^/.]/.test(t.cwd)))
   const main = !beside && suiteGroup(suiteOf(jobTitle) ?? 'plain') === 0
-  const seen = ({ at: _at, tests, ...u }: JobState['unread'][number]): CiUnread => (tests && main ? { ...u, tests: true as const } : u)
+  const seen = ({ at: _at, order: _order, tests, ...u }: JobState['unread'][number]): CiUnread => (tests && main ? { ...u, tests: true as const } : u)
   const lost = st.unread.filter((u) => u.tests).map(seen)
   // A job named for the unit tests, with none found in it, holds them in the step that says so.
   if (tests.length === 0 && lost.length === 0 && namesMainTests(job, raw)) {
@@ -402,10 +406,14 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
   const services = readServices(own(raw, 'services'), scope(jobEnv))
   const started = (at: number): boolean => services.list.length > 0 || services.lost || st.unread.some((u) => u.at < at && (u.why === 'needs-docker' || u.why === 'local-action' || u.why === 'background-process'))
   const kept = tests.filter((t) => t.suite === suite || (t.suite !== 'e2e' && !(suiteGroup(suite) === 0 && t.suite === 'integration' && started(t.at))))
-  for (const t of tests) if (!kept.includes(t)) st.unread.push({ file, job, step: t.at, why: t.suite === 'integration' ? 'needs-service' : 'slower-suite', at: 0, tests: false })
-  const last = kept[kept.length - 1]!.at
-  const keep = st.steps.filter((s) => (s.kind === 'test' ? kept.includes(s) : s.at <= last))
-  const unread = st.unread.filter((u) => u.at <= last || u.tests).map(seen)
+  for (const t of tests) if (!kept.includes(t)) st.unread.push({ file, job, step: t.at, why: t.suite === 'integration' ? 'needs-service' : 'slower-suite', at: 0, tests: false, order: 0 })
+  const end = kept[kept.length - 1]!
+  // One command outside the closed list before the tests, and none of the job is used.
+  const stranger = st.unread.find((u) => u.why === 'unknown-command' && u.order <= end.order)
+  if (stranger) return { plan: null, lost: [seen({ ...stranger, tests: true })] }
+  const last = end.at
+  const keep = st.steps.filter((s) => (s.kind === 'test' ? kept.includes(s) : s.order < end.order))
+  const unread = st.unread.filter((u) => u.why !== 'unknown-command' && (u.at <= last || u.tests)).map(seen)
   if (services.lost) unread.push({ file, job, why: 'service' })
   const matrix: CiMatrixChoice | null = Object.keys(entry).length > 0 ? { entry: flat(entry), of, same: true } : null
   return {
@@ -417,7 +425,7 @@ function readEntry(input: JobInput, entry: Rec, of: number): { why: CiUnreadWhy 
       runtimes: st.runtimes,
       packageManager: st.pm,
       tools: st.tools,
-      steps: keep.map(({ at: _at, ...s }) => s),
+      steps: keep.map(({ at: _at, order: _order, ...s }) => s),
       services: services.list,
       matrix,
       paths: trigger.paths,
@@ -478,23 +486,23 @@ function readScript(
   const split = splitScript(s.text)
   if (!split.ok) {
     // A script with a loop or a function in it is one command, when it does one kind of thing.
-    const kinds = new Set(split.whole.split('\n').map((l) => classify(l.trim())).filter((k) => k.kind !== 'skip' && k.kind !== 'prepare').map((k) => k.kind))
+    const kinds = new Set(split.whole.split('\n').map((l) => classify(l.trim())).filter((k) => k.kind !== 'skip' && k.kind !== 'prepare' && !(k.kind === 'unread' && k.why === 'unknown-command')).map((k) => k.kind))
     const tests = kinds.has('test')
-    const why = stopper(split.whole, s.env, tests)
+    const why = stopper(split.whole, s.env, tests, true)
     if (why) return lose(why, tests)
     if (tests && kinds.size > 1) return lose('script', true)
-    const step = { script: split.whole, cwd: s.cwd, env: s.env.env, pipefail: s.pipefail, at: s.at }
+    const step = { script: split.whole, cwd: s.cwd, env: s.env.env, pipefail: s.pipefail, at: s.at, order: st.steps.length }
     if (tests) {
       const suite = split.whole.split('\n').map((l) => classify(l.trim())).flatMap((k) => (k.kind === 'test' ? [k.suite] : [])).sort(bySuite)[0]!
       st.steps.push({ ...step, kind: 'test', suite: stepSuite(suite, s.name, s.words) })
-    } else st.steps.push({ ...step, kind: kinds.has('install') ? 'install' : kinds.has('build') ? 'build' : 'prepare' })
+    } else lose('unknown-command')
     return
   }
   for (const u of split.units) {
     const kind = classify(u.script)
     if (kind.kind === 'skip') continue
     const tests = kind.kind === 'test'
-    if (kind.kind === 'unread') {
+    if (kind.kind === 'unread' && kind.why !== 'unknown-command') {
       lose(kind.why, kind.why === 'other-runtime')
       continue
     }
@@ -510,16 +518,21 @@ function readScript(
       continue
     }
     // The root step that makes pnpm and Yarn available is the image's own (section 3).
-    if (/^corepack\s+enable\b/.test(u.script)) continue
+    if (/^corepack\s+enable(?:\s+(?:pnpm|yarn|npm))*$/.test(u.script)) continue
     const script = [...u.prelude, u.script].join('\n')
-    const step = { script, cwd, env: s.env.env, pipefail: s.pipefail, at: s.at }
+    // An install has the network, so it is that and nothing else.
+    if (kind.kind === 'unread' || (kind.kind === 'install' && !installsOnly(script))) {
+      lose('unknown-command')
+      continue
+    }
+    const step = { script, cwd, env: s.env.env, pipefail: s.pipefail, at: s.at, order: st.steps.length }
     if (tests) st.steps.push({ ...step, kind: 'test', suite: stepSuite(kind.suite, s.name, s.words) })
     else st.steps.push({ ...step, kind: kind.kind })
   }
 }
 
 /** What stops a command, whatever it does, or null. */
-function stopper(script: string, env: EnvRead, tests: boolean): CiUnreadWhy | null {
+function stopper(script: string, env: EnvRead, tests: boolean, whole = false): CiUnreadWhy | null {
   const blocked = blocker(script)
   if (blocked) return blocked
   if (usesRunnerVariable(script)) return 'runner-variable'
@@ -528,7 +541,7 @@ function stopper(script: string, env: EnvRead, tests: boolean): CiUnreadWhy | nu
     if (used.length > 0) return used.includes(true) ? 'secret' : 'expression'
   }
   if (tests && usesGitHistory(script)) return 'git-history'
-  if (tests && ignoresFailure(script)) return 'ignored-failure'
+  if (tests && ignoresFailure(script, whole)) return 'ignored-failure'
   return null
 }
 
@@ -580,7 +593,7 @@ function readAction(uses: string, input: Rec, scope: Scope, st: JobState, files:
       const v = given('version')
       st.pm = { name: 'pnpm', version: v.value }
       const install = own(input, 'run_install')
-      if (install !== undefined && install !== null && install !== false && install !== 'false') st.steps.push({ kind: 'install', script: 'pnpm install', cwd: '.', env: {}, pipefail: false, at: st.steps.length })
+      if (install !== undefined && install !== null && install !== false && install !== 'false') st.steps.push({ kind: 'install', script: 'pnpm install', cwd: '.', env: {}, pipefail: false, at: st.steps.length, order: st.steps.length })
       return v.unread
     }
     case 'astral-sh/setup-uv': {

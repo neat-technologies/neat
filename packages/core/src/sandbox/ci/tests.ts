@@ -40,7 +40,6 @@ export interface CiTurn {
   choice: CiChoice
   /** The job's steps for a runtime the image doesn't have. */
   leftOut: CiUnread[]
-  changedOnHead: boolean
 }
 
 export type CiStart =
@@ -64,8 +63,11 @@ export async function startCi(ctx: Checkouts, wanted: boolean): Promise<CiStart>
   const packages = new Map((await readWorkspaces(ctx.baseDir).catch(() => null))?.map((w) => [w.name, w.dir]) ?? [])
   const choice = chooseCiJob(read, ctx.changedPaths, packages)
   const job = choice?.job ?? read.jobs[0] ?? null
+  // What wasn't read of the job (an apt-get, an action, a secret) can be what the change's own tests
+  // need, so any edit to its file, or to one of the repo's actions, counts.
+  const edited = (file: string): boolean => ctx.changedPaths.some((p) => p === file || p.startsWith('.github/actions/'))
   const changedOnHead = job
-    ? !onHead.jobs.some((j) => j.file === job.file && j.job === job.job && same(known(j), known(job)))
+    ? edited(job.file) || !onHead.jobs.some((j) => j.file === job.file && j.job === job.job && same(known(j), known(job)))
     : !same(read.jobs, onHead.jobs)
   const today = (note: string | null): CiStart => ({ kind: 'today', job, note, changedOnHead, read })
   if (!wanted) return today(null)
@@ -74,11 +76,12 @@ export async function startCi(ctx: Checkouts, wanted: boolean): Promise<CiStart>
   if ((await planTests(ctx.baseDir)).ok) return today('the base branch has a test command and this change has none')
   if (!choice) return today(whyNone(read))
   if (!choice.touched) return today(`CI's test job (${where(choice.job)}) is for a part of the repo this change leaves alone`)
+  if (changedOnHead) return today(`NEAT didn't try CI's test job (${where(choice.job)})`)
   const planned = await planFromCi(ctx.baseDir, choice.job)
   if (!planned.ok) return today(`NEAT read CI's test job (${where(choice.job)}), but ${planned.reason}`)
   const { job: from } = choice
   const left: CiUnread[] = Array.from({ length: planned.leftOut }, () => ({ file: from.file, job: from.job, why: 'other-runtime' as const }))
-  return { kind: 'turn', turn: { read, choice, leftOut: left, changedOnHead } }
+  return { kind: 'turn', turn: { read, choice, leftOut: left } }
 }
 
 export interface CiRuns {
@@ -119,17 +122,12 @@ async function takeTurn(today: GateProviderResult, turn: CiTurn, runs: CiRuns): 
     exec(cmd, args, args[0] === 'build' || args[0] === 'run' ? { ...opts, timeoutMs: Math.max(1000, Math.min(opts.timeoutMs, end - now())) } : opts)
   const head = await runs.ci('head', job, within)
   if (judged(head)) return tellCi(head, turn)
-  if (head.status === 'pass') return keep('was tried next, and its commands ran no tests')
+  if (head.status === 'pass') return keep('was tried next, and its commands exited 0 without showing a test passing')
   if (head.status === 'unknown') return end - now() < 1000 ? keep(`was tried next, and didn't finish in the ${limit} it may take`) : tellCi(head, turn)
   if (end - now() < MIN_SIDE_MS) return keep("was tried next. Its commands fail on this change, and there was no time left to try them on the base branch, so NEAT can't say this change broke them")
   const base = await runs.ci('base', job, within)
   if (base.status === 'unknown' && end - now() < 1000) return keep(`was tried next. Its commands fail on this change, and the base branch's didn't finish in the ${limit} both sides may take, so NEAT can't say this change broke them`)
-  if (base.status === 'pass' && !judged(base)) return keep('was tried next. Its commands fail on this change and run no tests on the base branch')
-  // Base's commands, held against a change to those commands: a renamed script or a newer runtime
-  // fails them without breaking anything.
-  if (judged(base) && turn.changedOnHead) {
-    return withEvidence(keep("was tried next. The base branch's commands pass there and fail on this change, which also changes what CI runs, so NEAT can't say it broke them"), job, turn.read, false, true)
-  }
+  if (base.status === 'pass' && !judged(base)) return keep('was tried next. Its commands fail on this change, and exit 0 on the base branch without showing a test passing')
   // A fail is run once more like any other (section 5, Flakes), inside CI's own time.
   const out = await runs.rerun(await runs.compare(head, async () => base), end - now())
   if (outcome(out) !== 'no-time-to-rerun') return tellCi(out, turn)
@@ -199,17 +197,16 @@ function withEvidence(r: GateProviderResult, job: CiJobPlan | null, read: CiRead
 
 /** A result by CI's commands: which job, what differs on head, and what it leaves out. */
 function tellCi(r: GateProviderResult, turn: CiTurn): GateProviderResult {
-  const { choice, read, changedOnHead } = turn
+  const { choice, read } = turn
   const job = turn.leftOut.length > 0 ? { ...choice.job, unread: [...choice.job.unread, ...turn.leftOut] } : choice.job
   const entry = entryOf(job)
   const picked = entry && entry.of > 1 ? `, matrix entry ${Object.entries(entry.entry).map(([k, v]) => `${k} ${v}`).join(', ') || '1'} of ${entry.of}` : ''
-  const changed = changedOnHead ? '; this change also changes what CI runs, and NEAT ran the base branch\'s commands' : ''
   const left = leftOutOf(job, choice, read)
   const part = left.length > 0 && (r.status === 'pass' || r.status === 'fail') ? `; only part of the repo's tests: ${left.join(', ')}` : ''
-  const detail = `${r.detail}; commands from ${where(job)}${picked}${part}${changed}${servicesNote(job)}`
+  const detail = `${r.detail}; commands from ${where(job)}${picked}${part}${servicesNote(job)}`
   // A pass keeps its own word that it judged something; the note beside it never says it was empty.
   const out = { ...r, detail, ...(left.length > 0 && !r.coverage ? { coverage: { note: left.join('; ') } } : {}) } as GateProviderResult
-  return withEvidence(out, job, read, true, changedOnHead)
+  return withEvidence(out, job, read, true, false)
 }
 
 /** What CI's commands leave out of the repo's tests, in counts and NEAT's own words. */
@@ -232,7 +229,7 @@ function tellToday(r: GateProviderResult, start: Extract<CiStart, { kind: 'today
   const { job, note, read, changedOnHead } = start
   const said = [
     ...(note ? [note] : []),
-    ...(job && changedOnHead ? ['this change also changes what CI runs'] : []),
+    ...(job && changedOnHead ? ['this change also changes what CI runs, so its result could be about that'] : []),
   ]
   const detail = `${r.detail}${said.map((s) => `; ${s}`).join('')}${job ? servicesNote(job) : ''}`
   return withEvidence({ ...r, detail }, job, read, false, changedOnHead)

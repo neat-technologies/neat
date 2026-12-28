@@ -156,6 +156,8 @@ const SKIP: CommandKind = { kind: 'skip' }
 const INSTALL: CommandKind = { kind: 'install' }
 const BUILD: CommandKind = { kind: 'build' }
 const PREPARE: CommandKind = { kind: 'prepare' }
+/** Outside the closed list of what may run before the tests (section 3). */
+const UNKNOWN: CommandKind = { kind: 'unread', why: 'unknown-command' }
 const unread = (why: CiUnreadWhy): CommandKind => ({ kind: 'unread', why })
 const test = (suite: CiSuite): CommandKind => ({ kind: 'test', suite })
 
@@ -200,17 +202,17 @@ const TEST_SCRIPT = /(?:^|[:_.\-/])(?:tests?|spec|specs|unit|vitest|jest|mocha|a
 const CHECK_SCRIPT = /(?:^|[:_.\-/])(?:lint\w*|eslint|biome|prettier|stylelint|oxlint|ruff|mypy|format|fmt|types?|typings|typecheck|tsc|check-types?|check|checks|knip|spell\w*|audit|licen[cs]es?|depcheck|syncpack|translations?|i18n|docs?)(?=$|[:_.\-/])/i
 const BUILD_SCRIPT = /(?:^|[:_.\-/])(?:build|compile|bundle|dist)(?=$|[:_.\-/])/i
 const DEPLOY_SCRIPT = /(?:^|[:_.\-/])(?:deploy|publish|release|upload)(?=$|[:_.\-/])/i
+const PREPARE_SCRIPT = /(?:^|[:_.\-/])(?:setup|prepare|pre\w*|install|deps|dependencies|bootstrap|init|db|database|seed\w*|migrat\w*|(?:make)?migrations?|collectstatic|compilemessages|prisma|codegen|gen|generate\w*|schema|proto|protos|graphql|fixtures?|create|copy|clean|assets|static|css|styles|icons|env|venv|transpile|configure)(?=$|[:_.\-/])/i
 const SETUP_SCRIPT = /^(?:db|prisma|setup|prepare|pre|install|start|serve|dev|build|generate|seed|migrate|create|clean|wait|report|merge)(?=$|[:_.\-/])/i
 
 /** What a package script, a make target or a task does, from its name. */
 export function scriptKind(name: string): CommandKind {
   if (DEPLOY_SCRIPT.test(name)) return unread('deploy-step')
   if (TEST_SCRIPT.test(name) && !CHECK_SCRIPT.test(name) && !SETUP_SCRIPT.test(name)) return test(suiteOf(name) ?? 'plain')
-  if (/^(?:install|deps|bootstrap|ci-install)(?=$|[:_.\-/])/i.test(name)) return INSTALL
   if (BUILD_SCRIPT.test(name)) return BUILD
-  if (CHECK_SCRIPT.test(name)) return SKIP
+  if (CHECK_SCRIPT.test(name) && !/^(?:generate|codegen|gen)(?=$|[:_.\-/])/i.test(name)) return SKIP
   if (suiteOf(name) === 'e2e' && !SETUP_SCRIPT.test(name)) return test('e2e')
-  return PREPARE
+  return PREPARE_SCRIPT.test(name) ? PREPARE : UNKNOWN
 }
 
 const VALUE_FLAGS = new Set([
@@ -234,6 +236,13 @@ const RUNNERS: Readonly<Record<string, CiSuite>> = {
   rspec: 'plain', phpunit: 'plain', bats: 'plain', ctest: 'plain',
 }
 
+/** Programs that build, generate or lay out files. They run with no network. */
+const BUILDERS = new Set(['vite', 'webpack', 'rollup', 'esbuild', 'tsup', 'tsdown', 'unbuild', 'swc', 'babel', 'parcel', 'rspack', 'rsbuild', 'next', 'nuxt', 'nuxi', 'astro', 'svelte-kit', 'ng', 'sass', 'tailwindcss', 'cmake', 'meson', 'ninja', 'build'])
+const PREPARERS = new Set([
+  'prisma', 'graphql-codegen', 'openapi-typescript', 'orval', 'buf', 'protoc', 'drizzle-kit', 'knex', 'typeorm', 'sequelize', 'sequelize-cli', 'alembic', 'typegen', 'lingui',
+  'mkdir', 'cp', 'mv', 'rm', 'touch', 'ln', 'chmod', 'tar', 'unzip', 'gunzip', 'gzip', 'sed', 'awk', 'tr', 'cut', 'sort', 'tee', 'test', '[', 'venv', 'virtualenv', 'rimraf', 'mkdirp', 'cpx', 'cpy', 'shx', 'sqlite3',
+])
+
 const CHECKERS = new Set(['eslint', 'prettier', 'biome', 'tsc', 'ruff', 'mypy', 'black', 'flake8', 'isort', 'pyright', 'basedpyright', 'golangci-lint', 'gofmt', 'knip', 'commitlint', 'stylelint', 'oxlint', 'pre-commit', 'shellcheck', 'hadolint', 'actionlint', 'codespell', 'typos', 'echo', 'printf', 'true', ':', 'ls', 'pwd', 'cat', 'codecov', 'coveralls', 'exit', 'which', 'df', 'free', 'du', 'nproc', 'uname', 'grep', 'coverage', 'sleep', 'head', 'tail', 'date', 'whoami', 'printenv'])
 
 /** What one command does, from its words. It never looks past what they say. */
@@ -242,7 +251,7 @@ export function classify(script: string, depth = 0): CommandKind {
 }
 
 function classifyWords(input: string[], depth: number): CommandKind {
-  if (depth > 6) return PREPARE
+  if (depth > 6) return UNKNOWN
   let w = input
   // Leading assignments.
   while (w.length > 0 && /^[A-Za-z_]\w*=/.test(w[0]!)) w = w.slice(1)
@@ -266,7 +275,7 @@ function classifyWords(input: string[], depth: number): CommandKind {
     case 'env': {
       const next = pastFlags(rest)
       const bare = next[0] === 'playwright' || next[0]?.startsWith('playwright@') ? ['playwright', ...next.slice(1)] : next
-      return bare.length === 0 ? PREPARE : again(bare[0] === 'run' && cmd === 'dotenvx' ? pastFlags(bare.slice(1)) : bare)
+      return bare.length === 0 ? UNKNOWN : again(bare[0] === 'run' && cmd === 'dotenvx' ? pastFlags(bare.slice(1)) : bare)
     }
     case 'timeout':
       return again(pastFlags(rest).slice(1))
@@ -279,14 +288,28 @@ function classifyWords(input: string[], depth: number): CommandKind {
       const sub = pastFlags(rest)
       if (sub[0] === 'run') return again(pastFlags(sub.slice(1)))
       if (sub[0] === 'test') return test('plain')
-      if (['install', 'sync', 'pip', 'add', 'venv', 'tool'].includes(sub[0] ?? '')) return INSTALL
+      if (sub[0] === 'pip' || sub[0] === 'tool' || sub[0] === 'env' || sub[0] === 'python') return sub[1] === 'install' || sub[1] === 'sync' || sub[1] === 'create' ? INSTALL : sub[1] === 'run' ? again(pastFlags(sub.slice(2))) : UNKNOWN
+      if (['install', 'sync', 'add', 'venv'].includes(sub[0] ?? '')) return INSTALL
       if (sub[0] === 'build') return BUILD
-      return PREPARE
+      return sub[0] === 'config' ? PREPARE : sub[0] === 'lock' || sub[0] === 'check' ? SKIP : UNKNOWN
     }
     case 'pip':
     case 'pip3':
     case 'pipx':
-      return pastFlags(rest)[0] === 'run' ? again(pastFlags(rest).slice(1)) : INSTALL
+      switch (pastFlags(rest)[0]) {
+        case 'run':
+          return cmd === 'pipx' ? again(pastFlags(rest).slice(1)) : UNKNOWN
+        case 'install':
+          return INSTALL
+        case 'list':
+        case 'freeze':
+        case 'check':
+        case 'show':
+        case undefined:
+          return SKIP
+        default:
+          return UNKNOWN
+      }
     case 'coverage':
       if (rest[0] !== 'run') return SKIP
       return again(rest.includes('-m') ? rest.slice(rest.indexOf('-m') + 1) : ['python', ...pastFlags(rest.slice(1))])
@@ -298,17 +321,17 @@ function classifyWords(input: string[], depth: number): CommandKind {
       if (rest[0] === 'build') return BUILD
       if (rest[0] === 'mod' || rest[0] === 'install' || rest[0] === 'get') return INSTALL
       if (rest[0] === 'vet' || rest[0] === 'fmt') return SKIP
-      return PREPARE
+      return rest[0] === 'generate' ? PREPARE : UNKNOWN
     case 'bash':
     case 'sh': {
       const file = pastFlags(rest)[0]
-      return file ? again([file.includes('/') ? file : `./${file}`]) : PREPARE
+      return file ? again([file.includes('/') ? file : `./${file}`]) : UNKNOWN
     }
     // The sandbox's copy has no `.git`, and nothing the tests need comes from asking about one.
     case 'git':
       return SKIP
     case 'node':
-      return rest.some((x) => x === '--test' || x.startsWith('--test=')) ? test('plain') : PREPARE
+      return rest.some((x) => x === '--test' || x.startsWith('--test=')) ? test('plain') : nodeFile(rest, again)
     case 'make':
     case 'just':
     case 'task':
@@ -323,7 +346,8 @@ function classifyWords(input: string[], depth: number): CommandKind {
     case 'bun':
       return packageManager(cmd, rest, again)
     case 'corepack':
-      return INSTALL
+      if (['prepare', 'install', 'use', 'up'].includes(rest[0] ?? '')) return INSTALL
+      return rest[0] === 'enable' || rest[0] === 'disable' || rest[0]?.startsWith('-') ? PREPARE : again(rest)
     case 'turbo':
     case 'lerna':
     case 'nx':
@@ -349,18 +373,27 @@ function classifyWords(input: string[], depth: number): CommandKind {
     case 'rake':
     case 'composer':
     case 'bundle':
-      return rest.some((x) => /^:?(?:[\w-]+:)*(?:test|verify|check|rspec)$/i.test(x)) ? unread('other-runtime') : PREPARE
+      return rest.some((x) => /^:?(?:[\w-]+:)*(?:test|verify|check|rspec)$/i.test(x)) ? unread('other-runtime') : UNKNOWN
     default:
       break
   }
   if (cmd in RUNNERS) return rest.some((x) => x === '--version' || x === 'install') ? SKIP : test(suiteOf(rest.join(' ')) ?? RUNNERS[cmd]!)
   if (CHECKERS.has(cmd)) return SKIP
+  if (BUILDERS.has(cmd)) return BUILD
+  if (PREPARERS.has(cmd)) return PREPARE
   // The repo's own script, by its file name.
   if (/[./]/.test(w[0]!)) {
     const named = scriptKind(cmd.replace(/\.(?:sh|bash|py|js|mjs|cjs|ts)$/, ''))
-    return named.kind === 'skip' ? SKIP : named
+    return named
   }
-  return PREPARE
+  return UNKNOWN
+}
+
+/** `node scripts/generate.js`: the repo's own program, by its file name. */
+function nodeFile(rest: string[], again: (w: string[]) => CommandKind): CommandKind {
+  const file = pastFlags(rest)[0]
+  if (rest.some((x) => /^(?:-v|--version)$/.test(x))) return SKIP
+  return file && /\.[cm]?[jt]s$/.test(file) ? again([file.includes('/') ? file : `./${file}`]) : UNKNOWN
 }
 
 function python(rest: string[], again: (w: string[]) => CommandKind): CommandKind {
@@ -368,22 +401,32 @@ function python(rest: string[], again: (w: string[]) => CommandKind): CommandKin
   if (m >= 0 && rest.slice(0, m).every((x) => x.startsWith('-') || /^\w+$/.test(x))) return again(rest.slice(m + 1))
   const args = pastFlags(rest)
   const file = args[0]?.replace(/^.*\//, '')
-  if (file === 'manage.py') return args[1] === 'test' ? test(suiteOf(args.slice(2).join(' ')) ?? 'plain') : PREPARE
-  return file?.endsWith('.py') ? scriptKind(file.replace(/\.py$/, '')) : PREPARE
+  if (file === 'manage.py') return args[1] === 'test' ? test(suiteOf(args.slice(2).join(' ')) ?? 'plain') : scriptKind(args[1] ?? '')
+  if (rest.some((x) => /^(?:-V|--version)$/.test(x))) return SKIP
+  return file?.endsWith('.py') ? scriptKind(file.replace(/\.py$/, '')) : UNKNOWN
 }
 
 /** Several tasks in one command: a test among them makes it a test, which builds its own way. */
 function combine(kinds: CommandKind[]): CommandKind {
-  const refused = kinds.find((k) => k.kind === 'unread')
+  // Beside a test it runs where the test does, with no network. Alone it may not run.
+  const refused = kinds.find((k) => k.kind === 'unread' && k.why !== 'unknown-command')
   if (refused) return refused
   const tests = kinds.filter((k): k is Extract<CommandKind, { kind: 'test' }> => k.kind === 'test')
   if (tests.length > 0) return test(tests.map((t) => t.suite).sort(bySuite)[0]!)
+  if (kinds.length === 0 || kinds.includes(UNKNOWN)) return UNKNOWN
   return kinds.find((k) => k.kind === 'install') ?? kinds.find((k) => k.kind === 'build') ?? kinds.find((k) => k.kind === 'prepare') ?? kinds[0] ?? PREPARE
 }
 
 const ORDER: readonly CiSuite[] = ['unit', 'plain', 'integration', 'e2e']
 export const suiteRank = (s: CiSuite): number => ORDER.indexOf(s)
 export const bySuite = (a: CiSuite, b: CiSuite): number => suiteRank(a) - suiteRank(b)
+
+const INSTALLS: Readonly<Record<string, readonly string[]>> = {
+  npm: ['ci', 'i', 'install', 'clean-install', 'add', 'link', 'dedupe', 'rebuild'],
+  pnpm: ['i', 'install', 'add', 'link', 'dedupe', 'rebuild', 'fetch'],
+  yarn: ['install', 'add', 'link', 'dedupe', 'rebuild', 'global'],
+  bun: ['i', 'install', 'add', 'link'],
+}
 
 function packageManager(pm: string, rest: string[], again: (w: string[]) => CommandKind): CommandKind {
   let w = pastFlags(rest)
@@ -395,18 +438,17 @@ function packageManager(pm: string, rest: string[], again: (w: string[]) => Comm
     if (w[0] === 'run') w = w.slice(1)
   }
   const sub = w[0]
-  if (sub === undefined) return pm === 'yarn' ? INSTALL : PREPARE
-  if (['ci', 'i', 'install', 'clean-install', 'add', 'link', 'dedupe', 'rebuild', 'fetch', 'config', 'cache', 'global'].includes(sub)) {
-    // `pnpm ci` and `yarn ci` can be a script of that name; npm's is an install.
-    return INSTALL
-  }
+  if (sub === undefined) return pm === 'yarn' ? INSTALL : UNKNOWN
+  if (sub === 'config' || sub === 'cache') return PREPARE
+  // `pnpm ci` and `yarn ci` can be a script of that name; npm's is an install.
+  if (INSTALLS[pm]?.includes(sub)) return INSTALL
   if (sub === 'audit' || sub === 'outdated' || sub === 'version' || sub === '--version') return SKIP
   if (pm === 'npm' && (sub === 't' || sub === 'tst')) return test('plain')
   if (sub === 'exec' || sub === 'dlx' || sub === 'x' || sub === 'node') return again(sub === 'node' ? w : pastFlags(w.slice(1)))
   if (pm === 'bun' && sub === 'test') return unread('other-runtime')
   const named = sub === 'run' || sub === 'run-script' ? pastFlags(w.slice(1)) : w
   const name = named[0]
-  if (name === undefined) return PREPARE
+  if (name === undefined) return UNKNOWN
   // `pnpm vitest`, `yarn turbo run test`: a tool, not a script.
   if (named === w && (name in RUNNERS || ['turbo', 'nx', 'lerna', 'playwright', 'cypress', 'tsc', 'eslint', 'prettier', 'dotenv', 'cross-env'].includes(name))) return again(named)
   // `pnpm run "/^test:.*/"` and the like name scripts by a pattern: read the words in it.
@@ -431,7 +473,7 @@ function taskRunner(cmd: string, rest: string[]): CommandKind {
     if (target.length > 0) return combine(target.map(scriptKind))
     const words = pastFlags(rest)
     const run = words[0] === 'run' ? words[1]?.split(':')[1] : words[0]
-    return run ? scriptKind(run) : PREPARE
+    return run ? scriptKind(run) : UNKNOWN
   }
   const words = pastFlags(rest)
   const tasks = (words[0] === 'run' ? words.slice(1) : words).filter((x, i, all) => !x.startsWith('-') && !VALUE_FLAGS.has(all[i - 1] ?? ''))
@@ -473,8 +515,76 @@ export function namesPaths(script: string): boolean {
 /** A test chosen by comparing with git history: the sandbox's copy has no `.git` (section 1). */
 export const usesGitHistory = (script: string): boolean => GIT_HISTORY.test(script)
 
-/** The end of a command that throws its failure away. */
-export const ignoresFailure = (script: string): boolean => /\|\|\s*(?:(?:true|:|exit\s+0)\s*|echo\b.*)$/.test(script.trim())
+/** Quoted text taken out, so what is left is the shell's own. A script handed to another shell in quotes stays. */
+export const unquoted = (script: string): string => (/\b(?:ba|z|da)?sh\s+(?:-\w+\s+)*-\w*c\b/.test(script) ? script : script.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "''"))
+
+/**
+ * Whether a test's failure can be lost: `||` with anything but a failing `exit` after it, the test
+ * as a condition, or, in a script this doesn't split (a loop, a function), errors switched off.
+ */
+export function ignoresFailure(script: string, whole = false): boolean {
+  const bare = unquoted(script)
+  if (/\|\|(?!\s*exit\s+[1-9])/.test(bare) || /(?:^|[\n;(])[^\S\n]*(?:(?:el)?if|while|until|!)\s/.test(bare)) return true
+  return whole && /(?:^|[\n;(])[^\S\n]*set\s+\+(?:\w*e|o\s+errexit)/.test(bare)
+}
+
+const ASSIGNMENT = /^(?:export\s+)?(?:[A-Za-z_]\w*=\S*\s*)+$/
+const ENV_FILE_OF_VENV = /^(?:source|\.)\s+[\w./-]*bin\/activate$/
+
+/**
+ * Whether a command does nothing but install packages, so it may have the network (section 3): package
+ * managers called by name, joined by `&&` or `||`, with nothing substituted, piped or left running.
+ */
+export function installsOnly(script: string): boolean {
+  if (/[`]|\$\(|<\(|>\(/.test(script)) return false
+  // A program by its path is the repo's own, but for a virtual environment's.
+  if (script.split(/\s+/).some((x) => /^(?!-).*\/(?:npm|pnpm|yarn|bun|corepack|pip3?|pipx|uv|poetry|pdm|pipenv|hatch|rye|python3?)$/.test(x) && !/^[\w./-]*venv\/bin\/\w+$/.test(x))) return false
+  const bare = unquoted(script).replace(/(?:\d|&)?>{1,2}\s*(?:&\d|\/dev\/null)/g, ' ')
+  if (/(?<!\|)\|(?!\|)|(?<!&)&(?!&)|[;<>(){}]/.test(bare)) return false
+  return script.split(/\n|&&|\|\|/).every((part) => {
+    const text = part.trim()
+    return text === '' || ASSIGNMENT.test(unquoted(text)) || /^set\s+[-+]\w+(?:\s+\w+)?$/.test(text) || ENV_FILE_OF_VENV.test(text) || /^(?:true|:|exit\s+\d+)$/.test(text) || classify(text).kind === 'install'
+  })
+}
+
+/** What a command starts that says more about itself in a file of the repo's own. */
+export type Starts = { kind: 'script'; name: string; everywhere: boolean; dir: string | null } | { kind: 'make'; targets: string[]; dir: string | null; ignores: boolean } | { kind: 'file'; file: string; errexit: boolean }
+
+const WRAPPERS = new Set(['time', 'npx', 'command', 'exec', 'nice', 'dotenv', 'cross-env', 'cross-env-shell', 'env', 'xvfb-run', 'corepack'])
+
+export function startsOf(script: string): Starts | null {
+  let w = wordsOf(script)
+  for (let i = 0; i < 6; i++) {
+    while (w.length > 0 && /^[A-Za-z_]\w*=/.test(w[0]!)) w = w.slice(1)
+    if (w[0] === 'timeout') w = pastFlags(w.slice(1)).slice(1)
+    else if (WRAPPERS.has(w[0] ?? '')) w = pastFlags(w.slice(1))
+    else break
+  }
+  const [cmd, ...rest] = w
+  if (cmd === undefined) return null
+  const to = rest.map((x, i) => x.match(/^(?:--prefix|-C|--dir|--cwd|--directory)(?:=(.*))?$/) && (x.includes('=') ? x.slice(x.indexOf('=') + 1) : rest[i + 1])).find(Boolean) ?? null
+  if (cmd === 'make') return { kind: 'make', targets: pastFlags(rest).filter((x) => !x.startsWith('-') && !x.includes('=')), dir: to, ignores: rest.some((x) => /^-[a-zA-Z]*i/.test(x) || x === '--ignore-errors') }
+  if (cmd === 'turbo' || cmd === 'lerna') {
+    const names = pastFlags(rest).filter((x) => x !== 'run' && !x.startsWith('-'))
+    return names[0] ? { kind: 'script', name: names.find((n) => scriptKind(n).kind === 'test') ?? names[0], everywhere: true, dir: to } : null
+  }
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(cmd)) {
+    let words = pastFlags(rest)
+    const everywhere = rest.some((x) => /^(?:-r|--recursive|-ws|--workspaces|-w|-F|workspaces?|foreach)$|^--(?:filter|workspace)(?:=|$)/.test(x))
+    if (words[0] === 'workspace') words = pastFlags(words.slice(2))
+    if (words[0] === 'workspaces') words = pastFlags(words.slice(1))
+    if (words[0] === 'foreach') words = pastFlags(words.slice(1))
+    if (words[0] === 'exec' || words[0] === 'dlx') return startsOf(pastFlags(words.slice(1)).join(' '))
+    if (words[0] === 'turbo' || words[0] === 'lerna') return startsOf(words.join(' '))
+    if (words[0] === 'run' || words[0] === 'run-script') words = pastFlags(words.slice(1))
+    const name = words[0] === 't' || words[0] === 'tst' ? 'test' : words[0]
+    return name ? { kind: 'script', name, everywhere, dir: to } : null
+  }
+  const shell = cmd === 'bash' || cmd === 'sh'
+  const file = shell ? pastFlags(rest)[0] : cmd
+  if (file && (shell || /^\.{0,2}\/|\//.test(file)) && !/\.(?:py|[cm]?[jt]sx?)$/.test(file)) return { kind: 'file', file, errexit: shell && rest.some((x) => /^-\w*e/.test(x)) }
+  return null
+}
 
 /** GitHub's runner sets these; the sandbox doesn't. */
 export const usesRunnerVariable = (script: string): boolean => /\$\{?(?:GITHUB|RUNNER|ACTIONS)_[A-Z_]+/.test(script)

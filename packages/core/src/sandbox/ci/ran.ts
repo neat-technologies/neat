@@ -1,69 +1,66 @@
-import type { CiStep } from './plan.js'
-
-// Whether a CI test command that exited 0 ran any test (sandbox-qa.md section 5, ADR-326). The
-// output is read inside the run, for counts and script names only, and never kept.
-
-/** Commands that exit 0 when no package has the script, or no file holds a test. */
-const MAY_RUN_NOTHING =
-  /\s--if-present(?=\s|$)|--pass-?with-?no-?tests|\s(?:-r|--recursive|-ws|--workspaces|--filter|-F)(?=[\s=]|$)|\bworkspaces\s|(?:^|[\s;|&(])(?:turbo|nx|lerna|moon|rush|wireit)\s/i
+// Whether a CI test command that exited 0 proves its tests passed (sandbox-qa.md section 5, ADR-326).
+// The output is read inside the run, for a runner's own counts only, and never kept.
 
 // Terminal colour codes.
 const COLOUR = /\x1b\[[\d;]*m/g
 
-/** A runner's own count of tests, above zero. */
-const SOME_RAN = [
-  // Jest, Vitest: "Tests:  3 passed, 3 total", "Tests  3 passed (3)".
-  /\bTests:?[ \t]{1,20}(?:\d+ \w+[,|]? (?:\| )?){0,6}?[1-9]\d* (?:passed|failed|total)\b/,
-  // Mocha, AVA, Jasmine, Karma, Cypress and Playwright.
-  /\b[1-9]\d* (?:passing|tests? passed|specs?\b|passed \()/,
-  /\bExecuted [1-9]\d* of [1-9]/,
-  // node:test and TAP.
-  /(?:#|\u2139) (?:tests|pass) [1-9]/,
-  /^(?:\S+ ){0,3}ok [1-9]\d*\b/m,
-  // pytest and unittest.
-  /\b[1-9]\d* passed\b/,
-  /\bRan [1-9]\d* tests?\b/,
-]
-
-/** A runner's own word that it found none. */
-const NONE_RAN = [
-  /\bRan 0 tests\b/,
-  /(?:#|\u2139) tests 0\b/,
-  /\bNo tests? (?:found|files? found|to run)\b/i,
-  /\b0 passing\b/,
-  /\bTests:[ \t]{1,20}0 total\b/,
-  /\bcollected 0 items\b|\bno tests ran\b/,
-  /\bNone of the selected packages has an? /,
-  /\bNo (?:tasks|projects|packages) (?:were|found|matched|in scope)\b/i,
-]
-
-const TEST_NAME = /test|spec|unit|coverage|vitest|jest|mocha/i
 const LINE_READ = 1000
 
-/** Whether a package manager or a task runner says it starts a script named for tests. Each line is read once. */
-function scriptStarted(text: string): boolean {
-  const lines = text.split(/\r?\n/)
-  return lines.some((whole, i) => {
-    const line = whole.slice(0, LINE_READ)
-    const name =
-      // npm and pnpm: "> @x/web@1.0.0 test", then the command on a line of its own.
-      (lines[i + 1]?.startsWith('> ') ? line.match(/^> \S+ (\S+)/)?.[1] : undefined) ??
-      // pnpm -r: "packages/web test$ vitest run".
-      line.match(/^\S+ ([^\s$]+)\$ /)?.[1] ??
-      // Nx and Lerna: "> nx run web:test", "> @x/web:test".
-      line.match(/^ {0,4}> (?:nx run )?[^\s:]+:(\S+)/)?.[1] ??
-      // Turborepo: "web:test: ...".
-      line.match(/^[^\s:]+:(\S+): /)?.[1]
-    return name !== undefined && TEST_NAME.test(name)
-  })
+// The files' own counts ("Test Files  1 passed") say nothing about the tests in them.
+const FILES_LINE = /\bTest (?:Suites|Files):?[ \t]/
+
+// What a task runner or `pnpm -r` puts before a line: "web:test: ", "packages/web test: ".
+const PREFIX = '^(?:(?:\\S+ )?\\S+: )?'
+// What follows a count in a summary, and not in a test's own name ("refuses 3 failed logins").
+const COUNTED = '(?=\\s*(?:$|[,|;(=])|\\s+in [\\d.]+)'
+const line = (body: string): RegExp => new RegExp(body, 'i')
+
+/** A runner's own count of passed tests, above zero. */
+const PASSED = [
+  // Jest, Vitest, AVA, Playwright and pytest: "Tests: 1 skipped, 3 passed, 4 total", "3 passed in 1.2s", "3 tests passed".
+  // Mocha and Cypress: "3 passing (12ms)".
+  line(`(?<![\\w.])[1-9]\\d* (?:tests? )?pass(?:ed|ing)${COUNTED}`),
+  // node:test: "# pass 3".
+  line(`${PREFIX}(?:#|\\u2139) pass [1-9]`),
+  // Karma.
+  /\bExecuted [1-9]\d* of [1-9]\d*(?: \(skipped \d+\))? SUCCESS\b/,
+]
+
+/** A runner's own count of failed tests, above zero, under an exit code that said nothing of it. */
+const FAILED = [
+  line(`(?<![\\w.])[1-9]\\d* (?:tests? )?fail(?:ed|ing)${COUNTED}`),
+  line(`${PREFIX}(?:#|\\u2139) fail [1-9]`),
+  line(`${PREFIX}not ok \\d+(?!.*#\\s*(?:skip|todo))`),
+  /^FAILED \((?:failures|errors)=/,
+  /(?<![\w.])[1-9]\d* errors? in [\d.]+s\b/,
+  /(?<![\w.])\d+ specs?, [1-9]\d* failures?\b/,
+]
+
+const TAP_PLAN = line(`${PREFIX} {0,12}1\\.\\.[1-9]`)
+const TAP_OK = line(`${PREFIX} {0,12}ok \\d+(?!.*#\\s*(?:skip|todo))`)
+
+/** Tests that ran less the ones skipped, for the runners that count them that way. */
+function ranLessSkipped(lines: readonly string[]): boolean {
+  // TAP, bats included: a line for each test.
+  if (lines.some((l) => TAP_PLAN.test(l)) && lines.some((l) => TAP_OK.test(l))) return true
+  let ran = 0
+  for (const l of lines) {
+    // unittest and Django: "Ran 3 tests in 0.1s", then "OK (skipped=3)".
+    const count = l.match(/^Ran (\d+) tests? in /)
+    if (count) ran = Number(count[1])
+    const ok = l.match(/^OK(?: \((.*)\))?\s*$/)
+    if (ok && ran > Number(ok[1]?.match(/skipped=(\d+)/)?.[1] ?? 0)) return true
+    // Jasmine: "3 specs, 0 failures, 1 pending spec".
+    const specs = l.match(/(?<![\w.])(\d+) specs?, 0 failures(?:, (\d+) pending)?/)
+    if (specs && Number(specs[1]) > Number(specs[2] ?? 0)) return true
+  }
+  return false
 }
 
-/** Whether the run shows a test having run. A plain command is taken at its exit code unless its own output says none did. */
-export function ranTests(tests: readonly Pick<CiStep, 'script'>[], output: string): boolean {
-  const text = output.replace(COLOUR, '')
-  if (SOME_RAN.some((re) => re.test(text))) return true
-  if (NONE_RAN.some((re) => re.test(text))) return false
-  // One step that always runs something is enough.
-  if (tests.some((t) => !MAY_RUN_NOTHING.test(t.script))) return true
-  return scriptStarted(text)
+/** Whether a run that exited 0 shows a test passing and none failing (section 5). */
+export function testsPassed(output: string): boolean {
+  const lines = output.split(/\r?\n/).map((l) => l.slice(0, LINE_READ).replace(COLOUR, ''))
+  if (lines.some((l) => FAILED.some((re) => re.test(l)))) return false
+  const tests = lines.filter((l) => !FILES_LINE.test(l))
+  return tests.some((l) => PASSED.some((re) => re.test(l))) || ranLessSkipped(tests)
 }

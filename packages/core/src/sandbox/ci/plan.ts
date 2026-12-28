@@ -96,6 +96,7 @@ export type CiUnreadWhy =
   | 'needs-root'
   | 'needs-docker'
   | 'missing-tool'
+  | 'unknown-command'
   | 'runner-variable'
   | 'env-file'
   | 'background-process'
@@ -131,6 +132,7 @@ export const CI_UNREAD_TEXT: Readonly<Record<CiUnreadWhy, string>> = {
   'needs-root': 'it needs root',
   'needs-docker': 'it needs Docker',
   'missing-tool': "it runs a tool the sandbox's image doesn't have",
+  'unknown-command': "it runs a command before its tests that isn't one NEAT allows there",
   'runner-variable': "it uses GitHub's own runner variables",
   'env-file': 'it reads an env file, which never enters the sandbox',
   'background-process': 'it leaves a process running in the background',

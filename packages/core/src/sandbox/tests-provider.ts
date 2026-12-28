@@ -28,7 +28,7 @@ import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, t
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { planFromCi } from './ci/image.js'
 import type { CiJobPlan, CiTestsEvidence } from './ci/plan.js'
-import { ranTests } from './ci/ran.js'
+import { testsPassed } from './ci/ran.js'
 import { runTestsWithCi } from './ci/tests.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
 import { commandsNotFound, missingCommandNote } from './missing-command.js'
@@ -397,8 +397,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               outcome: 'out-of-memory',
             })
           }
-          if (run.code === 0 && ci && !ranTests(ci.steps.filter((s) => s.kind === 'test'), output)) {
-            return emptyPass('tests', 'the commands ran no tests', { note: 'tests run', covered: 0, empty: 'nothing-to-check' }, { evidence: { ...ran, outcome: 'no-tests-ran' } satisfies SandboxTestsEvidence })
+          if (run.code === 0 && ci && !testsPassed(output)) {
+            return emptyPass('tests', "the commands didn't show a test passing", { note: 'tests run', covered: 0, empty: 'nothing-to-check' }, { evidence: { ...ran, outcome: 'no-tests-ran' } satisfies SandboxTestsEvidence })
           }
           const noneRan = plan.runtime === 'python' && (run.code === PYTHON_NO_TESTS_EXIT || (run.code === 0 && plan.testRunner === 'unittest' && ranNoTests(output)))
           if (run.code === 0 && !noneRan) {

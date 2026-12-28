@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { GateTestRunner } from '@neat.is/types'
 import { GIT_REPO_STEP, NODE_CODENAMES, planImage, type SandboxPlan, type SandboxRuntime } from '../runtime.js'
+import { hidesFailure } from './hides.js'
 import { limitedTo } from './shell.js'
 import type { CiJobPlan, CiRuntime, CiStep } from './plan.js'
 
@@ -26,11 +27,12 @@ function inPlace(step: CiStep): string {
 
 /**
  * A `RUN` in its JSON form, which Docker neither expands nor reads past its line: the script
- * can't start another instruction, and with `<` escaped it can't read as a here-document.
+ * can't start another instruction, and with `<` escaped it can't read as a here-document. Only an
+ * install has the network.
  */
 export function runLine(step: CiStep): string {
   const argv = ['bash', '-e', ...(step.pipefail ? ['-o', 'pipefail'] : []), '-c', inPlace(step)]
-  return `RUN ${JSON.stringify(argv).replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, ' ')}`
+  return `RUN ${step.kind === 'install' ? '' : '--network=none '}${JSON.stringify(argv).replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, ' ')}`
 }
 
 const PLAIN_COMMAND = /^[\w@:./=+-]+(?: [\w@:./=+-]+)*$/
@@ -100,6 +102,7 @@ const TOOL_VERSION = /^\d{1,4}(?:\.\d{1,4}){0,2}$/
 /** The image and the test command for a CI job on the checkout at `dir`. */
 export async function planFromCi(dir: string, job: CiJobPlan): Promise<CiImageResult> {
   const tests = job.steps.filter((s) => s.kind === 'test')
+  if (await hidesFailure(dir, tests)) return { ok: false, reason: 'its test command can exit 0 after a test fails' }
   const runtime = runtimeOf(job) ?? (await runtimeBeside(dir, tests[0]!.cwd))
   if (runtime === null) return { ok: false, reason: "NEAT couldn't tell which runtime its tests need" }
   if (runtime === 'go') return { ok: false, reason: "its tests are Go, which the sandbox doesn't run yet" }

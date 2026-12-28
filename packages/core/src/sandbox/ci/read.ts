@@ -22,7 +22,7 @@ interface System {
 const SYSTEMS: readonly System[] = [{ dir: GITHUB_WORKFLOWS_DIR, file: /\.ya?ml$/, read: readGithubActions }]
 
 /** A regular file inside the checkout, up to the size limit. A link that leaves the checkout isn't followed. */
-function readInside(root: string, rel: string): { text: string } | { why: 'file-too-large' | 'unreadable-file' } {
+export function readInside(root: string, rel: string): { text: string } | { why: 'file-too-large' | 'unreadable-file' } {
   try {
     const at = realpathSync(path.join(root, rel))
     if (!at.startsWith(realpathSync(root) + path.sep)) return { why: 'unreadable-file' }
