@@ -83,7 +83,7 @@ const MODULES = LANGUAGES.flatMap((l) => l.modules ?? []).map((m) => m.prefix)
 const NODE_SYSTEM_ERROR = /^(?:E[A-Z]+|EAI_[A-Z]+)$/
 
 function isNodeNetworkError(type: unknown, message: unknown): boolean {
-  return typeof type === 'string' && NODE_SYSTEM_ERROR.test(type) && typeof message === 'string' && new RegExp(`\\b${type}\\b`).test(message)
+  return typeof type === 'string' && NODE_SYSTEM_ERROR.test(type) && typeof message === 'string' && message.split(/\W+/).includes(type)
 }
 
 const GRPC_STATUS_NAMES = (grpcStatusCodes as { names: Record<string, string> }).names
@@ -277,20 +277,50 @@ function redactEvent(a: Record<string, unknown>, replacement: string): void {
 // too short a string would redact unrelated messages that happen to hold it.
 export const MIN_REMEMBERED = 12
 
-function containsAny(text: string, known: Iterable<string>): boolean {
-  for (const m of known) if (m.length >= MIN_REMEMBERED && text.includes(m)) return true
+// Past this length a message is found with `includesLong`.
+const LONG_MESSAGE = 256
+
+/** `text.includes(part)`, reading `text` once (Knuth-Morris-Pratt). */
+function includesLong(text: string, part: string): boolean {
+  if (part.length > text.length) return false
+  // For each prefix of `part`, how much of it is also its own suffix.
+  const back = new Int32Array(part.length)
+  for (let i = 1, k = 0; i < part.length; i++) {
+    while (k > 0 && part.charCodeAt(i) !== part.charCodeAt(k)) k = back[k - 1]!
+    if (part.charCodeAt(i) === part.charCodeAt(k)) k++
+    back[i] = k
+  }
+  for (let i = 0, k = 0; i < text.length; i++) {
+    while (k > 0 && text.charCodeAt(i) !== part.charCodeAt(k)) k = back[k - 1]!
+    if (text.charCodeAt(i) === part.charCodeAt(k)) k++
+    if (k === part.length) return true
+  }
   return false
 }
+
+function contains(text: string, part: string): boolean {
+  return part.length > LONG_MESSAGE ? includesLong(text, part) : text.includes(part)
+}
+
+function containsAny(text: string, known: Iterable<string>): boolean {
+  for (const m of known) if (m.length >= MIN_REMEMBERED && contains(text, m)) return true
+  return false
+}
+
+// The most database error messages one status message is read against: as many events
+// as the SDKs keep on a span. Past it the status goes unread, so the time stays in line
+// with its length.
+export const MAX_RELATED = 128
 
 // A status message tied to a database error message: equal, containing it, or
 // contained in it (a truncated copy, as an app that caps its status length
 // writes). The shorter side must be long enough for the match to mean something.
-function relatedTo(status: string, messages: Iterable<string>): boolean {
-  for (const m of messages) {
-    if (status === m) return true
-    if (m.length >= MIN_REMEMBERED && status.includes(m)) return true
-    if (status.length >= MIN_REMEMBERED && m.includes(status)) return true
-  }
+function relatedTo(status: string, messages: ReadonlySet<string>): boolean {
+  if (messages.has(status)) return true
+  const read = [...messages].filter((m) => m.length >= MIN_REMEMBERED && m.length <= status.length)
+  if (read.length > MAX_RELATED || read.some((m) => contains(status, m))) return true
+  if (status.length < MIN_REMEMBERED) return false
+  for (const m of messages) if (m.length > status.length && contains(m, status)) return true
   return false
 }
 
@@ -355,7 +385,7 @@ export function redactDbErrorText(span: DbErrorSpan, known: Iterable<string> = [
     let redact: boolean
     if (dbClient) redact = msg !== kept
     else if (anyRedacted && status.code === STATUS_ERROR) redact = true
-    else redact = relatedTo(msg, redacted) || relatedTo(msg, knownList)
+    else redact = relatedTo(msg, redacted) || relatedTo(msg, new Set(knownList))
     if (redact) {
       redacted.add(msg)
       status.message = marker

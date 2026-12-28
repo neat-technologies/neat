@@ -3,6 +3,7 @@ import path from 'node:path'
 import git from 'isomorphic-git'
 import type { Policy, PolicyViolation } from '@neat.is/types'
 import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderBody } from '../gate-providers.js'
+import { leavesRepository, notReadText } from '../copy-links.js'
 import type { NeatGraph } from '../graph.js'
 import { normalizeSpecPath } from '../openapi.js'
 import { evaluateAllPolicies, loadPolicySources, loadPolicySpecs, type PolicySources } from '../policy.js'
@@ -90,6 +91,7 @@ export async function readGateSpecs(baseDir: string, sources: PolicySources): Pr
   const baseAbsent: string[] = []
   for (const file of named) {
     if (base.specs.has(file)) continue
+    if (await leavesRepository(baseDir, path.resolve(baseDir, file))) continue
     if (await isAbsent(path.resolve(baseDir, file))) baseAbsent.push(file)
   }
   return { head: sources, base, baseAbsent: baseAbsent.sort() }
@@ -118,6 +120,7 @@ export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHo
     required: true,
     section: 'proofs',
     async run(ctx) {
+      if (await leavesRepository(ctx.headDir, path.join(ctx.headDir, 'policy.json'))) return { name: 'proven-policies', status: 'unknown', reason: 'sandbox-unavailable', detail: notReadText('policy.json') }
       const sources = await loadPolicySources(path.join(ctx.headDir, 'policy.json'))
       const policies = sources.policies
       const specs = policies.some((p) => p.rule.type === 'openapi') ? await readGateSpecs(ctx.baseDir, sources) : undefined
@@ -167,13 +170,15 @@ export async function gitRootOf(dir: string): Promise<string> {
 
 async function defaultHeadConditions(headDir: string): Promise<HeadConditions | null> {
   const file = path.join(await gitRootOf(headDir), CONDITIONS_FILE)
-  return (await isFile(file)) ? { file } : null
+  return (await isFile(file)) || (await leavesRepository(headDir, file)) ? { file } : null
 }
 
 /** Where a set of stated conditions came from, named in a detail the agent reads. */
 interface ConditionSource {
   label: string
   file: string
+  /** The repo's own file: not read when it leads outside. `--conditions` names any file. */
+  ofRepo?: true
   /** Appended to an empty-list error: how to stop stating nothing. */
   emptyHint?: string
 }
@@ -183,6 +188,7 @@ type Loaded = { ok: true; conditions: StatedCondition[] } | { ok: false; detail:
 // A detail names the source, the index and the field, never the file's contents: it is
 // posted on public pull requests.
 async function loadConditions(src: ConditionSource): Promise<Loaded> {
+  if (src.ofRepo && (await leavesRepository(path.dirname(path.dirname(src.file)), src.file))) return { ok: false, detail: notReadText(src.label) }
   let text: string
   try {
     text = await fs.readFile(src.file, 'utf8')
@@ -242,7 +248,7 @@ export function statedConditionsProvider(
     async run(ctx) {
       const unknown = (detail: string) => ({ name: 'stated-conditions', status: 'unknown' as const, detail })
       const list: ConditionSource[] = []
-      if (sources.head) list.push({ label: '.neat/conditions.json', file: sources.head.file, emptyHint: ', or delete the file' })
+      if (sources.head) list.push({ label: '.neat/conditions.json', file: sources.head.file, ofRepo: true, emptyHint: ', or delete the file' })
       if (sources.conditionsFile) list.push({ label: '--conditions', file: sources.conditionsFile })
       if (list.length === 0) return unknown('no conditions were stated')
 
@@ -294,7 +300,9 @@ export function statedConditionsProvider(
  */
 export async function formalGateProviders(opts: FormalProviderOptions): Promise<GateConditionProvider[]> {
   const providers: GateConditionProvider[] = []
-  if (await isFile(path.join(opts.headDir, 'policy.json'))) providers.push(policyProofProvider(opts.prove, opts.sandbox))
+  // One that leads outside is not read, and never taken for a repo with no policy.
+  const policyFile = path.join(opts.headDir, 'policy.json')
+  if ((await isFile(policyFile)) || (await leavesRepository(opts.headDir, policyFile))) providers.push(policyProofProvider(opts.prove, opts.sandbox))
   const head = opts.headConditions === undefined ? await defaultHeadConditions(opts.headDir) : opts.headConditions
   if (head || opts.conditionsFile) {
     providers.push(

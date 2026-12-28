@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import path from 'node:path'
 import os from 'node:os'
 import { promises as fs } from 'node:fs'
@@ -76,5 +76,29 @@ describe('daemon boot pass records extraction coverage for /health (#1973)', () 
     const coverage = await readExtractionHealth(healthPath)
     expect(coverage, 'coverage recorded by the boot pass').toBeDefined()
     expect(coverage!.skippedFiles).toBe(0)
+  })
+
+  it('starts, with the stored incidents as they were, when the credential scrub at rest fails', async () => {
+    const sandbox = await setupNamedProject('health-beta')
+    cleanups.push(sandbox.cleanup)
+    const ledger = path.join(sandbox.projectDir, 'neat-out', 'errors.health-beta.ndjson')
+    const stored = JSON.stringify({ id: 'a', errorMessage: 'GET /a?token=tok-9' }) + '\n'
+    await fs.mkdir(path.dirname(ledger), { recursive: true })
+    await fs.writeFile(ledger, stored)
+    const rename = fs.rename.bind(fs)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === ledger) throw new Error('no space')
+      return rename(from, to)
+    })
+    cleanups.push(async () => { spy.mockRestore(); warn.mockRestore() })
+
+    const { startDaemon } = await import('../src/daemon.js')
+    const handle = await startDaemon({ bindListeners: false })
+    cleanups.push(handle.stop)
+    await handle.initialBootstrap
+    expect(handle.slots.get('health-beta')!.status).toBe('active')
+    expect(warn.mock.calls.flat().join()).toContain('failed: no space')
+    expect(await fs.readFile(ledger, 'utf8')).toBe(stored)
   })
 })

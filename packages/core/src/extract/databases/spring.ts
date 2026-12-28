@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parseAllDocuments } from 'yaml'
+import { recordExtractionError } from '../errors.js'
+import { parseAllYamlDocuments, TextLimitError } from '../../safe-parse.js'
 import { parseConnectionString, resolveEnvVar, type DbConfig } from './shared.js'
 
 // Spring Boot datasources — the connection axis of Java, the sibling of
@@ -51,7 +52,7 @@ function isProfileDocument(doc: unknown): boolean {
 
 function urlsFromYaml(text: string): string[] {
   const out: string[] = []
-  for (const d of parseAllDocuments(text)) {
+  for (const d of parseAllYamlDocuments(text)) {
     if (d.errors.length > 0) continue
     const doc = d.toJS() as unknown
     if (isProfileDocument(doc)) continue
@@ -109,7 +110,8 @@ export async function parse(serviceDir: string): Promise<DbConfig[]> {
           if (!parsed || !parsed.host) continue
           out.push({ ...parsed, sourceFile: file, hostSource: 'config' })
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof TextLimitError) recordExtractionError('databases', file, err)
         continue
       }
     }

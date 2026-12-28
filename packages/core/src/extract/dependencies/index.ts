@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { parse as parseToml } from 'smol-toml'
-import { parse as parseYaml } from 'yaml'
+import { parseYaml } from '../../safe-parse.js'
 import type { DependencyNode, GraphEdge, GraphNode, ServiceNode, UnknownVersion } from '@neat.is/types'
 import {
   EdgeType,
@@ -107,7 +107,7 @@ async function npmInventory(svc: DiscoveredService, scanPath: string, locks: Loc
           lock.kind === 'package-lock.json'
             ? resolveNpmLock(locks.read(lock.path, raw, JSON.parse), lock.path, serviceKey, manifest)
             : lock.kind === 'pnpm-lock.yaml'
-              ? resolvePnpmLock(locks.read(lock.path, raw, parseYaml), lock.path, serviceKey)
+              ? resolvePnpmLock(locks.read(lock.path, raw, parseYaml) as never, lock.path, serviceKey)
               : resolveYarnLock(locks.read(lock.path, raw, parseYarnLock), lock.path, manifest, { ownsLockfile: serviceKey === '' })
         if (inv) return inv
       } catch (err) {

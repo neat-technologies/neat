@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import YAML from 'yaml'
+import { parseYamlDocument } from '../safe-parse.js'
 import {
   RECON_YML_STARTER,
   ReconSuiteSchema,
@@ -17,6 +17,7 @@ import {
 import { canonicalJson } from '../spec-diff.js'
 import type { GateConditionProvider } from '../gate-providers.js'
 import { gitRootOf } from '../formal/gate-providers.js'
+import { leavesRepository, notReadText } from '../copy-links.js'
 import { schemaReason } from './repo-json.js'
 
 export const RECON_SUITE_PATH = path.join('.neat', 'recon.yml')
@@ -73,7 +74,7 @@ export function gateSuiteFromBase(env: NodeJS.ProcessEnv = process.env): boolean
 export function parseReconSuite(text: string): ReconSuiteRead {
   let raw: unknown
   try {
-    const doc = YAML.parseDocument(text, { logLevel: 'silent', uniqueKeys: true })
+    const doc = parseYamlDocument(text, { logLevel: 'silent', uniqueKeys: true })
     if (doc.errors.length > 0 || doc.warnings.length > 0) return { ok: false, reason: `${LABEL}: not valid YAML` }
     raw = doc.toJS()
   } catch {
@@ -87,8 +88,10 @@ export function parseReconSuite(text: string): ReconSuiteRead {
 /** Read the suite from the root of the git working tree (or checkout) holding `dir`. */
 export async function readReconSuite(dir: string): Promise<ReconSuiteRead> {
   let text: string
+  const root = await gitRootOf(dir)
+  if (await leavesRepository(root, path.join(root, RECON_SUITE_PATH))) return { ok: false, reason: notReadText(LABEL) }
   try {
-    text = await fs.readFile(path.join(await gitRootOf(dir), RECON_SUITE_PATH), 'utf8')
+    text = await fs.readFile(path.join(root, RECON_SUITE_PATH), 'utf8')
   } catch (err) {
     // Only an absent file is the preset. One that is there and can't be read (a directory, no
     // permission) is malformed: unknown fails closed, so it must never read as missing.

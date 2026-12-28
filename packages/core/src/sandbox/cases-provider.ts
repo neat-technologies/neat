@@ -7,9 +7,10 @@ import type { GateConditionProvider, GateContext, GateProviderBody, GateProvider
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import type { NeatGraph } from '../graph.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
-import { bootCompose, type ServiceState } from './compose-boot.js'
+import { bootCompose, notReadyText, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
-import { driverSend } from './compose-run.js'
+import { COMPOSE_OUTSIDE_REPO, driverSend } from './compose-run.js'
+import { leavesRepository } from './context.js'
 import { caseFlow } from './case-flow.js'
 import { faultsServed, gradeCase, type CaseResult } from './cases-grade.js'
 import { rowsSnapshot, rowsWritten, type CaseDatabase, type RowCount } from './case-rows.js'
@@ -50,6 +51,7 @@ export function caseTarget(c: QaCase): CaseTarget {
 const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUnknownReason> = {
   'build-failed': 'build-failed',
   'layer-failed': 'sandbox-unavailable',
+  'outside-repo': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
   'user-refused': 'sandbox-unavailable',
@@ -346,7 +348,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
         if (n8nCases.length > 0) {
           // `n8n` is reserved for webhook cases: a compose service of that name makes them malformed (section 10).
           const composeFile = await findComposeFile(dir)
-          const composeNames = composeFile ? Object.keys((await readComposeServices(composeFile).catch(() => null)) ?? {}) : []
+          const composeNames = composeFile && !(await leavesRepository(dir, composeFile)) ? Object.keys((await readComposeServices(composeFile).catch(() => null)) ?? {}) : []
           if (n8nWorkflows(graph).length === 0) {
             n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, reason: 'no-runtime-plan' as const, detail: `case ${c.name} targets n8n, and the checkout has no n8n workflows` }))
           } else if (composeNames.includes(N8N_SERVICE) && n8nCases.some((c) => c.service === N8N_SERVICE)) {
@@ -376,6 +378,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
         const compose = await findComposeFile(dir)
         if (compose) {
           // A compose topology (section 7).
+          if (await leavesRepository(dir, compose)) return stop({ status: 'unknown', reason: 'sandbox-unavailable', detail: COMPOSE_OUTSIDE_REPO, evidence: none('boot-failed') })
           const read = await readComposeServices(compose).catch(() => null)
           if (!read) return stop({ status: 'unknown', detail: 'the compose file could not be read', evidence: none('boot-failed') })
           // With a seeded database, the topology's own official Postgres is it; else NEAT's joins as `postgres` (section 10).
@@ -428,7 +431,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
                 const state = s && s.state !== 'ready' ? s.state : undefined
                 // A state says whose; with none, a service the boot never started is NEAT's, one with no port the repo's.
                 const reason = state ? STATE_REASON[state] : !s ? 'sandbox-unavailable' : 'no-runtime-plan'
-                results.push({ name: c.name, status: 'unknown', reason, detail: `${s?.name ?? c.service ?? root} is not ready${state ? ` (${state})` : ''}` })
+                results.push({ name: c.name, status: 'unknown', reason, detail: notReadyText(s?.name ?? c.service ?? root, state) })
                 continue
               }
               const alias = plan.services.find((s) => s.name === target.name)!.aliases[0]!
