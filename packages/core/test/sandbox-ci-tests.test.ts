@@ -282,6 +282,27 @@ describe("the tests condition by the repo's own CI", () => {
         spy.mockRestore()
       }
     })
+    it('says its own limit when base is what ran out of it', async () => {
+      await both({ 'package.json': app(), ...LOCK, [CI]: ci('npm run test:unit') })
+      let clock = 1_000_000
+      const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+      try {
+        const d = docker(() => ({ code: 1 }))
+        const slow: Exec = async (cmd, args, opts) => {
+          const r = await d.exec(cmd, args, opts)
+          if (args[0] !== 'build' && args[0] !== 'run') return r
+          const took = Math.min(2 * MIN, opts.timeoutMs)
+          clock += took
+          return { ...r, durationMs: took, ...(took < 2 * MIN ? { code: null, timedOut: true } : {}) }
+        }
+        const r = await go(slow)
+        expect(r.status).toBe('unknown')
+        expect(r.detail).toContain("the base branch's didn't finish in the 300s both sides may take")
+        expect(r.detail).not.toContain('600s')
+      } finally {
+        spy.mockRestore()
+      }
+    })
     it("isn't started when they need what is left, and says so", async () => {
       await both({ 'package.json': app(), ...LOCK, [CI]: ci('npm run test:unit') })
       const d = docker(() => ({}))
@@ -307,6 +328,16 @@ describe("the tests condition by the repo's own CI", () => {
       const r = await go(docker(() => ({})).exec)
       expect(r.status).toBe('pass')
       expect(r.detail).toContain("only part of the repo's tests: limited to the paths its command names, 1 step of the CI job not run")
+    })
+    it.each(['npx vitest run --coverage src/unit', 'node --test test/unit/', 'npx mocha -r ts-node/register test/unit/a.js'])('a path the command names, after a flag or not: %s', async (script) => {
+      await both({ 'package.json': app(), ...LOCK, [CI]: ci(script) })
+      const r = await go(docker(() => ({ stdout: 'Tests  3 passed (3)' })).exec)
+      expect(r.status).toBe('pass')
+      expect(r.detail).toContain('limited to the paths its command names')
+    })
+    it.each(['npx vitest run --config vitest.unit.config.ts', 'npx vitest run --shard 1/1'])("an option's own value isn't one: %s", async (script) => {
+      await both({ 'package.json': app(), ...LOCK, [CI]: ci(script) })
+      expect((await go(docker(() => ({})).exec)).detail).not.toContain('only part')
     })
     it("a job for a folder the change leaves alone isn't used", async () => {
       await both({ 'package.json': '{}', 'api/package.json': app('x'), ...LOCK, [CI]: `on: pull_request\njobs:\n${api('api')}` })

@@ -119,6 +119,7 @@ async function takeTurn(today: GateProviderResult, turn: CiTurn, runs: CiRuns): 
   if (head.status === 'unknown') return end - now() < 1000 ? keep(`was tried next, and didn't finish in the ${Math.round(ms / 1000)}s it may take`) : tellCi(head, turn)
   if (end - now() < MIN_SIDE_MS) return keep("was tried next. Its commands fail on this change, and there was no time left to try them on the base branch, so NEAT can't say this change broke them")
   const base = await runs.ci('base', job, within)
+  if (base.status === 'unknown' && end - now() < 1000) return keep(`was tried next. Its commands fail on this change, and the base branch's didn't finish in the ${Math.round(ms / 1000)}s both sides may take, so NEAT can't say this change broke them`)
   if (base.status === 'pass' && !judged(base)) return keep('was tried next. Its commands fail on this change and run no tests on the base branch')
   // Base's commands, held against a change to those commands: a renamed script or a newer runtime
   // fails them without breaking anything.

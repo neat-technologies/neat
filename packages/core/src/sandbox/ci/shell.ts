@@ -458,11 +458,16 @@ export function limitedTo(script: string): { dir: string } | { name: string } | 
   return null
 }
 
+// Options whose next word is their own value. After any other (`pytest -v tests/unit`) a path is what runs.
+const TAKES_A_PATH =
+  /^(?:-[cropkmt]|--(?:shard|testNamePattern|config|root|rootdir|dir|require|import|loader|experimental-loader|env-file|tsconfig|project|exclude|ignore|ignore-glob|deselect|cov|cov-config|cov-report|junit-?xml|basetemp|confcutdir|outputFile|reporter|setupFiles|coverageDirectory|testPathIgnorePatterns))$/
+
 /** Whether a test runner is told which files or folders to run: `pytest tests/unit`, `vitest run src/a`. */
 export function namesPaths(script: string): boolean {
   const w = wordsOf(script)
-  const at = w.findIndex((x) => x.replace(/^.*\//, '') in RUNNERS)
-  return at >= 0 && w.slice(at + 1).some((x, i, all) => !x.startsWith('-') && !(all[i - 1] ?? '').startsWith('-') && /[/\\]|\.(?:py|[cm]?[jt]sx?)$/.test(x) && !/^\.?\/?$/.test(x))
+  const named = w.findIndex((x) => x.replace(/^.*\//, '') in RUNNERS)
+  const at = named >= 0 ? named : w.indexOf('--test')
+  return at >= 0 && w.slice(at + 1).some((x, i, all) => !x.startsWith('-') && !TAKES_A_PATH.test(all[i - 1] ?? '') && /[/\\]|\.(?:py|[cm]?[jt]sx?)$/.test(x) && !/^\.?\/?$/.test(x))
 }
 
 /** A test chosen by comparing with git history: the sandbox's copy has no `.git` (section 1). */
