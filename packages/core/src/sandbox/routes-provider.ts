@@ -220,15 +220,14 @@ function uncalledWhy(others: ReadonlyArray<{ method: string }>): string {
   return `${n} ${n === 1 ? 'route only writes' : 'routes only write'}, so NEAT didn't call ${n === 1 ? 'it' : 'them'}`
 }
 
-/** The path a redirect leads to when it only adds or takes off the trailing slash, else null. */
-function slashRedirect(path: string, response: AppResponse): string | null {
+/** The path a redirect leads to when it stays on the app and only adds or takes off the trailing slash, else null. */
+function slashRedirect(origin: string, path: string, response: AppResponse): string | null {
   if (response.status === null || response.status < 300 || response.status >= 400 || !response.location) return null
   const other = path.endsWith('/') ? path.slice(0, -1) : `${path}/`
   if (other === '' || other.startsWith('//')) return null
   try {
-    const to = new URL(response.location, `http://app${path}`)
-    // The app may name its own host any way it likes; the call goes to the app whatever it says.
-    return to.pathname === other && to.search === '' ? other : null
+    const to = new URL(response.location, origin + path)
+    return to.origin === new URL(origin).origin && to.pathname === other && to.search === '' ? other : null
   } catch {
     return null
   }
@@ -243,7 +242,7 @@ async function sendPastSlash(app: BootedApp, calls: RouteCall[]): Promise<AppRes
   const responses = await app.send(wire(calls))
   if (responses === null) return null
   const moved = responses.flatMap((r, i) => {
-    const to = slashRedirect(calls[i]!.path, r)
+    const to = slashRedirect(app.url, calls[i]!.path, r)
     return to === null ? [] : [{ i, to }]
   })
   if (moved.length === 0) return responses

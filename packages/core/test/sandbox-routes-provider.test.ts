@@ -257,7 +257,7 @@ describe('the sandboxed routes provider', () => {
       expect((r.evidence as SandboxRoutesEvidence).errored).toEqual([{ method: 'GET', pathTemplate: '/orders', status: 500, baseStatus: 200, standIn: false }])
       expect(docker.driven().filter((c) => c !== 'GET /')).toEqual(['GET /orders', 'GET /orders/', 'GET /orders/', 'GET /orders/'])
     })
-    it.each(['/login', '/orders/?next=1', 'http://elsewhere.example/other/'])('no other redirect is followed: %s', async (to) => {
+    it.each(['/login', '/orders/?next=1', 'http://elsewhere.example/orders/', '//elsewhere.example/orders/'])('no other redirect is followed: %s', async (to) => {
       await startable()
       const docker = fakeDocker({ locationFor: () => to, statusFor: (p) => (p === '/orders' ? 302 : 200) })
       const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/orders']]))
