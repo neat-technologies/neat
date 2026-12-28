@@ -140,6 +140,8 @@ A check that needs more than the two graphs (running the repo's tests, booting t
 
   The schema refuses either anywhere else. Like `reason` and `coverage`, both ride from the provider's result onto the verdict's condition unchanged, and from there into the Recon worker's callback (recon-worker.md rule 6, neat#2441).
 
+  One closed field goes with any status. `ranWith` lists what a check ran with beyond the repo as it is, when its answer comes from the second way (sandbox-qa.md section 11): `example-settings`, `empty-database`, or both, in that order, each once and never an empty list. The coverage note says the same with names; this is what a host can print a fixed sentence from. It says what the runs behind the answer were given, so an answer from before the second way doesn't carry it, even when the second way was tried and settled nothing. It rides to the verdict's condition and the worker's callback as the two above do.
+
   The five Recon run checks added (decided by the orchestrator, 2026-12-13, for Recon D1, D2 and D6):
   - `capacity` (repo): the app's services don't fit the run's 8 GB. A test run killed at the memory cap NEAT gave it is not this: it is `sandbox-unavailable`, NEAT's (neat#2457);
   - `service-exited` (repo): a booted service on a case's flow exited before it was ready;
