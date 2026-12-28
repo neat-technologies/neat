@@ -302,7 +302,7 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   route that base gave no answer at all, `routes` can't tell whether the change
   broke it. With no other failure the check is `unknown` (`nothing-judged`) and
   names the route: look at it. If the app stopped answering, the detail says
-  so.
+  so. This is a third cause of `nothing-judged`.
 - **`ui` fails when a page that loaded on base breaks on head.** It names the
   page by route template or flow step: fix the page, not the test.
   `visual-unproven` is NEAT's gap, never the change's.
