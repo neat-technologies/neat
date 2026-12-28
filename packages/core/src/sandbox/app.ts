@@ -75,6 +75,13 @@ export interface BootedApp {
   call(requests: AppRequest[]): Promise<AppStatus[] | null>
   // The same calls, with the answer to each request's `contains` question.
   send(requests: AppRequest[]): Promise<AppResponse[] | null>
+  // Whether the app's container has ended on its own. False when Docker can't say.
+  stopped(): Promise<boolean>
+  // End the app's container and keep its image, for `restart`.
+  stop(): Promise<void>
+  // Start the app again in a fresh container from the same image, and wait until it answers.
+  // Null when it did, else why not. For an app booted with nothing beside it (no `beforeStart`).
+  restart(): Promise<{ failure: BootFailure; detail: string } | null>
   bootMs: number
   // The app's internal Docker network and its address on it, for a second container that drives
   // it from the same network (the UI driver, recon-ui.md section 2). Never reachable from outside.
@@ -454,13 +461,8 @@ export async function withSandboxedApp<T>(
       extraEnv = before.env ?? {}
     }
     const env = { PORT: String(port), ...(appConfig.env ?? {}), ...extraEnv }
-    reportStep('boot')
-    const started = Date.now()
     // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
     const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
-    const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
-      timeoutMs: 60_000,
-    })
     // What started the app, for a reason that says exactly what ran (neat#2214): never the
     // command's text, which is the repo's, only where it came from and as whom.
     const startedBy = appConfig.start
@@ -470,44 +472,66 @@ export async function withSandboxedApp<T>(
         : 'the start script'
     // Whose image it was, for the ruling on a planned image's side: NEAT's plan, or the repo's own Dockerfile.
     const imageBy = useRepoDockerfile ? "the repo's own Dockerfile" : buildFirst && planned.ok && planned.plan.buildCommand ? "NEAT's planned image, built with the package's build script" : "NEAT's planned image"
-    // 126 and 127 are Docker saying the image's command can't be run or isn't there: the repo's
-    // image, so the repo's side (service-exited). Any other refusal is the sandbox's.
-    const overUser = async (): Promise<boolean> => user !== undefined && (await exitedOverForcedUser(exec, appName))
-    const refused = `the app was refused something its image's own user is allowed, because the sandbox runs it as an unprivileged user (${startedBy})`
-    if (start.code === 126 || start.code === 127) {
-      return fail('app-exited', `the app's command could not be run in its image (docker exit ${start.code}; ${startedBy}, in ${imageBy})`)
-    }
-    if (start.code !== 0) return fail('start-failed', `the app container did not start (${startedBy})`)
+    let bootMs = 0
+    const refusal = (failure: BootFailure, detail: string): { failure: BootFailure; detail: string } => ({ failure, detail })
+    const boot = async (): Promise<{ failure: BootFailure; detail: string } | null> => {
+      reportStep('boot')
+      const started = Date.now()
+      const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
+        timeoutMs: 60_000,
+      })
+      // 126 and 127 are Docker saying the image's command can't be run or isn't there: the repo's
+      // image, so the repo's side (service-exited). Any other refusal is the sandbox's.
+      const overUser = async (): Promise<boolean> => user !== undefined && (await exitedOverForcedUser(exec, appName))
+      const refused = `the app was refused something its image's own user is allowed, because the sandbox runs it as an unprivileged user (${startedBy})`
+      if (start.code === 126 || start.code === 127) {
+        return refusal('app-exited', `the app's command could not be run in its image (docker exit ${start.code}; ${startedBy}, in ${imageBy})`)
+      }
+      if (start.code !== 0) return refusal('start-failed', `the app container did not start (${startedBy})`)
 
-    let ready = false
-    while (Date.now() - started < readyMs) {
-      const running = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', appName], { timeoutMs: 10_000 })
-      const [state, exitCode] = running.stdout.trim().split(/\s+/)
-      if (state !== 'true') {
-        if (await overUser()) return fail('user-refused', refused)
-        const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
-        return fail('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
+      let ready = false
+      while (Date.now() - started < readyMs) {
+        const running = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', appName], { timeoutMs: 10_000 })
+        const [state, exitCode] = running.stdout.trim().split(/\s+/)
+        if (state !== 'true') {
+          if (await overUser()) return refusal('user-refused', refused)
+          const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
+          return refusal('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
+        }
+        const probe = await drive([{ method: 'GET', path: readyPath }], 20_000)
+        if (probe && probe[0] && probe[0].status !== null) {
+          ready = true
+          break
+        }
+        await sleep(READY_POLL_MS)
       }
-      const probe = await drive([{ method: 'GET', path: readyPath }], 20_000)
-      if (probe && probe[0] && probe[0].status !== null) {
-        ready = true
-        break
+      if (!ready) {
+        // On NEAT's own guess at the port, the repo has a port to say, not an app that's too slow (neat-c7's review).
+        if (declaredPort === null) {
+          return refusal('port-guessed', `the app did not answer on port ${port}, NEAT's default, within ${Math.round(readyMs / 1000)}s: set app.port in .neat/qa.json`)
+        }
+        return refusal('not-ready', `the app did not answer on port ${port} within ${Math.round(readyMs / 1000)}s`)
       }
-      await sleep(READY_POLL_MS)
+      bootMs = Date.now() - started
+      return null
     }
-    if (!ready) {
-      // On NEAT's own guess at the port, the repo has a port to say, not an app that's too slow (neat-c7's review).
-      if (declaredPort === null) {
-        return fail('port-guessed', `the app did not answer on port ${port}, NEAT's default, within ${Math.round(readyMs / 1000)}s: set app.port in .neat/qa.json`)
-      }
-      return fail('not-ready', `the app did not answer on port ${port} within ${Math.round(readyMs / 1000)}s`)
-    }
+    const booted = await boot()
+    if (booted) return fail(booted.failure, booted.detail)
 
     const send = (requests: AppRequest[]): Promise<AppResponse[] | null> => drive(requests, limits.runTimeoutMs)
     const app: BootedApp = {
       send,
       call: async (requests) => (await send(requests))?.map((response) => response.status) ?? null,
-      bootMs: Date.now() - started,
+      stopped: async () => {
+        const state = await exec('docker', ['inspect', '--format', '{{.State.Running}}', appName], { timeoutMs: 10_000 }).catch(() => null)
+        return state?.code === 0 && state.stdout.trim().startsWith('false')
+      },
+      stop: () => removeContainer(exec, appName),
+      restart: async () => {
+        await removeContainer(exec, appName)
+        return boot()
+      },
+      bootMs,
       network,
       url: `http://${appName}:${port}`,
     }
