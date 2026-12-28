@@ -1,0 +1,126 @@
+name: Docker tests
+
+# The tests that build and run real images. A normal `npx turbo test` skips them, because they
+# need Docker, network for the builds, and minutes each. They run here every night and on demand,
+# one machine per file. This workflow never publishes. A failed night opens an issue, or comments
+# on the one already open (#2531).
+#
+# A test file joins by reading NEAT_DOCKER_E2E: the list is made from the files themselves, so a
+# new one can't be left out.
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+  # A change to this file runs it too, so it is proven before it merges.
+  pull_request:
+    paths:
+      - .github/workflows/docker-tests.yml
+      - scripts/docker-test-result.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  list:
+    if: github.repository == 'NEAT-Technologies/Neat'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      files: ${{ steps.files.outputs.files }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: files
+        working-directory: packages/core/test
+        run: |
+          set -euo pipefail
+          files="$(grep -rl --include='*.test.ts' NEAT_DOCKER_E2E . | sed -e 's|^\./||' -e 's|\.test\.ts$||' | sort | jq -Rnc '[inputs]')"
+          echo "$files" | jq -e 'length > 0'
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: ${{ matrix.file }}
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        file: ${{ fromJSON(needs.list.outputs.files) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx turbo build
+      # Two files write a pnpm workspace's lockfile on this machine.
+      - run: npm install --global pnpm@9.15.9
+      - name: Docker answers
+        run: docker info
+      - name: Run the file
+        working-directory: packages/core
+        env:
+          NEAT_DOCKER_E2E: '1'
+          FILE: ${{ matrix.file }}
+        run: npx vitest run "test/$FILE.test.ts" --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/result.json"
+      # These files skip themselves when Docker doesn't answer, and vitest calls that a success.
+      - name: Every test ran
+        run: node scripts/docker-test-result.mjs "$RUNNER_TEMP/result.json"
+
+  # `neat init --apply`'s Dockerfile start path, built into real images. The nightly also runs it before it publishes.
+  start-path-images:
+    if: github.repository == 'NEAT-Technologies/Neat'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx turbo build
+      - run: ./e2e/start-path-images/run.sh
+
+  report:
+    name: Tell someone it failed
+    needs: [list, test, start-path-images]
+    # A pull request shows its own failure. A job that runs out of time counts as `cancelled`, so that is one too;
+    # a whole run stopped by hand isn't.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      TITLE: The nightly Docker tests are failing
+    steps:
+      - run: |
+          set -euo pipefail
+          failed="$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | "- [\(.name)](\(.html_url)): \(.conclusion)"')"
+          {
+            echo "[This run]($RUN_URL) failed at \`$GITHUB_SHA\` on \`$GITHUB_REF_NAME\`."
+            echo
+            echo "$failed"
+            echo
+            echo "To run one by hand: \`NEAT_DOCKER_E2E=1 npx vitest run test/<name>.test.ts\` in \`packages/core\`, after \`npx turbo build\`."
+          } > body.md
+          open="$(gh issue list --state open --author 'app/github-actions' --limit 200 --json number,title \
+            --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --label bug --body-file body.md
+          fi

@@ -57,23 +57,7 @@ jobs:
       - name: Prove the Dockerfile start path in real images
         run: ./e2e/start-path-images/run.sh
 
-      # The layers the Recon sandbox builds for itself, built for real: the browser base
-      # launches Chromium offline, and the attach layer traces a pnpm workspace app's own
-      # http and pg from outside its tree (#2375). Then small repos whose tests pass in an
-      # ordinary CI, each as a no-op pair that must pass and a broken-test pair that must fail (#2457).
-      - name: Prove the sandbox's own layers in real images
-        working-directory: packages/core
-        env:
-          NEAT_DOCKER_E2E: '1'
-        run: npx vitest run test/sandbox-layers-e2e.test.ts test/sandbox-matches-ci-e2e.test.ts --no-file-parallelism
-
-      # Repo shapes the tests sandbox installs and finds tests in: uv, tests.py, and workspaces only
-      # the root compiles. Each no-op pair must pass and each broken pair must fail (#2466).
-      - name: Prove the sandbox runs more repo shapes
-        working-directory: packages/core
-        env:
-          NEAT_DOCKER_E2E: '1'
-        run: npx vitest run test/sandbox-more-repos-e2e.test.ts
+      # The sandbox's own real-image tests run in docker-tests.yml, which doesn't publish (#2531).
 
       - name: Publish the lockstep packages under @nightly
         env:
