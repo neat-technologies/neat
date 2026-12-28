@@ -91,9 +91,11 @@ export interface SettingsRun {
   schemaLeftOut: boolean
   /** Every side whose app exited before it answered, with what it printed and its exit code. Never leaves the run. */
   exited: Map<string, { lines: PrintedLine[]; whole: boolean; code: number | null }>
+  /** Every side whose app started from an image, and whether NEAT gave it another user than it asks for. Shared by a gate's runs. */
+  otherUser: Map<string, boolean>
 }
 
-export const settingsRun = (o: Pick<SettingsRun, 'forDir' | 'baseDir' | 'database' | 'alone' | 'scopeFrom' | 'onBase' | 'base' | 'baseNotFound'>): SettingsRun => ({ ...o, ran: new Set(), failed: new Map(), schemaLeftOut: false, exited: new Map() })
+export const settingsRun = (o: Pick<SettingsRun, 'forDir' | 'baseDir' | 'database' | 'alone' | 'scopeFrom' | 'onBase' | 'base' | 'baseNotFound'> & Partial<Pick<SettingsRun, 'otherUser'>>): SettingsRun => ({ otherUser: new Map(), ...o, ran: new Set(), failed: new Map(), schemaLeftOut: false, exited: new Map() })
 
 const store = new AsyncLocalStorage<SettingsRun>()
 export const withSettingsRun = <T>(run: SettingsRun, work: () => Promise<T>): Promise<T> => store.run(run, work)

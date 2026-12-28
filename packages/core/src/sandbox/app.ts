@@ -502,6 +502,7 @@ export async function withSandboxedApp<T>(
     if (!(await createInternalNetwork(exec, network))) return fail('sandbox-failed', 'the sandbox network could not be created')
     // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
     const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
+    way?.otherUser.set(dir, user !== undefined)
     let databaseMs = 0
     // A new, empty one with the repo's migrations and seed, for each start of the app.
     const newDatabase = async (withinMs = Infinity): Promise<{ failure: BootFailure; detail: string } | null> => {

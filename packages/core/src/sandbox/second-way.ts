@@ -61,8 +61,22 @@ interface Answer {
 export function exampleSettingsWay(options: SecondWayOptions = {}): (p: GateConditionProvider, ctx: GateContext, first: GateProviderResult) => Promise<GateProviderResult | null> {
   return async (p, ctx, first) => {
     const found = p.name === 'tests' ? await testsAgain(p, ctx, first) : APP_CHECKS.has(p.name) && nowhere(first) ? await appAgain(p, ctx, first, options) : null
-    return found && upheld(p, ctx, first, found)
+    if (!found) return null
+    const { added } = found
+    const fair = (a: Answer): Answer => withoutUserFail(ctx, first, a)
+    return upheld(p, ctx, first, fair(added ? { ...found, added: { ...added, before: fair(added.before) } } : found))
   }
+}
+
+/**
+ * A fail reached here, taken back when NEAT gave head's image another user than it asks for and left
+ * base's alone (sandbox-qa.md section 11): the two then didn't run the same way, and it's NEAT's doing.
+ */
+function withoutUserFail(ctx: GateContext, first: GateProviderResult, a: Answer): Answer {
+  const users = usersOf(ctx)
+  if (a.result.status !== 'fail' || first.status === 'fail' || !users.get(ctx.headDir) || users.get(ctx.baseDir)) return a
+  const why = "NEAT runs this change's image as another user than it asks for, and not base's; that may be why"
+  return { ...a, lead: () => why, result: unknown(a.result, 'sandbox-unavailable', why) }
 }
 
 /**
@@ -128,7 +142,14 @@ function unknown(r: GateProviderResult, reason: GateUnknownReason, why: string):
   return { ...rest, status: 'unknown', reason, detail: `${r.detail}; ${why}` } as GateProviderResult
 }
 
-const newRun = (ctx: GateContext, forDir: (dir: string) => Settings | null, more: Pick<SettingsRun, 'alone' | 'scopeFrom' | 'onBase' | 'base' | 'baseNotFound'> = {}): SettingsRun => settingsRun({ forDir, baseDir: ctx.baseDir, database: emptyDatabase, ...more })
+const newRun = (ctx: GateContext, forDir: (dir: string) => Settings | null, more: Pick<SettingsRun, 'alone' | 'scopeFrom' | 'onBase' | 'base' | 'baseNotFound'> = {}): SettingsRun => settingsRun({ forDir, baseDir: ctx.baseDir, database: emptyDatabase, otherUser: usersOf(ctx), ...more })
+// Base and head start in different runs, and whose user NEAT changed is asked across them.
+const users = new WeakMap<GateContext, Map<string, boolean>>()
+function usersOf(ctx: GateContext): Map<string, boolean> {
+  const known = users.get(ctx) ?? new Map<string, boolean>()
+  users.set(ctx, known)
+  return known
+}
 const checkWith = (p: GateConditionProvider, ctx: GateContext, run: SettingsRun): Promise<GateProviderResult> => withSettingsRun(run, () => p.run(ctx))
 
 async function testsAgain(p: GateConditionProvider, ctx: GateContext, first: GateProviderResult): Promise<Answer | null> {

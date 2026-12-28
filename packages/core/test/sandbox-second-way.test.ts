@@ -331,6 +331,38 @@ describe('a check that boots the app, with example settings (neat#2485)', () => 
   })
 })
 
+describe('an image NEAT gives another user', () => {
+  const from = (user: string): Pick<Side, 'files' | 'scripts'> => ({ files: { Dockerfile: `FROM node:22-slim\nCOPY . .\n${user && `USER ${user}\n`}CMD ["node","s.js"]\n` }, scripts: { start: undefined as unknown as string } })
+  /** Says which user each image asks for, as Docker does. */
+  const asks: Wrap = (exec) => {
+    const users = new Map<string, string>()
+    return async (cmd, args, o) => {
+      if (args[0] === 'build') users.set(args[args.indexOf('--tag') + 1]!, /^USER (\w+)/m.exec(await fs.readFile(args[args.indexOf('--file') + 1]!, 'utf8'))?.[1] ?? '')
+      if (args[0] === 'image' && args.includes('{{.Config.User}}')) return ok({ stdout: `${users.get(args.at(-1)!) ?? ''}\n` })
+      return exec(cmd, args, o)
+    }
+  }
+  const why = "NEAT runs this change's image as another user than it asks for, and not base's; that may be why"
+  const adds: Side = { example: 'A=1\nMAIL_API_KEY=\n', needs: ['MAIL_API_KEY'], says: 'list not found\n' }
+  // The base's user, head's, and whether NEAT changed head's only.
+  it.each([['1000', 'app', true], ['1000', '', true], ['1000', '1001', false], ['', '', false], ['app', '1000', false]])('never fails a head that stops when only head got one: base "%s", head "%s"', async (base, head, only) => {
+    const r = await gate('routes', { example: 'A=1\n', ...from(base) }, { ...adds, ...from(head) }, [], { wrap: asks })
+    expect([r.status, r.reason], r.detail).toEqual(only ? ['unknown', 'sandbox-unavailable'] : ['fail', undefined])
+    if (only) {
+      expect(r.coverage?.note).toBe(`${why}; ran with .env.example`)
+      expect(r.detail).toContain(why)
+    } else expect(r.detail).not.toContain(why)
+  })
+
+  it('never fails a head that starts and then errors, either', async () => {
+    for (const [user, status] of [['app', 'unknown'], ['1001', 'fail']] as const) {
+      // Neither starts without the settings.
+      const r = await gate('routes', { example: 'A=1\n', turns: ['broken'], ...from('1000') }, { example: 'A=1\n', turns: ['broken'], answers: 500, ...from(user) }, [], { wrap: asks })
+      expect(r.status, r.detail).toBe(status)
+    }
+  })
+})
+
 describe('an app that says what stopped it', () => {
   const on = (text: string, stream: 'stdout' | 'stderr' = 'stderr', at = 0) => text.split('\n').slice(0, -1).map((l, i) => ({ text: l, at: at + i, stream }))
   it.each([
