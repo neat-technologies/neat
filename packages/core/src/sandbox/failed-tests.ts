@@ -72,6 +72,44 @@ export function failedInBoth(a: FailedTests | undefined, b: FailedTests | undefi
   return names.length > 0 ? { names } : undefined
 }
 
+/** The failed tests as the Recon worker sends them beside the `tests` condition (recon-worker.md rule 6, neat#2580). */
+export interface SentFailedTests {
+  names: string[]
+  more?: number
+  cut?: true
+}
+
+/**
+ * Which tests to name for a `tests` check that didn't pass, from its evidence in the gate's record: the ones that
+ * failed both times when it was run twice and the names overlap, otherwise the first run's, as the detail says it.
+ * Undefined when the evidence names none.
+ */
+export function sentFailedTests(evidence: unknown): SentFailedTests | undefined {
+  const e = evidence as { failedTests?: unknown; rerun?: { failedTests?: unknown } } | null | undefined
+  const first = readFailedTests(e?.failedTests)
+  if (!first) return undefined
+  const failed = failedInBoth(first, readFailedTests(e?.rerun?.failedTests)) ?? first
+  // Scrubbed again here, before plainName takes out the `://` and `@` the scrub looks for: this is where names leave.
+  const names = [...new Set(failed.names.map((n) => plainName(scrub(n))))].filter((n) => n !== '')
+  if (names.length === 0) return undefined
+  const more = names.length - Math.min(names.length, NAMED_IN_DETAIL) + (failed.leftOut ?? 0)
+  return { names: names.slice(0, NAMED_IN_DETAIL).map(shortName), ...(more > 0 ? { more } : {}), ...(failed.cut ? { cut: true as const } : {}) }
+}
+
+/** `failedTests` out of a stored record, which is JSON by then and typed by nobody. */
+function readFailedTests(v: unknown): FailedTests | undefined {
+  const f = v as { names?: unknown; leftOut?: unknown; cut?: unknown } | null | undefined
+  if (!Array.isArray(f?.names) || !f.names.every((n) => typeof n === 'string')) return undefined
+  const leftOut = Number.isSafeInteger(f.leftOut) && (f.leftOut as number) > 0 ? (f.leftOut as number) : 0
+  return { names: f.names as string[], ...(leftOut > 0 ? { leftOut } : {}), ...(f.cut === true ? { cut: true as const } : {}) }
+}
+
+// The dots count towards the limit here: the control plane holds each name to it.
+function shortName(name: string): string {
+  const chars = [...name]
+  return chars.length > DETAIL_NAME_CHARS ? `${chars.slice(0, DETAIL_NAME_CHARS - 3).join('').trimEnd()}...` : name
+}
+
 function linesOf(output: string): { lines: string[]; cut: boolean } {
   const raw = output.split('\n')
   // A line next to a cut may be half of one, and half a credential isn't recognised as one.
@@ -84,9 +122,24 @@ function linesOf(output: string): { lines: string[]; cut: boolean } {
 }
 
 function clean(name: string): string {
+  return scrub(name.replace(/^\/app\//, '')).replace(CONTROL, ' ').trim().slice(0, NAME_CHARS)
+}
+
+// `user:password`, which the shared scrub takes only from a URL: before an `@`, or a value of 8 or more with a letter and
+// a digit in it. A name loses a word it could have kept, which costs less than a password on a public pull request.
+const USER_PASSWORD = /(?<![^\s"'(=/])([\w.+-]{1,64}:)(?!\[REDACTED\])(?:[^\s:@/]{1,200}@|(?=[^\s:@/]{0,200}\d)(?=[^\s:@/]{0,200}[A-Za-z])[^\s:@/]{8,200})/g
+
+function scrub(name: string): string {
   // Credentials first: a URL's `user:secret@host` would read as an email address and keep half the secret.
-  const scrubbed = relativizeHomePaths(redactEmails(redactSecretValues(name.replace(/^\/app\//, ''))))
-  return scrubbed.replace(CONTROL, ' ').trim().slice(0, NAME_CHARS)
+  return relativizeHomePaths(redactEmails(redactSecretValues(name).replace(USER_PASSWORD, '$1[REDACTED] ')))
+}
+
+/**
+ * A name with every character that could link, mention, format or end a code span taken out, and every one that shows
+ * as nothing. Combining marks stay: Hindi and others can't be read without them.
+ */
+function plainName(name: string): string {
+  return name.replace(/:\/\/|\bwww\./gi, ' ').replace(/\p{Default_Ignorable_Code_Point}|[^\p{L}\p{M}\p{N} .,:;/_>()'"=+%-]/gu, ' ').replace(/\s+/g, ' ').trim()
 }
 
 // The detail lands in a Markdown table on a pull request, and a test's name is the change
@@ -94,7 +147,7 @@ function clean(name: string): string {
 // The code span is what stops `_www.host`, `GH-12`, a commit's sha and `__name__`, which GitHub
 // links or formats from characters an ordinary test name needs.
 function plainText(name: string): string {
-  const plain = name.replace(/:\/\/|\bwww\./gi, ' ').replace(/[^\p{L}\p{N} .,:;/_>()'"=+%-]/gu, ' ').replace(/\s+/g, ' ').trim()
+  const plain = plainName(name)
   if (plain === '') return ''
   return `\`${plain.length > DETAIL_NAME_CHARS ? `${plain.slice(0, DETAIL_NAME_CHARS).trimEnd()}...` : plain}\``
 }

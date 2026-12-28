@@ -39,6 +39,7 @@ import {
   type ReconReproOutcome,
 } from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
+import { sentFailedTests, type SentFailedTests } from './sandbox/failed-tests.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
 import { reconFindingId } from './sandbox/recon-repro.js'
 import { readSubject as readSubjectDefault } from './recon-subject.js'
@@ -67,6 +68,8 @@ export interface WorkerCondition {
   /** The tests check's, beside the reasons that allow them (neat#2441). */
   testRunner?: GateTestRunner
   testNeeds?: GateTestNeeds
+  /** The tests check's, when it didn't pass and its output named any (neat#2580). */
+  failedTests?: SentFailedTests
   /** A built-in condition the gate listed in `advisory` (ADR-325): shown, never failing the run. */
   advisory?: true
 }
@@ -168,6 +171,7 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
     // failed: a pass counts either way, so it carries nothing a control plane might not take. A
     // non-required provider's condition is `agent`, as before (recon-worker.md rule 6).
     const builtin = BUILTIN_NAMES.has(c.name)
+    const failedTests = c.name === 'tests' && c.status !== 'pass' ? sentFailedTests(record.sandbox?.['tests']) : undefined
     return {
       name: c.name,
       status: c.status,
@@ -176,6 +180,7 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
       ...(coverage ? { coverage } : {}),
       ...(c.status === 'unknown' && c.reason ? { reason: c.reason } : {}),
       ...(c.status === 'unknown' ? gateTestFields(c) : {}),
+      ...(failedTests ? { failedTests } : {}),
     }
   })
   const owned = all.filter((c) => !CONTROL_PLANE_CONDITIONS.has(c.name))
@@ -431,7 +436,12 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
   const phase = (p: WorkerPhase) => callback({ phase: p })
   const finish = async (t: TerminalCallback): Promise<number> => {
     if (await callback(t as unknown as Record<string, unknown>)) return 0
-    // Base's `warn` is the newest field: a control plane that doesn't take it gets the rest whole, and files
+    // The failed tests' names are the newest field: a control plane that doesn't take them gets the rest whole (rule 7).
+    if (lastStatus === 400 && t.conditions?.some((c) => c.failedTests !== undefined)) {
+      t = { ...t, conditions: t.conditions.map(({ failedTests: _failed, ...c }) => c) }
+      if (await callback(t as unknown as Record<string, unknown>)) return 0
+    }
+    // Base's `warn` is the next newest: a control plane that doesn't take it gets the rest whole, and files
     // `recon-repro` required, as it did before. No later fallback carries it (recon-worker.md rule 12).
     if (lastStatus === 400 && t.findingsAdvisory !== undefined) {
       const { findingsAdvisory: _advisory, ...rest } = t

@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { GateRunRecord } from '@neat.is/types'
 import { advisoryConditionNames } from '../src/pr-verdict.js'
 import { reconFindingId } from '../src/sandbox/recon-repro.js'
+import { failedTests } from '../src/sandbox/failed-tests.js'
 import { CONDITIONS_DROPPED, FINDINGS_MAX_BYTES, findingOutcomesOf, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, uiFlowsOf, runReconWorker, runReconWorkerCommand, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
 
 const HEAD = 'a'.repeat(40)
@@ -926,5 +927,86 @@ describe('findingOutcomesOf (recon-worker.md rule 12)', () => {
     const r = record({ sandbox: { 'recon-repro': { findings: [{ id: 'finding:aaaaaaaaaaaa', outcome: 'refused' }, { id: 'finding:bbbbbbbbbbbb', outcome: 'flaky' }] } } })
     expect(findingOutcomesOf(r, new Set(['finding:aaaaaaaaaaaa', 'finding:bbbbbbbbbbbb']))).toEqual([{ id: 'finding:aaaaaaaaaaaa', outcome: 'refused' }])
     expect(findingOutcomesOf(record(), new Set(['finding:aaaaaaaaaaaa']))).toEqual([])
+  })
+})
+
+describe("the failed tests' names on the callback (rule 6, neat#2580)", () => {
+  const flipped = { name: 'tests', status: 'unknown', reason: 'quarantined', detail: 'tests failed; run again, they passed. Failed the first time: `x`' }
+  const withTests = (evidence: unknown, condition: Record<string, unknown> = flipped) =>
+    record({ advisory: [], verdict: { conditions: [condition], findings: [], passed: false } as never, sandbox: { tests: evidence } as never })
+  const sent = (evidence: unknown, condition?: Record<string, unknown>) => conditionsOf(withTests(evidence, condition))[0]!.failedTests
+
+  it("names the first run's on a check that failed once and then passed", () => {
+    expect(conditionsOf(withTests({ outcome: 'quarantined', failedTests: { names: ['cart > adds an item'] }, rerun: { outcome: 'passed' } }))).toEqual([
+      { name: 'tests', status: 'unknown', source: 'oracle', reason: 'quarantined', failedTests: { names: ['cart > adds an item'] } },
+    ])
+  })
+
+  it('names those that failed both times on a fail, and the first run\'s when the two share none', () => {
+    const fail = { name: 'tests', status: 'fail', detail: 'x' }
+    expect(sent({ failedTests: { names: ['a', 'b'] }, rerun: { outcome: 'failed', failedTests: { names: ['b', 'c'] } } }, fail)).toEqual({ names: ['b'] })
+    expect(sent({ failedTests: { names: ['a'] }, rerun: { outcome: 'failed', failedTests: { names: ['c'] } } }, fail)).toEqual({ names: ['a'] })
+  })
+
+  it('sends 3 names of 80 characters with nothing in them that could link, mention or format, and counts the rest', () => {
+    const got = sent({ failedTests: { names: ['x'.repeat(200), 'by @octocat `<b>` https://evil.test', 'c', 'd', 'e'], leftOut: 2, cut: true } })!
+    expect(got).toEqual({ names: [`${'x'.repeat(77)}...`, 'by octocat b> https evil.test', 'c'], more: 4, cut: true })
+  })
+
+  it('sends no credential a name holds, whether the evidence was scrubbed before or not', async () => {
+    const part = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url')
+    const body = 'a1B2'.repeat(9)
+    const secrets: [string, string][] = [
+      [`logs in with ghp_${body}`, body],
+      [`uses ${'AKIA'}ABCDEFGHIJKLMNOP`, 'ABCDEFGHIJKLMNOP'],
+      [`reads ${part({ alg: 'HS256', typ: 'JWT' })}.${part({ sub: '1234567890' })}.c2lnbmF0dXJlc2lnbmF0dXJl`, 'eyJ'],
+      ['opens postgres://admin:hunter2secret@db.internal/x', 'hunter2'],
+      ['opens admin:hunter2@db/x', 'hunter2'],
+      ['logs in as admin:hunter2secret', 'hunter2'],
+      ['sends DB_PASSWORD=hunter2secret', 'hunter2'],
+    ]
+    for (const [name, secret] of secrets) {
+      // As a runner prints it, through NEAT's own reading, and straight into the record.
+      for (const evidence of [failedTests(`not ok 1 - ${name}\n`), { names: [name] }]) {
+        const cp = fakeCp()
+        await runReconWorker(dispatch(), 't', {
+          fetch: cp.doFetch, now: () => T0, cliEntry: '/cli.js', err: () => undefined,
+          readSubject: async () => ({ commit: HEAD, subjectDigest: 'sha256:dig' }) as never, exec: gitAndGate({ stdout: JSON.stringify(withTests({ failedTests: evidence })) }),
+        })
+        const { conditions } = cp.callbacks().find((b) => b.completed)
+        expect(conditions[0].failedTests.names, name).toHaveLength(1)
+        expect(conditions[0].failedTests.names[0]).toContain('REDACTED')
+        expect(JSON.stringify(cp.callbacks()), name).not.toContain(secret)
+      }
+    }
+  })
+
+  it('keeps the names tests really have', () => {
+    for (const n of ['tests/test_cart.py::test_adds_item_2_times', 'src/cart.test.ts > cart > adds 2 items', 'GET /orders/:id returns 404', 'node:test runs', 'listens on localhost:3000', 'हिन्दी में दिखाता है'])
+      expect(sent({ failedTests: { names: [n] } }), n).toEqual({ names: [n] })
+    expect(sent({ failedTests: { names: ['\u3164\u3164'] } })).toBeUndefined()
+  })
+
+  it('sends none on a pass, on another check, or when the evidence names none or is not that shape', () => {
+    const named = { failedTests: { names: ['a'] } }
+    expect(sent(named, { name: 'tests', status: 'pass', detail: 'x' })).toBeUndefined()
+    expect(sent(named, { name: 'routes', status: 'fail', detail: 'x' })).toBeUndefined()
+    for (const e of [undefined, null, {}, { failedTests: { names: [] } }, { failedTests: { names: ['@@'] } }, { failedTests: { names: [1] } }, { failedTests: 'a' }]) expect(sent(e), JSON.stringify(e)).toBeUndefined()
+  })
+
+  it('reaches the control plane, and an older one that refuses it still gets the reason and the verdict', async () => {
+    const run = withTests({ failedTests: { names: ['cart > adds an item'] }, rerun: { outcome: 'passed' } })
+    const deliver = async (cp: ReturnType<typeof fakeCp>) => {
+      const code = await runReconWorker(dispatch(), 't', {
+        fetch: cp.doFetch, now: () => T0, cliEntry: '/cli.js', err: () => undefined,
+        readSubject: async () => ({ commit: HEAD, subjectDigest: 'sha256:dig' }) as never, exec: gitAndGate({ stdout: JSON.stringify(run) }),
+      })
+      expect(code).toBe(0)
+      return cp.callbacks().filter((b) => b.completed)
+    }
+    expect((await deliver(fakeCp())).at(-1).conditions).toEqual([{ name: 'tests', status: 'unknown', source: 'oracle', reason: 'quarantined', failedTests: { names: ['cart > adds an item'] } }])
+    const older = await deliver(fakeCp((c) => (/"failedTests"/.test(c.body) && c.url.endsWith('rcn_abc') ? { status: 400, body: { error: 'invalid recon request' } } : { status: 200, body: {} })))
+    expect(older).toHaveLength(2)
+    expect(older.at(-1).conditions).toEqual([{ name: 'tests', status: 'unknown', source: 'oracle', reason: 'quarantined' }])
   })
 })
