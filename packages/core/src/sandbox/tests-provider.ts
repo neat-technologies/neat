@@ -406,8 +406,12 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           if (run.code === 0 && !noneRan) {
             const how = `(${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`
             const evidence: SandboxTestsEvidence = { ...(scoped ? { scope: scoped } : {}), ...ran, outcome: 'passed' }
-            if (count.ran === 'none') return emptyPass('tests', `the test command passed in the sandbox ${how}, but no test ran`, { note: 'no test ran', empty: 'nothing-to-check' }, { evidence })
-            const passed = result('judged', `tests passed in the sandbox ${how}`, evidence, scopeCoverage(scoped))
+            const missed = plan.testsNotRun ? notRunNote(plan.testsNotRun) : null
+            if (count.ran === 'none') {
+              const empty = emptyPass('tests', `the test command passed in the sandbox ${how}, but no test ran`, { note: 'no test ran', empty: 'nothing-to-check' }, { evidence })
+              return missed ? alsoSaying(empty, missed.full, missed.short) : empty
+            }
+            const passed = result('judged', `tests passed in the sandbox ${how}${missed ? `; ${missed.full}` : ''}`, evidence, missed ? { note: missed.full.length <= COVERAGE_NOTE_CHARS ? missed.full : missed.short } : scopeCoverage(scoped))
             if (count.ran === 'unknown') return alsoSaying(passed, UNSEEN)
             return count.without.length > 0 ? alsoSaying(passed, noneIn(count.without)) : passed
           }
@@ -535,9 +539,10 @@ function noneIn(without: readonly string[]): string {
 }
 
 /** An answer with one more thing to say, after what its coverage note says already and only when it fits. */
-function alsoSaying(r: GateProviderResult, more: string): GateProviderResult {
+function alsoSaying(r: GateProviderResult, more: string, short = more): GateProviderResult {
   const { note: before, ...measure } = r.coverage ?? { note: '' }
-  const both = before === '' ? more : `${before}; ${more}`
+  const joined = (last: string): string => (before === '' ? last : `${before}; ${last}`)
+  const both = joined(more).length <= COVERAGE_NOTE_CHARS ? joined(more) : joined(short)
   return { ...r, detail: `${r.detail}; ${more}`, coverage: { note: both.length <= COVERAGE_NOTE_CHARS ? both : before, ...measure } } as GateProviderResult
 }
 
@@ -558,6 +563,13 @@ async function planScope(ctx: { headDir: string; changedPaths: string[] }, scope
 const SKIPPED_KEPT = 100
 const SKIPPED_NAMED = 10
 const SKIPPED_WHY: Record<SkippedWorkspace['why'], string> = { 'not-reached': "the change doesn't reach it", 'no-test-script': 'no test script' }
+
+/** The folders with tests a run didn't reach, in one line, and as a count when the names are too long. */
+function notRunNote(folders: readonly string[]): { full: string; short: string } {
+  const more = folders.length - 3
+  const names = folders.slice(0, 3).map((f) => (f === '.' ? 'the root' : `\`${f}\``)).join(', ')
+  return { full: `tests in ${names}${more > 0 ? ` and ${more} more` : ''} were not run`, short: `tests in ${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} were not run` }
+}
 
 /** A narrowed run's coverage note, counts only: the one line a hosted run keeps of its scope. */
 function scopeCoverage(scope: SandboxTestsEvidence['scope']): GateProviderResult['coverage'] {
