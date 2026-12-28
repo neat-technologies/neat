@@ -165,7 +165,8 @@ export type TrafficRequest = AppRequest & { service?: string }
 
 /** The requests a run sends, the same on both sides. */
 export async function oracleTraffic(ctx: GateContext, options: ReconOracleOptions): Promise<TrafficRequest[] | { malformed: string }> {
-  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? [])
+  // Not a handler that serves every method: an error to NEAT's GET would hide the same error on a declared route, since errors are keyed by service or file.
+  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? []).filter((c) => !c.everyMethod)
   const sourced: Array<{ step: QaStep; from: 'base' | 'head' }> = []
   const seen = new Set<string>()
   for (const [from, dir] of [['base', ctx.baseDir], ['head', ctx.headDir]] as const) {

@@ -244,7 +244,7 @@ async function runCountedExtractionPass(
   // hangs symbols off already exist; before calls so a future Phase-2 symbol→
   // symbol CALLS producer has the symbol inventory to resolve against.
   const symbolEnum = await addSymbols(graph, services)
-  const importGraph = await addImports(graph, services)
+  const importGraph = await addImports(graph, services, scanPath)
   // Static symbol edges (ADR-158 §3). Runs after addSymbols (the inventory it
   // resolves targets against) and after addImports (so the import graph is in
   // place). Confident heritage + call edges only, symbol→symbol, never guessed.
