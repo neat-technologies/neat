@@ -7,6 +7,7 @@ import { exercised } from '../recon-coverage.js'
 import { productionSet } from '../production-edges.js'
 import { environmentFor } from '../runtime-env.js'
 import { owningService } from '../traffic-source.js'
+import { workedKey } from './recon-requests.js'
 import type { ObservedKinds, ScratchSide } from './recon-scratch.js'
 
 // Recon's graph oracles (recon-oracles.md section 3, neat#1982), pure over the two scratch
@@ -78,16 +79,67 @@ function saw(base: ScratchSide, head: ScratchSide): { line: string; observed: { 
 const errorKey = (e: ScratchSide['incidents'][number]): string =>
   `${e.affectedNode}\u0000${incidentKindOf(e)}\u0000${e.dependencyNode ?? ''}`
 
+interface NewError {
+  affectedNode: string
+  kind: string
+  dependencyNode?: string
+  /** The route's node id, when the checkout declares it (section 4). */
+  route?: string
+}
+
+/**
+ * Head's errors on a route the base run saw working (section 3, "An error on a route that worked on base",
+ * neat#2543), and how many of head's errors that base also has can't be compared by route.
+ */
+function routeErrors(base: ScratchSide, head: ScratchSide): { found: Map<string, NewError>; perService: number } {
+  const old = new Map<string, { routes: Set<string>; unplaced: boolean }>()
+  for (const e of base.incidents) {
+    const at = old.get(errorKey(e)) ?? { routes: new Set<string>(), unplaced: false }
+    const route = base.requests.incidents.get(e.id)
+    if (route) at.routes.add(route.key)
+    else at.unplaced = true
+    old.set(errorKey(e), at)
+  }
+  const found = new Map<string, NewError>()
+  const uncompared = new Set<string>()
+  for (const e of head.incidents) {
+    const key = errorKey(e)
+    const before = old.get(key)
+    const route = head.requests.incidents.get(e.id)
+    if (route && before?.routes.has(route.key)) continue
+    if (!route || before?.unplaced || !base.requests.worked.has(workedKey(route.key, route.needs))) {
+      if (before) uncompared.add(`${key}\u0000${route?.key ?? ''}`)
+      continue
+    }
+    found.set(`${key}\u0000${route.key}`, {
+      affectedNode: e.affectedNode,
+      kind: incidentKindOf(e),
+      ...(e.dependencyNode ? { dependencyNode: e.dependencyNode } : {}),
+      ...(route.declared ? { route: route.declared } : {}),
+    })
+  }
+  return { found, perService: uncompared.size }
+}
+
+/** Whether `recon-errors` would pass by key alone, with an error on a route that worked on base: it needs a second attempt. */
+export function needsSecondAttempt(base: ScratchSide, head: ScratchSide): boolean {
+  return reconErrors(base, head).status === 'pass' && routeErrors(base, head).found.size > 0
+}
+
+/** The second attempt's two sides, or why there is none. */
+export type SecondAttempt = { base: ScratchSide; head: ScratchSide } | { why: string }
+
 /**
  * recon-errors: errors the head run raised that the base run didn't, keyed by
- * (affectedNode, incident kind, dependencyNode). The message is never part of the key.
+ * (affectedNode, incident kind, dependencyNode), and errors on a route that worked on base that a
+ * second attempt shows too. The message is never part of the key.
  */
-export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderResult {
+export function reconErrors(base: ScratchSide, head: ScratchSide, second: SecondAttempt = { why: 'there was no second run' }): GateProviderResult {
   const name = 'recon-errors'
   const unknown = noSpans(name, base, head)
   if (unknown) return unknown
   const seen = new Set(base.incidents.map(errorKey))
-  const fresh = new Map<string, { affectedNode: string; kind: string; dependencyNode?: string }>()
+  const fresh = new Map<string, NewError>()
   for (const e of head.incidents) {
     const key = errorKey(e)
     if (seen.has(key) || fresh.has(key)) continue
@@ -95,8 +147,26 @@ export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderR
   }
   const newErrors = [...fresh.values()].sort((a, b) => errorKey(a as never).localeCompare(errorKey(b as never)))
   if (newErrors.length === 0) {
+    const { found, perService } = routeErrors(base, head)
+    const why = 'why' in second ? second.why : noSpans(name, second.base, second.head)?.detail
+    const again = 'why' in second || why ? new Map<string, NewError>() : routeErrors(second.base, second.head).found
+    const both = [...found].filter(([k]) => again.has(k)).sort(([a], [b]) => a.localeCompare(b)).map(([, e]) => e)
+    if (both.length > 0) {
+      const nodes = [...new Set(both.map((e) => e.affectedNode))]
+      const routes = [...new Set(both.flatMap((e) => e.route ?? []))]
+      return {
+        name,
+        status: 'fail',
+        detail: `${both.length} new error${both.length === 1 ? '' : 's'} on ${nodes.join(', ')}, where base worked${routes.length > 0 ? ` (${routes.join(', ')})` : ''}, on both of two runs`,
+        evidence: { newErrors: both },
+      }
+    }
     const { line, observed } = saw(base, head)
-    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no error the base run did not raise (${line})`, evidence: { observed } }, base, head)
+    const notes = [
+      ...(found.size > 0 ? [`${found.size} on a route that worked on base ${found.size === 1 ? 'is' : 'are'} not counted: ${why ?? 'not seen again on a second run'}`] : []),
+      ...(perService > 0 ? [`${perService} that base has too could not be compared by route, so counted per service`] : []),
+    ]
+    return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no error the base run did not raise${notes.map((n) => `; ${n}`).join('')} (${line})`, evidence: { observed } }, base, head)
   }
   const nodes = [...new Set(newErrors.map((e) => e.affectedNode))]
   return {

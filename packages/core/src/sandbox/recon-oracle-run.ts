@@ -15,10 +15,11 @@ import { leavesRepository } from './context.js'
 import { planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
-import { reconDivergences, reconErrors, reconObservedBreaks } from './recon-oracles.js'
+import { needsSecondAttempt, reconDivergences, reconErrors, reconObservedBreaks, type SecondAttempt } from './recon-oracles.js'
 import { routeCalls, SAFE_METHODS } from './routes-provider.js'
 import { readSink, SINK_ALIAS, SINK_PORT, startSink } from './sink.js'
 import { toRequest } from './steps-provider.js'
+import { RERUN_RESERVE_MS } from './tests-rerun.js'
 
 // Recon's oracles in a real `neat gate --sandbox` (recon-oracles.md sections 1 to 3, neat#1982
 // D1b). Each side boots on its own internal network beside its own neat-sink. A planned Node
@@ -44,6 +45,8 @@ export interface ReconOracleOptions {
   /** Methods the routes check calls (`routes.methods` in base's qa.json). */
   methods?: readonly string[]
   sleep?: (ms: number) => Promise<void>
+  /** When the run's time is up (epoch ms, NEAT_GATE_DEADLINE): the second attempt is made only when it fits. */
+  deadline?: number
 }
 
 /** The service name a side's root checkout extracts to: the root service, else the only one. */
@@ -332,6 +335,23 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
   return { ok: true, side: { ...side, ownOtelNode: await declaresOtelNode(dir, starts) }, unattached }
 }
 
+/**
+ * Both sides started again, for an error on a route that worked on base (recon-oracles.md section 3,
+ * neat#2543). It never costs the run the answer it already has: whatever goes wrong here is a reason.
+ */
+async function secondAttempt(ctx: GateContext, traffic: TrafficRequest[], options: ReconOracleOptions, work: string, tookMs: number): Promise<SecondAttempt> {
+  if ((options.deadline ?? Infinity) - RERUN_RESERVE_MS - Date.now() < tookMs * 1.1) return { why: 'no time was left for a second run' }
+  try {
+    const again = path.join(work, 'again')
+    await fs.mkdir(again)
+    const base = await runSide(ctx, 'base', traffic, options, again)
+    const head = base.ok ? await runSide(ctx, 'head', traffic, options, again) : base
+    return base.ok && head.ok ? { base: base.side, head: head.side } : { why: 'a second run could not be made' }
+  } catch {
+    return { why: 'a second run could not be made' }
+  }
+}
+
 const ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const
 type OracleName = (typeof ORACLES)[number]
 
@@ -344,16 +364,18 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-recon-'))
   try {
     // Base first, then head: each side its own boot, network and sink, fresh (recon-oracles.md section 2).
+    const started = Date.now()
     const base = await runSide(ctx, 'base', traffic, options, work)
     if (!base.ok) return all(base.result)
     const head = await runSide(ctx, 'head', traffic, options, work)
     if (!head.ok) return all(head.result)
+    const second = needsSecondAttempt(base.side, head.side) ? await secondAttempt(ctx, traffic, options, work, Date.now() - started) : undefined
     const unattached = [...new Set([base.unattached, head.unattached].filter((s): s is string => s !== null))]
     const note = unattached.length > 0 ? { note: `unattached, so its calls are missing from the run graph: ${unattached.join(', ')}` } : null
     // Only a result with no coverage note gets this one, so it never meets an empty pass's note.
     const withNote = (r: GateProviderResult): GateProviderResult => (note && !r.coverage ? ({ ...r, coverage: note } as GateProviderResult) : r)
     return {
-      'recon-errors': withNote(reconErrors(base.side, head.side)),
+      'recon-errors': withNote(reconErrors(base.side, head.side, second)),
       'recon-divergences': withNote(reconDivergences(base.side, head.side)),
       'recon-observed-breaks': withNote(
         reconObservedBreaks({

@@ -3,6 +3,7 @@ import type { NeatGraph } from '../graph.js'
 import { handleSpan, readErrorEvents, type IngestContext } from '../ingest.js'
 import { parseOtlpRequest, type OtlpTracesRequest, type ParsedSpan } from '../otel.js'
 import { RECON_ENV } from '../recon-coverage.js'
+import { readRequests, seeSpan, type RunRequests, type SeenSpan } from './recon-requests.js'
 import { CODE_FILEPATH_ATTR, CODE_FILE_PATH_ATTR } from '../otel-code-attrs.js'
 
 // A Recon run's scratch graph, one per side (recon-oracles.md section 1, neat#1982). A copy
@@ -41,6 +42,8 @@ export interface ScratchSide {
    * the sandbox's (recon-oracles.md, "An app that loads its own otel-node", neat#2448).
    */
   ownOtelNode?: boolean
+  /** The route each incident happened on, and what each route was seen doing without an error (neat#2543). */
+  requests: RunRequests
 }
 
 /** Counts of what a run's spans showed: an oracle's pass names them, so "nothing new" says how much it saw. */
@@ -107,6 +110,7 @@ export async function buildScratchGraph(input: {
   let spans = 0
   const serverByService: Record<string, { server: number; located: number }> = {}
   const observed: ObservedKinds = { server: 0, routed: 0, outbound: 0, database: 0, messaging: 0 }
+  const seen: SeenSpan[] = []
   for (const body of input.bodies) {
     for (const span of parseOtlpRequest(body)) {
       spans++
@@ -116,7 +120,9 @@ export async function buildScratchGraph(input: {
         c.server++
         if (isLocated(span)) c.located++
       }
-      await handleSpan(ctx, { ...span, env: RECON_ENV })
+      const inRun = { ...span, env: RECON_ENV }
+      await handleSpan(ctx, inRun)
+      seen.push(seeSpan(graph, inRun))
     }
   }
   const routed = new Set<string>()
@@ -126,9 +132,11 @@ export async function buildScratchGraph(input: {
     if (n.type === 'RouteNode' && !isPageRoute(n) && typeof n.service === 'string') routed.add(n.service)
     if (n.type === 'ServiceNode' && typeof n.name === 'string') known.add(n.name)
   })
+  const incidents = await readErrorEvents(input.errorsPath)
   return {
     graph,
-    incidents: await readErrorEvents(input.errorsPath),
+    incidents,
+    requests: readRequests(seen, incidents, graph, input.extracted),
     spans,
     truncated: input.truncated ?? false,
     observed,
