@@ -171,6 +171,14 @@ describe("the tests condition by the repo's own CI", () => {
         spy.mockRestore()
       }
     })
+    it("NEAT's own tests failing once and then passing stay quarantined, and don't lead to CI", async () => {
+      await both({ ...files, 'package.json': app('node --test') })
+      const d = docker((_r, n) => (n === 1 ? FAILED : {}))
+      const r = await go(d.exec)
+      expect(r).toMatchObject({ status: 'unknown', reason: 'quarantined' })
+      expect(d.runs.map((x) => x.side)).toEqual(['today', 'today', 'today'])
+      expect(evidence(r).ci).toMatchObject({ used: false })
+    })
     it("NEAT's own tests out of time for theirs stay budget, and don't lead to CI", async () => {
       await both({ ...files, 'package.json': app('node --test') })
       const d = docker((_r, n) => (n === 2 ? {} : FAILED))
