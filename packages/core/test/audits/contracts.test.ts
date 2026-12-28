@@ -763,9 +763,8 @@ describe('Static-extraction contract (ADR-032)', () => {
     const walkers = [
       'extract/services.ts',
       'extract/configs.ts',
-      'extract/aliases.ts',
+      'extract/k8s-manifests.ts',
       'extract/calls/shared.ts',
-      'extract/infra/k8s.ts',
       'extract/infra/terraform.ts',
     ]
     for (const rel of walkers) {

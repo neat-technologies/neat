@@ -22,6 +22,7 @@ import { countGraphDrops, type DropCounter } from './drop-count.js'
 import { emitNeatEvent } from '../events.js'
 import { addServiceNodes, discoverServices } from './services.js'
 import { addServiceAliases } from './aliases.js'
+import { withSharedManifests } from './k8s-manifests.js'
 import { addFiles } from './files.js'
 import { addSymbols } from './symbols.js'
 import { addSymbolEdges } from './symbol-edges.js'
@@ -204,7 +205,7 @@ async function runExtractionPass(
   // where every write lands, and always detached, even when the pass throws.
   const drops = countGraphDrops(liveGraph)
   try {
-    return await runCountedExtractionPass(liveGraph, scanPath, opts, drops)
+    return await withSharedManifests(() => runCountedExtractionPass(liveGraph, scanPath, opts, drops))
   } finally {
     drops.stop()
   }
