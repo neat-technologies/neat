@@ -488,29 +488,56 @@ describe('a run in which no test ran', () => {
   const NONE = ok({ stdout: 'ℹ tests 0\nℹ pass 0\nℹ fail 0\nℹ skipped 0\n' })
   const SKIPPED = ok({ stdout: 'ℹ tests 2\nℹ pass 0\nℹ fail 0\nℹ skipped 2\n' })
   const SOME = ok({ stdout: 'ℹ tests 2\nℹ pass 2\nℹ fail 0\nℹ skipped 0\n' })
-  const NONE_FOUND = ok({ code: 1, stdout: 'No tests found, exiting with code 1\n' })
+  const NONE_FOUND = ok({ code: 1, stderr: "Could not find 'tests/'\n" })
   const ONE_FAILS = ok({ code: 1, stderr: 'Tests:       1 failed, 1 total\n' })
   const PRINTS = ok({ stdout: 'no tests yet\n' })
+  let leftMs = Infinity
+  beforeEach(() => void (leftMs = Infinity))
   async function sides(...runs: ExecResult[]) {
     let n = 0
     const exec: Exec = async (_cmd, args) => (args[0] === 'run' ? runs[n++]! : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
-    const r = await sandboxTestsProvider({ exec }).run(ctx())
-    return { r, runs: n }
+    // As a run does it: the check, then its last question.
+    const provider = sandboxTestsProvider({ exec })
+    const first = await provider.run(ctx())
+    const alone = n
+    const r = (await provider.last!(ctx(), first, leftMs)) ?? first
+    return { r, runs: n, alone }
   }
   const EMPTY = { note: 'no test ran', empty: 'nothing-to-check' }
   const GONE = { status: 'unknown', reason: 'no-tests-ran', testRunner: 'npm-test', coverage: { note: 'this change leaves no test to run' } }
   beforeEach(nodeApp)
 
-  it('is a pass that checked nothing when base ran none either, or none NEAT can count', async () => {
+  it('is a pass that checked nothing when base ran none either', async () => {
     for (const head of [NONE, SKIPPED]) {
-      for (const base of [NONE, SKIPPED, NONE_FOUND, PRINTS]) {
-        const { r, runs } = await sides(head, base)
+      for (const base of [NONE, SKIPPED, NONE_FOUND]) {
+        const { r, runs, alone } = await sides(head, base)
+        expect(alone).toBe(1)
         expect(r).toMatchObject({ status: 'pass', coverage: EMPTY })
         expect('judged' in r).toBe(false)
         expect(r.detail).toContain('no test ran')
         expect(runs).toBe(2)
       }
     }
+  })
+  it('says NEAT could not check base when there is too little time, or base does not say', async () => {
+    const UNCHECKED = "NEAT couldn't check whether base had tests"
+    const kept = { status: 'pass', coverage: { ...EMPTY, note: `no test ran; ${UNCHECKED}` } }
+    // Base prints no count, times out, or doesn't build.
+    for (const base of [PRINTS, ok({ code: 1 }), ok({ code: null, timedOut: true })]) expect((await sides(NONE, base)).r).toMatchObject(kept)
+    let builds = 0
+    const unbuilt = sandboxTestsProvider({ exec: async (_c, a) => (a[0] === 'run' ? NONE : a[0] === 'build' && builds++ > 0 ? ok({ code: 1 }) : a[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok()) })
+    const first = await unbuilt.run(ctx())
+    expect(await unbuilt.last!(ctx(), first, Infinity)).toBeNull()
+    expect(first).toMatchObject(kept)
+    expect(builds).toBe(2)
+    // Head took 2.4 s: base would need as much and a tenth more.
+    leftMs = 2000
+    const late = await sides(NONE, SOME)
+    expect(late.r).toMatchObject(kept)
+    expect(late.r.detail).toContain(UNCHECKED)
+    expect(late.runs).toBe(1)
+    leftMs = 60_000
+    expect((await sides(NONE, SOME)).r).toMatchObject(GONE)
   })
   it('is never a pass or a fail when base ran some', async () => {
     for (const head of [NONE, SKIPPED, NONE_FOUND]) for (const base of [SOME, ONE_FAILS]) expect((await sides(head, base)).r).toMatchObject(GONE)
@@ -529,20 +556,53 @@ describe('a run in which no test ran', () => {
     expect((await sides(ONE_FAILS, SOME, ONE_FAILS)).r.status).toBe('fail')
     expect((await sides(ONE_FAILS, ONE_FAILS)).r).toMatchObject({ status: 'unknown', reason: 'failing-on-base' })
   })
+  it('says it cannot tell when another command in the script may have run tests', async () => {
+    const VITEST_NONE = ok({ stdout: 'No test files found, exiting with code 0\n' })
+    const VITEST_SOME = ok({ stdout: '      Tests  2 passed (2)\n' })
+    const script = (test: string): Promise<void> => write('package.json', JSON.stringify({ scripts: { test } }))
+    for (const other of ['uvu', 'cypress run', 'go test ./...', 'node check.js']) {
+      await script(`vitest run --passWithNoTests && ${other}`)
+      const { r, runs } = await sides(VITEST_NONE, VITEST_SOME)
+      expect(r, other).toMatchObject({ status: 'pass', judged: true, coverage: { note: "NEAT couldn't see how many tests ran" } })
+      expect(r.detail).toContain("NEAT couldn't see how many tests ran")
+      expect(runs).toBe(1)
+    }
+    await script('vitest run --passWithNoTests && tsc --noEmit')
+    expect((await sides(VITEST_NONE, VITEST_SOME)).r).toMatchObject(GONE)
+  })
+  it('keeps a failure of a plain script beside a runner that found none', async () => {
+    await write('package.json', JSON.stringify({ workspaces: ['packages/*'] }))
+    for (const [n, test] of [['a', 'jest'], ['b', 'node check.js']] as const) {
+      await fs.mkdir(path.join(dir, 'packages', n), { recursive: true })
+      await write(`packages/${n}/package.json`, JSON.stringify({ name: n, scripts: { test } }))
+    }
+    const W = 'neat: tests of workspace '
+    const base = ok({ stdout: `${W}a\nTests:       2 passed, 2 total\n${W}b\n` })
+    for (const said of ['AssertionError [ERR_ASSERTION]: 1 == 2', 'wrong']) {
+      const head = ok({ code: 1, stdout: `${W}a\nNo tests found, exiting with code 1\n${W}b\n${said}\n` })
+      expect((await sides(head, base, head)).r.status, said).toBe('fail')
+    }
+  })
   it('says so when it cannot count them', async () => {
     const { r, runs } = await sides(PRINTS)
-    expect(r).toMatchObject({ status: 'pass', judged: true })
+    // A hosted run keeps the note and not the detail.
+    expect(r).toMatchObject({ status: 'pass', judged: true, coverage: { note: "NEAT couldn't see how many tests ran" } })
     expect(r.detail).toContain("NEAT couldn't see how many tests ran")
     expect(runs).toBe(1)
   })
   it('names the workspaces without', async () => {
+    await write('package.json', JSON.stringify({ workspaces: ['packages/*'], scripts: { test: 'npm test --workspaces' } }))
+    for (const n of ['a', 'b']) {
+      await fs.mkdir(path.join(dir, 'packages', n), { recursive: true })
+      await write(`packages/${n}/package.json`, JSON.stringify({ name: n, scripts: { test: 'node --test' } }))
+    }
     const both = ok({ stdout: `> a@1.0.0 test\n${SOME.stdout}> b@1.0.0 test\n${NONE.stdout}` })
     const { r } = await sides(both)
     expect(r).toMatchObject({ status: 'pass', judged: true, coverage: { note: 'no test ran in `b`' } })
     expect(r.detail).toContain('no test ran in `b`')
     // A runner that exits 1 for none fails the run on both sides: the name says why.
-    const jest = ok({ code: 1, stdout: `> a@1.0.0 test\n${SOME.stdout}> b@1.0.0 test\n${NONE_FOUND.stdout}` })
-    const failing = (await sides(jest, jest)).r
+    const without = ok({ code: 1, stdout: `> a@1.0.0 test\n${SOME.stdout}> b@1.0.0 test\n${NONE_FOUND.stderr}` })
+    const failing = (await sides(without, without)).r
     expect(failing).toMatchObject({ status: 'unknown', reason: 'failing-on-base', coverage: { note: 'no test ran in `b`' } })
     expect(failing.detail).toContain('no test ran in `b`')
   })

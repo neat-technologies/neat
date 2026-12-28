@@ -49,6 +49,9 @@ export interface GateConditionProvider {
   // present, replaces `required` for that run, and the detail says so. Any other provider's
   // run-result `required` is ignored, and a throw keeps `required` (no-regression-gate.md section 5).
   runWeighted?: boolean
+  // One more question about the check's own answer, asked once every check has answered, in the time
+  // left: a better result, or null to keep the one it had. A throw or running out of time keeps it too.
+  last?(ctx: GateContext, answer: GateProviderResult, leftMs: number): Promise<GateProviderResult | null>
 }
 
 // A condition plus an optional evidence blob for the stored gate run. The blob never
@@ -159,6 +162,39 @@ export interface EvaluateOptions {
   minStartMs?: number
 }
 
+/** Kept back from a check's last question, so its containers and images are gone before the run's deadline. */
+const LAST_RESERVE_MS = 20_000
+
+/** A provider's result as the run files it (no-regression-gate.md section 5). */
+function filed(p: GateConditionProvider, result: GateProviderResult): EvaluatedCondition {
+  const weighted = p.runWeighted === true && typeof result.required === 'boolean'
+  // A pass that says neither that it checked nothing nor that it judged something never
+  // files as a pass (no-regression-gate.md section 5): the types refuse one, and this holds
+  // for any that gets past them. NEAT's own code left it unclassified, so NEAT's side.
+  if (passUnclassified(result)) {
+    return {
+      condition: { name: p.name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${p.name} check passed without saying whether it judged anything` },
+      required: weighted ? result.required! : p.required,
+    }
+  }
+  // The provider's name wins over whatever `run` returned. Its reason (only on an
+  // unknown, as the schema holds), its coverage note, and the tests check's testRunner and
+  // testNeeds (beside the reasons that allow them, neat#2441) ride along unchanged.
+  const condition: GateCondition = {
+    name: p.name,
+    status: result.status,
+    detail: weighted ? `${result.detail} (${result.required ? 'required' : 'not required'} in this run)` : result.detail,
+    ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
+    ...(result.coverage ? { coverage: gateCoverageFor(result.status, result.coverage) } : {}),
+    ...(result.status === 'unknown' ? gateTestFields(result) : {}),
+  }
+  return {
+    condition,
+    required: weighted ? result.required! : p.required,
+    ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
+  }
+}
+
 export async function evaluateGateProviders(
   providers: readonly GateConditionProvider[],
   ctx: GateContext,
@@ -177,6 +213,7 @@ export async function evaluateGateProviders(
     seen.add(p.name)
   }
   const out: EvaluatedCondition[] = []
+  const answered: Array<{ at: number; p: GateConditionProvider; result: GateProviderResult }> = []
   const notes: string[] = []
   for (const [i, p] of providers.entries()) {
     reportCheck(p.name, i + 1, providers.length)
@@ -208,37 +245,29 @@ export async function evaluateGateProviders(
         out.push(outOfTime(p, `the ${p.name} check was stopped at the run's deadline`))
         continue
       }
-      const weighted = p.runWeighted === true && typeof result.required === 'boolean'
-      // A pass that says neither that it checked nothing nor that it judged something never
-      // files as a pass (no-regression-gate.md section 5): the types refuse one, and this holds
-      // for any that gets past them. NEAT's own code left it unclassified, so NEAT's side.
-      if (passUnclassified(result)) {
-        out.push({
-          condition: { name: p.name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${p.name} check passed without saying whether it judged anything` },
-          required: weighted ? result.required! : p.required,
-        })
-        continue
-      }
-      // The provider's name wins over whatever `run` returned. Its reason (only on an
-      // unknown, as the schema holds), its coverage note, and the tests check's testRunner and
-      // testNeeds (beside the reasons that allow them, neat#2441) ride along unchanged.
-      const condition: GateCondition = {
-        name: p.name,
-        status: result.status,
-        detail: weighted ? `${result.detail} (${result.required ? 'required' : 'not required'} in this run)` : result.detail,
-        ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
-        ...(result.coverage ? { coverage: gateCoverageFor(result.status, result.coverage) } : {}),
-        ...(result.status === 'unknown' ? gateTestFields(result) : {}),
-      }
-      out.push({
-        condition,
-        required: weighted ? result.required! : p.required,
-        ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
-      })
+      out.push(filed(p, result))
+      answered.push({ at: out.length - 1, p, result })
     } catch {
       // NEAT's own code threw, so the reason is NEAT's side (no-regression-gate.md section 5, neat#2293).
       const condition: GateCondition = { name: p.name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${p.name} check errored, so it could not run` }
       out.push({ condition, required: p.required })
+    }
+  }
+  // Last, so it takes time from no check, and never at the cost of an answer already given.
+  for (const { at, p, result } of answered) {
+    const room = left() - LAST_RESERVE_MS
+    if (!p.last) continue
+    if (stopped || room < (opts.minStartMs ?? MIN_CHECK_START_MS)) break
+    try {
+      const better = await withinDeadline(sayingEnvFiles(async () => (await p.last!(ctx, result, room)) ?? { ...result }), room)
+      if (better === null) {
+        stopped = true
+        markDeadlineOverrun()
+        break
+      }
+      out[at] = filed(p, better)
+    } catch {
+      // The answer it had stands.
     }
   }
   return { evaluated: out, notes }

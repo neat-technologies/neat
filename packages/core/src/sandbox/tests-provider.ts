@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateContext, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import {
   DEFAULT_LIMITS,
   buildImage,
@@ -28,6 +28,7 @@ import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, t
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
 import { commandsNotFound, missingCommandNote } from './missing-command.js'
+import { accountedFor } from './test-commands.js'
 import { ignoresTests, testsRan, type TestsRan } from './tests-ran.js'
 import { rerunFailed, RERUN_RESERVE_MS, type KeptRun, type TestsRerun } from './tests-rerun.js'
 
@@ -233,11 +234,11 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
     return { name: 'tests', ...providerStatus(status), detail, evidence, ...(reason ? { reason } : {}), ...(coverage ? { coverage } : {}) } as GateProviderResult
   }
 
-  return {
+  const tests = {
     name: 'tests',
     required: true,
-    section: 'sandbox',
-    async run(ctx) {
+    section: 'sandbox' as const,
+    async run(ctx: GateContext, only?: 'base'): Promise<GateProviderResult> {
       const notes = new Set<string>()
       let sized: SandboxLimits | undefined
       // Head's image outlives a failed run until base has answered and the re-run is done.
@@ -384,7 +385,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           const output = `${run.stdout}\n${run.stderr}`
           notFound[onBase ? 'base' : 'head'] = commandsNotFound(output)
           const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
-          const count = testsRan(run.stdout, run.stderr, run.code)
+          const seen = testsRan(run.stdout, run.stderr, run.code)
+          const count = plan.runtime === 'node' ? await accountedFor(seen, dir, scoped?.kind === 'workspaces' ? scoped.workspaces : plan.testWorkspaces) : seen
           const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs, testsRan: count.ran, ...(count.without.length > 0 ? { withoutTests: count.without.slice(0, SKIPPED_KEPT) } : {}) }
           runner ??= plan.testRunner
           if (run.timedOut) {
@@ -405,7 +407,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             const how = `(${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`
             const evidence: SandboxTestsEvidence = { ...(scoped ? { scope: scoped } : {}), ...ran, outcome: 'passed' }
             if (count.ran === 'none') return emptyPass('tests', `the test command passed in the sandbox ${how}, but no test ran`, { note: 'no test ran', empty: 'nothing-to-check' }, { evidence })
-            const passed = result('judged', `tests passed in the sandbox ${how}${count.ran === 'unknown' ? "; NEAT couldn't see how many tests ran" : ''}`, evidence, scopeCoverage(scoped))
+            const passed = result('judged', `tests passed in the sandbox ${how}`, evidence, scopeCoverage(scoped))
+            if (count.ran === 'unknown') return alsoSaying(passed, UNSEEN)
             return count.without.length > 0 ? alsoSaying(passed, noneIn(count.without)) : passed
           }
           if (run.code === null) {
@@ -443,7 +446,10 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         }
       }
       try {
-        const compared = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true), () => runner)
+        if (only === 'base') return await side(ctx.baseDir, true)
+        const head = await side(ctx.headDir)
+        // Whether base had any is asked last (below), so it takes no time from the other checks.
+        const compared = passedNoTest(head) ? alsoSaying(head, BASE_UNCHECKED) : await compareWithBase(head, () => side(ctx.baseDir, true), () => runner)
         const leftMs = options.deadline === undefined ? Infinity : options.deadline - Date.now()
         const judged = await rerunFailed(compared, kept.head, { leftMs, runTimeoutMs: (sized ?? { ...DEFAULT_LIMITS, ...options.limits }).runTimeoutMs, reasons: TESTS_UNKNOWN_REASON, namesOf })
         // The verdict is settled. The note is only added to it, and only in time nothing else needs.
@@ -463,8 +469,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               })
             : null
         const noted = missing ? withNote(judged, missing) : judged
-        const maybeLeftOut = noted.status === 'pass' || noted.reason === 'no-tests-ran'
-        const out = maybeLeftOut && (await ignoresTests(ctx.headDir)) ? alsoSaying(noted, IGNORED_TESTS) : noted
+        const out = await sayingIgnored(noted, ctx.headDir)
         // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
         // without stage labels).
         return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
@@ -472,7 +477,30 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         await kept.head?.remove()
       }
     },
+    // Head passed and no test ran: did the change take them away?
+    async last(ctx: GateContext, answer: GateProviderResult, leftMs: number): Promise<GateProviderResult | null> {
+      if (!passedNoTest(answer)) return null
+      const e = answer.evidence as SandboxTestsEvidence
+      // Base takes about what head took.
+      if (leftMs < ((e.buildMs ?? 0) + (e.runMs ?? 0)) * 1.1) return null
+      const base = await tests.run(ctx, 'base')
+      const had = (base.evidence as SandboxTestsEvidence | undefined)?.testsRan
+      if (had !== 'some' && had !== 'none') return null
+      const planned = await planTests(ctx.headDir, { installScripts: options.installScripts })
+      const held = await compareWithBase(withoutSaying(answer, BASE_UNCHECKED), async () => base, () => (planned.ok ? planned.plan.testRunner : null))
+      return held.status === 'pass' ? held : sayingIgnored(held, ctx.headDir)
+    },
   }
+  return tests
+}
+
+const UNSEEN = "NEAT couldn't see how many tests ran"
+const BASE_UNCHECKED = "NEAT couldn't check whether base had tests"
+const passedNoTest = (r: GateProviderResult): boolean => r.status === 'pass' && (r.evidence as SandboxTestsEvidence | undefined)?.testsRan === 'none'
+
+/** A pass, or a run without tests, with what the repo's `.dockerignore` kept from running (neat#2542). */
+async function sayingIgnored(r: GateProviderResult, headDir: string): Promise<GateProviderResult> {
+  return (r.status === 'pass' || r.reason === 'no-tests-ran') && (await ignoresTests(headDir)) ? alsoSaying(r, IGNORED_TESTS) : r
 }
 
 /** The note, or null when it fails or isn't there in time; `stop` then removes what it was asking. */
@@ -511,6 +539,11 @@ function alsoSaying(r: GateProviderResult, more: string): GateProviderResult {
   const { note: before, ...measure } = r.coverage ?? { note: '' }
   const both = before === '' ? more : `${before}; ${more}`
   return { ...r, detail: `${r.detail}; ${more}`, coverage: { note: both.length <= COVERAGE_NOTE_CHARS ? both : before, ...measure } } as GateProviderResult
+}
+
+/** `alsoSaying`, taken back. */
+function withoutSaying(r: GateProviderResult, said: string): GateProviderResult {
+  return { ...r, detail: r.detail.replace(`; ${said}`, ''), ...(r.coverage ? { coverage: { ...r.coverage, note: r.coverage.note.replace(`; ${said}`, '') } } : {}) } as GateProviderResult
 }
 
 /** Under blast-radius on a workspace monorepo, the workspaces to test; otherwise full, with why. */

@@ -3,10 +3,10 @@ import { spawnSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { GateContext } from '../src/gate-providers.js'
+import { evaluateGateProviders, type GateContext } from '../src/gate-providers.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
 
-// A run in which no test ran, in real Docker through the real provider (neat#2461, neat#2542). Opt in with NEAT_DOCKER_E2E=1.
+// A run in which no test ran, in real Docker through the real gate loop, which asks about base last (neat#2461, neat#2542). Opt in with NEAT_DOCKER_E2E=1.
 const run = process.env.NEAT_DOCKER_E2E === '1' && spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 const dirs: string[] = []
 afterAll(async () => {
@@ -29,7 +29,7 @@ async function checkout(files: Files): Promise<string> {
 }
 async function gate(base: Files, change: Files) {
   const ctx = { baseDir: await checkout(base), headDir: await checkout({ ...base, ...change }), changedPaths: Object.keys(change) } as unknown as GateContext
-  const r = await sandboxTestsProvider().run(ctx)
+  const r = (await evaluateGateProviders([sandboxTestsProvider()], ctx)).evaluated[0]!.condition
   console.log(`  ${r.status} ${r.status === 'unknown' ? r.reason : ''}: ${r.detail}`)
   return r
 }

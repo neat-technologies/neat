@@ -4,10 +4,15 @@ import path from 'node:path'
 // How many tests a run's own output says ran (sandbox-qa.md section 5, No test ran, neat#2461): one
 // reader per runner. A summary NEAT doesn't recognise is "unknown", never zero.
 
+/** The runners NEAT reads a count from. */
+export type TestsReader = 'node' | 'jest' | 'vitest' | 'mocha' | 'playwright' | 'pytest' | 'unittest'
+
 export interface TestsRan {
   ran: 'some' | 'none' | 'unknown'
   /** Workspaces in which none ran, when some did elsewhere. */
   without: string[]
+  /** Which runners said something, by workspace ('' where the output doesn't say). */
+  read: Record<string, ReadonlySet<TestsReader>>
 }
 
 const ANSI = new RegExp(String.raw`\u001b\[[0-9;?]*[A-Za-z]`, 'g')
@@ -31,59 +36,65 @@ const NONE = { ran: 0, none: true } as const
 /** Told to allow none, the runner exits 0: a run that then failed did so for another reason. */
 const noneFound = (m: RegExpExecArray | null): { ran: number; none?: true } | null => (m === null ? null : m[1] === '0' ? { ran: 0 } : NONE)
 
-const READERS: Reader[] = [
-  // node --test, TAP and spec, and tape: `# pass 1`. A todo test runs too.
-  (l) => {
+const READERS: Array<[TestsReader, Reader]> = [
+  // TAP and spec, and tape: `# pass 1`. A todo test runs too.
+  ['node', (l) => {
     const m = /^[#ℹ] +(tests|pass|fail|cancelled|todo) +(\d+)$/.exec(l)
     if (m) return { ran: m[1] === 'tests' ? 0 : Number(m[2]) }
     return /^Could not find '.+'$/.test(l) ? NONE : null
-  },
+  }],
   // Jest. A suite that didn't load is a failure of its own: `Tests:       0 total` alone would hide it.
-  (l) => {
+  ['jest', (l) => {
     if (/^Tests: +(?:\d+ [a-z]+, )*\d+ total$/.test(l)) return { ran: sum(l, 'passed|failed') }
     if (/^Test Suites: .*\d+ total$/.test(l)) return { ran: sum(l, 'failed') }
     return noneFound(/^No tests found, exiting with code (\d+)$/.exec(l))
-  },
-  // Vitest, the same.
-  (l) => {
+  }],
+  // The same.
+  ['vitest', (l) => {
     if (/^ *Tests {2}(?:no tests|.+ \(\d+\))$/.test(l)) return { ran: sum(l, 'passed|failed') }
     if (/^ *Test Files {2}(?:no test files|.+ \(\d+\))$/.test(l)) return { ran: sum(l, 'failed') }
     // One line per file, with its own count.
     if (/^ *[✓↓❯×] .+\(\d+ tests?(?: \| .+)?\)(?: .+)?$/.test(l)) return { ran: 0 }
     return noneFound(/^ *No test files found, exiting with code (\d+)$/.exec(l))
-  },
-  // Mocha.
-  (l) => {
+  }],
+  ['mocha', (l) => {
     if (/^ {2}\d+ (?:passing \(.+\)|failing)$/.test(l)) return { ran: sum(l, 'passing|failing') }
     return /^Error: No test files found(?:: .+)?$/.test(l) ? NONE : null
-  },
-  // Playwright. `Running 1 test` counts skipped ones too.
-  (l) => {
+  }],
+  // `Running 1 test` counts skipped ones too.
+  ['playwright', (l) => {
     if (/^ {2}\d+ (?:passed|failed|flaky|skipped|interrupted|did not run)(?: \(.+\))?$/.test(l)) return { ran: sum(l, 'passed|failed|flaky|interrupted') }
     if (/^Running \d+ tests? using \d+ workers?$/.test(l)) return { ran: 0 }
     return /^Error: No tests found$/.test(l) ? NONE : null
-  },
-  // pytest's closing line.
-  (l) => {
+  }],
+  // Its closing line.
+  ['pytest', (l) => {
     const m = /^=* ?((?:\d+ [a-z]+, )*\d+ [a-z]+|no tests ran) in [\d.]+s\b/.exec(l)
     return m ? { ran: sum(m[1]!, 'passed|failed|errors?|xfailed|xpassed') } : null
-  },
+  }],
 ]
 // unittest: `Ran 3 tests in 0.1s`, then `OK (skipped=3)`.
 const UNITTEST = /^Ran (\d+) tests? in [\d.]+s$/
 const UNITTEST_END = /^(?:OK|FAILED)(?: \((.+)\))?$/
 // A count in the words of a runner with no reader here: `1 spec, 0 failures`, `3 tests passed`.
 const COUNTED = /\b[1-9]\d* (?:tests?|specs?|pass(?:ed|es|ing)?|ok)\b|\bpass(?:ed)?: ?[1-9]|\bexecuted [1-9]/i
-const ERROR = /^\s*(?:\w*Error|Exception[\w ]*): |\berror TS\d+: /
+const ERROR = /^\s*(?:\w*Error(?: \[\w+\])?|Exception[\w ]*): |\berror TS\d+: /
 
 interface Seen {
-  read: boolean
+  by: Set<TestsReader>
   ran: number
+  /** It also counts tests in another runner's words. */
+  other: boolean
 }
 
 export function testsRan(stdout: string, stderr: string, exitCode: number | null): TestsRan {
   const all = new Map<string, Seen>()
-  let [cut, other, foundNone, errors] = [false, false, false, false]
+  const of = (who: string): Seen => {
+    const seen = all.get(who) ?? { by: new Set<TestsReader>(), ran: 0, other: false }
+    all.set(who, seen)
+    return seen
+  }
+  let [cut, foundNone, errors] = [false, false, false]
   for (const stream of [stdout, stderr]) {
     let current = ''
     let unittest = 0
@@ -99,36 +110,41 @@ export function testsRan(stdout: string, stderr: string, exitCode: number | null
         continue
       }
       const who = prefix?.[1] ?? current
-      const add = (ran: number): void => {
-        const seen = all.get(who)
-        all.set(who, { read: true, ran: (seen?.ran ?? 0) + ran })
+      const add = (by: TestsReader, ran: number): void => {
+        const seen = of(who)
+        seen.by.add(by)
+        seen.ran += ran
       }
       const count = UNITTEST.exec(line)
       const end = count ? null : UNITTEST_END.exec(line)
-      if (count) add((unittest = Number(count[1])))
+      if (count) add('unittest', (unittest = Number(count[1])))
       else if (end && unittest > 0) {
         // The skipped ones were in the count.
-        add(-Math.min(unittest, Number(/skipped=(\d+)/.exec(end[1] ?? '')?.[1] ?? 0)))
+        add('unittest', -Math.min(unittest, Number(/skipped=(\d+)/.exec(end[1] ?? '')?.[1] ?? 0)))
         unittest = 0
       } else {
-        const said = READERS.map((r) => r(line)).find((r) => r !== null)
-        if (said) {
-          add(said.ran)
-          foundNone ||= said.none === true
+        let said: ReturnType<Reader> = null
+        const by = READERS.find(([, read]) => (said = read(line)) !== null)?.[0]
+        const got = said as ReturnType<Reader>
+        if (by && got) {
+          add(by, got.ran)
+          foundNone ||= got.none === true
         } else {
-          other ||= COUNTED.test(line)
+          if (COUNTED.test(line)) of(who).other = true
           errors ||= ERROR.test(line)
         }
       }
     }
   }
   const seen = [...all]
+  const read = Object.fromEntries(seen.map(([name, s]) => [name, s.by]))
   if (seen.some(([, s]) => s.ran > 0)) {
-    return { ran: 'some', without: cut ? [] : seen.filter(([name, s]) => name !== '' && s.ran === 0).map(([name]) => name).sort() }
+    return { ran: 'some', without: cut ? [] : seen.filter(([name, s]) => name !== '' && s.by.size > 0 && s.ran === 0 && !s.other).map(([name]) => name).sort(), read }
   }
   // A run that failed ran none only when the runner says that is why, and nothing else went wrong.
   const failed = exitCode !== 0 && !(foundNone && !errors)
-  return { ran: seen.length === 0 || cut || other || failed ? 'unknown' : 'none', without: [] }
+  const other = seen.some(([, s]) => s.other)
+  return { ran: !seen.some(([, s]) => s.by.size > 0) || cut || other || failed ? 'unknown' : 'none', without: [], read }
 }
 
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec', 'specs', 'e2e'])

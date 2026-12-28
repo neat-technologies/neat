@@ -50,7 +50,7 @@ export function gateScopeFromEnv(env: NodeJS.ProcessEnv = process.env): GateScop
   return env.NEAT_GATE_SCOPE === 'blast-radius' ? 'blast-radius' : 'full'
 }
 
-async function readJson(file: string): Promise<Record<string, unknown> | null> {
+export async function readJson(file: string): Promise<Record<string, unknown> | null> {
   try {
     const v = JSON.parse(await fs.readFile(file, 'utf8')) as unknown
     return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null

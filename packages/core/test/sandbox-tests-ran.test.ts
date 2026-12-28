@@ -44,12 +44,18 @@ describe('how many tests ran', () => {
   })
   it('names the workspaces without', () => {
     const [some, none] = ['# tests 1\n# pass 1\n', '# tests 0\n# pass 0\n']
-    expect(testsRan(`${WORKSPACE_LINE}a\n${some}${WORKSPACE_LINE}@x/b\n${none}`, `${WORKSPACE_LINE}a\n${WORKSPACE_LINE}@x/b\n`, 0)).toEqual({ ran: 'some', without: ['@x/b'] })
+    expect(testsRan(`${WORKSPACE_LINE}a\n${some}${WORKSPACE_LINE}@x/b\n${none}`, `${WORKSPACE_LINE}a\n${WORKSPACE_LINE}@x/b\n`, 0)).toMatchObject({ ran: 'some', without: ['@x/b'] })
     expect(testsRan(`\n> root@1.0.0 test\n> npm test --workspaces\n\n> a@1.0.0 test\n> node --test\n\n${some}\n> b@1.0.0 test\n> node --test\n\n${none}`, '', 0).without).toEqual(['b'])
     expect(testsRan('web:test: # tests 1\nweb:test: # pass 1\napi:test: # tests 0\n', '', 0).without).toEqual(['api'])
     expect(testsRan('packages/a test: # pass 2\npackages/b test: # tests 0\n', '', 0).without).toEqual(['packages/b'])
     // One stream says it passed, the other says nothing of who.
-    expect(testsRan(`${WORKSPACE_LINE}a\n`, `${WORKSPACE_LINE}a\nTests:       1 passed, 1 total\n`, 0)).toEqual({ ran: 'some', without: [] })
+    expect(testsRan(`${WORKSPACE_LINE}a\n`, `${WORKSPACE_LINE}a\nTests:       1 passed, 1 total\n`, 0)).toMatchObject({ ran: 'some', without: [] })
+  })
+})
+
+describe('a workspace that also counts tests in words NEAT has no reader for', () => {
+  it('is not named', () => {
+    expect(testsRan(`${WORKSPACE_LINE}a\n# pass 1\n${WORKSPACE_LINE}b\nNo test files found, exiting with code 0\n  3 tests passed\n`, '', 0).without).toEqual([])
   })
 })
 
