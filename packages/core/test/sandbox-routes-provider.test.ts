@@ -10,6 +10,7 @@ import { readQaConfig } from '../src/sandbox/qa-config.js'
 import {
   fillPathTemplate,
   routeCalls,
+  routePlan,
   routesApplicable,
   sandboxRoutesProvider,
   type SandboxRoutesEvidence,
@@ -26,6 +27,8 @@ function fakeDocker(
     statusFor?: (path: string, side: 'base' | 'head') => number | null
     // When set, the driver answers in its current form, with the media type.
     typeFor?: (path: string) => string | null
+    // The Location a path's redirect names.
+    locationFor?: (path: string) => string | undefined
     running?: boolean
     // The exit code `docker inspect` reports after `running`.
     exitCode?: number
@@ -52,7 +55,7 @@ function fakeDocker(
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
       const status = (p: string) => (opts.statusFor ?? (() => 200))(p, side)
-      const answer = (p: string) => (opts.typeFor ? { status: status(p), type: opts.typeFor(p) } : status(p))
+      const answer = (p: string) => (opts.typeFor || opts.locationFor ? { status: status(p), type: opts.typeFor?.(p) ?? null, location: opts.locationFor?.(p) } : status(p))
       return ok({ stdout: JSON.stringify(requests.map((r) => answer(r.path))) + '\n' })
     }
     return ok()
@@ -186,14 +189,81 @@ describe('the sandboxed routes provider', () => {
     ])
   })
 
-  it('with only destructive routes it boots nothing and says why', async () => {
-    await startable()
-    const docker = fakeDocker()
-    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/logout'], ['HEAD', '/cache/purge']]))
-    expect(r.status).toBe('pass')
-    expect(r.detail).toBe('2 skipped as destructive GETs, none left to call')
-    expect((r.evidence as SandboxRoutesEvidence).skippedCount).toBe(2)
-    expect(docker.calls).toEqual([])
+  describe('routes that serve every method', () => {
+    it('calls them with GET, and fails on one the change broke', async () => {
+      await startable()
+      const docker = fakeDocker({ statusFor: (p, side) => (side === 'head' && p === '/api/orders' ? 500 : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/orders'], ['ALL', '/api/health']]))
+      expect(new Set(docker.driven())).toEqual(new Set(['GET /', 'GET /api/orders', 'GET /api/health']))
+      expect(r.status).toBe('fail')
+      expect((r.evidence as SandboxRoutesEvidence).errored).toMatchObject([{ method: 'GET', pathTemplate: '/api/orders' }])
+    })
+    it('passes when they answer, a 405 to GET included', async () => {
+      await startable()
+      const docker = fakeDocker({ statusFor: (p) => (p === '/api/orders' ? 405 : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/api/orders']]))
+      expect(r).toMatchObject({ status: 'pass', judged: true, detail: 'called 1 route in the sandbox, none errored' })
+    })
+    it('keeps the destructive-GET rule for them, and calls a path once when GET is declared too', () => {
+      const plan = routePlan(graphOf([['ALL', '/users/:id/delete'], ['ALL', '/a'], ['GET', '/a'], ['ALL', '/logout']]))
+      expect(plan.calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /a'])
+      expect(plan.skipped.map((s) => s.pathTemplate)).toEqual(['/logout', '/users/:id/delete'])
+    })
+    it("leaves out an nginx location, which isn't the app's", () => {
+      const g = graphOf([])
+      g.addNode('n', { id: 'n', type: NodeType.RouteNode, name: 'ALL /api', service: 'web', method: 'ALL', pathTemplate: '/api', framework: 'nginx' } as never)
+      expect(routePlan(g)).toEqual({ calls: [], skipped: [], pages: 0, others: [] })
+    })
+  })
+
+  describe('routes it knows of and may not call', () => {
+    it.each<[string, Array<[string, string]>, string]>([
+      ['only destructive GETs', [['GET', '/logout'], ['ALL', '/cache/purge']], 'NEAT knows of 2 routes it could read and called none: 2 skipped as destructive GETs (GET /cache/purge, GET /logout)'],
+      ['a destructive GET beside a write', [['GET', '/logout'], ['POST', '/hook']], 'NEAT knows of 1 route it could read and called none: 1 skipped as destructive GETs (GET /logout)'],
+    ])('is unknown, never a pass, and boots nothing: %s', async (_name, routes, detail) => {
+      await startable()
+      const docker = fakeDocker()
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(routes))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', detail, evidence: { outcome: 'none-callable', called: 0 } })
+      expect(docker.calls).toEqual([])
+    })
+    it.each<[Array<[string, string]>, string]>([
+      [[['POST', '/hook'], ['PUT', '/a'], ['PATCH', '/a'], ['DELETE', '/a']], "4 routes only write, so NEAT didn't call them"],
+      [[['POST', '/hook']], "1 route only writes, so NEAT didn't call it"],
+      [[['OPTIONS', '/a'], ['POST', '/a']], "2 routes answer neither GET nor HEAD, so NEAT didn't call them"],
+    ])('stays not applicable for an app with only write routes, and says so: %j', async (routes, why) => {
+      await startable()
+      const docker = fakeDocker()
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(routes))
+      expect(r).toMatchObject({ status: 'pass', detail: why, coverage: { note: why, empty: 'nothing-to-check' }, evidence: { called: 0 } })
+      expect(docker.calls).toEqual([])
+    })
+    it('calls a write once base allows its method', async () => {
+      await startable()
+      const docker = fakeDocker()
+      const r = await sandboxRoutesProvider({ exec: docker.exec, methods: ['GET', 'POST'] }).run(ctx([['POST', '/hook']]))
+      expect(r.status).toBe('pass')
+      expect(docker.driven()).toContain('POST /hook')
+    })
+  })
+
+  describe('a redirect that only adds the trailing slash', () => {
+    const slash = (p: string) => (p === '/orders' ? '/orders/' : undefined)
+    it('is followed once, on head, base and head again, so a view that throws fails', async () => {
+      await startable()
+      const docker = fakeDocker({ locationFor: slash, statusFor: (p, side) => (p === '/orders' ? 301 : p === '/orders/' && side === 'head' ? 500 : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['ALL', '/orders']]))
+      expect(r.status).toBe('fail')
+      expect((r.evidence as SandboxRoutesEvidence).errored).toEqual([{ method: 'GET', pathTemplate: '/orders', status: 500, baseStatus: 200, standIn: false }])
+      expect(docker.driven().filter((c) => c !== 'GET /')).toEqual(['GET /orders', 'GET /orders/', 'GET /orders/', 'GET /orders/'])
+    })
+    it.each(['/login', '/orders/?next=1', 'http://elsewhere.example/other/'])('no other redirect is followed: %s', async (to) => {
+      await startable()
+      const docker = fakeDocker({ locationFor: () => to, statusFor: (p) => (p === '/orders' ? 302 : 200) })
+      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/orders']]))
+      expect(r.status).toBe('pass')
+      expect(docker.driven().filter((c) => c !== 'GET /')).toEqual(['GET /orders'])
+    })
   })
 
   it('does not apply with no routes: it passes, says so, and boots nothing', async () => {

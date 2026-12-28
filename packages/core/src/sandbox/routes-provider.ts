@@ -2,7 +2,7 @@ import type { GateUnknownReason } from '@neat.is/types'
 import { NodeType, isPageRoute, type RouteNode } from '@neat.is/types'
 import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
-import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type AppStatus, type BootFailure } from './app.js'
+import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type AppStatus, type BootedApp, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
@@ -69,7 +69,7 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
@@ -86,6 +86,8 @@ export interface SandboxRoutesEvidence {
   // `errored`; `skippedCount` is the full count.
   skipped: SkippedRoute[]
   skippedCount: number
+  // How many routes answer only to methods the check doesn't call.
+  otherMethodCount?: number
   bootMs: number | null
   // Why base could not be booted, when that is the outcome.
   baseFailure?: BootFailure
@@ -154,17 +156,19 @@ export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_M
  * The calls to make, and the routes left out because their template is on the
  * destructive-GET list (`isDestructiveGet`, core's words plus `denyWords`). A skipped route
  * is never called, whatever its method. `pages` counts the declared pages, which are never called
- * here: the `ui` check opens and reports them (recon-ui.md section 3, neat#2452).
+ * here: the `ui` check opens and reports them (recon-ui.md section 3, neat#2452). A handler that
+ * serves every method (`ALL`) is called with GET. `others` are the routes whose method isn't allowed.
  */
 export function routePlan(
   graph: NeatGraph,
   methods: readonly string[] = SAFE_METHODS,
   denyWords: readonly string[] = [],
-): { calls: RouteCall[]; skipped: SkippedRoute[]; pages: number } {
+): { calls: RouteCall[]; skipped: SkippedRoute[]; pages: number; others: Array<{ method: string; pathTemplate: string }> } {
   const allowed = new Set(methods.map((m) => m.toUpperCase()))
   const seen = new Set<string>()
   const calls: RouteCall[] = []
   const skipped: SkippedRoute[] = []
+  const others: Array<{ method: string; pathTemplate: string }> = []
   let pages = 0
   graph.forEachNode((_id, attrs) => {
     if (attrs.type !== NodeType.RouteNode) return
@@ -173,11 +177,17 @@ export function routePlan(
       return
     }
     const route = attrs as RouteNode
-    const method = route.method.toUpperCase()
-    if (!allowed.has(method)) return
+    // A location in a proxy's config, not a handler of the app the sandbox boots (extract/infra/nginx.ts).
+    if (route.framework === 'nginx') return
+    const declared = route.method.toUpperCase()
+    const method = declared === 'ALL' ? 'GET' : declared
     const key = `${method} ${route.pathTemplate}`
     if (seen.has(key)) return
     seen.add(key)
+    if (!allowed.has(method)) {
+      others.push({ method: declared, pathTemplate: route.pathTemplate })
+      return
+    }
     if (isDestructiveGet(route.pathTemplate, denyWords)) {
       skipped.push({ method, pathTemplate: route.pathTemplate, reason: 'destructive-get' })
       return
@@ -188,16 +198,61 @@ export function routePlan(
   })
   calls.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
   skipped.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
-  return { calls, skipped, pages }
+  others.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
+  return { calls, skipped, pages, others }
 }
 
 /** How many routes a detail names. The evidence keeps the rest. */
 const NAMED_IN_DETAIL = 5
 
 /** `GET /a, GET /b and 3 more`. */
-function named(routes: readonly ErroredRoute[]): string {
+function named(routes: ReadonlyArray<{ method: string; pathTemplate: string }>): string {
   const more = routes.length - NAMED_IN_DETAIL
   return `${routes.slice(0, NAMED_IN_DETAIL).map((r) => `${r.method} ${r.pathTemplate}`).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+}
+
+const WRITE_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE']
+
+/** Why an app whose routes answer neither GET nor HEAD has nothing for the check to call. */
+function uncalledWhy(others: ReadonlyArray<{ method: string }>): string {
+  const n = others.length
+  if (!others.every((r) => WRITE_METHODS.includes(r.method))) return `${n} ${n === 1 ? 'route answers' : 'routes answer'} neither GET nor HEAD, so NEAT didn't call ${n === 1 ? 'it' : 'them'}`
+  return `${n} ${n === 1 ? 'route only writes' : 'routes only write'}, so NEAT didn't call ${n === 1 ? 'it' : 'them'}`
+}
+
+/** The path a redirect leads to when it only adds or takes off the trailing slash, else null. */
+function slashRedirect(path: string, response: AppResponse): string | null {
+  if (response.status === null || response.status < 300 || response.status >= 400 || !response.location) return null
+  const other = path.endsWith('/') ? path.slice(0, -1) : `${path}/`
+  if (other === '' || other.startsWith('//')) return null
+  try {
+    const to = new URL(response.location, `http://app${path}`)
+    // The app may name its own host any way it likes; the call goes to the app whatever it says.
+    return to.pathname === other && to.search === '' ? other : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Head's answers to every call. One redirected only over its trailing slash is asked again there, once,
+ * and `calls` keeps the path that was judged, so base and head's second start are asked the same.
+ */
+async function sendPastSlash(app: BootedApp, calls: RouteCall[]): Promise<AppResponse[] | null> {
+  const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
+  const responses = await app.send(wire(calls))
+  if (responses === null) return null
+  const moved = responses.flatMap((r, i) => {
+    const to = slashRedirect(calls[i]!.path, r)
+    return to === null ? [] : [{ i, to }]
+  })
+  if (moved.length === 0) return responses
+  for (const { i, to } of moved) calls[i] = { ...calls[i]!, path: to }
+  const again = await app.send(wire(moved.map(({ i }) => calls[i]!)))
+  if (again === null) return null
+  const out = [...responses]
+  moved.forEach(({ i }, k) => (out[i] = again[k]!))
+  return out
 }
 
 /** What head's app answered, what base answered to the calls that errored, and head's second try at those. */
@@ -228,12 +283,22 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const plan = routePlan(ctx.headGraph, options.methods, options.denyWords)
         const calls = plan.calls
         if (plan.pages > 0) notes.add(`${plan.pages} ${plan.pages === 1 ? 'page' : 'pages'} left to the ui check`)
-        const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length }
+        const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length, ...(plan.others.length > 0 ? { otherMethodCount: plan.others.length } : {}) }
         const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null, ...skips }
         if (calls.length === 0) {
+          const leftOut = plan.others.filter((r) => ['ALL', ...SAFE_METHODS].includes(r.method))
+          const known = plan.skipped.length + leftOut.length
+          if (known > 0) {
+            // Routes it could have read and never called are no evidence, so never a pass.
+            const why = [
+              ...(plan.skipped.length > 0 ? [`${plan.skipped.length} skipped as destructive GETs (${named(plan.skipped)})`] : []),
+              ...(leftOut.length > 0 ? [`${leftOut.length} left out by routes.methods in .neat/qa.json (${named(leftOut)})`] : []),
+            ].join('; ')
+            return result('unknown', `NEAT knows of ${known} ${known === 1 ? 'route' : 'routes'} it could read and called none: ${why}`, { ...none, outcome: 'none-callable' }, 'nothing-judged')
+          }
           // Nothing to call is not a failure: a library has no server. The contract has no
           // "not applicable" status yet, so this is a pass that says so in its detail.
-          const why = plan.skipped.length > 0 ? `${plan.skipped.length} skipped as destructive GETs, none left to call` : 'none extracted, not applicable'
+          const why = plan.others.length > 0 ? uncalledWhy(plan.others) : 'none extracted, not applicable'
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'no-routes' } })
         }
         const appOptions = { exec, limits, installScripts: options.installScripts }
@@ -242,7 +307,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
 
         const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => {
           const sentAt = Date.now()
-          const responses = await app.send(wire(calls))
+          const responses = await sendPastSlash(app, calls)
           const tookMs = app.bootMs + (Date.now() - sentAt)
           const first = { responses, bootMs: app.bootMs }
           const failing = calls.filter((_call, i) => responses !== null && isError(responses[i]?.status ?? null))
