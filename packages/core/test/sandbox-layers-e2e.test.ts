@@ -80,7 +80,7 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     const empty = path.join(root, 'empty')
     await fs.mkdir(empty)
     const base = `neat-e2e-${id}-browsers-${node}`
-    const b = await build(browserDockerfile(`node:${node}-slim`, { browsers: ['chromium'], version, why: null }), empty, base)
+    const b = await build(browserDockerfile(`FROM node:${node}-slim\n`, { browsers: ['chromium'], version, why: null }), empty, base)
     expect(b.code, b.stderr).toBe(0)
     // What the tests image adds on top: the repo's own install, as node, of the same version.
     const app = path.join(root, 'app')
