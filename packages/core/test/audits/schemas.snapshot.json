@@ -6641,6 +6641,11 @@
                 "_literal": "settings-default"
               }
             },
+            "prefixUnresolved": {
+              "_optional": {
+                "_literal": true
+              }
+            },
             "service": "_string",
             "type": {
               "_literal": "RouteNode"
