@@ -36,6 +36,22 @@ function baseEvent(over: Partial<ErrorEvent> = {}): ErrorEvent {
   }
 }
 
+describe('buildIncidentCard: what the failing system said', () => {
+  const graph = graphWithNode(NODE, { type: 'SymbolNode', qualname: 'validateSession', service: 'api' })
+
+  it('carries errorDetail as detail, and is unchanged without one', () => {
+    const ev = baseEvent({ errorDetail: 'HTTP 500: no quantity in order' })
+    const { detail, ...rest } = buildIncidentCard(graph, ev, [ev], [])
+    expect(detail).toBe('HTTP 500: no quantity in order')
+    expect(rest).toEqual(buildIncidentCard(graph, baseEvent(), [baseEvent()], []))
+  })
+
+  it("counts one failure as one, however the API's words differ", () => {
+    const evs = ['order 1', 'order 2', 'order 3'].map((d, i) => baseEvent({ id: `t${i}:s1`, traceId: `t${i}`, errorDetail: d }))
+    expect(buildIncidentCard(graph, evs[2]!, evs, []).rootCause?.reason).toContain('3 recorded incidents')
+  })
+})
+
 describe('buildIncidentCard — locus', () => {
   const graph = graphWithNode(NODE, { type: 'SymbolNode', qualname: 'validateSession', service: 'api' })
 
@@ -187,6 +203,27 @@ describe('buildIncidentCard — root-cause locus promotion (#1111)', () => {
     expect(card.locus?.lineStart).toBe(12)
     expect(card.locus?.symbol).toBe('handler')
     expect(card.headline).toContain('app.py')
+  })
+
+  it("gives a symbol in a workflow step's code its step's line, since its own span counts lines in that code", () => {
+    const stepId = 'symbol:svc:flow.json#Score'
+    const inner = `${stepId}/rate`
+    const cardFor = (withStep: boolean) => {
+      const graph = graphWithNode(inner, {
+        type: 'SymbolNode', kind: 'function', qualname: 'Score/rate', service: 'svc', relPath: 'flow.json', span: { startLine: 2, endLine: 4 }, step: stepId,
+      })
+      if (withStep) {
+        graph.addNode(stepId, {
+          id: stepId, type: 'SymbolNode', kind: 'workflow-step', qualname: 'Score', service: 'svc', relPath: 'flow.json', span: { startLine: 88, endLine: 88 },
+        } as never)
+      }
+      const ev = baseEvent({ affectedNode: inner, service: 'svc', attributes: undefined })
+      return buildIncidentCard(graph, ev, [ev], [])
+    }
+    expect(cardFor(true).locus).toMatchObject({ file: 'flow.json', lineStart: 88, lineEnd: 88 })
+    // With no step to ask, the file and no line, never the line within the code.
+    expect(cardFor(false).locus?.file).toBe('flow.json')
+    expect(cardFor(false).locus?.lineStart).toBeUndefined()
   })
 
   it('prefers the exact failing line from a native incident recorded at the cause node', () => {

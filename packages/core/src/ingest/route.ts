@@ -2,15 +2,16 @@ import {
   EdgeType,
   NodeType,
   ROUTE_STATUS_CODES_LIMIT,
+  isPageRoute,
   routeId,
   serviceId,
   type GraphEdge,
   type RouteNode,
 } from '@neat.is/types'
-import { normalizePathTemplate, observedRouteTemplate } from '../identity/route.js'
+import { normalizePathTemplate, observedRouteTemplate, templateProducesPath } from '../identity/route.js'
 import type { NeatGraph } from '../graph.js'
 import type { ParsedSpan } from '../otel.js'
-import { httpResponseStatus, pickAttr, pickAttrFrom, type AttrBag } from './span.js'
+import { httpResponseStatus, pickAttr, pickAttrFrom, spanServesHttpRoute, type AttrBag } from './span.js'
 import type { SpanIngest } from './context.js'
 import { upsertObservedEdge } from './edges.js'
 
@@ -158,17 +159,23 @@ export function findRouteNodeByRequestPath(
   serviceName: string,
   method: string | undefined,
   requestPath: string,
+  // A call from another service never reaches a page, so it leaves pages out (neat#2452).
+  options: { pages?: boolean } = {},
 ): string | undefined {
   const segs = requestPath.split('/').filter((x) => x.length > 0)
   const m = method?.toUpperCase()
   const matches: string[] = []
+  // Declared pages are looked at only when no other route matches, so `/:slug` never makes an
+  // API route's match ambiguous (otel-ingest.md, ADR-253's join).
+  const pages: string[] = []
   graph.forEachNode((id, attrs) => {
     const a = attrs as RouteNode & { type?: string }
     if (a.type !== NodeType.RouteNode || a.service !== serviceName) return
     if (m && a.method !== 'ALL' && a.method !== m) return
-    if (templateSegmentsMatch(a.pathTemplate, segs)) matches.push(id)
+    if (templateSegmentsMatch(a.pathTemplate, segs)) (isPageRoute(a) ? pages : matches).push(id)
   })
-  return matches.length === 1 ? matches[0] : undefined
+  const from = matches.length > 0 || options.pages === false ? matches : pages
+  return from.length === 1 ? from[0] : undefined
 }
 
 // The HTTP methods a route can be keyed on. A span whose method falls outside
@@ -202,9 +209,29 @@ export function ensureObservedRouteNode(
     ...(callSite ? { path: callSite.file } : {}),
     ...(callSite?.line !== undefined ? { line: callSite.line } : {}),
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id
+}
+
+// An observed RouteNode minted from a span with no call site takes `path` /
+// `line` from the first later span for the route that has one; a node that has
+// a location keeps it (otel-ingest.md, ADR-275 rules, #2380). Fastify's own
+// INTERNAL request span names the route but carries no `code.*`, and it is
+// ingested before the http SERVER span that does.
+export function fillObservedRouteLocation(
+  graph: NeatGraph,
+  id: string,
+  callSite: { file: string; line?: number } | undefined,
+): void {
+  if (!callSite || !graph.hasNode(id)) return
+  const node = graph.getNodeAttributes(id) as RouteNode
+  if (node.discoveredVia !== 'otel' || node.path !== undefined) return
+  graph.mergeNodeAttributes(id, {
+    path: callSite.file,
+    ...(callSite.line !== undefined && node.line === undefined ? { line: callSite.line } : {}),
+  } as Partial<RouteNode>)
 }
 
 /**
@@ -240,11 +267,19 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
   // when exactly one route of this service matches it (ADR-253).
   // A template that matches no declared route mints an observed-first RouteNode
   // (ADR-275), like a gRPC method or GraphQL operation; a bare path never does.
-  const fusionRoute = nextApiRouteTemplate(span) ?? span.httpRoute
-  const requestPath = fusionRoute ? undefined : serverRequestPath(span)
+  // A template that can't produce the span's own request path isn't the route
+  // the request was served by (a mount prefix the instrumentation lost, a 404
+  // carrying a middleware's path). It is set aside and the span joins by its
+  // path, never minting, and the edge says so (otel-ingest.md, #2271).
+  const spanTemplate = nextApiRouteTemplate(span) ?? span.httpRoute
+  const concretePath = serverRequestPath(span)
+  const routeUnverified =
+    spanTemplate !== undefined && concretePath !== undefined && templateProducesPath(spanTemplate, concretePath) === false
+  const fusionRoute = routeUnverified ? undefined : spanTemplate
+  const requestPath = fusionRoute ? undefined : concretePath
   if (
     (fusionRoute || requestPath) &&
-    (span.kind === 2 || span.kind === 1 || span.kind === 0 || span.kind === undefined)
+    spanServesHttpRoute(span.kind, span.httpMethod)
   ) {
     let routeNodeId = fusionRoute
       ? findRouteNodeByHttpRoute(ctx.graph, span.service, span.httpMethod, fusionRoute)
@@ -257,10 +292,17 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
     const template = fusionRoute ? observedRouteTemplate(fusionRoute) : undefined
     if (!routeNodeId && template && method && ROUTE_METHODS.has(method) && !span.rpcService) {
       routeNodeId = ensureObservedRouteNode(ctx.graph, span.service, method, template, callSiteEvidence)
+    } else if (routeNodeId) {
+      fillObservedRouteLocation(ctx.graph, routeNodeId, callSiteEvidence)
     }
     if (routeNodeId) {
       const routeSvc = (ctx.graph.getNodeAttributes(routeNodeId) as RouteNode).service
       const up = upsertObservedEdge(ctx.graph, EdgeType.CONTAINS, serviceId(routeSvc), routeNodeId, ts, isError, { durationMs, errorDetail, env: s.env })
+      if (up) {
+        if (routeUnverified) ctx.graph.setEdgeAttribute(up.edge.id, 'routeUnverified', true)
+        else if (fusionRoute && (ctx.graph.getEdgeAttributes(up.edge.id) as GraphEdge).routeUnverified)
+          ctx.graph.removeEdgeAttribute(up.edge.id, 'routeUnverified')
+      }
       const status = httpResponseStatus(span)
       if (up && status !== undefined) {
         const statusCodes = countStatusCode((ctx.graph.getEdgeAttributes(up.edge.id) as GraphEdge).statusCodes, status)

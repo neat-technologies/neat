@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import os from 'node:os'
+import path from 'node:path'
+import { promises as fs } from 'node:fs'
+import { ensureProjectIdentity } from '../src/project-identity.js'
 import { pushTarget, reconHookDecision, runReconHookCommand, shipScope } from '../src/recon-hook-cli.js'
 
 // The ship-gate hook's Recon helper (cli-surface.md, the ship gate; neat#1991): this subject's
@@ -96,14 +100,185 @@ describe('reconHookDecision', () => {
     expect((await reconHookDecision('push', 'git push', other.opts)).decision).toBe('busy')
   })
 
-  it('could not run: no daemon, or a daemon that refuses; a hosted project is handed back', async () => {
+  it('could not run: no daemon, or a daemon that refuses', async () => {
     const none = await reconHookDecision('push', 'git push', { daemonFor: () => { throw new Error("shop's daemon isn't running") } })
     expect(none).toEqual({ decision: 'could-not-run', why: "shop's daemon isn't running" })
-    // A hosted project goes back to the plain gate (the hook's job), never a permanent deny.
-    const hosted = await reconHookDecision('push', 'git push', { daemonFor: () => ({ endpoint: 'https://x', binding: 'hosted' }) })
-    expect(hosted).toEqual({ decision: 'hosted' })
     const { opts } = deps({ '/recon/subject': { status: 409, body: { error: 'no scan path' } } })
     expect((await reconHookDecision('push', 'git push', opts)).decision).toBe('could-not-run')
+  })
+})
+
+// A hosted-bound project (cli-surface.md, the ship gate's hosted project; Jed on #2294): this
+// subject's verdict from hosted, read and never started. Only a run on exactly this subject that
+// didn't pass is `not-passed`; every other answer is one the hook lets through.
+describe('reconHookDecision on a hosted-bound project', () => {
+  const CP = 'https://cp.test'
+  const ENV = { NEAT_API_KEY: 'neat_pat_x', NEAT_CP_URL: CP, NEAT_CP_PROJECT_ID: 'p1' }
+  const EMPTY = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+  const clean = { owner: 'acme', name: 'shop', commit: SHA, clean: true, pushed: true, subjectDigest: EMPTY }
+  const hostedRun = (over: Record<string, unknown> = {}) => ({
+    id: 'rcn_1',
+    repo: { owner: 'acme', name: 'shop' },
+    commit: SHA,
+    subjectDigest: EMPTY,
+    scope: 'full',
+    status: 'completed',
+    verdict: 'passed',
+    conditions: [{ name: 'tests', status: 'pass', source: 'oracle' }],
+    directives: [],
+    ...over,
+  })
+
+  // A fake control plane: the verdict route and one run. `fail` throws for an unreachable host.
+  function cp(opts: { verdict?: { status: number; body: unknown }; run?: { status: number; body: unknown }; unreachable?: boolean } = {}) {
+    const calls: Array<{ url: string; method: string; headers: Record<string, string> }> = []
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, method: init.method ?? 'GET', headers: (init.headers ?? {}) as Record<string, string> })
+      if (opts.unreachable) throw new Error('getaddrinfo ENOTFOUND cp.test')
+      if (url.startsWith(`${CP}/me/projects/p1/recon/verdict?`)) {
+        const r = opts.verdict ?? { status: 200, body: { verdict: 'passed', blocks: false, runId: 'rcn_1' } }
+        return new Response(JSON.stringify(r.body), { status: r.status })
+      }
+      if (url === `${CP}/me/projects/p1/recon/runs/rcn_1`) {
+        const r = opts.run ?? { status: 200, body: hostedRun() }
+        return new Response(JSON.stringify(r.body), { status: r.status })
+      }
+      return new Response(JSON.stringify({ message: `Route GET:${url} not found` }), { status: 404 })
+    }) as unknown as typeof fetch
+    return { calls, fetchImpl }
+  }
+
+  const hostedDeps = (c: ReturnType<typeof cp>, over: Record<string, unknown> = {}) => ({
+    cwd: '/repo',
+    env: ENV as NodeJS.ProcessEnv,
+    fetchImpl: c.fetchImpl,
+    git: git('feature'),
+    daemonFor: () => ({ endpoint: 'https://hosted-daemon.test', authToken: 'daemon-token', binding: 'hosted' }),
+    readSubject: async () => clean,
+    ...over,
+  })
+
+  it("asks hosted for exactly this subject's verdict and run, never the daemon, and starts nothing", async () => {
+    const c = cp()
+    expect(await reconHookDecision('push', 'git push', hostedDeps(c))).toEqual({ decision: 'passed', where: 'hosted', scope: 'blast-radius', runId: 'rcn_1' })
+    expect(Object.fromEntries(new URL(c.calls[0]!.url).searchParams)).toEqual({ owner: 'acme', name: 'shop', commit: SHA, scope: 'blast-radius' })
+    expect(c.calls[1]!.url).toBe(`${CP}/me/projects/p1/recon/runs/rcn_1`)
+    expect(c.calls.every((x) => x.headers.authorization === 'Bearer neat_pat_x')).toBe(true)
+    expect(c.calls.every((x) => x.method === 'GET')).toBe(true)
+    expect(c.calls.some((x) => x.url.startsWith('https://hosted-daemon.test'))).toBe(false)
+  })
+
+  it('a run in flight on this subject is in-flight', async () => {
+    const c = cp({ verdict: { status: 200, body: { verdict: 'in-flight', blocks: true, runId: 'rcn_1' } }, run: { status: 200, body: hostedRun({ status: 'running', verdict: undefined }) } })
+    expect(await reconHookDecision('push', 'git push', hostedDeps(c))).toEqual({ decision: 'in-flight', where: 'hosted', scope: 'blast-radius', runId: 'rcn_1' })
+    expect(c.calls.some((x) => x.method === 'POST')).toBe(false)
+  })
+
+  it("a failed or unknown run on this subject is not-passed, with that run's conditions and directives", async () => {
+    const failed = hostedRun({
+      verdict: 'failed',
+      conditions: [{ name: 'routes', status: 'fail', source: 'oracle' }, { name: 'tests', status: 'pass', source: 'oracle' }],
+      directives: [{ code: 'dns', nodes: ['service:api'], locus: null }],
+    })
+    const c = cp({ verdict: { status: 200, body: { verdict: 'failed', blocks: true, runId: 'rcn_1' } }, run: { status: 200, body: failed } })
+    const r = await reconHookDecision('merge', 'gh pr merge 4', hostedDeps(c))
+    expect(r).toMatchObject({ decision: 'not-passed', where: 'hosted', scope: 'full', verdict: 'failed', runId: 'rcn_1' })
+    const v = (r as { view: { conditions: unknown[]; directives: unknown[] } }).view
+    expect(v.conditions).toContainEqual({ name: 'routes', status: 'fail', source: 'oracle' })
+    expect(v.directives).toEqual([{ code: 'dns', nodes: ['service:api'], locus: null }])
+    expect(c.calls.some((x) => x.method === 'POST')).toBe(false)
+
+    const unknown = cp({ verdict: { status: 200, body: { verdict: 'unknown', blocks: true, runId: 'rcn_1' } }, run: { status: 200, body: hostedRun({ verdict: 'unknown', reason: 'budget' }) } })
+    expect(await reconHookDecision('push', 'git push', hostedDeps(unknown))).toMatchObject({ decision: 'not-passed', where: 'hosted', verdict: 'unknown', view: { reason: 'budget' } })
+  })
+
+  it('no verdict, or only a cancelled run, is none, and nothing is started', async () => {
+    const none = cp({ verdict: { status: 200, body: { verdict: 'none', blocks: true } } })
+    expect(await reconHookDecision('push', 'git push', hostedDeps(none))).toEqual({ decision: 'none', where: 'hosted', scope: 'blast-radius' })
+    expect(none.calls).toHaveLength(1)
+    const cancelled = cp({ verdict: { status: 200, body: { verdict: 'cancelled', blocks: true, runId: 'rcn_1' } }, run: { status: 200, body: hostedRun({ status: 'cancelled', verdict: undefined }) } })
+    expect(await reconHookDecision('push', 'git push', hostedDeps(cancelled))).toEqual({ decision: 'none', where: 'hosted', scope: 'blast-radius' })
+    for (const c of [none, cancelled]) expect(c.calls.some((x) => x.method === 'POST')).toBe(false)
+  })
+
+  it("a failed run on another commit, digest, repository or a narrower scope is never this subject's verdict", async () => {
+    const others = [
+      hostedRun({ verdict: 'failed', commit: 'b'.repeat(40) }),
+      hostedRun({ verdict: 'failed', subjectDigest: 'f'.repeat(64) }),
+      hostedRun({ verdict: 'failed', repo: { owner: 'acme', name: 'other' } }),
+      hostedRun({ verdict: 'failed', repo: undefined }),
+    ]
+    for (const body of others) {
+      const c = cp({ verdict: { status: 200, body: { verdict: 'failed', blocks: true, runId: 'rcn_1' } }, run: { status: 200, body } })
+      expect(await reconHookDecision('push', 'git push', hostedDeps(c))).toEqual({ decision: 'none', where: 'hosted', scope: 'blast-radius' })
+    }
+    // A push to the default branch asks for `full`; a blast-radius run doesn't answer it.
+    const narrow = cp({ verdict: { status: 200, body: { verdict: 'failed', blocks: true, runId: 'rcn_1' } }, run: { status: 200, body: hostedRun({ verdict: 'failed', scope: 'blast-radius' }) } })
+    expect(await reconHookDecision('push', 'git push origin main', hostedDeps(narrow))).toEqual({ decision: 'none', where: 'hosted', scope: 'full' })
+    // Matching owner and name ignores case, as GitHub does.
+    const cased = cp({ verdict: { status: 200, body: { verdict: 'failed', blocks: true, runId: 'rcn_1' } }, run: { status: 200, body: hostedRun({ verdict: 'failed', repo: { owner: 'Acme', name: 'Shop' } }) } })
+    expect((await reconHookDecision('push', 'git push', hostedDeps(cased))).decision).toBe('not-passed')
+  })
+
+  it('a dirty or unpushed tree is not on hosted, so nothing is asked', async () => {
+    const dirty = cp()
+    expect(await reconHookDecision('push', 'git push', hostedDeps(dirty, { readSubject: async () => ({ ...clean, clean: false, subjectDigest: DIGEST }) }))).toEqual({
+      decision: 'not-on-hosted',
+      where: 'hosted',
+      scope: 'blast-radius',
+      why: 'dirty',
+    })
+    const unpushed = cp()
+    expect(await reconHookDecision('push', 'git push', hostedDeps(unpushed, { readSubject: async () => ({ ...clean, pushed: false }) }))).toEqual({
+      decision: 'not-on-hosted',
+      where: 'hosted',
+      scope: 'blast-radius',
+      why: 'unpushed',
+    })
+    expect([...dirty.calls, ...unpushed.calls]).toHaveLength(0)
+  })
+
+  it('an error reading hosted is could-not-run, never a verdict', async () => {
+    const why = async (c: ReturnType<typeof cp>, over: Record<string, unknown> = {}) => {
+      const r = await reconHookDecision('push', 'git push', hostedDeps(c, over))
+      expect(r).toMatchObject({ decision: 'could-not-run', where: 'hosted' })
+      return (r as { why: string }).why
+    }
+    expect(await why(cp({ unreachable: true }))).toMatch(/could not reach https:\/\/cp\.test/)
+    expect(await why(cp({ verdict: { status: 503, body: { capabilities: { blockers: ['no runner'] } } } }))).toBe("hosted Recon can't answer right now (no runner)")
+    expect(await why(cp({ verdict: { status: 401, body: {} } }))).toMatch(/refused the credentials \(401\): run `neat login`/)
+    expect(await why(cp({ run: { status: 500, body: { error: 'boom' } } }))).toBe('the control plane answered 500: boom')
+    // No credentials at all: nothing is sent, and the note points to `neat login`.
+    const bare = cp()
+    expect(await why(bare, { env: {} })).toMatch(/no control-plane credentials are set: run `neat login`/)
+    expect(bare.calls).toHaveLength(0)
+    expect(await why(cp(), { readSubject: async () => ({ ...clean, owner: null, name: null }) })).toMatch(/GitHub repository/)
+    expect(await why(cp(), { readSubject: async () => { throw new Error('git exploded') } })).toBe('git exploded')
+  })
+
+  describe('a hosted project this machine has no hosted login for', () => {
+    let root: string
+    let prevHome: string | undefined
+    beforeEach(async () => {
+      root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-recon-hook-'))
+      prevHome = process.env.NEAT_HOME
+      process.env.NEAT_HOME = path.join(root, 'home')
+      await ensureProjectIdentity(root, { name: 'shop' })
+      await fs.writeFile(path.join(root, '.neat/binding.json'), JSON.stringify({ schemaVersion: 1, binding: 'hosted', org: 'org_9' }))
+    })
+    afterEach(async () => {
+      if (prevHome === undefined) delete process.env.NEAT_HOME
+      else process.env.NEAT_HOME = prevHome
+      await fs.rm(root, { recursive: true, force: true })
+    })
+
+    it('still asks hosted, rather than failing closed for want of a daemon', async () => {
+      const c = cp()
+      const r = await reconHookDecision('push', 'git push', { cwd: root, env: ENV, fetchImpl: c.fetchImpl, git: git('feature'), readSubject: async () => clean })
+      expect(r).toEqual({ decision: 'passed', where: 'hosted', scope: 'blast-radius', runId: 'rcn_1' })
+      const bare = await reconHookDecision('push', 'git push', { cwd: root, env: {}, fetchImpl: c.fetchImpl, git: git('feature'), readSubject: async () => clean })
+      expect(bare).toMatchObject({ decision: 'could-not-run', where: 'hosted', why: expect.stringMatching(/neat login/) })
+    })
   })
 })
 

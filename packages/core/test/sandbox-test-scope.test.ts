@@ -28,9 +28,9 @@ const repo = [
 
 describe('which workspaces a blast-radius run tests', () => {
   it('tests the workspace holding a change and every workspace that depends on it, building their dependencies first', () => {
-    expect(scopeWorkspaces(repo, ['packages/mcp/src/tools/recon.ts'])).toEqual({ kind: 'workspaces', test: ['@x/mcp'], build: ['@x/types', '@x/core'], total: 4 })
+    expect(scopeWorkspaces(repo, ['packages/mcp/src/tools/recon.ts'])).toEqual({ kind: 'workspaces', test: ['@x/mcp'], build: ['@x/types', '@x/core'], total: 4, skipped: [{ name: '@x/core', why: 'not-reached' }, { name: '@x/types', why: 'not-reached' }, { name: 'docs', why: 'not-reached' }, { name: 'neat.is', why: 'not-reached' }] })
     // core is tested and mcp and neat.is import its build, so it's built too, after types (neat-c7's review).
-    expect(scopeWorkspaces(repo, ['packages/core/src/a.ts'])).toEqual({ kind: 'workspaces', test: ['@x/core', '@x/mcp', 'neat.is'], build: ['@x/types', '@x/core'], total: 4 })
+    expect(scopeWorkspaces(repo, ['packages/core/src/a.ts'])).toEqual({ kind: 'workspaces', test: ['@x/core', '@x/mcp', 'neat.is'], build: ['@x/types', '@x/core'], total: 4, skipped: [{ name: '@x/types', why: 'not-reached' }, { name: 'docs', why: 'not-reached' }] })
   })
 
   it('runs full when a changed file is outside every workspace, or the list was cut, or nothing changed', () => {
@@ -47,7 +47,11 @@ describe('which workspaces a blast-radius run tests', () => {
 
   it('builds a dependency chain in order and never builds a tested leaf', () => {
     const chain = [ws('a', 'a'), ws('b', 'b', ['a']), ws('c', 'c', ['b']), ws('d', 'd', ['c'])]
-    expect(scopeWorkspaces(chain, ['b/x.ts'])).toEqual({ kind: 'workspaces', test: ['b', 'c', 'd'], build: ['a', 'b', 'c'], total: 4 })
+    expect(scopeWorkspaces(chain, ['b/x.ts'])).toEqual({ kind: 'workspaces', test: ['b', 'c', 'd'], build: ['a', 'b', 'c'], total: 4, skipped: [{ name: 'a', why: 'not-reached' }] })
+  })
+
+  it('says a reached workspace with no tests was skipped for that, not for being out of reach', () => {
+    expect(scopeWorkspaces(repo, ['packages/docs/readme.md', 'packages/mcp/a.ts'])).toMatchObject({ test: ['@x/mcp'], skipped: expect.arrayContaining([{ name: 'docs', why: 'no-test-script' }, { name: 'neat.is', why: 'not-reached' }]) })
   })
 
   it('gives a nested workspace its own files, and refuses a name a shell would read', () => {
@@ -96,6 +100,29 @@ describe("reading a checkout's workspaces", () => {
       { name: 'a', dir: 'packages/a', deps: [], hasTest: true, hasBuild: true },
       { name: 'b', dir: 'packages/b', deps: ['a'], hasTest: false, hasBuild: false },
     ])
+    // One that only the root compiles: its entry isn't in the checkout and it has no build of its own.
+    await write('package.json', { name: 'root', workspaces: ['packages/*'], scripts: { build: 'tsc --build' } })
+    await write('packages/b/package.json', { name: 'b', exports: { '.': './dist/index.js' }, scripts: { test: 'node --test' } })
+    await write('packages/c/package.json', { name: 'c', main: 'index.js', scripts: { test: 'node --test' } })
+    await write('packages/c/index.js', '')
+    const compiled = (await readWorkspaces(dir))!
+    expect(compiled.filter((w) => w.builtByRoot).map((w) => w.name)).toEqual(['b'])
+    const scope = scopeWorkspaces(compiled, ['packages/b/x.ts'])
+    expect(scope).toMatchObject({ kind: 'workspaces', test: ['b'], rootBuild: true })
+    expect(scope.kind === 'workspaces' && scopedTestCommand('npm', scope)[2]).toBe('status=0\nnpm run build || exit 1\nnpm run test -w b || status=1\nexit $status')
+    expect(scopeWorkspaces(compiled, ['packages/c/x.ts'])).not.toHaveProperty('rootBuild')
+    // A source entry named without its extension is there.
+    await write('packages/b/package.json', { name: 'b', main: './src/index', scripts: { test: 'vitest' } })
+    await write('packages/b/src/index.ts', '')
+    expect((await readWorkspaces(dir))!.some((w) => w.builtByRoot)).toBe(false)
+    // `npm init` names an index.js that never existed: no build makes it, unless its source is beside it.
+    await write('packages/b/package.json', { name: 'b', main: 'index.js', scripts: { test: 'vitest' } })
+    expect((await readWorkspaces(dir))!.some((w) => w.builtByRoot)).toBe(false)
+    await write('packages/b/package.json', { name: 'b', main: 'src/gone.js', scripts: { test: 'vitest' } })
+    expect((await readWorkspaces(dir))!.some((w) => w.builtByRoot)).toBe(false)
+    await write('packages/b/package.json', { name: 'b', main: 'index.js', scripts: { test: 'vitest' } })
+    await write('packages/b/index.ts', '')
+    expect((await readWorkspaces(dir))!.filter((w) => w.builtByRoot).map((w) => w.name)).toEqual(['b'])
     await write('package.json', { name: 'single', scripts: { test: 'jest' } })
     expect(await readWorkspaces(dir)).toBeNull()
   })

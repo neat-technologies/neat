@@ -1,4 +1,5 @@
 import type { SecurityCard } from '@neat.is/types'
+import { isContainerFile } from '../extract/shared.js'
 
 // The security fix plan (ADR-274 fix loop): classify a scan's security cards into
 // the bumps one upgrade can make and the findings it cannot auto-fix, and render
@@ -29,6 +30,13 @@ export interface FixPlan {
   skipped: FixSkip[]
 }
 
+// A version an image tag or a Dockerfile install pins (dependency-inventory.md §3, "n8n
+// versions") is changed in that file, by hand.
+export function containerFileReason(dep: SecurityCard['dependency'], to: string): string {
+  const { file, line } = dep.manifest
+  return `pinned at ${file}${line !== undefined ? `:${line}` : ''}, not in package.json: change it to ${to} there`
+}
+
 // Classify the findings (deduped per dependency) into what one bump can fix and
 // what it cannot, the same split the applier makes.
 export function classify(findings: SecurityCard[]): FixPlan {
@@ -45,7 +53,11 @@ export function classify(findings: SecurityCard[]): FixPlan {
     const dependency: FixDep = { ecosystem: c.dependency.ecosystem, name: c.dependency.name, version: c.dependency.version }
     const advisories = [...new Set(cards.map((x) => x.advisory.id))].sort()
     const action = c.fix.action
-    if (action?.kind === 'bump-to-fixedIn') fixable.push({ dependency, to: action.to, advisories })
+    // Every service that has this version pins it in a container file, so there is no
+    // package.json to edit. One that also has it in a lockfile is fixable there.
+    const inContainers = cards.every((x) => isContainerFile(x.dependency.manifest?.file ?? ''))
+    if (action?.kind === 'bump-to-fixedIn' && inContainers) skipped.push({ dependency, reason: containerFileReason(c.dependency, action.to) })
+    else if (action?.kind === 'bump-to-fixedIn') fixable.push({ dependency, to: action.to, advisories })
     else if (action?.kind === 'remove-or-replace')
       skipped.push({
         dependency,

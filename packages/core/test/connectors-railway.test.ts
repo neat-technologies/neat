@@ -492,6 +492,7 @@ describe('Railway connector — failure paths (issue #738 hardening)', () => {
   let realFetch: typeof globalThis.fetch
 
   beforeEach(() => {
+    resetJunctionRateLimiters()
     realFetch = globalThis.fetch
   })
 
@@ -576,6 +577,8 @@ describe('Railway connector — failure paths (issue #738 hardening)', () => {
     const peerSignals = signals.filter((s) => s.targetKind === 'peer-service')
     expect(peerSignals).toHaveLength(1)
     expect(signals.some((s) => s.targetKind === 'route' || s.targetKind === 'unmatched-route')).toBe(false)
+    // And the status can say so (connectors.md §8): refused, not "no traffic yet".
+    expect(connector.pollWarning?.()).toBe('request logs not read: Railway GraphQL errors: Not Authorized')
   })
 
   it('a networkFlowLogs failure does not discard a successful httpLogs result', async () => {
@@ -602,6 +605,43 @@ describe('Railway connector — failure paths (issue #738 hardening)', () => {
     const routeSignals = signals.filter((s) => s.targetKind === 'route')
     expect(routeSignals).toHaveLength(2)
     expect(signals.some((s) => s.targetKind === 'peer-service')).toBe(false)
+    expect(connector.pollWarning?.()).toBe('network flow logs not read: Railway GraphQL errors: Not Authorized')
+  })
+
+  // `deployments` answers; `logs` decides what each surface says.
+  function stubSurfaces(deployed: boolean, logs: (surface: 'http' | 'flow') => Response): void {
+    const edges = deployed ? [{ node: { id: LATEST_DEPLOYMENT_ID, status: 'SUCCESS', createdAt: '2026-07-03T09:00:00.000Z' } }] : []
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      const { query } = JSON.parse(String(init?.body)) as { query: string }
+      if (query.includes('LatestDeployment')) return new Response(JSON.stringify({ data: { deployments: { edges } } }), { status: 200 })
+      return logs(query.includes('httpLogs') ? 'http' : 'flow')
+    }) as typeof globalThis.fetch
+  }
+
+  it('fails the poll when both surfaces are refused, instead of reading as no traffic', async () => {
+    stubSurfaces(true, () => graphqlErrorResponse('Not Authorized'))
+    const connector = createRailwayConnector(newGraph(), config())
+    await expect(connector.poll(baseCtx())).rejects.toThrow(
+      'request logs not read: Railway GraphQL errors: Not Authorized; network flow logs not read: Railway GraphQL errors: Not Authorized',
+    )
+  })
+
+  it('fails the poll when the only surface it could try is refused (no deployment yet)', async () => {
+    stubSurfaces(false, () => graphqlErrorResponse('Not Authorized'))
+    const connector = createRailwayConnector(newGraph(), config())
+    await expect(connector.poll(baseCtx())).rejects.toThrow('network flow logs not read')
+  })
+
+  it('drops the warning once the refused surface reads again', async () => {
+    let refused = true
+    const ok = (s: 'http' | 'flow') => new Response(JSON.stringify({ data: s === 'http' ? { httpLogs: [] } : { networkFlowLogs: [] } }), { status: 200 })
+    stubSurfaces(true, (s) => (s === 'http' && refused ? graphqlErrorResponse('Not Authorized') : ok(s)))
+    const connector = createRailwayConnector(newGraph(), config())
+    await connector.poll(baseCtx())
+    expect(connector.pollWarning?.()).toContain('request logs not read')
+    refused = false
+    expect(await connector.poll(baseCtx())).toEqual([])
+    expect(connector.pollWarning?.()).toBeUndefined()
   })
 })
 

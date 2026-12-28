@@ -1,0 +1,761 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "dbspan-pg"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "opentelemetry.instrumentation.psycopg",
+      "version": "0.67b2"
+     },
+     "spans": [
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "b38487086e562064",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "INSERT",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301376171000",
+       "endTimeUnixNano": "1798038301377160000",
+       "attributes": [
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "INSERT INTO users (name) VALUES (%(name)s::VARCHAR) RETURNING users.id"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "28aa773e0badd6ba",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "SELECT",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301378530000",
+       "endTimeUnixNano": "1798038301379268000",
+       "attributes": [
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "SELECT users.id, users.name \nFROM users \nWHERE users.id = %(id_1)s::INTEGER"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "7f9b7fe4bc5e8f86",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "SELECT",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301379550000",
+       "endTimeUnixNano": "1798038301379915000",
+       "attributes": [
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "SELECT users.id, users.name \nFROM users \nWHERE users.id = %(id_1)s::INTEGER"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "f83acf48489cdfc3",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "SELECT",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301380084000",
+       "endTimeUnixNano": "1798038301380484000",
+       "attributes": [
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "SELECT count(*) FROM users"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "93480de8b48b68da",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "SELECT",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301380582000",
+       "endTimeUnixNano": "1798038301380863000",
+       "attributes": [
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "SELECT count(*) FROM users"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "95b63bb7e1bb304a",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "SELECT",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301380990000",
+       "endTimeUnixNano": "1798038301381548000",
+       "attributes": [
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "SELECT name FROM users WHERE name = %(n)s"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        }
+       ],
+       "status": {}
+      }
+     ]
+    },
+    {
+     "scope": {
+      "name": "opentelemetry.instrumentation.sqlalchemy",
+      "version": "0.67b2"
+     },
+     "spans": [
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "8a745332ae630ad7",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "connect",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301375688000",
+       "endTimeUnixNano": "1798038301375735000",
+       "attributes": [
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "2c75a2c6cd0571e2",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "INSERT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301376143000",
+       "endTimeUnixNano": "1798038301377170000",
+       "attributes": [
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "INSERT INTO users (name) VALUES (%(name)s::VARCHAR) RETURNING users.id"
+         }
+        },
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.operation",
+         "value": {
+          "stringValue": "INSERT"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "24792161fd1190a2",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "connect",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301378010000",
+       "endTimeUnixNano": "1798038301378045000",
+       "attributes": [
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "5787f619d8877ec8",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "SELECT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301378504000",
+       "endTimeUnixNano": "1798038301379278000",
+       "attributes": [
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "SELECT users.id, users.name \nFROM users \nWHERE users.id = %(id_1)s::INTEGER"
+         }
+        },
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.operation",
+         "value": {
+          "stringValue": "SELECT"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "f3b127420a1054d4",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "SELECT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301379527000",
+       "endTimeUnixNano": "1798038301379921000",
+       "attributes": [
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "SELECT users.id, users.name \nFROM users \nWHERE users.id = %(id_1)s::INTEGER"
+         }
+        },
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.operation",
+         "value": {
+          "stringValue": "SELECT"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "213272d82a529153",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "SELECT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301380061000",
+       "endTimeUnixNano": "1798038301380490000",
+       "attributes": [
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "SELECT count(*) FROM users"
+         }
+        },
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.operation",
+         "value": {
+          "stringValue": "SELECT"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "f1eb06aef60d2935",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "SELECT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301380562000",
+       "endTimeUnixNano": "1798038301380871000",
+       "attributes": [
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "SELECT count(*) FROM users"
+         }
+        },
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.operation",
+         "value": {
+          "stringValue": "SELECT"
+         }
+        }
+       ],
+       "status": {}
+      },
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "e2678e1742bc2797",
+       "parentSpanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "SELECT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038301380970000",
+       "endTimeUnixNano": "1798038301381554000",
+       "attributes": [
+        {
+         "key": "net.peer.name",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "net.peer.port",
+         "value": {
+          "intValue": "55499"
+         }
+        },
+        {
+         "key": "db.name",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "db.user",
+         "value": {
+          "stringValue": "postgres"
+         }
+        },
+        {
+         "key": "db.statement",
+         "value": {
+          "stringValue": "SELECT name FROM users WHERE name = %(n)s"
+         }
+        },
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.operation",
+         "value": {
+          "stringValue": "SELECT"
+         }
+        }
+       ],
+       "status": {}
+      }
+     ]
+    },
+    {
+     "scope": {
+      "name": "dbspan-app"
+     },
+     "spans": [
+      {
+       "traceId": "82f4857886b0b73c64271d3289d40830",
+       "spanId": "1594593d19cb0afd",
+       "flags": 256,
+       "name": "GET /users/{id}",
+       "kind": 2,
+       "startTimeUnixNano": "1798038301375203000",
+       "endTimeUnixNano": "1798038301382116000",
+       "status": {}
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

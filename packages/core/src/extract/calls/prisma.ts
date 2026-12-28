@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { infraId } from '@neat.is/types'
-import { findFirst, readIfExists } from '../databases/shared.js'
+import { resolvePrismaSchema } from '../databases/prisma-schema.js'
 import { snippet, type ExternalEndpoint, type SourceFile, type TableReference } from './shared.js'
 
 // Prisma schema table + column recognizer (ADR-157 §3 columns, the named
@@ -86,9 +86,31 @@ interface ModelBlock {
 // declared columns at database-name fidelity. Pure over the file content so a
 // test can drive it without touching the filesystem, mirroring
 // `drizzleEndpointsFromFile`.
+// Model and enum names declared across a schema's files, so a multi-file
+// schema classifies a field typed by a model or enum in another file.
+export interface PrismaDeclarations {
+  modelNames: ReadonlySet<string>
+  enumNames: ReadonlySet<string>
+}
+
+export function prismaDeclarations(contents: readonly string[]): PrismaDeclarations {
+  const modelNames = new Set<string>()
+  const enumNames = new Set<string>()
+  for (const content of contents) {
+    for (const line of content.split('\n')) {
+      const m = line.match(/^\s*model\s+([A-Za-z_]\w*)\s*\{/)
+      if (m) modelNames.add(m[1]!)
+      const e = line.match(/^\s*enum\s+([A-Za-z_]\w*)\s*\{/)
+      if (e) enumNames.add(e[1]!)
+    }
+  }
+  return { modelNames, enumNames }
+}
+
 export function prismaColumnsFromSchema(
   file: SourceFile,
   serviceDir: string,
+  declarations?: PrismaDeclarations,
 ): ExternalEndpoint[] {
   const content = file.content
   if (!/\bmodel\s+[A-Za-z_]\w*\s*\{/.test(content)) return []
@@ -99,14 +121,9 @@ export function prismaColumnsFromSchema(
   // model name is a relation (skipped); an enum-typed field is a column. Names
   // are collected up front so a relation to a model declared later in the file
   // still resolves.
-  const modelNames = new Set<string>()
-  const enumNames = new Set<string>()
-  for (const line of lines) {
-    const m = line.match(/^\s*model\s+([A-Za-z_]\w*)\s*\{/)
-    if (m) modelNames.add(m[1]!)
-    const e = line.match(/^\s*enum\s+([A-Za-z_]\w*)\s*\{/)
-    if (e) enumNames.add(e[1]!)
-  }
+  const local = prismaDeclarations([content])
+  const modelNames = new Set<string>([...local.modelNames, ...(declarations?.modelNames ?? [])])
+  const enumNames = new Set<string>([...local.enumNames, ...(declarations?.enumNames ?? [])])
 
   const out: ExternalEndpoint[] = []
   const seenTable = new Set<string>()
@@ -208,14 +225,21 @@ export function prismaColumnsFromSchema(
 // already-loaded file — this reads the schema directly, the same standard
 // location `databases/prisma.ts` reads for the datasource.
 export async function prismaColumnEndpoints(serviceDir: string): Promise<ExternalEndpoint[]> {
-  const schemaPath = await findFirst(serviceDir, [
-    path.join('prisma', 'schema.prisma'),
-    'schema.prisma',
-  ])
-  if (!schemaPath) return []
-  const content = await readIfExists(schemaPath)
-  if (!content) return []
-  return prismaColumnsFromSchema({ path: schemaPath, content }, serviceDir)
+  const schema = await resolvePrismaSchema(serviceDir)
+  if (!schema) return []
+  // A multi-file schema declares models and enums across files; the names are
+  // pooled so a relation to a model in another file is still a relation.
+  const decls = prismaDeclarations(schema.files.map((f) => f.content))
+  const out: ExternalEndpoint[] = []
+  const seen = new Set<string>()
+  for (const file of schema.files) {
+    for (const ep of prismaColumnsFromSchema(file, serviceDir, decls)) {
+      if (seen.has(ep.infraId)) continue
+      seen.add(ep.infraId)
+      out.push(ep)
+    }
+  }
+  return out
 }
 
 // ── foreign-key table→table references (ADR-161) ─────────────────────────────
@@ -270,11 +294,13 @@ function buildModelTableMap(lines: string[]): Map<string, string> {
 export function prismaForeignKeysFromSchema(
   file: SourceFile,
   serviceDir: string,
+  knownTables?: ReadonlyMap<string, string>,
 ): TableReference[] {
   const content = file.content
   if (!/\bmodel\s+[A-Za-z_]\w*\s*\{/.test(content)) return []
   const lines = content.split('\n')
-  const modelToTable = buildModelTableMap(lines)
+  const modelToTable = new Map<string, string>(knownTables ?? [])
+  for (const [model, table] of buildModelTableMap(lines)) modelToTable.set(model, table)
 
   const out: TableReference[] = []
   const seen = new Set<string>()
@@ -334,12 +360,23 @@ export function prismaForeignKeysFromSchema(
 // Mirrors `prismaColumnEndpoints` — the schema is not a walked source file, so it
 // is read directly from the standard location.
 export async function prismaForeignKeys(serviceDir: string): Promise<TableReference[]> {
-  const schemaPath = await findFirst(serviceDir, [
-    path.join('prisma', 'schema.prisma'),
-    'schema.prisma',
-  ])
-  if (!schemaPath) return []
-  const content = await readIfExists(schemaPath)
-  if (!content) return []
-  return prismaForeignKeysFromSchema({ path: schemaPath, content }, serviceDir)
+  const schema = await resolvePrismaSchema(serviceDir)
+  if (!schema) return []
+  const modelToTable = new Map<string, string>()
+  for (const file of schema.files) {
+    for (const [model, table] of buildModelTableMap(file.content.split('\n'))) {
+      modelToTable.set(model, table)
+    }
+  }
+  const out: TableReference[] = []
+  const seen = new Set<string>()
+  for (const file of schema.files) {
+    for (const ref of prismaForeignKeysFromSchema(file, serviceDir, modelToTable)) {
+      const key = `${ref.childTable}->${ref.parentTable}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(ref)
+    }
+  }
+  return out
 }

@@ -23,22 +23,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Both architectures are built and checked before npm gets anything: an npm
+  # version can't be replaced, so a broken image has to stop the release here
+  # (#2514). They are pushed without a tag, so nothing can pull them by name yet.
+  image_build:
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/image-build.yml
+    with:
+      tag: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run != 'true') && github.ref_name || '' }}
+      push: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != 'true' }}
+
   publish:
+    needs: image_build
     runs-on: ubuntu-latest
     # Backstop so a wedged step fails in bounded time instead of running for
     # hours and holding back the image and the Release, which follow this job.
     timeout-minutes: 45
     permissions:
       # The npm half only. The container image and the GitHub Release are their
-      # own jobs (image_build, image, release) with their own permissions, and
-      # run only after this one is green, so npm + ghcr + Release still land in
-      # that order.
+      # own jobs with their own permissions. image_build runs before this one;
+      # image and release run only after it is green, so npm + ghcr + Release
+      # still land in that order.
       contents: read
       id-token: write
+      # The release check reads the last publish-python run for the neat-otel
+      # tag the installer requires (#2421).
+      actions: read
     env:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The release check compares otel-node against the previous release tag.
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/setup-node@v4
         with:
@@ -65,6 +85,15 @@ jobs:
             echo "::error::Publishable packages have mismatched versions. All six must match."
             exit 1
           fi
+
+      # Exact pins inside the lockstep set, otel-node versioned by what users'
+      # apps receive through the caret the installer writes (publish-system.md,
+      # #2406), and the neat-otel version the Python installer writes on PyPI,
+      # published by a green publish-python run (#2421).
+      - name: Check release pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-release-pins.mjs
 
       - name: Publish in dependency order
         env:
@@ -247,11 +276,8 @@ jobs:
           wait "$neatd_pid" 2>/dev/null || true
           echo "Smoke test passed — neat --help + post-neatd liveness all green."
 
-  # ADR-073 container-publish: the generic `neat` image, built natively per
-  # architecture (arm64 on ubuntu-24.04-arm, no QEMU: emulation timed out the
-  # v0.12.0 publish), merged into one manifest tagged with the release and
-  # `latest`, then auth-smoked. The jobs live in container-image.yml so
-  # release-finish.yml can run the same build for an existing tag.
+  # ADR-073 container-publish: the two builds image_build checked, merged into one
+  # manifest tagged with the release and `latest`, then auth-smoked.
   image:
     needs: publish
     if: github.event_name != 'workflow_dispatch' || inputs.dry_run != 'true'

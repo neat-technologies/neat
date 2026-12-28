@@ -1,0 +1,4 @@
+[project]
+name = "mounts-api"
+version = "0.1.0"
+dependencies = ["fastapi>=0.115", "piccolo_admin>=1"]

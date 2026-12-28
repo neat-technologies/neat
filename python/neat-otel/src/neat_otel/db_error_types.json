@@ -1,0 +1,65 @@
+{
+  "$comment": "exception.type values that mark a database error on any span (otel-ingest.md, NEAT's Python package redacts database error text before export, #2393). Python's SDK records the module-qualified class name. modules and classes must equal the python section of packages/types/src/redact/db-error-types.json (tests/test_db_error_data.py checks it). Every entry lists the real driver errors it was captured from, never guessed. A module prefix is matched against the start of the type, a class exactly, a code pattern against the whole value.",
+  "modules": [
+    {
+      "prefix": "psycopg.errors.",
+      "seen": [
+        "psycopg 3.3.11 psycopg.errors.InvalidTextRepresentation (22P02), psycopg.errors.UniqueViolation (23505), on the psycopg CLIENT span and the FastAPI 0.168.4 SERVER span, opentelemetry-instrumentation 0.67b2 against Postgres 18.3 (#2384)",
+        "psycopg 3.3.11 psycopg.errors.InvalidTextRepresentation on the CLIENT span and the FastAPI, Flask 3.1.3 and Django 6.1.4 SERVER spans, SDK 1.46.2 (#2393)"
+      ]
+    },
+    {
+      "prefix": "psycopg2.errors.",
+      "seen": [
+        "psycopg2 2.9.13 psycopg2.errors.InvalidTextRepresentation (22P02), on the psycopg2 CLIENT span and the FastAPI SERVER span (#2384)",
+        "psycopg2 2.9.13 psycopg2.errors.InvalidTextRepresentation on the CLIENT span and the FastAPI, Flask and Django SERVER spans (#2393)"
+      ]
+    },
+    {
+      "prefix": "asyncpg.exceptions.",
+      "seen": [
+        "asyncpg 0.32.0 asyncpg.exceptions.InvalidTextRepresentationError (a server cast error) and asyncpg.exceptions.DataError (a client-side encode error, no SQLSTATE), on the asyncpg CLIENT span and the FastAPI SERVER span (#2384)",
+        "asyncpg 0.32.0, both errors, on the CLIENT span and the FastAPI, Flask and Django SERVER spans (#2393)"
+      ]
+    },
+    {
+      "prefix": "pymysql.err.",
+      "seen": [
+        "PyMySQL 1.2.4 pymysql.err.DataError (1366, Incorrect integer value: '<value>'), on the pymysql CLIENT span and the FastAPI, Flask and Django SERVER spans, against MySQL 9.7.4 in strict mode (#2393)"
+      ]
+    },
+    {
+      "prefix": "MySQLdb.",
+      "seen": [
+        "mysqlclient 2.3.2 MySQLdb.OperationalError (1366, Incorrect integer value: '<value>'), on the mysqlclient CLIENT span and the FastAPI, Flask and Django SERVER spans, against MySQL 9.7.4 in strict mode (#2393)"
+      ]
+    },
+    {
+      "prefix": "django.db.utils.",
+      "seen": [
+        "Django 6.1.4 ORM over psycopg 3.3.11, a cast of a bound value: django.db.utils.DataError on the Django SERVER span, whose message is the driver's (#2393)"
+      ]
+    }
+  ],
+  "classes": [
+    {
+      "name": "sqlalchemy.exc.DataError",
+      "seen": [
+        "SQLAlchemy 2.1.10 over psycopg 3.3.11, a cast error, on the FastAPI SERVER span: the message carries [SQL: ...] and [parameters: ...] (#2384)",
+        "the same on the Flask and Django SERVER spans (#2393)"
+      ]
+    },
+    {
+      "name": "sqlalchemy.exc.IntegrityError",
+      "seen": [
+        "SQLAlchemy 2.1.10 over psycopg 3.3.11, a unique violation, on the FastAPI SERVER span (#2384)"
+      ]
+    }
+  ],
+  "codes": [
+    {
+      "what": "SQLSTATE: five digits or capitals; never starting with E. The node section's entry, matched here for an exception event recorded with a code as its type",
+      "pattern": "^(?!E)[0-9A-Z]{5}$"
+    }
+  ]
+}

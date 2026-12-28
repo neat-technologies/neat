@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parseAllDocuments, isMap, isSeq, isScalar, type Node as YamlNode } from 'yaml'
+import { parseAllYamlDocuments, isMap, isSeq, isScalar, type Node as YamlNode } from '../safe-parse.js'
 import type { GraphEdge, RouteNode } from '@neat.is/types'
 import {
   EdgeType,
@@ -136,7 +136,7 @@ function hostOf(uri: string): string | null {
 /** The Spring Cloud Gateway routes one application.yml declares (default profile). */
 export async function gatewayRoutesFromYaml(text: string, serviceDir: string): Promise<GatewayRoute[]> {
   const out: GatewayRoute[] = []
-  for (const doc of parseAllDocuments(text)) {
+  for (const doc of parseAllYamlDocuments(text)) {
     if (doc.errors.length > 0) continue
     const root = doc.contents
     if (mapGet(root, 'spring.config.activate.on-profile') !== undefined || mapGet(root, 'spring.profiles') !== undefined) {
