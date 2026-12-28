@@ -34,7 +34,7 @@ const app = (...lines: string[]) => ["const express = require('express')", 'cons
 const router = (route: string, ...lines: string[]) =>
   ["const express = require('express')", 'const router = express.Router()', `router.get('${route}', h)`, ...lines, 'module.exports = router'].join('\n')
 
-const NOT_READ = 'the mount path is not a plain string, or is several'
+const NOT_READ = 'the mount path is not a plain string'
 const UNSURE = 'the first value may be a path or a middleware'
 
 describe('Express routers mounted without a name of their own', () => {
@@ -105,7 +105,6 @@ describe('an Express mount path NEAT can not read', () => {
   it.each([
     ['a template with a value', '`${base}/users`', NOT_READ],
     ['a sum', "base + '/users'", NOT_READ],
-    ['a list of paths', "['/users', '/people']", NOT_READ],
     ['a pattern', '/^\\/users/', NOT_READ],
     ['a constant', 'PREFIX', NOT_READ],
   ])('%s is reported, and the routes below are marked', async (_label, expression, reason) => {
@@ -145,13 +144,104 @@ describe('an Express mount path NEAT can not read', () => {
     expect(atRoot).toEqual({ routes: ['GET /:id'], gaps: [] })
   })
 
-  it('reports a router mounted at two paths, and marks it unless one of them is the root', async () => {
-    const two = await extract({ 'server.js': app("app.use('/v1', require('./users'))", "app.use('/v2', require('./users'))"), 'users.js': router('/users') })
-    expect(two.routes).toEqual(['GET /users?'])
-    expect(two.gaps).toEqual(['users.js:1 users.js: mounted at more than one path: /v1, /v2'])
-    resetGraph()
-    const root = await extract({ 'server.js': app("app.use(require('./users'))", "app.use('/v2', require('./users'))") })
-    expect(root.routes).toEqual(['GET /users'])
+  it('keeps the paths it can read beside one it can not', async () => {
+    const files = { 'users.js': router('/:id') }
+    for (const second of ["app.use(PREFIX, require('./users'))", "app.use([PREFIX, '/users'], require('./users'))"]) {
+      resetGraph()
+      const { routes, gaps } = await extract({ 'server.js': app("const PREFIX = '/v2'", "app.use('/users', require('./users'))", second), ...files })
+      expect(routes, second).toEqual(['GET /users/:id'])
+      expect(gaps, second).toEqual([expect.stringContaining(`server.js:5 `)])
+    }
+  })
+})
+
+describe('an Express router mounted at more than one path', () => {
+  const users = { 'users.js': router('/users') }
+  const local = "const users = require('./users')"
+  const mw = 'function auth(req, res, next) { next() }'
+  it.each<[string, string[], Record<string, string>, string[]]>([
+    ['by name, then inline', [local, "app.use('/api', users)", "app.use('/v1', require('./users'))"], {}, ['/api/users', '/v1/users']],
+    ['by name twice', [local, "app.use('/api', users)", "app.use('/v1', users)"], {}, ['/api/users', '/v1/users']],
+    ['inline twice', ["app.use('/api', require('./users'))", "app.use('/v1', require('./users'))"], {}, ['/api/users', '/v1/users']],
+    ['at the root too', [local, "app.use('/api', users)", 'app.use(users)'], {}, ['/api/users', '/users']],
+    ['in a list of handlers', [local, "app.use('/api', users)", "app.use('/v1', [log, users])"], {}, ['/api/users', '/v1/users']],
+    ['at a list of paths', ["app.use(['/api', '/v1'], require('./users'))"], {}, ['/api/users', '/v1/users']],
+    ['behind a middleware of the same file', [local, mw, "app.use('/api', users)", 'app.use(auth, users)'], {}, ['/api/users', '/users']],
+    ['in a second app file', [local, "app.use('/api', users)"], { 'dev.js': app("app.use('/dev', require('./users'))") }, ['/api/users', '/dev/users']],
+    ['below another router', [local, "app.use('/api', users)", "app.use('/teams', require('./teams'))"], { 'teams.js': router('/', "router.use('/:id', require('./users'))") }, ['/api/users', '/teams', '/teams/:id/users']],
+  ])('%s: its routes are declared at every one', async (_label, mounts, files, expected) => {
+    const { routes, gaps } = await extract({ 'server.js': app(...mounts), ...users, ...files })
+    expect(routes).toEqual(expected.map((p) => `GET ${p}`))
+    expect(gaps).toEqual([])
+  })
+
+  it('gives each router of one file its own path', async () => {
+    const two = "const express = require('express')\nconst a = express.Router()\nconst b = express.Router()\na.get('/x', h).get('/x2', h)\nb.get('/y', h)\nmodule.exports = { a, b }"
+    const { routes, gaps } = await extract({ 'server.js': app("const { a } = require('./r')", "app.use('/a', a)", "app.use('/b', require('./r').b)"), 'r.js': two })
+    expect(routes).toEqual(['GET /a/x', 'GET /a/x2', 'GET /b/y'])
+    expect(gaps).toEqual([])
+  })
+
+  it("places a router in the app's own file, and an app that another one mounts", async () => {
+    const { routes, gaps } = await extract({
+      'server.js': app("app.get('/health', h)", 'const api = express.Router()', "api.get('/me', h)", "app.use('/api', api)", "app.use('/admin', require('./admin'))"),
+      'admin.js': "const express = require('express')\nconst admin = express()\nadmin.get('/stats', h)\nmodule.exports = admin",
+    })
+    expect(routes).toEqual(['GET /admin/stats', 'GET /api/me', 'GET /health'])
+    expect(gaps).toEqual([])
+  })
+
+  it("doesn't guess between two routers of the same name", async () => {
+    const same = "const express = require('express')\nexports.a = () => 1\nfunction one() { const router = express.Router(); router.get('/x', h); return router }\nfunction two() { const router = express.Router(); router.get('/y', h); return router }\nexports.router = router"
+    const { routes, gaps } = await extract({ 'server.js': app("app.use('/a', require('./r').router)", "app.use('/b', require('./r').router)"), 'r.js': same })
+    expect(routes).toEqual(['GET /x?', 'GET /y?'])
+    expect(gaps).toEqual(['r.js:1 router: more than one router is named router'])
+  })
+
+  it('stops at a limit and says so', async () => {
+    const many = Array.from({ length: 40 }, (_, i) => `app.use('/p${i}', require('./users'))`)
+    const { routes, gaps } = await extract({ 'server.js': app(...many), ...users })
+    expect(routes).toHaveLength(32)
+    expect(gaps).toEqual(['users.js:1 users.js: mounted at more paths than NEAT follows'])
+  })
+})
+
+describe('Express routers that mount each other', () => {
+  const mounting = (route: string, at: string, file: string, inline: boolean) =>
+    ["const express = require('express')", 'const router = express.Router()', 'module.exports = router', `router.get('${route}', h)`, inline ? `router.use('${at}', require('${file}'))` : `const other = require('${file}')\nrouter.use('${at}', other)`].join('\n')
+
+  it.each([['inline', true], ['by name', false]])('are followed for one lap, %s', async (_label, inline) => {
+    const { routes, gaps } = await extract({
+      'server.js': app("app.use('/users', require('./users'))", "app.use('/posts', require('./posts'))"),
+      'users.js': mounting('/all', '/:id/posts', './posts', inline),
+      'posts.js': mounting('/new', '/:id/author', './users', inline),
+    })
+    expect(routes).toEqual(['GET /posts/:id/author/all', 'GET /posts/new', 'GET /users/:id/posts/new', 'GET /users/all'])
+    expect(gaps).toEqual([])
+  })
+
+  it.each([
+    ['inline', "const router = require('express').Router()\nmodule.exports = router\nrouter.get('/p', h)\nrouter.use('/again', require('./a'))"],
+    ['by name', "const router = require('express').Router()\nrouter.get('/p', h)\nrouter.use('/again', router)\nmodule.exports = router"],
+  ])('one that mounts itself, %s', async (_label, text) => {
+    expect((await extract({ 'server.js': app("app.use('/api', require('./a'))"), 'a.js': text })).routes).toEqual(['GET /api/p'])
+  })
+
+  it('two apps that mount each other', async () => {
+    const sub = (route: string, at: string, file: string) => `const app = require('express')()\nmodule.exports = app\napp.get('${route}', h)\napp.use('${at}', require('${file}'))`
+    expect((await extract({ 'a.js': sub('/x', '/b', './b'), 'b.js': sub('/y', '/a', './a') })).routes).toEqual(['GET /b/y', 'GET /x'])
+  })
+
+  it('a dozen that all mount each other, without following every order', async () => {
+    const n = 12
+    const files: Record<string, string> = { 'server.js': app("app.use('/r', require('./r0'))") }
+    for (let i = 0; i < n; i++) files[`r${i}.js`] = router('/own', ...Array.from({ length: n }, (_, j) => `router.use('/${j}', require('./r${j}'))`))
+    const start = Date.now()
+    const { routes, gaps } = await extract(files)
+    expect(Date.now() - start).toBeLessThan(10_000)
+    expect(routes.length).toBeLessThanOrEqual(n * 32)
+    expect(gaps.length).toBeGreaterThan(0)
+    for (const gap of gaps) expect(gap).toMatch(/mounted at more paths than NEAT follows$/)
   })
 })
 
@@ -161,5 +251,14 @@ describe('a route whose path the pass now reads', () => {
     expect((await extract({ 'server.js': app("app.use(PREFIX(), require('./users'))"), ...files })).routes).toEqual(['GET /:id'])
     expect((await extract({ 'server.js': app("app.use('/users', require('./users'))") })).routes).toEqual(['GET /users/:id'])
     expect(getGraph().hasNode(routeId('web', 'GET', '/users/:id'))).toBe(true)
+  })
+  it('follows a mount that is added, moved and taken away', async () => {
+    const files = { 'users.js': router('/:id') }
+    const step = async (...mounts: string[]) => (await extract({ 'server.js': app(...mounts), ...files })).routes
+    expect(await step("app.use('/users', require('./users'))")).toEqual(['GET /users/:id'])
+    expect(await step("app.use('/users', require('./users'))", "app.use('/v1', require('./users'))")).toEqual(['GET /users/:id', 'GET /v1/:id'])
+    expect(await step("app.use('/v1', require('./users'))")).toEqual(['GET /v1/:id'])
+    expect(await step('app.use(`${base}/v1`, require("./users"))')).toEqual(['GET /:id?'])
+    expect(await step("app.get('/health', h)")).toEqual(['GET /:id', 'GET /health'])
   })
 })

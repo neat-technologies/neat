@@ -149,6 +149,9 @@ export interface ExtractedRoute {
   prefixSettings?: string[]
   // The prefix this route's file is mounted under can't be read (django-mounts.ts).
   prefixUnresolved?: true
+  // The local the route is declared on (`router` in `router.get('/x')`), which the
+  // Express mount pass places. Kept off the graph.
+  receiver?: string
 }
 
 // Gin, Echo, and Fiber all declare their route table the same way — a router
@@ -908,6 +911,7 @@ export function serverRoutesFromSource(
           pathTemplate: canonicalizeTemplate(p),
           line,
           framework,
+          ...(framework === 'express' ? { receiver: receiverOf(fn) } : {}),
         })
       }
       return
@@ -930,6 +934,13 @@ export function serverRoutesFromSource(
     }
   })
   return out
+}
+
+/** The local a chained call starts from: `router` for `router.get('/a', h).get('/b', h)`. */
+function receiverOf(member: Parser.SyntaxNode): string | undefined {
+  let at = tsValue(member.childForFieldName('object'))
+  while (at?.type === 'call_expression') at = tsValue(tsValue(at.childForFieldName('function'))?.childForFieldName('object'))
+  return at?.type === 'identifier' ? at.text : undefined
 }
 
 // ── Next.js file-convention routes ──────────────────────────────────────────
@@ -2405,20 +2416,20 @@ function actixBuilderMethod(node: Parser.SyntaxNode): string | null {
 // that resolves to no file, leaves the leaf path un-prefixed rather than guessing.
 // A route at the wrong grain is an honest partial; a fabricated one is not.
 
-// One `<router>.use(<prefix>, ...handlers)` mount. `prefix` is '' when the router
-// is mounted at root (`app.use(router)`). `targets` are the handlers that may be a
+// One `<router>.use(<prefix>, ...handlers)` mount. `prefixes` are the paths that can be
+// read, [''] when the router is mounted at root (`app.use(router)`). `targets` are the handlers that may be a
 // router, each as the local name `resolveTarget` reads: Express mounts every handler
 // after the path at that path, so each one is a candidate, and the walk composes onto
 // those that resolve to a router. A middleware (`requireAuth`) resolves to none and
 // takes nothing.
 interface Mount {
-  prefix: string
+  prefixes: string[]
   targets: string[]
   // Handlers built by a call (`users(db)`), as the local name called: a router built
   // in a function isn't read, so its routes are marked, never placed.
   built: string[]
-  // What stands before the handlers when it's no literal path: certainly a path, or a
-  // value named by `lead` that may be a path or a middleware.
+  // What stands before the handlers when it's no literal path: certainly a path (or a
+  // list with one that can't be read), or a value named by `lead` that may be a path or a middleware.
   unread?: 'path' | { lead: string | null; called: boolean }
   line: number
   expression: string
@@ -2428,6 +2439,7 @@ interface RouterVarInfo {
   declares: boolean // has a direct `<var>.get('/…')` route call
   mounts: Mount[] // the routers this var mounts, via `.use()`
   aliasOf?: string // `const r2 = r1` — r2 is r1 under another name
+  made: number // how many times the file builds a router or an app under this name
 }
 
 // A router mounted where no name is given to it, `app.use('/x', require('./x'))`, is
@@ -2453,13 +2465,31 @@ interface FileRouterInfo {
   calledLocals: Map<string, string> // `const limit = rateLimit()` → the local called
 }
 
+/** Where a router's routes are served. */
+export interface ExpressPlace {
+  prefixes: string[] // every one that can be read, '' the root. None: the routes stay as declared
+  unread: boolean // served under a path that can't be read, and none that can
+}
+
 /** The Express mount pass's result: see `expressMountPrefixes`. */
 export interface ExpressMounts {
-  prefixes: Map<string, string>
-  // Files whose routes are served under a path this pass can't read.
-  unread: Set<string>
+  // Every file the pass read → its routers by name, and the place of a route on none of them.
+  files: Map<string, { routers: Map<string, ExpressPlace>; other: ExpressPlace }>
   unresolved: UnresolvedRoutePrefix[]
 }
+
+const AS_DECLARED: ExpressPlace = { prefixes: [], unread: false }
+
+/** Where the routes of `file` declared on `receiver` are served. */
+export function expressPlaceOf(mounts: ExpressMounts, file: string, receiver?: string): ExpressPlace {
+  const at = mounts.files.get(file)
+  return (receiver !== undefined ? at?.routers.get(receiver) : undefined) ?? at?.other ?? AS_DECLARED
+}
+
+// Routers mounted many times over multiply below each other. Past a limit the known paths
+// stand and a gap says there are more (django-mounts.ts holds the same two numbers).
+const MAX_MOUNT_PREFIXES = 32
+const MAX_EXTRA_MOUNT_PREFIXES = 1000
 
 // The named arguments of a call, comments skipped.
 function namedArgs(argsNode: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode[] {
@@ -2514,6 +2544,7 @@ const PATH_VALUES = new Set(['string', 'template_string', 'binary_expression', '
 
 // Parse a `.use(...)` call into a Mount, or null when it mounts nothing that could be
 // a router. `.use('/api', router)` → prefix '/api'; `.use(router)` → prefix '';
+// `.use(['/a', '/b'], router)` → both;
 // `.use('/api', requireAuth, router)` / `.use('/v2', [cors(), limit], router)` /
 // `.use('/api', router, notFound)` → prefix over every handler; `.use(PREFIX, router)`
 // and `.use(auth, router)` → `unread`, for the walk to settle: a computed prefix is
@@ -2522,8 +2553,6 @@ function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
   const args = namedArgs(callNode.childForFieldName('arguments')).map((a) => tsValue(a))
   const first = args[0]
   if (!first) return null
-  const text = staticStringText(first)
-  const literal = text?.startsWith('/') === true
   // A list first is several paths when it holds one, and a list of handlers otherwise.
   const isPath = PATH_VALUES.has(first.type) && (first.type !== 'array' || namedArgs(first).some((a) => PATH_VALUES.has(tsValue(a).type)))
   const middlewareFirst = !isPath && args.length > 1 && !FUNCTION_VALUES.has(first.type) && first.type !== 'array'
@@ -2541,13 +2570,14 @@ function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
   }
   args.slice(isPath ? 1 : 0).forEach(handler)
   if (targets.length === 0 && built.length === 0) return null
-  const prefix = literal ? canonicalizeTemplate(text!) : '/'
+  const paths = (!isPath ? [] : first.type === 'array' ? namedArgs(first) : [first]).map((a) => staticStringText(tsValue(a)))
+  const read = paths.filter((p): p is string => p?.startsWith('/') === true).map((p) => canonicalizeTemplate(p))
   const called = first.type === 'call_expression'
   return {
-    prefix: prefix === '/' ? '' : prefix,
+    prefixes: isPath ? [...new Set(read.map((p) => (p === '/' ? '' : p)))] : [''],
     targets,
     built,
-    ...(isPath && !literal ? { unread: 'path' as const } : middlewareFirst ? { unread: { lead: localOf(called ? first.childForFieldName('function') : first), called } } : {}),
+    ...(isPath && read.length < paths.length ? { unread: 'path' as const } : middlewareFirst ? { unread: { lead: localOf(called ? first.childForFieldName('function') : first), called } } : {}),
     line: callNode.startPosition.row + 1,
     expression: first.text.slice(0, 80),
   }
@@ -2700,7 +2730,7 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
   const getVar = (name: string): RouterVarInfo => {
     let rv = routerVars.get(name)
     if (!rv) {
-      rv = { declares: false, mounts: [] }
+      rv = { declares: false, mounts: [], made: 0 }
       routerVars.set(name, rv)
     }
     return rv
@@ -2743,6 +2773,7 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
       }
       const rv = getVar(name.text)
       for (const m of u.mounts) rv.mounts.push(m)
+      if (typeof u.base === 'string') rv.made++
       if (u.base === 'app') appVars.add(name.text)
       else if (typeof u.base === 'object') rv.aliasOf = u.base.alias
       if (isExported(node)) exportNamed.set(name.text, name.text)
@@ -2813,6 +2844,7 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
     if (node.type === 'assignment_expression') {
       const left = tsValue(node.childForFieldName('left'))
       const right = node.childForFieldName('right')
+      if (left?.type === 'identifier' && right && typeof unwrapRouterExpr(right, expressLocals, routerCtors)?.base === 'string') getVar(left.text).made++
       if (left?.type !== 'member_expression' || !right) return
       const lobj = left.childForFieldName('object')?.text
       const lprop = left.childForFieldName('property')?.text
@@ -2851,12 +2883,10 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
 
 /**
  * Whole-program pass (ADR-160): compose Express cross-file mount prefixes onto
- * the routes they mount. `prefixes` maps a route-declaring file's
- * service-relative path to the prefix its routes serve under — e.g. a controller
- * mounted through `app.use(routes)` → `Router().use('/api', api)` → `.use(ctrl)`
- * lands `'/api'`. Files with no composed prefix are absent (their leaf paths
- * stand as declared). A router mounted at a path that can't be read is reported in
- * `unresolved`, and its file is in `unread`. `files` should be the service's source files; only Express
+ * the routes they mount. Each router gets every prefix its routes serve under:
+ * a controller mounted through `app.use(routes)` → `Router().use('/api', api)` →
+ * `.use(ctrl)` lands `'/api'`. A mount path that can't be read is reported in
+ * `unresolved`. `files` should be the service's source files; only Express
  * `.js`/`.ts` files are analysed.
  */
 export async function expressMountPrefixes(
@@ -2866,7 +2896,7 @@ export async function expressMountPrefixes(
   // The parser for each file; the grammar its extension names unless a test pins one.
   jsParserFor: (file: string) => Parser = jsFamilyParsers(),
 ): Promise<ExpressMounts> {
-  const out: ExpressMounts = { prefixes: new Map(), unread: new Set(), unresolved: [] }
+  const out: ExpressMounts = { files: new Map(), unresolved: [] }
   const fileInfo = new Map<string, FileRouterInfo>()
 
   for (const f of files) {
@@ -2928,74 +2958,118 @@ export async function expressMountPrefixes(
     return made !== undefined || lead.called ? info.packageLocals.has(name) : info.functionLocals.has(name)
   }
 
-  const reached = new Map<string, Set<string>>() // file → every prefix it is mounted at
-  const gaps = new Map<string, UnresolvedRoutePrefix>() // file → the mount that couldn't be read
+  const idOf = (file: string, name: string): string => `${file}|${name}`
+  const reached = new Map<string, Set<string>>() // router → every prefix it is mounted at
+  const gaps = new Set<string>() // routers under a mount that couldn't be read
+  let extra = 0
   const note = (gap: UnresolvedRoutePrefix): void => {
     if (!out.unresolved.some((u) => u.file === gap.file && u.line === gap.line && u.reason === gap.reason)) out.unresolved.push(gap)
   }
 
-  // `gap` is the unread mount above this router, when there is one: nothing below it has a known path.
-  const visited = new Set<string>()
-  const collect = (file: string, name: string, accPrefix: string, gap: UnresolvedRoutePrefix | null): void => {
-    const key = `${file}|${name}|${gap ? '?' : accPrefix}`
-    if (visited.has(key)) return
-    visited.add(key)
+  // `above` is the routers this walk came through: one that mounts itself, or two that mount
+  // each other, are followed for one lap. `gap` is the unread mount above, when there is one:
+  // nothing below it has a known path.
+  const collect = (file: string, name: string, prefix: string, gap: UnresolvedRoutePrefix | null, above: ReadonlySet<string>): void => {
+    const id = idOf(file, name)
     const info = fileInfo.get(file)
     const rv = info?.routerVars.get(name)
-    if (!info || !rv) return
-    // A file that also hosts an express() app serves its declared routes at the
-    // app root; don't push a mount prefix onto them.
-    if (rv.declares && info.appVars.size === 0) {
-      if (gap) gaps.set(file, gaps.get(file) ?? gap)
-      else reached.set(file, (reached.get(file) ?? new Set()).add(accPrefix))
+    if (!info || !rv || above.has(id)) return
+    if (!gap) {
+      const at = reached.get(id) ?? new Set<string>()
+      if (at.has(prefix)) return
+      if (at.size >= MAX_MOUNT_PREFIXES || (at.size > 0 && extra >= MAX_EXTRA_MOUNT_PREFIXES)) gap = { file, line: 1, expression: file, reason: 'mounted at more paths than NEAT follows' }
+      else {
+        if (at.size > 0) extra++
+        reached.set(id, at.add(prefix))
+      }
     }
+    if (gap) {
+      if (gaps.has(id)) return
+      gaps.add(id)
+      if (rv.declares) note(gap)
+    }
+    const through = new Set(above).add(id)
     for (const m of rv.mounts) {
       const at = { file, line: m.line, expression: m.expression }
       const first = typeof m.unread === 'object' ? m.unread : null
       const lead = first && !first.called ? first.lead : null
       const isPath = m.unread === 'path' || (lead !== null && info.pathLocals.has(lead))
       const unsure = first !== null && !isPath && !isMiddleware(info, first)
-      const below = gap ?? (isPath ? { ...at, reason: 'the mount path is not a plain string, or is several' } : null)
+      const lost = gap ?? (isPath ? { ...at, reason: 'the mount path is not a plain string' } : null)
+      const prefixes = lead !== null && isPath ? [] : m.prefixes
       for (const target of m.targets) {
         const t = resolveTarget(target, file)
         if (!t) continue
         // `app.use(x, router)`: x may be a path or a middleware, so the router is left as its file declares it.
         if (unsure && target !== lead) note({ ...at, reason: 'the first value may be a path or a middleware' })
-        else collect(t.file, t.name, accPrefix + m.prefix, below)
+        else {
+          if (!gap) for (const p of prefixes) collect(t.file, t.name, prefix + p, null, through)
+          if (lost) collect(t.file, t.name, '', lost, through)
+        }
       }
       for (const called of m.built) {
         const root = info.importedRouters.get(called) ?? info.importedRouters.get(called.split('.')[0]!)
         const target = root && fileInfo.get(root.file)
-        if (!root || !target || target.appVars.size > 0 || ![...target.routerVars.values()].some((v) => v.declares)) continue
-        if (below || accPrefix + m.prefix) gaps.set(root.file, gaps.get(root.file) ?? below ?? { ...at, reason: 'the router is built by a call' })
+        if (!root || !target || target.appVars.size > 0 || !(lost || prefixes.some((p) => prefix + p))) continue
+        for (const [local, v] of target.routerVars) {
+          if (!v.declares || gaps.has(idOf(root.file, local))) continue
+          gaps.add(idOf(root.file, local))
+          note(lost ?? { ...at, reason: 'the router is built by a call' })
+        }
       }
     }
     if (rv.aliasOf) {
       const t = resolveTarget(rv.aliasOf, file)
-      if (t) collect(t.file, t.name, accPrefix, gap)
+      if (t) collect(t.file, t.name, prefix, gap, through)
     }
   }
 
   // Root the walk at each express() app. What the app mounts is what the server
-  // actually serves, so the prefix path from the app down is the real one.
-  for (const [rel, info] of fileInfo) {
-    for (const appVar of info.appVars) collect(rel, appVar, '', null)
-  }
-
-  for (const [file, prefixes] of reached) {
-    const [only] = prefixes
-    if (prefixes.size === 1) {
-      if (only) out.prefixes.set(file, only)
-    } else {
-      // The same file reached at two different prefixes — genuinely ambiguous.
-      // Drop it rather than pick one (ADR-160 discipline).
-      note({ file, line: 1, expression: file, reason: `mounted at more than one path: ${[...prefixes].sort().map((p) => p || '/').join(', ')}` })
-      if (!prefixes.has('')) out.unread.add(file)
+  // actually serves, so the prefix path from the app down is the real one. An app
+  // another one mounts is served there, so it is reached from its parent; one the
+  // walk then never reached (two that mount each other) is a root after all.
+  const apps = [...fileInfo].flatMap(([file, info]) => [...info.appVars].map((name) => ({ file, name })))
+  const mounted = new Set<string>()
+  for (const [file, info] of fileInfo) {
+    for (const [name, rv] of info.routerVars) {
+      for (const m of rv.mounts) {
+        for (const target of m.targets) {
+          const t = resolveTarget(target, file)
+          if (t && (t.file !== file || t.name !== name)) mounted.add(idOf(t.file, t.name))
+        }
+      }
     }
   }
-  for (const [file, gap] of gaps) {
-    note(gap)
-    if (!reached.has(file)) out.unread.add(file)
+  const isReached = (id: string): boolean => reached.has(id) || gaps.has(id)
+  for (const app of apps) if (!mounted.has(idOf(app.file, app.name))) collect(app.file, app.name, '', null, new Set())
+  for (const app of apps) if (!isReached(idOf(app.file, app.name))) collect(app.file, app.name, '', null, new Set())
+
+  for (const [file, info] of fileInfo) {
+    const routers = new Map<string, ExpressPlace>()
+    for (const [name, rv] of info.routerVars) {
+      if (!rv.declares) continue
+      // `const r2 = r1`, with r1 mounted and the routes on r2.
+      let local = name
+      for (const seen = new Set<string>(); !isReached(idOf(file, local)) && !seen.has(local); ) {
+        seen.add(local)
+        local = info.routerVars.get(local)?.aliasOf ?? local
+      }
+      const id = idOf(file, local)
+      if (!isReached(id)) continue
+      const prefixes = [...(reached.get(id) ?? [])].sort()
+      // Two routers under one name: which routes are on which isn't known, so several paths, or a file
+      // where an app serves its own routes too, give them none.
+      if (rv.made > 1 && prefixes.some((p) => p !== '') && (prefixes.length > 1 || info.appVars.size > 0)) {
+        note({ file, line: 1, expression: name, reason: `more than one router is named ${name}` })
+        routers.set(name, { prefixes: [], unread: !prefixes.includes('') })
+      } else routers.set(name, { prefixes, unread: prefixes.length === 0 })
+    }
+    // A route on a receiver this pass can't place (a parameter, a router never mounted) goes where the
+    // file's routers all go. In an app's own file it stays as declared.
+    const places = new Map([...routers.values()].map((p) => [JSON.stringify(p), p]))
+    const [only] = places.values()
+    const other = info.appVars.size > 0 || !only ? AS_DECLARED : places.size === 1 ? only : { prefixes: [], unread: true }
+    out.files.set(file, { routers, other })
   }
   return out
 }
@@ -3020,7 +3094,7 @@ export async function addRoutes(
   const handlers = new Set<string>()
   // The urls modules this pass read, by service: a Django route one of them no longer declares is retired.
   const djangoRead = new Map<string, Set<string>>()
-  // The same for the files a mount gives an Express path to.
+  // The same for the files the Express mount pass read.
   const expressRead = new Map<string, Set<string>>()
 
   for (const service of services) {
@@ -3226,15 +3300,20 @@ export async function addRoutes(
         continue
       }
       if (isPy && djMounts?.mounts.has(relFile)) djangoRead.set(service.pkg.name, (djangoRead.get(service.pkg.name) ?? new Set()).add(relFile))
-      // A cross-file Express mount prefix for this file's routes, if one resolved.
-      const mountPrefix = mounts?.prefixes.get(relFile)
-      if (mountPrefix) expressRead.set(service.pkg.name, (expressRead.get(service.pkg.name) ?? new Set()).add(relFile))
+      if (mounts?.files.has(relFile)) expressRead.set(service.pkg.name, (expressRead.get(service.pkg.name) ?? new Set()).add(relFile))
+      // Every path an Express mount gives these routes, one route each.
+      if (mounts) {
+        routes = routes.flatMap(({ receiver, ...route }) => {
+          if (route.framework !== 'express') return [route]
+          const { prefixes, unread } = expressPlaceOf(mounts, relFile, receiver)
+          if (prefixes.length === 0) return [unread ? { ...route, prefixUnresolved: true as const } : route]
+          return prefixes.map((prefix) => ({ ...route, pathTemplate: prefix ? canonicalizeTemplate(prefix + route.pathTemplate) : route.pathTemplate }))
+        })
+      }
       if (routes.length === 0) continue
 
       for (const route of routes) {
-        const pathTemplate = mountPrefix
-          ? canonicalizeTemplate(mountPrefix + route.pathTemplate)
-          : route.pathTemplate
+        const { pathTemplate } = route
         const rid = routeId(service.pkg.name, route.method, pathTemplate)
         const node: RouteNode = {
           id: rid,
@@ -3250,7 +3329,7 @@ export async function addRoutes(
           ...(route.prefixSettings?.length
             ? { prefixSource: 'settings-default' as const, prefixSettings: route.prefixSettings }
             : {}),
-          ...(route.prefixUnresolved || mounts?.unread.has(relFile) ? { prefixUnresolved: true as const } : {}),
+          ...(route.prefixUnresolved ? { prefixUnresolved: true as const } : {}),
         }
         if (upsertRouteNode(graph, node)) nodesAdded++
         handlers.add(rid)
