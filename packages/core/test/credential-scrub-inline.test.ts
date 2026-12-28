@@ -67,12 +67,12 @@ describe('redactSecretValues: inline credentials', () => {
     expect(redactSecretValues(out)).toBe(out)
   })
 
-  it.each(['DB_PASS', 'DBPASS', 'dbPass', 'passwords'])('redacts %s=', (name) => {
+  it.each(['DB_PASS', 'DBPASS', 'PG_PASS', 'dbPass', 'passwords'])('redacts %s=', (name) => {
     expect(redactSecretValues(`starts with ${name}=examplePassw0rd host=db`)).toBe(`starts with ${name}=[REDACTED] host=db`)
   })
 
   it('leaves names that only start like a token', () => {
-    for (const text of ['hf_hub_download(repo)', 'SG.add_rule(group)', 'shpat_ is a prefix', 'https://hooks.slack.com/services/ is the host', 'bypass=1', 'tests pass=12 fail=0', 'compass=north', 'api_org_settings_page']) expect(redactSecretValues(text)).toBe(text)
+    for (const text of ['hf_hub_download(repo)', 'SG.add_rule(group)', 'shpat_ is a prefix', 'https://hooks.slack.com/services/ is the host', 'bypass=1', 'tests pass=12 fail=0', 'compass=north', '"pgpass": "1.0.5"', 'xapp-1-deployment-6d4b75c9f8-x2k4q', 'api_org_settings_page']) expect(redactSecretValues(text)).toBe(text)
   })
 
   it('leaves code that carries no literal alone', () => {

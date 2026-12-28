@@ -12,7 +12,7 @@ import { deepestApplicationFrame } from '../src/stacktrace.js'
 const R = '[REDACTED]'
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g
 const PROVIDER =
-  /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|xox[a-eprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:hf_|api_org_)[A-Za-z0-9]{30,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}|do[opr]_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|(?:ya29\.|GOCSPX-)[A-Za-z0-9_-]{20,}|xapp-[0-9]-[A-Za-z0-9-]{10,})\b/g
+  /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|xox[a-eprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:hf_|api_org_)[A-Za-z0-9]{30,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}|do[opr]_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|(?:ya29\.|GOCSPX-)[A-Za-z0-9_-]{20,}|xapp-[0-9]-[A-Z0-9]+-[0-9]+-[a-f0-9]{32,})\b/g
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/?#"'<>]+:)[^\s@/?#"'<>]+@/gi
 const ENV_NAME =
   /\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Z0-9_]*)(\s*=\s*)(["']?)[^\s"'([{]+\3(?![\w$.([{"'])/g
@@ -61,7 +61,7 @@ describe('each rule agrees with the pattern that states it', () => {
   it('tokens: JWTs, then provider tokens', () => {
     const inputs = strings(1, 40_000, (g) => {
       const b = (lo: number, hi: number): string => g.run('abzAZ09_-', lo, hi)
-      return [...GLUE, 'eyJ', `eyJ${b(6, 11)}`, `eyJ${b(7, 11)}.eyJ${b(7, 11)}.${b(0, 4)}`, 'sk-', `sk-${b(15, 24)}`, `sk-${g.run('az_-', 15, 24)}`, `glpat-${b(18, 23)}`, `xoxb-${b(8, 12)}`, `ghp_${g.run('aZ09', 34, 38)}`, `github_pat_${g.run('aZ0_', 20, 24)}`, `sk_live_${g.run('aZ0', 15, 17)}`, `AIza${b(34, 36)}`, `npm_${g.run('aZ0', 35, 37)}`, `AKIA${g.run('AZ09', 15, 17)}`, `hf_${g.run('aZ0', 28, 32)}`, `SG.${b(15, 17)}.${b(31, 33)}`, `dop_v1_${g.run('af09', 63, 65)}`, `shpat_${g.run('aF09', 31, 33)}`, `ya29.${b(19, 21)}`, `GOCSPX-${b(19, 21)}`, `xapp-1-${g.run('A0-', 9, 11)}`, `xoxe-${b(8, 12)}`, b(1, 9)]
+      return [...GLUE, 'eyJ', `eyJ${b(6, 11)}`, `eyJ${b(7, 11)}.eyJ${b(7, 11)}.${b(0, 4)}`, 'sk-', `sk-${b(15, 24)}`, `sk-${g.run('az_-', 15, 24)}`, `glpat-${b(18, 23)}`, `xoxb-${b(8, 12)}`, `ghp_${g.run('aZ09', 34, 38)}`, `github_pat_${g.run('aZ0_', 20, 24)}`, `sk_live_${g.run('aZ0', 15, 17)}`, `AIza${b(34, 36)}`, `npm_${g.run('aZ0', 35, 37)}`, `AKIA${g.run('AZ09', 15, 17)}`, `hf_${g.run('aZ0', 28, 32)}`, `SG.${b(15, 17)}.${b(31, 33)}`, `dop_v1_${g.run('af09', 63, 65)}`, `shpat_${g.run('aF09', 31, 33)}`, `ya29.${b(19, 21)}`, `GOCSPX-${b(19, 21)}`, `xapp-1-${g.run('A0', 1, 3)}-${g.run('09', 1, 3)}-${g.run('af09', 31, 33)}`, `xoxe-${b(8, 12)}`, b(1, 9)]
     })
     expect(sameAs(inputs, (s) => s.replace(JWT, R).replace(PROVIDER, R), redactSecretValues)).toBeGreaterThan(1000)
   })

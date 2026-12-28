@@ -95,7 +95,7 @@ export const REDACTED = '[REDACTED]'
 // the credential word (with an optional `key` after `secret`), so `tokenizer`
 // or `password_reset_url` is not a credential name.
 const CRED_NAME =
-  '[A-Za-z0-9_$]*?(?:passwords?|passwd|pwd|(?:db|database|pg|postgres|mysql|redis|user|admin|root|smtp|mail|ftp|ssh)_?pass|secret(?:_?key)?|token|api_?key|access_?key|client_?secret|private_?key|auth_?token|credentials?)'
+  '[A-Za-z0-9_$]*?(?:passwords?|passwd|pwd|(?:pg_|(?:db|database|postgres|mysql|redis|user|admin|root|smtp|mail|ftp|ssh)_?)pass|secret(?:_?key)?|token|api_?key|access_?key|client_?secret|private_?key|auth_?token|credentials?)'
 
 // A non-empty quoted literal whose opening quote is capture group `n`, so the
 // replacement can reuse it. Already redacted values and template interpolations
@@ -132,7 +132,7 @@ function redactJwts(text: string): string {
 
 const PROVIDER_PREFIX = /\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-eprs]-|(?:sk|rk)_(?:live|test)_|sk-|AIza|npm_|AKIA|ASIA|hf_|api_org_|SG\.|do[opr]_v1_|shp(?:at|ca|pa|ss)_|ya29\.|GOCSPX-|xapp-)/g
 const PROVIDER_TOKEN =
-  /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|xox[a-eprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:hf_|api_org_)[A-Za-z0-9]{30,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}|do[opr]_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|(?:ya29\.|GOCSPX-)[A-Za-z0-9_-]{20,}|xapp-[0-9]-[A-Za-z0-9-]{10,})\b/y
+  /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|xox[a-eprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:hf_|api_org_)[A-Za-z0-9]{30,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}|do[opr]_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|(?:ya29\.|GOCSPX-)[A-Za-z0-9_-]{20,}|xapp-[0-9]-[A-Z0-9]+-[0-9]+-[a-f0-9]{32,})\b/y
 
 /** Provider tokens with a fixed, recognisable prefix. */
 function redactProviderTokens(text: string): string {

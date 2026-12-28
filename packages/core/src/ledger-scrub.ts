@@ -25,7 +25,8 @@ import { replaceLedgerViaSidecar } from './durable-incident.js'
 // Version 4 drops user-identity attributes (session.id, enduser.id, user.*) from incidents.
 // Version 5 holds an incident's texts to the size cap (text-cap.ts), so a record written
 // before the cap is read once at its full length and never again.
-export const LEDGER_SCRUB_VERSION = 5
+// Version 6 adds the tokens of more providers and more spellings of a password's name (#2602).
+export const LEDGER_SCRUB_VERSION = 6
 
 export function ledgerScrubMarkerPath(errorsPath: string): string {
   return `${errorsPath}.scrubbed`
