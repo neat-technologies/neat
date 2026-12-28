@@ -102,7 +102,7 @@ interface RunData {
 const HANDED_OUT_TWICE = 'the seed hook handed two replays the same accounts'
 
 /** One side: boot once, then replay that side's recordings, one driver run per platform. */
-async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'head', driver: UiDriver, data: RunData, options: UiReplayOptions): Promise<Map<string, SideOutcome>> {
+async function replaySide(dir: string, baseDir: string, plans: UiReplayPlan[], side: 'base' | 'head', driver: UiDriver, data: RunData, options: UiReplayOptions): Promise<Map<string, SideOutcome>> {
   const out = new Map<string, SideOutcome>()
   if (plans.length === 0) return out
   if (!driver.replay) {
@@ -123,7 +123,7 @@ async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'he
     return { teardown: db.teardown }
   }
   const boot = options.boot ?? withSandboxedApp
-  const ran = await boot(dir, { exec: options.exec ?? spawnExec, limits: options.limits ?? DEFAULT_LIMITS, installScripts: options.installScripts, ...(seed ? { beforeStart } : {}) }, async (app) => {
+  const ran = await boot(dir, { exec: options.exec ?? spawnExec, limits: options.limits ?? DEFAULT_LIMITS, installScripts: options.installScripts, configDir: baseDir, ...(seed ? { beforeStart } : {}) }, async (app) => {
     if (databaseFailed !== null) {
       for (const p of plans) out.set(p.name, skipped('test-data-unavailable', databaseFailed))
       return
@@ -313,8 +313,8 @@ export async function runUiReplay(ctx: GateContext, options: UiReplayOptions = {
         hook = await (options.seedHook ?? prepareSeedHook)({ exec, limits: options.limits ?? DEFAULT_LIMITS, baseDir: ctx.baseDir, file, installScripts: options.installScripts })
       }
       const data: RunData = { database: await readSeededDatabase(ctx.baseDir), hook, issued: new IssuedAccounts() }
-      const headResults = await replaySide(ctx.headDir, runnable, 'head', driver, data, options)
-      const baseResults = await replaySide(ctx.baseDir, runnable, 'base', driver, data, options)
+      const headResults = await replaySide(ctx.headDir, ctx.baseDir, runnable, 'head', driver, data, options)
+      const baseResults = await replaySide(ctx.baseDir, ctx.baseDir, runnable, 'base', driver, data, options)
       for (const p of runnable) {
         // The first of two replays given one account had already run: it doesn't count either.
         const twice = data.issued.repeated.has(p.name) ? skipped('shared-account', HANDED_OUT_TWICE) : undefined

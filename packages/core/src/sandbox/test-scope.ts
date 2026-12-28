@@ -3,6 +3,7 @@ import path from 'node:path'
 import { minimatch } from 'minimatch'
 import { parseYaml, TextLimitError } from '../safe-parse.js'
 import { expandWorkspaceGlobs, workspaceGlobs } from '../extract/services.js'
+import { WORKSPACE_LINE } from './tests-ran.js'
 
 // What the `tests` check runs under each scope (sandbox-qa.md section 5, neat#2217, ruled by the
 // orchestrator 2026-12-16). `full` runs the checkout's test command. `blast-radius`, on a JS
@@ -49,7 +50,7 @@ export function gateScopeFromEnv(env: NodeJS.ProcessEnv = process.env): GateScop
   return env.NEAT_GATE_SCOPE === 'blast-radius' ? 'blast-radius' : 'full'
 }
 
-async function readJson(file: string): Promise<Record<string, unknown> | null> {
+export async function readJson(file: string): Promise<Record<string, unknown> | null> {
   try {
     const v = JSON.parse(await fs.readFile(file, 'utf8')) as unknown
     return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
@@ -226,7 +227,8 @@ function workspaceRun(pm: PackageManagerName, name: string, script: 'build' | 't
  */
 export function scopedTestCommand(pm: PackageManagerName, scope: { test: readonly string[]; build: readonly string[]; rootBuild?: boolean }): string[] {
   const builds = scope.rootBuild ? [`${pm} run build || exit 1`] : scope.build.map((n) => `${workspaceRun(pm, n, 'build')} || exit 1`)
-  const tests = scope.test.map((n) => `${workspaceRun(pm, n, 'test')} || status=1`)
+  // The line says whose output follows, on both streams (tests-ran.ts).
+  const tests = scope.test.map((n) => `echo '${WORKSPACE_LINE}${n}'; echo '${WORKSPACE_LINE}${n}' >&2\n${workspaceRun(pm, n, 'test')} || status=1`)
   return ['sh', '-c', ['status=0', ...builds, ...tests, 'exit $status'].join('\n')]
 }
 
