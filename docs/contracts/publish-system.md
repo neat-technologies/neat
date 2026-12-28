@@ -142,16 +142,19 @@ Every publishable package and the umbrella. Older Node fails at install, not at 
 - **Version lockstep.** `server.json`'s `version` and its `packages[0].version` carry the same `X.Y.Z` as the six publishable packages. Bumping a release bumps `server.json` too; a half-bumped manifest on `main` is a contract violation, caught by the same test that guards package lockstep.
 - **Additive publish, not a release gate.** The registry publish is a separate `mcp_registry` job in `publish.yml` that `needs: release` and runs only on a real tag release, after the npm publish, the container image and the GitHub Release (the registry validates against the live package, so it must already be on npm). It authenticates with `mcp-publisher login github-oidc` and `publish`. A failure isolates to this job; it never unpublishes the npm / ghcr / Release trio, and the release does not depend on it.
 
-## Job order: npm, then image, then Release (ADR-073, #336)
+## Job order: image check, npm, image, then Release (ADR-073, #336, #2514)
 
 `publish.yml` runs the trio as a chain of jobs, each `needs:` the one before, so a later surface never lands without the earlier one:
 
-1. **`publish`**: build, test, lint, the lockstep check, the npm publish in dependency order, and the umbrella tarball smoke gate.
-2. **`image`**: calls the reusable `container-image.yml` with the tag. Its `image_build` matrix builds the image natively per architecture, `linux/amd64` on `ubuntu-latest` and `linux/arm64` on `ubuntu-24.04-arm`. No QEMU emulation: building arm64 under emulation timed out the v0.12.0 publish. Each leg first loads the image it built and runs `scripts/check-image.mjs` on it, and pushes nothing if that fails. The check starts every command the image ships (`neat --version`, `neatd start`, `neat-mcp`), and compares each dependency a shipped package declares with the version it would load, because a wrong version can start and fail later. The image carries each shipped package's own `node_modules`, where npm puts a dependency when the root holds another version of it. Each leg then pushes to `ghcr.io/neat-technologies/neat` by digest and caches its layers in the GitHub Actions cache, scoped per architecture. Its `manifest` job stitches the two digests into one multi-arch manifest tagged `vX.Y.Z` and `latest` (`docker buildx imagetools create`), then runs the ADR-073 §3 container auth smoke against that tag.
-3. **`release`**: creates the GitHub Release, only on a tag ref and only once `image` is green.
-4. **`mcp_registry`**: calls the reusable `mcp-registry.yml` with the tag. Additive, above.
+1. **`image_build`**: calls the reusable `image-build.yml`. Its matrix builds the image natively per architecture, `linux/amd64` on `ubuntu-latest` and `linux/arm64` on `ubuntu-24.04-arm`. No QEMU emulation: building arm64 under emulation timed out the v0.12.0 publish. Each leg runs `scripts/check-image.mjs` on its image and pushes nothing if that fails. The check starts every command the image ships (`neat --version`, `neatd start`, `neat-mcp`), and compares each dependency a shipped package declares with the version it would load, because a wrong version can start and fail later. The image carries each shipped package's own `node_modules`, where npm puts a dependency when the root holds another version of it. Each leg then pushes the image it checked to `ghcr.io/neat-technologies/neat` by digest, with no tag, and `scripts/same-image.mjs` confirms the pushed layers are the checked ones. Layers are cached in the GitHub Actions cache, scoped per architecture.
+2. **`publish`**: build, test, lint, the lockstep check, the npm publish in dependency order, and the umbrella tarball smoke gate. It needs `image_build`: an npm version can't be replaced, so a broken image stops the release before npm has anything.
+3. **`image`**: calls the reusable `container-image.yml` with the tag. Its `manifest` job stitches the two digests from step 1 into one multi-arch manifest tagged `vX.Y.Z` and `latest` (`docker buildx imagetools create`), then runs the ADR-073 §3 container auth smoke against that tag.
+4. **`release`**: creates the GitHub Release, only on a tag ref and only once `image` is green.
+5. **`mcp_registry`**: calls the reusable `mcp-registry.yml` with the tag. Additive, above.
 
-`container-image.yml` and `mcp-registry.yml` take a `tag` input (`workflow_call`), check out that tag, and validate it as `vX.Y.Z`, so a recovery workflow can rebuild the image or list the registry entry for an existing tag without re-running the npm half. A dry run (`workflow_dispatch` with `dry_run: true`) runs `publish` in dry-run mode and skips every job after it.
+`image-build.yml` also runs by hand, and on a pull request that changes the Dockerfile, a manifest it installs from, the lockfile or the check. Those runs build and check both architectures and push nothing. A dry run of `publish.yml` (`workflow_dispatch` with `dry_run: true`) does the same, then runs `publish` in dry-run mode, and skips every job after it.
+
+`mcp-registry.yml` takes a `tag` input (`workflow_call`), checks out that tag, and validates it as `vX.Y.Z`. `release-finish.yml` rebuilds the image or lists the registry entry for an existing tag without re-running the npm half.
 
 ## Repo-hosted plugin + marketplace (ADR-159)
 
@@ -170,7 +173,7 @@ If the plugin ever needs a tagged release independent of `main`, `claude plugin 
 - **Bin wrappers**: `packages/neat.is/bin/{neat,neatd,neat-mcp}`
 - **Package metadata**: each publishable `package.json`
 - **MCP Registry manifest**: `server.json` + the `mcpName` marker in `packages/mcp/package.json`
-- **CI publish**: `.github/workflows/publish.yml`, calling `.github/workflows/container-image.yml` and `.github/workflows/mcp-registry.yml`
+- **CI publish**: `.github/workflows/publish.yml`, calling `.github/workflows/image-build.yml`, `.github/workflows/container-image.yml` and `.github/workflows/mcp-registry.yml`
 - **Local fallback**: `scripts/publish.sh`
 - **Process docs**: `docs/runbook-publish.md`
 
@@ -189,8 +192,8 @@ If the plugin ever needs a tagged release independent of `main`, `claude plugin 
 - **Registry manifest name ↔ marker (ADR-153)**: `server.json` `name` equals `packages/mcp/package.json` `mcpName`, and both start with `io.github.`.
 - **Registry manifest lockstep (ADR-153)**: `server.json` `version` and `packages[0].version` match the six-package lockstep version, and `packages[0].identifier` is `@neat.is/mcp`.
 - **Registry publish is additive + OIDC (ADR-153)**: `publish.yml` carries an `mcp_registry` job that `needs` the release job and uses `mcp-publisher login github-oidc` + `publish`.
-- **Image check before the push**: `container-image.yml` and `release-finish.yml` run `scripts/check-image.mjs` before the step that pushes, and the Dockerfile copies the own `node_modules` of every package it ships.
-- **Native per-arch image, then Release**: `container-image.yml` is a `workflow_call` workflow that builds on `ubuntu-24.04-arm` and `ubuntu-latest` without QEMU and merges the digests with `docker buildx imagetools create`; `publish.yml` calls it, and its `release` job `needs: image`.
+- **Image check before npm and before the push**: `publish.yml`'s `publish` job needs `image_build`. `image-build.yml` and `release-finish.yml` run `scripts/check-image.mjs` before the step that pushes, and the Dockerfile copies the own `node_modules` of every package it ships.
+- **Native per-arch image, then Release**: `image-build.yml` builds on `ubuntu-24.04-arm` and `ubuntu-latest` without QEMU and pushes by digest; `container-image.yml` merges the digests with `docker buildx imagetools create`; `publish.yml` calls both, and its `release` job `needs: image`.
 
 Documented invariants without mechanized tests (policy, not code):
 
