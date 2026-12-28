@@ -153,13 +153,12 @@ export const OTEL_PREFIX = '/home/node/.neat-otel'
  * unprivileged user, never root: the image already holds the repo's code, and no root step runs
  * after that (sandbox-qa.md section 1). otel-node goes into a directory of its own, never the app's
  * node_modules (npm in a pnpm or Yarn tree re-resolves and rebuilds the app's own dependencies,
- * neat#2375), fetched with no user, project or global npm config, from the public registry. Node 26's image
- * keeps the home folder to its owner, and a compose service runs as another user, so others may pass through it.
+ * neat#2375), fetched with no user, project or global npm config, from the public registry.
  */
 export function attachDockerfile(image: string): string {
   return [
     `FROM ${image}`,
-    `RUN test ! -e ${OTEL_PREFIX} && chmod o+x ${path.posix.dirname(OTEL_PREFIX)} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && : > ${OTEL_PREFIX}/.npm-globalconfig && npm install ${neatFetchFlags(OTEL_PREFIX)} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
+    `RUN test ! -e ${OTEL_PREFIX} && mkdir -m 0755 ${OTEL_PREFIX} && cd ${OTEL_PREFIX} && : > ${OTEL_PREFIX}/.npm-globalconfig && npm install ${neatFetchFlags(OTEL_PREFIX)} @neat.is/otel-node@${OTEL_NODE_VERSION}`,
     '',
   ].join('\n')
 }
@@ -199,6 +198,7 @@ const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'san
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
   'user-refused': 'sandbox-unavailable',
+  'setup-failed': 'sandbox-unavailable',
   'port-guessed': 'sandbox-unavailable',
 }
 
@@ -235,7 +235,7 @@ async function runComposeSide(
   try {
     sinkName = await startSink(exec, network, id)
     if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's ${RECEIVER_FAILED.replace(/^the /, '')}` } }
-    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv } })
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv, folder: OTEL_PREFIX } })
     const root = composeRootService(plan.services)
     const target = boot.services.find((s) => s.name === root.name)
     if (!target || target.state !== 'ready' || target.port === undefined) {
@@ -244,8 +244,8 @@ async function runComposeSide(
       const reason = state ? STATE_REASON[state] : !target ? 'sandbox-unavailable' : 'no-runtime-plan'
       // NEAT's own layer for it didn't build: said in the single app's words (neat#2448).
       const detail = state === 'layer-failed' ? `the ${which} root service ${root.name} is not ready: ${LAYER_FAILED}`
-        : state === 'outside-repo' ? notReadyText(`the ${which} root service ${root.name}`, state) : `the ${which} root service ${root.name} is not ready`
-      return { ok: false, result: { status: 'unknown', reason, detail } }
+        : state === 'outside-repo' ? notReadyText(`the ${which} root service ${root.name}`, state) : notReadyText(`the ${which} root service ${root.name}`, undefined, target?.mayBeWhy)
+      return { ok: false, result: { status: 'unknown', reason, detail, ...(target?.mayBeWhy ? { coverage: { note: target.mayBeWhy } } : {}) } }
     }
     // Each request to the service its step names, else the root, as the steps check sends it.
     // A target that isn't in the topology or isn't ready gets nothing: the oracles judge spans.
@@ -313,7 +313,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       await stopSink()
       return { failed: LAYER_FAILED }
     }
-    return { image: tag, env: otlpEnv(service), teardown: async () => { await stopSink(); await removeBuild(x, tag, id) } }
+    return { image: tag, folder: OTEL_PREFIX, env: otlpEnv(service), teardown: async () => { await stopSink(); await removeBuild(x, tag, id) } }
   }
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, beforeStart }, async (app) => {

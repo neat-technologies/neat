@@ -19,6 +19,8 @@ export interface CaseResult {
   faults?: Array<CaseFault & { served: boolean }>
   /** What the same case did on base, when it failed on head and base was run to compare. */
   base?: { status: 'pass' | 'fail' | 'unknown'; reason?: GateUnknownReason }
+  /** Something NEAT left out that may be why its service stopped, for the check's coverage note. */
+  mayBeWhy?: string
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()

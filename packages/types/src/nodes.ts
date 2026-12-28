@@ -440,6 +440,10 @@ export const RouteNodeSchema = z.object({
   // module-constant prefix.
   prefixSource: z.literal('settings-default').optional(),
   prefixSettings: z.array(z.string()).optional(),
+  // Set when the route sits under a mount whose prefix can't be read from the source, so
+  // `pathTemplate` is only the part its own file gives (static-extraction.md, Django include()
+  // prefixes, neat#2527). Absent when the full path is known.
+  prefixUnresolved: z.literal(true).optional(),
   // A page a web framework declares (Next.js `page.*`, `pages/**`), answered to a person's
   // browser and never an API client (static-extraction.md, "Next.js pages", neat#2452).
   // Absent on every other route, an observed-first one included.

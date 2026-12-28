@@ -10,6 +10,7 @@ import {
   createInternalNetwork,
   dockerAvailable,
   exitedOverForcedUser,
+  exitedOverNeatFiles,
   imageRunsAsRoot,
   UNPRIVILEGED_USER,
   removeContainer,
@@ -104,7 +105,8 @@ export type BootFailure =
   | 'app-exited'
   // It exited because the sandbox forced it to an unprivileged user (exitedOverForcedUser): NEAT's.
   | 'user-refused'
-  // The sandbox's own network, or a container beside the app, couldn't be started: NEAT's.
+  // The sandbox's own network, or a container beside the app, couldn't be started, or a file NEAT added to
+  // the app's image was missing: NEAT's.
   | 'sandbox-failed'
   | 'not-ready'
   // It never answered on DEFAULT_PORT, NEAT's guess: neither .neat/qa.json nor the Dockerfile named a port.
@@ -171,6 +173,8 @@ export type BeforeStart = (ctx: {
   planned: 'node' | 'python' | null
 }) => Promise<{
   image?: string
+  /** Where that image keeps the files this step added. */
+  folder?: string
   env?: Record<string, string>
   teardown?: () => Promise<void>
 } | { failed: string } | null>
@@ -456,6 +460,7 @@ export async function withSandboxedApp<T>(
     if (!(await createInternalNetwork(exec, network))) return fail('sandbox-failed', 'the sandbox network could not be created')
     let runImage = image
     let extraEnv: Record<string, string> = {}
+    let neatFolder: string | undefined
     if (options.beforeStart) {
       const plannedRuntime = !useRepoDockerfile && planned.ok ? planned.plan.runtime : null
       const before = await options.beforeStart({ exec, network, image, id, scratch, planned: plannedRuntime, hold: (img) => void resources.images.push(img) }).catch(() => null)
@@ -464,6 +469,7 @@ export async function withSandboxedApp<T>(
       if ('failed' in before) return fail('sandbox-failed', before.failed)
       if (before.teardown) beforeTeardown = before.teardown
       if (before.image) runImage = before.image
+      neatFolder = before.folder
       extraEnv = before.env ?? {}
     }
     const env = { PORT: String(port), ...(appConfig.env ?? {}), ...extraEnv }
@@ -501,6 +507,7 @@ export async function withSandboxedApp<T>(
         const [state, exitCode] = running.stdout.trim().split(/\s+/)
         if (state !== 'true') {
           if (await overUser()) return refusal('user-refused', refused)
+          if (neatFolder && (await exitedOverNeatFiles(exec, appName, neatFolder))) return refusal('sandbox-failed', `the app stopped because a file NEAT added to its image was missing (${startedBy})`)
           const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
           return refusal('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
         }
