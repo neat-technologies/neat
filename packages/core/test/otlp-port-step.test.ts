@@ -17,17 +17,21 @@ import { startWatch } from '../src/watch.js'
 //     instrumented app's otel-init resolves the right (non-default / stepped)
 //     OTLP port instead of falling back to :4318.
 
-// Grab a real free port, then hand it back — used to pick a non-default port
-// nothing else is holding.
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer()
-    s.once('error', reject)
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as net.AddressInfo).port
-      s.close(() => resolve(port))
-    })
-  })
+// Pick a free, non-default port. It comes from below the range the kernel hands
+// out for `listen(0)` (from 32768 on Linux, 49152 on macOS): watch binds REST on
+// port 0 before it binds OTLP, so a port freed from that range can go to REST,
+// and OTLP then rightly steps off it.
+async function freePort(): Promise<number> {
+  for (;;) {
+    const port = 20_000 + Math.floor(Math.random() * 12_000)
+    try {
+      const s = await holdPort(port)
+      await new Promise<void>((r) => s.close(() => r()))
+      return port
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw err
+    }
+  }
 }
 
 // Hold a port open on 127.0.0.1 so a bind against it collides (EADDRINUSE).
