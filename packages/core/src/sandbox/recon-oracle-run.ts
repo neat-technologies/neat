@@ -241,7 +241,7 @@ async function runComposeSide(
       // NEAT's own layer for it didn't build: said in the single app's words (neat#2448).
       const detail = state === 'layer-failed' ? `the ${which} root service ${root.name} is not ready: ${LAYER_FAILED}`
         : state === 'outside-repo' ? notReadyText(`the ${which} root service ${root.name}`, state) : notReadyText(`the ${which} root service ${root.name}`, undefined, target?.mayBeWhy)
-      return { ok: false, result: { status: 'unknown', reason, detail } }
+      return { ok: false, result: { status: 'unknown', reason, detail, ...(target?.mayBeWhy ? { coverage: { note: target.mayBeWhy } } : {}) } }
     }
     // Each request to the service its step names, else the root, as the steps check sends it.
     // A target that isn't in the topology or isn't ready gets nothing: the oracles judge spans.

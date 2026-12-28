@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { GateUnknownReason } from '@neat.is/types'
+import type { GateProviderResult } from '../gate-providers.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import {
   bootFailureReason,
@@ -36,10 +37,14 @@ export const SERVICE_STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUn
   'port-guessed': 'sandbox-unavailable',
 }
 
+/** An unknown over a service that stopped, with what may be why as its coverage note: a hosted run sends that, never the detail. */
+export const withWhy = (r: GateProviderResult, mayBeWhy?: string): GateProviderResult =>
+  mayBeWhy ? ({ ...r, coverage: { note: mayBeWhy } } as GateProviderResult) : r
+
 /** Where one request can go: a sender, or why the target can't be judged. */
 export type ComposeTarget =
   | { ok: true; service: string; send: (request: AppRequest) => Promise<AppResponse | null> }
-  | { ok: false; service: string; reason?: GateUnknownReason; detail: string }
+  | { ok: false; service: string; reason?: GateUnknownReason; detail: string; /** BootedService's. */ mayBeWhy?: string }
 
 export interface ComposeTopology {
   /** The services that booted, in start order. */
@@ -107,7 +112,7 @@ export async function withComposeTopology<T>(
         const state = b && b.state !== 'ready' ? b.state : undefined
         // A state says whose; with none, a service the boot never started is NEAT's, one with no port the repo's.
         const reason = state ? SERVICE_STATE_REASON[state] : !b ? 'sandbox-unavailable' : 'no-runtime-plan'
-        t = { ok: false, service: name, reason, detail: notReadyText(name, state, b?.mayBeWhy) }
+        t = { ok: false, service: name, reason, detail: notReadyText(name, state, b?.mayBeWhy), ...(b?.mayBeWhy ? { mayBeWhy: b.mayBeWhy } : {}) }
       } else {
         t = { ok: true, service: name, send: driverSend(exec, network, `http://${planned.aliases[0]}:${b.port}`, id) }
       }
@@ -142,7 +147,7 @@ export function driverSend(exec: Exec, network: string, baseUrl: string, id: str
 
 export type SideAnswers =
   | { ok: true; value: AppResponse[] | null; notes: string[] }
-  | { ok: false; failure?: BootFailure; reason?: GateUnknownReason; detail: string; notes: string[] }
+  | { ok: false; failure?: BootFailure; reason?: GateUnknownReason; detail: string; mayBeWhy?: string; notes: string[] }
 
 /**
  * Boot one side and send it `requests` in order (`replay`): the compose topology's root service
@@ -167,6 +172,6 @@ export async function sendToSide(exec: Exec, dir: string, requests: AppRequest[]
   })
   if (!ran.ok) return ran
   const v = ran.value
-  if (v !== null && !Array.isArray(v)) return { ok: false, ...(v.reason ? { reason: v.reason } : {}), detail: v.detail, notes: ran.notes }
+  if (v !== null && !Array.isArray(v)) return { ok: false, ...(v.reason ? { reason: v.reason } : {}), detail: v.detail, ...(v.mayBeWhy ? { mayBeWhy: v.mayBeWhy } : {}), notes: ran.notes }
   return { ok: true, value: v, notes: ran.notes }
 }

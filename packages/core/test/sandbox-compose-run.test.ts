@@ -2,13 +2,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { GateContext } from '../src/gate-providers.js'
+import type { GateContext, GateProviderResult } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { sandboxCasesProvider } from '../src/sandbox/cases-provider.js'
 import { runReconOracles } from '../src/sandbox/recon-oracle-run.js'
 import { sendToSide, withComposeTopology } from '../src/sandbox/compose-run.js'
+import { sandboxReplayProvider } from '../src/sandbox/replay-provider.js'
+import { coverageOf } from '../src/recon-worker.js'
 import { sandboxStepsProvider, type SandboxStepsEvidence } from '../src/sandbox/steps-provider.js'
 
 // steps and replay on a compose topology (sandbox-qa.md section 5), with Docker scripted.
@@ -91,19 +93,28 @@ describe('withComposeTopology', () => {
       if (args[0] === 'cp') await fs.writeFile(args.at(-1)!, '')
       return args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : args[0] === 'run' && args[1] === '--rm' && !args.includes('/usr/bin/id') ? ok({ code: 1 }) : d.exec(cmd, args, o)
     }
-    const why = "api is not ready (service-exited): api stopped, and NEAT doesn't provide compose volumes, which may be why"
-    const step = await sandboxStepsProvider({ exec }).run({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
+    const note = "api stopped, and NEAT doesn't provide compose volumes, which may be why"
+    const why = `api is not ready (service-exited): ${note}`
+    await fs.writeFile(path.join(dir, '.neat', 'traffic.json'), JSON.stringify({ requests: [{ method: 'GET', path: '/a' }] }))
+    const bare = { baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] }
+    // What a hosted run sends of each: the note, never the detail (recon-worker.md rule 6).
+    const sent = (r: GateProviderResult) => coverageOf(r.coverage, r.status)?.note
+    const step = await sandboxStepsProvider({ exec }).run(bare)
     expect(step).toMatchObject({ status: 'unknown', reason: 'service-exited', detail: expect.stringContaining(why) })
-    const replay = await sendToSide(exec, dir, [{ method: 'GET', path: '/a' }], { exec, limits: { memoryMb: 512, cpus: 1, pids: 256, timeoutSeconds: 60 } as never })
-    expect(replay).toMatchObject({ ok: false, reason: 'service-exited', detail: why })
+    expect(sent(step)).toBe(note)
+    const replay = await sandboxReplayProvider({ exec }).run(bare)
+    expect(replay).toMatchObject({ status: 'unknown', reason: 'service-exited', detail: expect.stringContaining(why) })
+    expect(sent(replay)).toBe(note)
 
     await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ cases: [{ name: 'home', request: { method: 'GET', path: '/' }, expect: { status: 200 } }] }))
     const graph = makeGraph()
     await extractFromDirectory(graph, dir, { announce: false })
     const cases = await sandboxCasesProvider({ exec }).run({ baseDir: dir, headDir: dir, baseGraph: graph, headGraph: graph, changedPaths: [] })
-    expect(JSON.stringify(cases)).toContain(why)
+    expect(JSON.stringify(cases.evidence)).toContain(why)
+    expect(sent(cases)).toBe(`external hosts stubbed; ${note}`)
     const recon = await runReconOracles({ baseDir: dir, headDir: dir, baseGraph: graph, headGraph: graph, changedPaths: [] }, { exec })
-    expect(recon['recon-errors']).toMatchObject({ status: 'unknown', reason: 'service-exited', detail: expect.stringContaining("NEAT doesn't provide compose volumes") })
+    expect(recon['recon-errors']).toMatchObject({ status: 'unknown', reason: 'service-exited', detail: expect.stringContaining(note) })
+    expect(Object.values(recon).map(sent)).toEqual([note, note, note])
   })
 
   it('sends replay traffic to the root service', async () => {

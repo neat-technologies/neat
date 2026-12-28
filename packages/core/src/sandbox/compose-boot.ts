@@ -45,7 +45,7 @@ export interface BootedService {
   planned?: 'node' | 'python'
   /** It ran with the attach layer and the OTLP variables (recon-oracles.md section 2). */
   attached?: boolean
-  /** For one that stopped, or that waits on one that did: something NEAT left out that may be why. */
+  /** For one that stopped, or that waits on one that did: something NEAT left out that may be why. Short enough for a coverage note. */
   mayBeWhy?: string
 }
 
@@ -368,7 +368,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     }
     if (state === 'service-exited' && asRoot && (await exitedOverForcedUser(exec, container))) state = 'user-refused'
     if (state === 'service-exited' && attached.has(s.name) && o.attach?.folder && (await exitedOverNeatFiles(exec, container, o.attach.folder))) state = 'setup-failed'
-    const mayBeWhy = s.hadVolumes && (state === 'service-exited' || state === 'user-refused') ? `${s.name} stopped, and NEAT doesn't provide compose volumes, which may be why` : undefined
+    const mayBeWhy = s.hadVolumes && (state === 'service-exited' || state === 'user-refused') ? `${s.name.slice(0, 100)} stopped, and NEAT doesn't provide compose volumes, which may be why` : undefined
     states.set(s.name, state)
     out.push({ name: s.name, container, state, ...(mayBeWhy ? { mayBeWhy } : {}), ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(attached.has(s.name) ? { attached: true } : {}) })
   }

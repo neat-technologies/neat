@@ -450,6 +450,15 @@ describe('bootCompose with a fake exec', () => {
     })
   })
 
+  it('keeps what it says of a dropped volume short enough for a coverage note, however long the name', async () => {
+    const name = 'a'.repeat(150)
+    const exec: Exec = async (_cmd, args) => (args[0] === 'image' ? ok({ stdout: args.includes('{{.Config.User}}') ? '1000\n' : 'null|null\n' }) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
+    const plan = planComposeBoot({ services: svcs({ [name]: { image: 'a', volumes: ['d:/d'] } as ComposeService }) })
+    if (!plan.ok) throw new Error('plan')
+    const boot = await bootCompose({ exec, checkout: os.tmpdir(), services: plan.services, sleep: async () => {} })
+    expect(`external hosts stubbed; ${boot.services[0]!.mayBeWhy}`.length).toBeLessThanOrEqual(200)
+  })
+
   it('keeps two services whose names differ only in case apart', async () => {
     const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
     dirs.push(checkout)
