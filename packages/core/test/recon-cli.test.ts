@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { defaultTrigger, pullRequestHead, runReconCommand, type ReconCommandDeps } from '../src/recon-cli.js'
+import { DEFAULT_WAIT_MINUTES, SHIP_WAIT_MINUTES, defaultTrigger, pullRequestHead, runReconCommand, type ReconCommandDeps } from '../src/recon-cli.js'
 
 // `neat recon` (cli-surface.md; neat#1992). A temp git checkout gives readSubject a real clean,
 // pushed subject; the control plane is a fake fetch, and the local path a fake gate. Tests only.
@@ -290,9 +290,39 @@ describe('neat recon --wait --trigger publish or deploy', () => {
     const r = await go(f)
     expect(r.code).toBe(1)
     expect(r.out).toContain('too old to count for a publish')
-    expect(f.starts()).toEqual([])
+    // Starting joined the same finished run: nothing was waited for.
+    expect(f.calls.map((c) => c.method)).toEqual(['GET', 'POST', 'GET'])
     const json = JSON.parse((await go(plane([{ verdict: 'expired', blocks: true, runId: 'run_1' }]), [...ARGS, '--json'])).out)
     expect(json).toMatchObject({ blocks: true, ship: { for: 'publish', verdict: 'expired', blocks: true } })
+  })
+
+  it('waits for a re-run of an old pass that is already going, instead of asking for one again', async () => {
+    // Attempt 1 is still the newest finished one, so the question answers `expired` until attempt 2 finishes.
+    const two = (status: string, verdict?: string) => ({ ...hostedRun(status, verdict), scope: 'full', attempt: 2 })
+    const expired = { verdict: 'expired', blocks: true, runId: 'run_1', attempt: 1 }
+    const f = plane([expired, expired, { verdict: 'passed', blocks: false, runId: 'run_1', attempt: 2 }], {
+      run: two('running'), polls: [two('running'), two('completed', 'passed')],
+    })
+    const r = await go(f)
+    expect(r.code).toBe(0)
+    expect(r.out).not.toContain('too old to count')
+    const failed = plane([expired, expired, { verdict: 'failed', blocks: true, runId: 'run_1', attempt: 2 }], {
+      run: two('running'), polls: [two('running'), two('completed', 'failed')],
+    })
+    expect((await go(failed)).code).toBe(1)
+    // Without --wait it says a run is going, never that one is needed.
+    expect((await go(plane([expired], { run: two('running') }), ['--trigger', 'publish'])).code).toBe(4)
+  })
+
+  it('waits 65 minutes by default, the full suite having 60, and 35 for anything else', async () => {
+    expect([SHIP_WAIT_MINUTES, DEFAULT_WAIT_MINUTES]).toEqual([65, 35])
+    for (const [args, minutes] of [[ARGS, 65], [['--wait', '--trigger', 'agent'], 35]] as const) {
+      const f = plane([{ verdict: 'in-flight', blocks: true }], { run: { ...hostedRun('running'), scope: 'full' } })
+      let t = 0
+      const { d } = deps({ fetchImpl: f.fetchImpl, pollMs: 60_000, now: () => t, sleep: async (ms) => void (t += ms) })
+      expect(await runReconCommand([...args], d)).toBe(1)
+      expect(t).toBe(minutes * 60_000)
+    }
   })
 
   it('goes through under an override, says so, and never calls it a pass', async () => {
@@ -333,10 +363,14 @@ describe('neat recon --wait --trigger publish or deploy', () => {
     expect((await go(plane([{ verdict: 'unknown', blocks: true, runId: 'run_1' }]), ['--trigger', 'deploy'])).code).toBe(1)
   })
 
-  it('refuses a narrower scope', async () => {
+  it('refuses a narrower scope on the hosted path only', async () => {
     const { d, err } = deps()
     expect(await runReconCommand([...ARGS, '--scope', 'blast-radius'], d)).toBe(2)
     expect(err.join('')).toContain('full suite')
+    let ran = 0
+    const local = deps({ gate: async () => (ran++, 0) })
+    expect(await runReconCommand(['--local', ...ARGS, '--scope', 'blast-radius'], local.d)).not.toBe(2)
+    expect(ran).toBe(1)
   })
 
   it('leaves every other trigger as it was: no question asked, and the run decides', async () => {

@@ -32,7 +32,7 @@ const USAGE = [
   'usage: neat recon [--wait [--timeout <minutes>]] [--local] [--base <ref>] [--scope blast-radius|full] [--trigger <kind>] [--json]',
   '',
   '  --wait              hosted: wait for the verdict (local runs always wait)',
-  '  --timeout <min>     with --wait: give up after this many minutes (default 35)',
+  '  --timeout <min>     with --wait: give up after this many minutes (default 35; 65 for publish and deploy)',
   '  --local             run locally in Docker, whatever the project is bound to',
   '  --base <ref>        hosted: the base commit for a pull-request or push run',
   '  --scope <s>         blast-radius (default) or full; publish and deploy are always full',
@@ -57,6 +57,8 @@ const USAGE = [
 
 /** The run's own budget (30 minutes, neat#1932 ruling 3) plus five. */
 export const DEFAULT_WAIT_MINUTES = 35
+/** A publish or a deploy waits for the full suite, whose hosted budget is 60 minutes, plus five. */
+export const SHIP_WAIT_MINUTES = 65
 const DEFAULT_POLL_MS = 10_000
 
 export interface ReconCommandDeps {
@@ -136,8 +138,7 @@ function parse(argv: string[]): Parsed | string {
   }
   if (p.timeout !== undefined && !p.wait) return '--timeout needs --wait'
   if (p.trigger === 'publish' || p.trigger === 'deploy') {
-    if (seen.has('--scope') && p.scope !== 'full') return `a ${p.trigger} is held to the full suite; leave --scope out, or pass --scope full`
-    p.scope = 'full'
+    if (!seen.has('--scope')) p.scope = 'full'
     p.ship = p.trigger
   }
   return p
@@ -237,6 +238,11 @@ async function runHosted(
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const now = deps.now ?? Date.now
   const fetchDeps = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}
+
+  if (p.ship && p.scope !== 'full') {
+    err(`neat recon: a ${p.ship} is held to the full suite; leave --scope out, or pass --scope full\n`)
+    return 2
+  }
 
   // The subject: one read, shared with the daemon and the hook (recon-run.ts readSubject).
   let subject: ReconSubject
@@ -362,7 +368,9 @@ async function runHosted(
   let view: ReconRunView
   try {
     const first = await ask()
-    if (first && (!first.blocks || first.verdict === 'expired')) return await conclude(first)
+    // An `expired` answer is about the newest finished attempt, so it goes on: a re-run already
+    // going is joined below, and without one the old run is, and `settle` says so.
+    if (first && !first.blocks) return await conclude(first)
     view = await startReconRun(
       target,
       { scope: p.scope, subject: { owner: subject.owner, name: subject.name, commit: subject.commit }, ...(baseCommit ? { baseCommit } : {}), trigger },
@@ -381,7 +389,7 @@ async function runHosted(
     return 4
   }
 
-  const deadline = now() + (p.timeout ?? DEFAULT_WAIT_MINUTES) * 60_000
+  const deadline = now() + (p.timeout ?? (p.ship ? SHIP_WAIT_MINUTES : DEFAULT_WAIT_MINUTES)) * 60_000
   const runId = view.runId
   while (!isFinished(view)) {
     let wait = deps.pollMs ?? DEFAULT_POLL_MS

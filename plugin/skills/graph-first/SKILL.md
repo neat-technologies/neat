@@ -337,7 +337,8 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   `3` means NEAT couldn't be reached, and `4` (started, no verdict) is never a
   pass. A pull request job needs the PR head with full history. Before a publish
   or deploy, add `--trigger publish` (or `deploy`): an old pass doesn't count
-  there, and an owner's or admin's override does.
+  there, and an owner's or admin's override does. It waits up to 65 minutes, so
+  give the job more than that.
 - **The push hook is opt-in.** With `neat hooks --apply --recon`, a push or
   merge checks this change's Recon verdict. If it says Recon is running, wait on
   `recon_status`; don't retry the push.
