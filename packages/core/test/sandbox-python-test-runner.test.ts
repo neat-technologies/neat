@@ -258,6 +258,11 @@ describe("a Django project's tests inside its app folders", () => {
         .run({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
       expect(r).toMatchObject({ status: 'pass', judged: true, coverage: { note: 'tests in `libs` were not run' } })
       expect(r.detail).toContain('; tests in `libs` were not run')
+      // Beside what the run's own count says (neat#2461).
+      const said = async (stderr: string) =>
+        sandboxTestsProvider({ exec: async (_c, args) => ({ code: 0, timedOut: false, durationMs: 5, stdout: '', stderr: args[0] === 'run' ? stderr : '' }) }).run({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
+      expect((await said('')).coverage).toEqual({ note: "tests in `libs` were not run; NEAT couldn't see how many tests ran" })
+      expect((await said('\nRan 3 tests in 0.010s\n\nOK (skipped=3)\n')).coverage).toMatchObject({ note: expect.stringMatching(/^no test ran; tests in `libs` were not run/), empty: 'nothing-to-check' })
     })
   })
   it('stops looking after 2,000 folders', async () => {
