@@ -50,7 +50,7 @@ const REPO: Files = {
   'package.json': JSON.stringify({ name: 'made-up', version: '1.0.0', scripts: { test: 'node --test tests', start: 'node server.js', 'db:migrate': 'node migrate.js', 'db:seed': 'node seed.js' }, dependencies: { pg: '8.13.1' } }),
   // The host is one no run may reach: it has to be replaced.
   '.env.example': 'DATABASE_URL="postgres://app:app@db.invalid:6543/app?sslmode=require"\nAUTH_SECRET=\nNODE_ENV=production\n',
-  '.dockerignore': 'tests\n.env\nnode_modules\n',
+  '.dockerignore': '.env\nnode_modules\n',
   'migrate.js': `${CONNECT}const c = new Client(process.env.DATABASE_URL)\nc.connect().then(() => c.query('create table items (name text unique)')).then(() => c.end())\n`,
   'seed.js': `${CONNECT}const c = new Client(process.env.DATABASE_URL)\nc.connect().then(() => c.query("insert into items values ('one')")).then(() => c.end())\n`,
   'items.js': `${CONNECT}module.exports = async () => { const c = new Client(process.env.DATABASE_URL); await c.connect(); try { return (await c.query('select name from items')).rows.map((r) => r.name) } finally { await c.end() } }\n`,
