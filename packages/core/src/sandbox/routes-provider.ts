@@ -2,6 +2,7 @@ import type { GateUnknownReason } from '@neat.is/types'
 import { NodeType, isPageRoute, type RouteNode } from '@neat.is/types'
 import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
+import { normalizePathTemplate } from '../identity/route.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type AppStatus, type BootedApp, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
@@ -43,12 +44,15 @@ export interface SkippedRoute {
   method: string
   pathTemplate: string
   reason: 'destructive-get'
+  everyMethod?: true
 }
 
 export interface RouteCall extends AppRequest {
   pathTemplate: string
   // True when the path had parameters and was called with stand-in values.
   standIn: boolean
+  // The route serves every method and no GET is declared for it: the GET is NEAT's choice.
+  everyMethod?: true
 }
 
 export interface ErroredRoute {
@@ -58,6 +62,13 @@ export interface ErroredRoute {
   // What the same call answered on base.
   baseStatus: number | null
   standIn: boolean
+  everyMethod?: true
+}
+
+/** A handler that serves every method, new on head, that gave an error to NEAT's GET. It never fails the check. */
+export interface UncountedRoute {
+  pathTemplate: string
+  status: number | null
 }
 
 /** A route that answered 401 or 403 on head to a call with no credentials (sandbox-qa.md section 5). */
@@ -88,6 +99,7 @@ export interface SandboxRoutesEvidence {
   skippedCount: number
   // How many routes answer only to methods the check doesn't call.
   otherMethodCount?: number
+  uncounted?: UncountedRoute[]
   bootMs: number | null
   // Why base could not be booted, when that is the outcome.
   baseFailure?: BootFailure
@@ -169,6 +181,10 @@ export function routePlan(
   const calls: RouteCall[] = []
   const skipped: SkippedRoute[] = []
   const others: Array<{ method: string; pathTemplate: string }> = []
+  const declaredGets = new Set<string>()
+  graph.forEachNode((_id, attrs) => {
+    if (attrs.type === NodeType.RouteNode && !isPageRoute(attrs) && (attrs as RouteNode).method.toUpperCase() === 'GET') declaredGets.add((attrs as RouteNode).pathTemplate)
+  })
   let pages = 0
   graph.forEachNode((_id, attrs) => {
     if (attrs.type !== NodeType.RouteNode) return
@@ -181,6 +197,7 @@ export function routePlan(
     if (route.framework === 'nginx') return
     const declared = route.method.toUpperCase()
     const method = declared === 'ALL' ? 'GET' : declared
+    const every = declared === 'ALL' && !declaredGets.has(route.pathTemplate) ? { everyMethod: true as const } : {}
     const key = `${method} ${route.pathTemplate}`
     if (seen.has(key)) return
     seen.add(key)
@@ -189,12 +206,12 @@ export function routePlan(
       return
     }
     if (isDestructiveGet(route.pathTemplate, denyWords)) {
-      skipped.push({ method, pathTemplate: route.pathTemplate, reason: 'destructive-get' })
+      skipped.push({ method, pathTemplate: route.pathTemplate, reason: 'destructive-get', ...every })
       return
     }
     const path = fillPathTemplate(route.pathTemplate)
     if (calls.some((c) => c.method === method && c.path === path)) return
-    calls.push({ method, path, pathTemplate: route.pathTemplate, standIn: path !== withLeadingSlash(route.pathTemplate) })
+    calls.push({ method, path, pathTemplate: route.pathTemplate, standIn: path !== withLeadingSlash(route.pathTemplate), ...every })
   })
   calls.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
   skipped.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
@@ -205,10 +222,12 @@ export function routePlan(
 /** How many routes a detail names. The evidence keeps the rest. */
 const NAMED_IN_DETAIL = 5
 
-/** `GET /a, GET /b and 3 more`. */
-function named(routes: ReadonlyArray<{ method: string; pathTemplate: string }>): string {
+/** `GET /a, /b (serves every method; NEAT called it with GET) and 3 more`. */
+function named(routes: ReadonlyArray<{ method: string; pathTemplate: string; everyMethod?: true }>, called = true): string {
   const more = routes.length - NAMED_IN_DETAIL
-  return `${routes.slice(0, NAMED_IN_DETAIL).map((r) => `${r.method} ${r.pathTemplate}`).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+  const name = (r: (typeof routes)[number]) =>
+    r.everyMethod || r.method === 'ALL' ? `${r.pathTemplate} (serves every method${called ? '; NEAT called it with GET' : ''})` : `${r.method} ${r.pathTemplate}`
+  return `${routes.slice(0, NAMED_IN_DETAIL).map(name).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
 
 const WRITE_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE']
@@ -234,20 +253,33 @@ function slashRedirect(origin: string, path: string, response: AppResponse): str
 }
 
 /**
- * Head's answers to every call. One redirected only over its trailing slash is asked again there, once,
- * and `calls` keeps the path that was judged, so base and head's second start are asked the same.
+ * Whether a call goes to a handler that serves every method and that base's graph doesn't have. Nobody
+ * declared a GET for it and base has nothing to compare, so an error is no evidence against the change.
  */
-async function sendPastSlash(app: BootedApp, calls: RouteCall[]): Promise<AppResponse[] | null> {
-  const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
-  const responses = await app.send(wire(calls))
+export function newEveryMethod(baseGraph: NeatGraph): (call: RouteCall) => boolean {
+  const onBase = new Set<string>()
+  baseGraph.forEachNode((_id, attrs) => {
+    if (attrs.type !== NodeType.RouteNode) return
+    const route = attrs as RouteNode
+    if (route.framework !== 'nginx' && ['ALL', 'GET'].includes(route.method.toUpperCase())) onBase.add(normalizePathTemplate(route.pathTemplate))
+  })
+  return (call) => call.everyMethod === true && !onBase.has(normalizePathTemplate(call.pathTemplate))
+}
+
+/**
+ * A side's answers to these calls. One redirected only over its trailing slash is asked again there, once.
+ * Each side starts from the route's own path: the change can be about the slash itself.
+ */
+async function sendPastSlash(app: BootedApp, calls: readonly RouteCall[], stopAt = Infinity): Promise<AppResponse[] | null> {
+  const send = (paths: Array<{ method: string; path: string }>) => app.send(paths.map(({ method, path }) => ({ method, path }) as AppRequest), stopAt === Infinity ? undefined : Math.max(1, stopAt - Date.now()))
+  const responses = await send([...calls])
   if (responses === null) return null
   const moved = responses.flatMap((r, i) => {
     const to = slashRedirect(app.url, calls[i]!.path, r)
     return to === null ? [] : [{ i, to }]
   })
   if (moved.length === 0) return responses
-  for (const { i, to } of moved) calls[i] = { ...calls[i]!, path: to }
-  const again = await app.send(wire(moved.map(({ i }) => calls[i]!)))
+  const again = await send(moved.map(({ i, to }) => ({ method: calls[i]!.method, path: to })))
   if (again === null) return null
   const out = [...responses]
   moved.forEach(({ i }, k) => (out[i] = again[k]!))
@@ -290,8 +322,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           if (known > 0) {
             // Routes it could have read and never called are no evidence, so never a pass.
             const why = [
-              ...(plan.skipped.length > 0 ? [`${plan.skipped.length} skipped as destructive GETs (${named(plan.skipped)})`] : []),
-              ...(leftOut.length > 0 ? [`${leftOut.length} left out by routes.methods in .neat/qa.json (${named(leftOut)})`] : []),
+              ...(plan.skipped.length > 0 ? [`${plan.skipped.length} skipped as destructive GETs (${named(plan.skipped, false)})`] : []),
+              ...(leftOut.length > 0 ? [`${leftOut.length} left out by routes.methods in .neat/qa.json (${named(leftOut, false)})`] : []),
             ].join('; ')
             return result('unknown', `NEAT knows of ${known} ${known === 1 ? 'route' : 'routes'} it could read and called none: ${why}`, { ...none, outcome: 'none-callable' }, 'nothing-judged')
           }
@@ -301,7 +333,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'no-routes' } })
         }
         const appOptions = { exec, limits, installScripts: options.installScripts }
-        const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
+        const isNew = newEveryMethod(ctx.baseGraph)
         const isError = (status: number | null): boolean => status === null || status >= 500
 
         const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => {
@@ -309,12 +341,12 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const responses = await sendPastSlash(app, calls)
           const tookMs = app.bootMs + (Date.now() - sentAt)
           const first = { responses, bootMs: app.bootMs }
-          const failing = calls.filter((_call, i) => responses !== null && isError(responses[i]?.status ?? null))
+          const failing = calls.filter((call, i) => responses !== null && isError(responses[i]?.status ?? null) && !isNew(call))
           if (failing.length === 0) return first
           // Something errors on head. Ask base the same calls to see which of them are new. Head's
           // app makes room for base's; its image is kept for the second start.
           await app.stop()
-          const base = await withSandboxedApp(ctx.baseDir, appOptions, (b) => b.call(wire(failing)))
+          const base = await withSandboxedApp(ctx.baseDir, appOptions, async (b) => (await sendPastSlash(b, failing))?.map((r) => r.status) ?? null)
           for (const n of base.notes) notes.add(n)
           const answered = base.ok && base.value !== null && base.value.some((s) => !isError(s))
           if (!answered) return { ...first, base }
@@ -322,7 +354,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const stopAt = (options.deadline ?? Infinity) - RERUN_RESERVE_MS
           if (stopAt - Date.now() < tookMs * 1.1) return { ...first, base, again: { late: 'not-started' as const } }
           const refused = await app.restart(stopAt - Date.now())
-          const statuses = refused ? null : await app.call(wire(failing), Math.max(1, stopAt - Date.now()))
+          const statuses = refused ? null : ((await sendPastSlash(app, failing, stopAt))?.map((r) => r.status) ?? null)
           if (statuses === null && Date.now() >= stopAt) return { ...first, base, again: { late: 'cut-short' as const } }
           return { ...first, base, again: refused ? { refused } : { statuses } }
         })
@@ -357,7 +389,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           })
           .filter((r): r is LockedRoute => r !== null)
           .sort((a, b) => (a.pathTemplate < b.pathTemplate ? -1 : a.pathTemplate > b.pathTemplate ? 1 : a.method.localeCompare(b.method)))
-        const counts = {
+        const counts: Omit<SandboxRoutesEvidence, 'outcome' | 'errored' | 'alreadyErroring'> = {
           called: calls.length,
           calledWithStandIns: calls.filter((c) => c.standIn).length,
           bootMs,
@@ -368,9 +400,19 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           lockedCount: locked.length,
         }
         const noun = calls.length === 1 ? 'route' : 'routes'
-        const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
+        const erring = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
+        const onHead = erring.filter((r) => !isNew(r.call))
+        const uncounted = erring.filter((r) => isNew(r.call))
+        if (uncounted.length > 0) {
+          counts.uncounted = uncounted.slice(0, ERRORED_CAP).map((r) => ({ pathTemplate: r.call.pathTemplate, status: r.status }))
+          notes.add(`${named(uncounted.map((r) => r.call))} gave an error, which doesn't count: ${uncounted.length === 1 ? 'the route is' : 'the routes are'} new, and nobody declared a GET for ${uncounted.length === 1 ? 'it' : 'them'}`)
+        }
+        if (uncounted.length === calls.length) {
+          const why = `called ${calls.length} new ${noun} in the sandbox, with no answer to judge`
+          return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...counts, errored: [], alreadyErroring: 0, outcome: 'passed' } })
+        }
         if (onHead.length === 0) {
-          return result('judged', `called ${calls.length} ${noun} in the sandbox, none errored`, {
+          return result('judged', `called ${calls.length} ${noun} in the sandbox, ${uncounted.length === 0 ? 'none errored' : calls.length - uncounted.length === 1 ? 'the other answered' : `the other ${calls.length - uncounted.length} answered`}`, {
             ...counts,
             errored: [],
             alreadyErroring: 0,
@@ -404,6 +446,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           status,
           baseStatus: baseStatuses[i] ?? null,
           standIn: call.standIn,
+          ...(call.everyMethod ? { everyMethod: true as const } : {}),
         }))
         const first = compared.filter((r) => !isError(r.baseStatus))
         const errored = compared.filter((r, i) => !isError(r.baseStatus) && second !== null && isError(second[i] ?? null))

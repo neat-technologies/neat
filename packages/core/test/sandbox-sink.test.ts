@@ -205,4 +205,19 @@ describe('the traffic', () => {
     await fs.writeFile(path.join(head, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'charge', service: 'billing', request: { path: '/charge' } }] }))
     expect(await oracleTraffic(ctx, {})).toEqual([{ method: 'GET', path: '/charge', service: 'billing' }])
   })
+
+  it("leaves out a handler that serves every method and that base doesn't have (neat#2527)", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-oracle-every-'))
+    dirs.push(dir)
+    const graph = (...routes: string[]) => {
+      const g = makeGraph()
+      for (const r of routes) {
+        const [method, pathTemplate] = r.split(' ')
+        g.addNode(r, { id: r, type: 'RouteNode', name: r, service: 'web', method, pathTemplate } as never)
+      }
+      return g
+    }
+    const ctx = { baseDir: dir, headDir: dir, baseGraph: graph('ALL /api/orders'), headGraph: graph('ALL /api/orders', 'ALL /api/hook', 'GET /new'), changedPaths: [] }
+    expect(await oracleTraffic(ctx, {})).toMatchObject([{ method: 'GET', path: '/api/orders' }, { method: 'GET', path: '/new' }])
+  })
 })

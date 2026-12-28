@@ -16,7 +16,7 @@ import { planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
 import { reconDivergences, reconErrors, reconObservedBreaks } from './recon-oracles.js'
-import { routeCalls, SAFE_METHODS } from './routes-provider.js'
+import { newEveryMethod, routeCalls, SAFE_METHODS } from './routes-provider.js'
 import { readSink, SINK_ALIAS, SINK_PORT, startSink } from './sink.js'
 import { toRequest } from './steps-provider.js'
 
@@ -166,7 +166,9 @@ export type TrafficRequest = AppRequest & { service?: string }
 
 /** The requests a run sends, the same on both sides. */
 export async function oracleTraffic(ctx: GateContext, options: ReconOracleOptions): Promise<TrafficRequest[] | { malformed: string }> {
-  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? [])
+  // Not a new handler that serves every method: NEAT chose its GET, and an error to it would read as the change's.
+  const isNew = newEveryMethod(ctx.baseGraph)
+  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? []).filter((c) => !isNew(c))
   const sourced: Array<{ step: QaStep; from: 'base' | 'head' }> = []
   const seen = new Set<string>()
   for (const [from, dir] of [['base', ctx.baseDir], ['head', ctx.headDir]] as const) {
