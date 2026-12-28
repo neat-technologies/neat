@@ -1,3 +1,4 @@
+import { MultiDirectedGraph } from 'graphology'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -616,6 +617,53 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
   it('a warn on base makes the named ones non-required and leaves the rest', async () => {
     const warned = await side('warned', 'version: 1\nchecks: { routes: warn, cases: warn, recon-errors: warn }\n')
     expect(await required(warned, warned)).toMatchObject({ tests: true, routes: false, steps: true, cases: false, 'recon-errors': false })
+  })
+
+  it('takes a relaxation only from a known base (neat#2477)', async () => {
+    const relaxed = await side('relaxed', 'version: 1\nchecks: { routes: warn, cases: warn }\nflows: { deny: [orders] }\n')
+    const plain = await side('plain-known')
+    const before = process.env.NEAT_GATE_SUITE_FROM
+    try {
+      process.env.NEAT_GATE_SUITE_FROM = 'base'
+      expect(await required(relaxed, plain)).toMatchObject({ routes: false, cases: false })
+      process.env.NEAT_GATE_SUITE_FROM = 'none'
+      expect(await required(relaxed, plain)).toMatchObject({ routes: true, cases: true })
+      // Head still can't add one, and can still tighten.
+      expect(await required(plain, relaxed)).toMatchObject({ routes: true, cases: true })
+      process.env.NEAT_GATE_SUITE_FROM = 'unexpected'
+      expect(await required(relaxed, plain)).toMatchObject({ routes: true, cases: true })
+      delete process.env.NEAT_GATE_SUITE_FROM
+      expect(await required(relaxed, plain)).toMatchObject({ routes: false, cases: false })
+    } finally {
+      if (before === undefined) delete process.env.NEAT_GATE_SUITE_FROM
+      else process.env.NEAT_GATE_SUITE_FROM = before
+    }
+  })
+
+  it('keeps what such a base tightens or leaves out, and earns no pass from it (neat#2477)', async () => {
+    const base = await side('strict-base', 'version: 1\nplatforms: [kiosk]\nflows: { deny: [archive] }\n')
+    const head = await side('strict-head')
+    const qa = JSON.stringify({ routes: { methods: ['HEAD'] }, steps: [{ name: 'a', request: { path: '/archive' } }] })
+    for (const dir of [base, head]) await fs.writeFile(path.join(dir, '.neat', 'qa.json'), qa)
+    const graph = new MultiDirectedGraph()
+    graph.addNode('r', { type: 'RouteNode', method: 'GET', pathTemplate: '/orders' })
+    const ctx = { baseDir: base, headDir: head, baseGraph: graph, headGraph: graph, changedPaths: [] } as never
+    const before = process.env.NEAT_GATE_SUITE_FROM
+    const run = async (mode: string) => {
+      process.env.NEAT_GATE_SUITE_FROM = mode
+      const by = new Map((await sandboxProviders(base, head, undefined)).map((p) => [p.name, p]))
+      const steps = await by.get('steps')!.run(ctx)
+      const routes = await by.get('routes')!.run(ctx)
+      return { ui: await by.get('ui')!.applies!(ctx), steps: steps.status, sent: (steps.evidence as { outcome: string }).outcome, routes: (routes.evidence as { outcome: string }).outcome }
+    }
+    try {
+      expect(await run('base')).toEqual({ ui: true, steps: 'pass', sent: 'all-denied', routes: 'no-routes' })
+      // The routes check plans its calls whatever such a base lists: here it stops at an app with no way to start.
+      expect(await run('none')).toEqual({ ui: true, steps: 'unknown', sent: 'all-denied', routes: 'no-start-command' })
+    } finally {
+      if (before === undefined) delete process.env.NEAT_GATE_SUITE_FROM
+      else process.env.NEAT_GATE_SUITE_FROM = before
+    }
   })
 
   it("only base's recon-repro: warn reaches a hosted callback as findingsAdvisory (recon-worker.md rule 12, neat#2475)", async () => {
