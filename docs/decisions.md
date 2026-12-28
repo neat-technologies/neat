@@ -8376,3 +8376,52 @@ The verdict already has a way to show a condition without letting it decide: a n
 - Merge on pass can merge a pull request whose blast radius went over the default, since that verdict passed.
 - A connector write still requires every condition to be `pass` (ADR-295 decision 2), so an advisory blast radius that failed still refuses a gated write.
 - An older daemon ignores `gate` in a `POST /pr-verdict` body and fails over the default as before. An older control plane refuses a callback condition carrying `advisory`, and the worker's resend sends that condition as `agent`, which it already never fails a run on.
+
+---
+
+## ADR-327: Recon may run a repo with its example settings and an empty throwaway database
+
+### Status
+
+Accepted. Ruled by the owner on 2026-12-27 (neat#2485): example settings and an empty throwaway database are allowed. Real `.env` files, real secrets and customer databases are not. The orchestrator settled three choices on 2026-12-28: a change that adds a required setting passes with a note, an app that can't start without a key the change adds and NEAT won't make up is `unknown`, and settings are tried only when neither side works without them. Not built yet.
+
+### Contracts
+
+`sandbox-qa.md` section 11, `no-regression-gate.md` section 5 (`test-data-unavailable`).
+
+### Context
+
+Many apps can't start, and many test suites can't pass, without a few settings and a database. The sandbox gives them neither, so the checks come back `unknown` and say nothing about the change.
+
+Eight public repos were run by hand, offline, to see what each one needs:
+
+| Repo | What gets it running |
+|---|---|
+| hagopj13/node-express-boilerplate | `.env.example` and an empty MongoDB |
+| JamieLivingstone/node-clean-architecture | `.env.example`, an empty Postgres and its migrations, and the test files its `.dockerignore` drops (not part of this decision: neat#2542) |
+| fastify/demo | `.env.example` with a value for a blank secret, an empty MySQL, its migrations and its seed |
+| brocoders/nestjs-boilerplate | its example file copied to `.env`, an empty Postgres, its migrations and its seed |
+| boxyhq/saas-starter-kit | `.env.example`, an empty Postgres and `prisma db push` |
+| mckaywrigley/chatbot-ui | its pages answer with made-up settings, but signing in needs Supabase itself |
+| sahat/hackathon-starter | the app starts with nothing, and the tests start a MongoDB of their own, which needs a system library |
+| nextjs/saas-starter | a real Stripe key: its build calls Stripe |
+
+Five of the eight need both settings and a database. Four of those five also need the schema created. None needs only a database.
+
+### Decision
+
+1. **What may be used.** A committed example file, literals and defaults in the compose file, an empty database NEAT starts beside the app, and made-up values for the app's own blank secrets. Never a real `.env`, a secret, a database outside the run, or a made-up key to an outside service. The repo's code gets no route out.
+2. **Only where there is no answer today.** Settings and a database are tried when neither base nor head works without them. Both sides then run again the same way.
+3. **One exception: a setting the change adds.** When base works, head doesn't, and the change adds names to the example file, head runs once more with them. If everything passes, the check passes and says "needs `NEW_KEY` set before you deploy". A setting head needs and its example doesn't name stays a failure. A key to an outside service that the change adds is never made up. An app that can't start without it is `unknown` only when base starts under the same settings and the app's own startup error names that key and nothing else. Otherwise it is a failure. Failing tests stay a failure that names the key, because their output can't prove it is the only cause.
+4. **The repo's own migrations and seed** fill the database. Migrations that work on base and fail on head are the change's failure.
+5. **The run says what it used**, by name and never by value, in the note a hosted run keeps.
+6. **Order.** Settings with Postgres and migrations, then the repo's seed, then MongoDB and MySQL.
+
+### Consequences
+
+- Repos that need settings and a common database get a real answer instead of `unknown`.
+- A pull request that adds a required setting isn't blocked for it, and the person merging is told what to set.
+- A pass no longer always means the change works in production as it is configured now, which is why the note is required.
+- A failing check whose change adds a setting takes one more run.
+- The database is empty, so a migration that breaks only on existing rows isn't seen.
+- A repo that needs an outside service itself stays `unknown`, naming what is missing. So does one whose only settings are in a committed `.env`.

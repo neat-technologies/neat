@@ -28,6 +28,7 @@ import {
   type ReconWorkerDispatch as ReconDispatch,
   type GateUnknownReason,
   type GateTestRunner,
+  type GateRanWith,
   type GateTestNeeds,
   gateTestFields,
   GateConditionNameSchema,
@@ -67,6 +68,10 @@ export interface WorkerCondition {
   /** The tests check's, beside the reasons that allow them (neat#2441). */
   testRunner?: GateTestRunner
   testNeeds?: GateTestNeeds
+  /** What the check's answer ran with, on any status (neat#2485). */
+  ranWith?: GateRanWith[]
+  /** On a pass only: the settings to set before the change is deployed. */
+  setBeforeDeploy?: string[]
   /** A built-in condition the gate listed in `advisory` (ADR-325): shown, never failing the run. */
   advisory?: true
 }
@@ -176,6 +181,8 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
       ...(coverage ? { coverage } : {}),
       ...(c.status === 'unknown' && c.reason ? { reason: c.reason } : {}),
       ...(c.status === 'unknown' ? gateTestFields(c) : {}),
+      ...(c.ranWith ? { ranWith: c.ranWith } : {}),
+      ...(c.status === 'pass' && c.setBeforeDeploy ? { setBeforeDeploy: c.setBeforeDeploy } : {}),
     }
   })
   const owned = all.filter((c) => !CONTROL_PLANE_CONDITIONS.has(c.name))
@@ -431,7 +438,13 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
   const phase = (p: WorkerPhase) => callback({ phase: p })
   const finish = async (t: TerminalCallback): Promise<number> => {
     if (await callback(t as unknown as Record<string, unknown>)) return 0
-    // Base's `warn` is the newest field: a control plane that doesn't take it gets the rest whole, and files
+    // `ranWith` and `setBeforeDeploy` are the newest fields: a control plane that doesn't take them yet gets everything else (recon-worker.md rule 6).
+    if (lastStatus === 400 && t.conditions?.some((c) => c.ranWith !== undefined || c.setBeforeDeploy !== undefined)) {
+      const rest = { ...t, conditions: t.conditions.map(({ ranWith: _ranWith, setBeforeDeploy: _set, ...c }) => c) }
+      if (await callback(rest)) return 0
+      t = rest
+    }
+    // Base's `warn` is the next newest: a control plane that doesn't take it gets the rest whole, and files
     // `recon-repro` required, as it did before. No later fallback carries it (recon-worker.md rule 12).
     if (lastStatus === 400 && t.findingsAdvisory !== undefined) {
       const { findingsAdvisory: _advisory, ...rest } = t

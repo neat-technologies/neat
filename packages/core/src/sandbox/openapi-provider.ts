@@ -12,6 +12,7 @@ import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './dock
 import { buildOpenApiRequest } from './openapi-request.js'
 import { OpenApiResponseJudge, type OpenApiProblem } from './openapi-validate.js'
 import { SAFE_METHODS } from './routes-provider.js'
+import { currentSettingsRun } from './settings-run.js'
 
 // The gate's sandbox `openapi` check (sandbox-qa.md section 5, ADR-297 decision 4): boot the head
 // checkout's app, send each operation of the specs the head's `openapi` rules opt in for
@@ -302,7 +303,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         }
         const baseAnswers = baseRan.value
         const baseJudges = new Map([...baseSpecs.specs].map(([file, spec]) => [file, new OpenApiResponseJudge(spec)]))
-        const fresh: Array<OpenApiViolation & { block: boolean }> = []
+        const fresh: Array<OpenApiViolation & { block: boolean; held: boolean }> = []
         onHead.forEach((v, i) => {
           const p = planned[v.index]!
           const answer: AppResponse = baseAnswers[i] ?? { status: null, contains: null }
@@ -321,13 +322,15 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
             standIn: requests[v.index]!.standIn,
             policies: p.policies,
             block: p.block,
+            // Whether base's own spec declares it, so that base passed it.
+            held: baseOp !== undefined && !baseSpecs.absent.includes(p.ref.spec),
           })
         })
         // A required check is failed only by an operation a block rule covers.
         const failing = required ? fresh.filter((f) => f.block) : fresh
         const evidence: SandboxOpenApiEvidence = {
           ...base,
-          violations: fresh.slice(0, CAP).map(({ block: _block, ...v }) => v),
+          violations: fresh.slice(0, CAP).map(({ block: _block, held: _held, ...v }) => v),
           violationCount: fresh.length,
           advisory: fresh.length - failing.length,
           alreadyViolating: onHead.length - fresh.length,
@@ -339,6 +342,9 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         if (failing.length === 0) {
           return result('judged', `called ${planned.length} ${noun} in the sandbox, ${fresh.length} newly violate their spec, each covered only by log or alert rules`, evidence, { note })
         }
+        // With example settings, base has to have passed one of them (section 11).
+        const way = currentSettingsRun()
+        if (way) way.onBase = failing.some((f) => f.held) ? 'passed' : 'absent'
         return result('fail', `${failing.length} of ${planned.length} operations violate their spec on head and did not on base${advisoryNote}`, { ...evidence, outcome: 'failed' }, { note })
       })()
       return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }

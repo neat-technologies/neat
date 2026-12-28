@@ -111,6 +111,54 @@ async function trackedEnvFiles(dir: string): Promise<Set<string>> {
   })
 }
 
+/** Whether the commit at `dir` holds `rel`: git's own answer in a checkout, any file in a tree the gate wrote. */
+export async function isCommitted(dir: string, rel: string): Promise<boolean> {
+  if (treeRootOf(dir) !== null || (await gitRootAbove(dir)) === null) return true
+  return new Promise((resolve) => {
+    execFile('git', ['-C', dir, 'ls-files', '--error-unmatch', '--', rel], (err) => resolve(!err))
+  })
+}
+
+/** What is at `rel` under `root`, with no link followed on the way: `other` is a link, a folder, or anything behind a linked folder. */
+async function kindAt(root: string, rel: string): Promise<'file' | 'none' | 'other'> {
+  const parts = rel.split('/')
+  for (let i = 1; i <= parts.length; i++) {
+    const st = await fs.lstat(path.join(root, ...parts.slice(0, i))).catch(() => null)
+    if (st === null) return 'none'
+    if (i < parts.length ? !st.isDirectory() : !st.isFile()) return 'other'
+  }
+  return 'file'
+}
+
+/** Whether `rel` is a plain file under plain folders that the commit at `dir` holds. */
+export const isCommittedFile = async (dir: string, rel: string): Promise<boolean> => (await kindAt(dir, rel)) === 'file' && isCommitted(dir, rel)
+
+/** A file of a checkout or of its copy, or null when it isn't a plain file under plain folders: a link can lead anywhere on this machine. */
+export async function readPlainFile(root: string, rel: string): Promise<string | null> {
+  return (await kindAt(root, rel)) === 'file' ? fs.readFile(path.join(root, rel), 'utf8').catch(() => null) : null
+}
+
+/**
+ * Write a file into a build's copy. Everything NEAT puts into one goes through here. It never writes
+ * through a link: a link in the file's place is replaced, and a linked folder on the way refuses.
+ */
+export async function writeInCopy(copy: string, rel: string, text: string): Promise<void> {
+  const refused = new BuildContextError(`\`${rel}\` could not be written into the build's copy of the checkout`)
+  const parts = rel.split('/')
+  if (parts.some((p) => p === '' || p === '.' || p === '..')) throw refused
+  for (let i = 1; i < parts.length; i++) {
+    const folder = path.join(copy, ...parts.slice(0, i))
+    await fs.mkdir(folder).catch(() => undefined)
+    if (!(await fs.lstat(folder).catch(() => null))?.isDirectory()) throw refused
+  }
+  const target = path.join(copy, ...parts)
+  const there = await fs.lstat(target).catch(() => null)
+  if (there?.isDirectory()) throw refused
+  if (there) await fs.unlink(target)
+  // `wx` creates the file and follows nothing.
+  await fs.writeFile(target, text, { flag: 'wx', ...(there?.isFile() ? { mode: there.mode } : {}) })
+}
+
 /** The env files a repo's CI has, which the copy took and which it left out, and the links it left out. */
 export interface BuildContextReport {
   /** Tracked example env files the copy holds, relative to the checkout. */

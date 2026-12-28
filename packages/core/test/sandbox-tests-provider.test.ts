@@ -419,6 +419,7 @@ describe('the reason on each unknown (neat#2214)', () => {
       quarantined: 'quarantined',
       'no-time-to-rerun': 'budget',
       'rerun-unstarted': 'sandbox-unavailable',
+      'database-failed': 'test-data-unavailable',
     })
   })
 

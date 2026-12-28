@@ -155,9 +155,18 @@ export interface EvaluateOptions {
    */
   deadline?: number
   now?: () => number
+  /**
+   * A second look at a check once every check has answered, in the time left: a better result, or null
+   * to keep the first (sandbox-qa.md section 11). It never costs a check its answer: a throw, or time
+   * running out, keeps the first.
+   */
+  again?: (p: GateConditionProvider, ctx: GateContext, first: GateProviderResult, leftMs: number) => Promise<GateProviderResult | null>
   /** Below this much time left, no check starts. MIN_CHECK_START_MS unless a test sets it. */
   minStartMs?: number
 }
+
+/** Kept back from a second look, so its containers and images are gone before the run's deadline. */
+const AGAIN_RESERVE_MS = 20_000
 
 export async function evaluateGateProviders(
   providers: readonly GateConditionProvider[],
@@ -177,6 +186,7 @@ export async function evaluateGateProviders(
     seen.add(p.name)
   }
   const out: EvaluatedCondition[] = []
+  const answered: Array<{ at: number; p: GateConditionProvider; first: GateProviderResult }> = []
   const notes: string[] = []
   for (const [i, p] of providers.entries()) {
     reportCheck(p.name, i + 1, providers.length)
@@ -208,40 +218,62 @@ export async function evaluateGateProviders(
         out.push(outOfTime(p, `the ${p.name} check was stopped at the run's deadline`))
         continue
       }
-      const weighted = p.runWeighted === true && typeof result.required === 'boolean'
-      // A pass that says neither that it checked nothing nor that it judged something never
-      // files as a pass (no-regression-gate.md section 5): the types refuse one, and this holds
-      // for any that gets past them. NEAT's own code left it unclassified, so NEAT's side.
-      if (passUnclassified(result)) {
-        out.push({
-          condition: { name: p.name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${p.name} check passed without saying whether it judged anything` },
-          required: weighted ? result.required! : p.required,
-        })
-        continue
-      }
-      // The provider's name wins over whatever `run` returned. Its reason (only on an
-      // unknown, as the schema holds), its coverage note, and the tests check's testRunner and
-      // testNeeds (beside the reasons that allow them, neat#2441) ride along unchanged.
-      const condition: GateCondition = {
-        name: p.name,
-        status: result.status,
-        detail: weighted ? `${result.detail} (${result.required ? 'required' : 'not required'} in this run)` : result.detail,
-        ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
-        ...(result.coverage ? { coverage: gateCoverageFor(result.status, result.coverage) } : {}),
-        ...(result.status === 'unknown' ? gateTestFields(result) : {}),
-      }
-      out.push({
-        condition,
-        required: weighted ? result.required! : p.required,
-        ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
-      })
+      out.push(filed(p, result))
+      answered.push({ at: out.length - 1, p, first: result })
     } catch {
       // NEAT's own code threw, so the reason is NEAT's side (no-regression-gate.md section 5, neat#2293).
       const condition: GateCondition = { name: p.name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${p.name} check errored, so it could not run` }
       out.push({ condition, required: p.required })
     }
   }
+  for (const { at, p, first } of opts.again && !stopped ? answered : []) {
+    const room = left() - AGAIN_RESERVE_MS
+    if (room < (opts.minStartMs ?? MIN_CHECK_START_MS)) break
+    try {
+      const work = sayingEnvFiles(async () => (await opts.again!(p, ctx, first, room)) ?? { ...first })
+      const result = await withinDeadline(work, room)
+      if (result === null) {
+        markDeadlineOverrun()
+        break
+      }
+      out[at] = filed(p, result)
+    } catch {
+      // The first answer stands.
+    }
+  }
   return { evaluated: out, notes }
+}
+
+/** A provider's result as the run files it. */
+function filed(p: GateConditionProvider, result: GateProviderResult): EvaluatedCondition {
+  const weighted = p.runWeighted === true && typeof result.required === 'boolean'
+  // A pass that says neither that it checked nothing nor that it judged something never
+  // files as a pass (no-regression-gate.md section 5): the types refuse one, and this holds
+  // for any that gets past them. NEAT's own code left it unclassified, so NEAT's side.
+  if (passUnclassified(result)) {
+    return {
+      condition: { name: p.name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${p.name} check passed without saying whether it judged anything` },
+      required: weighted ? result.required! : p.required,
+    }
+  }
+  // The provider's name wins over whatever `run` returned. Its reason (only on an
+  // unknown, as the schema holds), its coverage note, and the tests check's testRunner and
+  // testNeeds (beside the reasons that allow them, neat#2441) and its ranWith and setBeforeDeploy ride along unchanged.
+  const condition: GateCondition = {
+    name: p.name,
+    status: result.status,
+    detail: weighted ? `${result.detail} (${result.required ? 'required' : 'not required'} in this run)` : result.detail,
+    ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
+    ...(result.coverage ? { coverage: gateCoverageFor(result.status, result.coverage) } : {}),
+    ...(result.status === 'unknown' ? gateTestFields(result) : {}),
+    ...(result.ranWith ? { ranWith: result.ranWith } : {}),
+    ...(result.status === 'pass' && result.setBeforeDeploy ? { setBeforeDeploy: result.setBeforeDeploy } : {}),
+  }
+  return {
+    condition,
+    required: weighted ? result.required! : p.required,
+    ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
+  }
 }
 
 /** The run's result, or null when the time left runs out first. Infinity means no deadline. */

@@ -266,19 +266,19 @@ export async function buildImageRetryingFetch(
   return { ...(await buildImage(exec, opts)), retried: true }
 }
 
-// The flags every sandboxed run gets. No network, no added capabilities, no volumes and no
+// The flags every sandboxed run gets. No network but the run's own empty database's (`network`, sandbox-qa.md section 11), no added capabilities, no volumes and no
 // host environment: the container sees the image and nothing else, but for `env`, which NEAT sets
 // (workerEnv). `pinCpus` shows it only that many CPUs, for a runner that counts them. The file system stays
 // writable because test runners write caches and snapshots; it is thrown away with the
 // container.
-export function runArgs(opts: { image: string; name: string; command: string[]; limits: SandboxLimits; env?: Record<string, string>; pinCpus?: number }): string[] {
+export function runArgs(opts: { image: string; name: string; command: string[]; limits: SandboxLimits; env?: Record<string, string>; pinCpus?: number; network?: string; user?: string }): string[] {
   const { limits } = opts
   return [
     'run',
     '--name',
     opts.name,
     '--network',
-    'none',
+    opts.network ?? 'none',
     '--memory',
     `${limits.memoryMb}m`,
     '--memory-swap',
@@ -291,6 +291,7 @@ export function runArgs(opts: { image: string; name: string; command: string[]; 
     'ALL',
     '--security-opt',
     'no-new-privileges',
+    ...(opts.user ? ['--user', opts.user] : []),
     ...(opts.pinCpus ? ['--cpuset-cpus', `0-${opts.pinCpus - 1}`] : []),
     ...Object.entries(opts.env ?? {}).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
     opts.image,
@@ -309,7 +310,7 @@ export interface SandboxRunResult extends ExecResult {
  */
 export async function runInSandbox(
   exec: Exec,
-  opts: { image: string; name: string; command: string[]; limits: SandboxLimits; env?: Record<string, string>; pinCpus?: number; keepTail?: boolean },
+  opts: { image: string; name: string; command: string[]; limits: SandboxLimits; env?: Record<string, string>; pinCpus?: number; keepTail?: boolean; network?: string; user?: string },
 ): Promise<SandboxRunResult> {
   reportStep('run')
   try {
