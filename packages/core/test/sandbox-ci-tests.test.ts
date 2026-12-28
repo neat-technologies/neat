@@ -479,8 +479,50 @@ describe("a CI job's image", () => {
   it("installs in the tests' own folder when only that has a lockfile", async () => {
     await put(base, { 'server/package.json': app(), 'server/package-lock.json': '{}', [CI]: ci('npm run test:unit', '    defaults: { run: { working-directory: server } }\n') })
     const p = await plan()
-    expect(p.dockerfile).toMatch(/WORKDIR \/app\/server\nRUN npm ci[^\n]*\n(?:[^\n]*\n)*WORKDIR \/app\n/)
+    expect(p.dockerfile).toMatch(/COPY [^\n]*\nRUN git init[^\n]*\nWORKDIR \/app\/server\nRUN npm ci[^\n]*\n(?:[^\n]*\n)*WORKDIR \/app\n/)
     expect(p.testCommand.join(' ')).toContain("cd 'server'")
+  })
+
+  describe("corepack goes with CI's Node, not the one the checkout names", () => {
+    const pnpm = (node: number, more = '') => ({
+      'package.json': app(),
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      [CI]: `on: pull_request\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: pnpm/action-setup@v4\n${more}      - uses: actions/setup-node@v4\n        with: { node-version: ${node} }\n      - run: pnpm install --frozen-lockfile\n      - run: pnpm run test:unit\n`,
+    })
+    const FETCHED = '/opt/neat-corepack'
+    it('Node 20 has its own, though NEAT would plan a Node that has none', async () => {
+      await put(base, pnpm(20))
+      const lines = (await plan()).dockerfile.split('\n')
+      expect(lines[0]).toBe('FROM node:20-slim')
+      expect(lines.join('\n')).not.toContain(FETCHED)
+      expect(lines.filter((l) => l === 'RUN corepack enable')).toHaveLength(1)
+      expect(lines.indexOf('RUN corepack enable')).toBeLessThan(lines.indexOf('USER node'))
+      expect(lines).toContain('RUN corepack prepare pnpm@10 --activate')
+    })
+    it('Node 26 gets the fetched one, though the checkout names Node 20', async () => {
+      await put(base, { ...pnpm(26), '.nvmrc': '20\n' })
+      const lines = (await plan()).dockerfile.split('\n')
+      expect(lines[0]).toBe('FROM node:26-slim')
+      const layer = lines.findIndex((l) => l.includes(FETCHED))
+      expect(layer).toBeGreaterThan(0)
+      expect(layer).toBeLessThan(lines.indexOf('RUN corepack enable'))
+      expect(layer).toBeLessThan(lines.indexOf('USER node'))
+    })
+    it("CI's own pnpm version is the only one prepared", async () => {
+      await put(base, pnpm(20, '        with: { version: 9.12.0 }\n'))
+      expect((await plan()).dockerfile.match(/corepack prepare \S+/g)).toEqual(['corepack prepare pnpm@9.12.0'])
+    })
+  })
+
+  it("the git repository comes right after the checkout, whoever's install follows", async () => {
+    for (const install of ['npm ci', 'npm ci --legacy-peer-deps']) {
+      await put(base, { 'package.json': app(), ...LOCK, [CI]: `on: pull_request\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: ${install}\n      - run: npm run test:unit\n` })
+      const lines = (await plan()).dockerfile.split('\n')
+      const copy = lines.findIndex((l) => l.startsWith('COPY '))
+      expect(lines[copy + 1]).toMatch(/^RUN git init/)
+      expect(lines.filter((l) => l.startsWith('RUN git init'))).toHaveLength(1)
+      expect(lines[copy + 2]).toContain(install)
+    }
   })
 
   it('names an image only for a version that says one', () => {

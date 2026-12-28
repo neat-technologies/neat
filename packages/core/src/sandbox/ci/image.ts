@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { GateTestRunner } from '@neat.is/types'
-import { planImage, type SandboxPlan, type SandboxRuntime } from '../runtime.js'
+import { GIT_REPO_STEP, NODE_CODENAMES, planImage, type SandboxPlan, type SandboxRuntime } from '../runtime.js'
 import { limitedTo } from './shell.js'
 import type { CiJobPlan, CiRuntime, CiStep } from './plan.js'
 
@@ -54,8 +54,6 @@ export function runtimeOf(job: CiJobPlan): SandboxRuntime | 'go' | null {
   return named.length === 1 ? named[0]! : null
 }
 
-const LTS: Readonly<Record<string, number>> = { hydrogen: 18, iron: 20, jod: 22, krypton: 24 }
-
 /** The image tag a runtime version means, or null for a range or an alias only a lookup could settle. */
 export function imageVersion(runtime: SandboxRuntime, version: string | null): string | null {
   const v = version?.trim().replace(/^v/, '') ?? ''
@@ -64,7 +62,7 @@ export function imageVersion(runtime: SandboxRuntime, version: string | null): s
     return m ? `3.${m[1]}` : null
   }
   const named = v.match(/^lts\/(\w+)$/i)
-  if (named) return LTS[named[1]!.toLowerCase()]?.toString() ?? null
+  if (named) return NODE_CODENAMES[named[1]!.toLowerCase()]?.toString() ?? null
   const m = v.match(/^[\^~=]?\s*(\d{2})(?:\.(?:\d+|x|\*)){0,2}$/)
   const major = Number(m?.[1])
   return m && major >= 14 && major <= 40 ? String(major) : null
@@ -109,20 +107,6 @@ export async function planFromCi(dir: string, job: CiJobPlan): Promise<CiImageRe
   const from = tests[0]!.cwd === '.' && limited && 'dir' in limited && /^[\w./-]+$/.test(limited.dir) && !limited.dir.includes('..') ? limited.dir.replace(/^\.\//, '') : tests[0]!.cwd
   const folder = await installFolder(dir, runtime, from)
   if (folder === null) return { ok: false, reason: 'nothing in the checkout says how its dependencies install' }
-  const image = await planImage(path.join(dir, folder), { runtime })
-  if (!image.ok) return { ok: false, reason: image.reason }
-
-  const lines = image.plan.dockerfile.replace(/\n+$/, '').split('\n')
-  const copy = lines.findIndex((l) => l.startsWith('COPY '))
-  const base = lines[0]!.match(/^FROM (?:node|python):(\d+(?:\.\d+)?)/)
-  if (copy < 0 || !base) return { ok: false, reason: 'the image could not be planned from it' }
-  const head = lines.slice(0, copy)
-  const todays = lines.slice(copy + 1)
-
-  const said: CiRuntime | undefined = job.runtimes.find((r) => r.name === runtime)
-  const version = imageVersion(runtime, said?.version ?? null) ?? base[1]!
-  head[0] = head[0]!.replace(/^(FROM (?:node|python):)\d+(?:\.\d+)?/, `$1${version}`)
-
   // One image holds one runtime. A step for the other is left out and said so, and base's run
   // shows whether the tests needed it.
   const other = new RegExp(`(?:^|[\\n;|&(]\\s*)(?:${runtime === 'node' ? 'python3?|pip3?|uv|poetry|pipenv' : 'node|npm|npx|pnpm|yarn|corepack'})\\s`)
@@ -130,20 +114,30 @@ export async function planFromCi(dir: string, job: CiJobPlan): Promise<CiImageRe
   const setup = wanted.filter((s) => !other.test(s.script))
   const scripts = [...setup, ...tests].map((s) => s.script).join('\n')
   const installsGlobally = [...setup, ...tests].some((s) => s.script.split('\n').some((l) => /\bnpm\s+(?:i|install|add)\s+(?:\S+\s+)*(?:-g|--global)\b|\bnpm\s+(?:-g|--global)\b/.test(l)))
+
+  const said: CiRuntime | undefined = job.runtimes.find((r) => r.name === runtime)
+  const image = await planImage(path.join(dir, folder), {
+    runtime,
+    version: imageVersion(runtime, said?.version ?? null) ?? undefined,
+    corepack: /\b(?:pnpm|yarn)\b/.test(scripts),
+  })
+  if (!image.ok) return { ok: false, reason: image.reason }
+  const lines = image.plan.dockerfile.replace(/\n+$/, '').split('\n')
+  const copy = lines.findIndex((l) => l.startsWith('COPY '))
+  const version = lines[0]!.match(/^FROM (?:node|python):(\d+(?:\.\d+)?)/)?.[1]
+  // The git repository is part of the checkout, whoever's install follows it.
+  if (copy < 0 || !version || lines[copy + 1] !== GIT_REPO_STEP) return { ok: false, reason: 'the image could not be planned from it' }
+  let head = lines.slice(0, copy)
+  const todays = lines.slice(copy + 2)
+
   const before: string[] = []
   if (runtime === 'node') {
-    const corepack = head.indexOf('RUN corepack enable')
-    if (corepack >= 0) head.splice(corepack, 1)
-    if (corepack >= 0 || /\b(?:pnpm|yarn)\b/.test(scripts)) {
-      // Node images carry corepack up to 24. Past that it is fetched, still before any of the repo is there.
-      if (Number(version) <= 24) head.splice(1, 0, 'RUN corepack enable')
-      else before.push(`RUN npm install --global --prefix ${NPM_GLOBAL} --ignore-scripts --userconfig=/dev/null --registry=https://registry.npmjs.org/ corepack && ${NPM_GLOBAL}/bin/corepack enable --install-directory ${NPM_GLOBAL}/bin`)
-    }
     const pm = job.packageManager
-    if (pm?.version && TOOL_VERSION.test(pm.version)) before.push(`RUN corepack prepare ${pm.name}@${pm.version} --activate`)
-    if (before.length > 0 || installsGlobally) {
-      before.unshift(`ENV NPM_CONFIG_PREFIX=${NPM_GLOBAL} PATH=${NPM_GLOBAL}/bin:$PATH`)
+    if (pm?.version && TOOL_VERSION.test(pm.version)) {
+      head = head.filter((l) => !l.startsWith('RUN corepack prepare '))
+      before.push(`RUN corepack prepare ${pm.name}@${pm.version} --activate`)
     }
+    if (installsGlobally) before.unshift(`ENV NPM_CONFIG_PREFIX=${NPM_GLOBAL} PATH=${NPM_GLOBAL}/bin:$PATH`)
   } else {
     for (const tool of ['uv', 'poetry', 'pipx'] as const) {
       const given = job.tools.find((t) => t.name === tool)
@@ -163,7 +157,7 @@ export async function planFromCi(dir: string, job: CiJobPlan): Promise<CiImageRe
     if (!same) after.push(runLine(s))
     else if (!after.includes(todays[0]!)) after.push(...inFolder)
   }
-  const dockerfile = [...head, ...before, lines[copy]!, ...after, ''].join('\n')
+  const dockerfile = [...head, ...before, lines[copy]!, GIT_REPO_STEP, ...after, ''].join('\n')
   // BuildKit reads a Dockerfile line by line, up to 64 KB each.
   if (after.some((l) => l.length > MAX_LINE)) return { ok: false, reason: 'one of its steps is too long' }
   return {
@@ -175,6 +169,7 @@ export async function planFromCi(dir: string, job: CiJobPlan): Promise<CiImageRe
       dockerfile,
       testCommand: testCommandOf(tests),
       testRunner: runnerOf(tests),
+      testWorkspaces: null,
       // Unit tests don't open a browser, so its image isn't built for them.
       browsers: job.suite === 'unit' ? null : image.plan.browsers,
     },
