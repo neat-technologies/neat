@@ -130,7 +130,9 @@ describe('routes when the app cannot start and only handlers that serve every me
     ['ran out of memory in a child process and exited 1', { exits: 1, oom: true }],
     ['ran out of memory in a child process and never answered', { silent: true, oom: true }],
     ['exited 137 by itself', { exits: 137 }],
+    ['aborted, as Node does when its heap is full', { exits: 134 }],
     ['had its build killed', { build: { command: 'npm run build', code: 137 } }],
+    ['had its build aborted', { build: { command: 'npm run build', code: 134 } }],
     ['ran out of time to build', { buildTimesOut: true }],
     ["failed in the repo's own Dockerfile, where no step is named", { dockerfile: 'FROM node:20\nRUN x\n', build: { command: 'x' } }],
   ])('stays unknown and leaves base alone when head %s, even if base would do the same', async (_name, side) => {
