@@ -1,0 +1,111 @@
+/bin/sh: 1: jqq: not found
+✔ ok (0.870919ms)
+✖ sync (4.1816ms)
+▶ suite
+  ✖ shell (4.390271ms)
+  ✖ async (5.00611ms)
+✖ suite (10.07117ms)
+✖ real (1.00567ms)
+ℹ tests 5
+ℹ suites 1
+ℹ pass 1
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 102.555401
+
+✖ failing tests:
+
+test at t/n.test.js:3:1
+✖ sync (4.1816ms)
+  Error: spawnSync jqq ENOENT
+      at Object.spawnSync (node:internal/child_process:1176:20)
+      at spawnSync (node:child_process:1010:24)
+      at execFileSync (node:child_process:1053:15)
+      at TestContext.<anonymous> (/w/t/n.test.js:3:18)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+      at Test.postRun (node:internal/test_runner/test:1588:19)
+      at Test.run (node:internal/test_runner/test:1511:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:363:3) {
+    errno: -2,
+    code: 'ENOENT',
+    syscall: 'spawnSync jqq',
+    path: 'jqq',
+    spawnargs: [ '.' ],
+    error: Error: spawnSync jqq ENOENT
+        at Object.spawnSync (node:internal/child_process:1176:20)
+        at spawnSync (node:child_process:1010:24)
+        at execFileSync (node:child_process:1053:15)
+        at TestContext.<anonymous> (/w/t/n.test.js:3:18)
+        at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+        at Test.run (node:internal/test_runner/test:1446:25)
+        at Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+        at Test.postRun (node:internal/test_runner/test:1588:19)
+        at Test.run (node:internal/test_runner/test:1511:12)
+        at async startSubtestAfterBootstrap (node:internal/test_runner/harness:363:3),
+    status: null,
+    signal: null,
+    output: null,
+    pid: 0,
+    stdout: undefined,
+    stderr: undefined
+  }
+
+test at t/n.test.js:4:23
+✖ shell (4.390271ms)
+  Error: Command failed: jqq --version
+  /bin/sh: 1: jqq: not found
+  
+      at genericNodeError (node:internal/errors:999:15)
+      at wrappedFn (node:internal/errors:544:14)
+      at checkExecSyncError (node:child_process:1024:11)
+      at execSync (node:child_process:1096:15)
+      at TestContext.<anonymous> (/w/t/n.test.js:4:41)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.start (node:internal/test_runner/test:1306:17)
+      at node:internal/test_runner/test:1949:81
+      at node:internal/per_context/primordials:567:39 {
+    status: 127,
+    signal: null,
+    output: [ null, <Buffer >, <Buffer 2f 62 69 6e 2f 73 68 3a 20 31 3a 20 6a 71 71 3a 20 6e 6f 74 20 66 6f 75 6e 64 0a> ],
+    pid: 22,
+    stdout: <Buffer >,
+    stderr: <Buffer 2f 62 69 6e 2f 73 68 3a 20 31 3a 20 6a 71 71 3a 20 6e 6f 74 20 66 6f 75 6e 64 0a>
+  }
+
+test at t/n.test.js:5:1
+✖ async (5.00611ms)
+  Error: spawn jqq ENOENT
+      at ChildProcess._handle.onexit (node:internal/child_process:316:19)
+      at onErrorNT (node:internal/child_process:554:16)
+      at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {
+    errno: -2,
+    code: 'ENOENT',
+    syscall: 'spawn jqq',
+    path: 'jqq',
+    spawnargs: []
+  }
+
+test at t/n.test.js:6:1
+✖ real (1.00567ms)
+  AssertionError [ERR_ASSERTION]: 1 == 2
+      at TestContext.<anonymous> (/w/t/n.test.js:6:25)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+      at Suite.postRun (node:internal/test_runner/test:1588:19)
+      at Suite.run (node:internal/test_runner/test:1967:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1018:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 2,
+    operator: '==',
+    diff: 'simple'
+  }
+

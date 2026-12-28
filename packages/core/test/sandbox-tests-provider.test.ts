@@ -7,6 +7,9 @@ import { makeGraph } from '../src/graph.js'
 import { runArgs, DEFAULT_LIMITS, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { planTests } from '../src/sandbox/runtime.js'
 import { databaseFailures, sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
+import { WORKSPACE_FAILED } from '../src/sandbox/test-scope.js'
+
+const FAILED = `{ status=1; echo '${WORKSPACE_FAILED}'; }`
 
 // The sandboxed tests condition (#1777). Docker is stood in for by a scripted `Exec`, so
 // these check the decisions (what counts as pass, fail and unknown, and that the container
@@ -418,6 +421,7 @@ describe('the reason on each unknown (neat#2214)', () => {
       'browser-unavailable': 'sandbox-unavailable',
       quarantined: 'quarantined',
       'no-time-to-rerun': 'budget',
+      'command-missing': 'sandbox-unavailable',
       'rerun-unstarted': 'sandbox-unavailable',
     })
   })
@@ -456,7 +460,7 @@ describe('the scope (neat#2217)', () => {
     }
     const r = await sandboxTestsProvider({ exec, scope: 'blast-radius' }).run({ ...ctx(), changedPaths: ['packages/a/src/x.ts'] })
     expect(r.status).toBe('pass')
-    expect(runCommand(calls)[0]).toBe('status=0\nnpm run build -w a || exit 1\nnpm run test -w a || status=1\nnpm run test -w b || status=1\nexit $status')
+    expect(runCommand(calls)[0]).toBe(`status=0\nnpm run build -w a || exit 1\nnpm run test -w a || ${FAILED}\nnpm run test -w b || ${FAILED}\nexit $status`)
     expect(r.detail).toMatch(/blast-radius: 2 of 3 workspaces with tests: a, b; skipped c \(the change doesn't reach it\)/)
     expect((r.evidence as SandboxTestsEvidence).scope).toEqual({ kind: 'workspaces', workspaces: ['a', 'b'], of: 3, skipped: [{ name: 'c', why: 'not-reached' }] })
     expect(r.coverage).toMatchObject({ covered: 2, total: 3, note: expect.stringMatching(/1 skipped/) })

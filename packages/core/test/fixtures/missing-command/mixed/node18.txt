@@ -1,0 +1,105 @@
+TAP version 13
+# /bin/sh: 1: jqq: not found
+# Subtest: ok
+ok 1 - ok
+  ---
+  duration_ms: 1.029631
+  ...
+# Subtest: sync
+not ok 2 - sync
+  ---
+  duration_ms: 3.91041
+  location: '/w/t/n.test.js:3:1'
+  failureType: 'testCodeFailure'
+  error: 'spawnSync jqq ENOENT'
+  code: 'ENOENT'
+  stack: |-
+    Object.spawnSync (node:internal/child_process:1117:20)
+    spawnSync (node:child_process:876:24)
+    execFileSync (node:child_process:919:15)
+    TestContext.<anonymous> (/w/t/n.test.js:3:18)
+    Test.runInAsyncScope (node:async_hooks:203:9)
+    Test.run (node:internal/test_runner/test:631:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:374:18)
+    Test.postRun (node:internal/test_runner/test:715:19)
+    Test.run (node:internal/test_runner/test:673:12)
+    async startSubtest (node:internal/test_runner/harness:214:3)
+  ...
+# Subtest: suite
+    # Subtest: shell
+    not ok 1 - shell
+      ---
+      duration_ms: 4.79935
+      location: '/w/t/n.test.js:4:23'
+      failureType: 'testCodeFailure'
+      error: |-
+        Command failed: jqq --version
+        /bin/sh: 1: jqq: not found
+        
+      code: 'ERR_TEST_FAILURE'
+      stack: |-
+        checkExecSyncError (node:child_process:890:11)
+        execSync (node:child_process:962:15)
+        TestContext.<anonymous> (/w/t/n.test.js:4:41)
+        Test.runInAsyncScope (node:async_hooks:203:9)
+        Test.run (node:internal/test_runner/test:631:25)
+        Test.start (node:internal/test_runner/test:542:17)
+        node:internal/test_runner/test:946:71
+        node:internal/per_context/primordials:487:82
+        new Promise (<anonymous>)
+      ...
+    # Subtest: async
+    not ok 2 - async
+      ---
+      duration_ms: 6.567191
+      location: '/w/t/n.test.js:5:1'
+      failureType: 'testCodeFailure'
+      error: 'spawn jqq ENOENT'
+      code: 'ENOENT'
+      stack: |-
+        ChildProcess._handle.onexit (node:internal/child_process:284:19)
+        onErrorNT (node:internal/child_process:477:16)
+        process.processTicksAndRejections (node:internal/process/task_queues:82:21)
+      ...
+    1..2
+not ok 3 - suite
+  ---
+  duration_ms: 12.18928
+  type: 'suite'
+  location: '/w/t/n.test.js:4:1'
+  failureType: 'subtestsFailed'
+  error: '2 subtests failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: real
+not ok 4 - real
+  ---
+  duration_ms: 1.333009
+  location: '/w/t/n.test.js:6:1'
+  failureType: 'testCodeFailure'
+  error: '1 == 2'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 2
+  actual: 1
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (/w/t/n.test.js:6:25)
+    Test.runInAsyncScope (node:async_hooks:203:9)
+    Test.run (node:internal/test_runner/test:631:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:374:18)
+    Suite.postRun (node:internal/test_runner/test:715:19)
+    Suite.run (node:internal/test_runner/test:962:10)
+    process.processTicksAndRejections (node:internal/process/task_queues:95:5)
+    async Test.processPendingSubtests (node:internal/test_runner/test:374:7)
+  ...
+1..4
+# tests 5
+# suites 1
+# pass 1
+# fail 4
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 98.480701
+

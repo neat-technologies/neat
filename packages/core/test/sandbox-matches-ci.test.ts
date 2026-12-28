@@ -6,8 +6,10 @@ import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { exitedOverForcedUser, testRunSize, testWorkers, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { planImage, planTests } from '../src/sandbox/runtime.js'
-import { readWorkspaces } from '../src/sandbox/test-scope.js'
+import { readWorkspaces, WORKSPACE_FAILED } from '../src/sandbox/test-scope.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
+
+const FAILED = `{ status=1; echo '${WORKSPACE_FAILED}'; }`
 
 // What the sandbox gives a repo that its CI does (neat#2457): the decisions, with Docker stood in
 // for. sandbox-matches-ci-e2e.test.ts runs the same causes in real Docker.
@@ -132,7 +134,7 @@ describe('a workspace root with no test script', () => {
   it("runs every workspace's own tests, after a build of what they depend on", async () => {
     const p = await planTests(dir)
     expect(p).toMatchObject({ ok: true, plan: { testRunner: 'npm-test', testWorkspaces: ['api', 'web'] } })
-    expect(p.ok && p.plan.testCommand[2]).toBe('status=0\nnpm run build -w lib || exit 1\nnpm run test -w api || status=1\nnpm run test -w web || status=1\nexit $status')
+    expect(p.ok && p.plan.testCommand[2]).toBe(`status=0\nnpm run build -w lib || exit 1\nnpm run test -w api || ${FAILED}\nnpm run test -w web || ${FAILED}\nexit $status`)
     expect((await readWorkspaces(dir))!.map((w) => w.name)).not.toContain('old')
   })
 
@@ -147,7 +149,7 @@ describe('a workspace root with no test script', () => {
     const narrowed = await sandboxTestsProvider({ exec, scope: 'blast-radius' }).run(ctx(['packages/web/index.js']))
     expect(narrowed.status).toBe('pass')
     expect(narrowed.detail).not.toContain('the root has no test script')
-    expect(ran[1]).toBe('status=0\nnpm run test -w web || status=1\nexit $status')
+    expect(ran[1]).toBe(`status=0\nnpm run test -w web || ${FAILED}\nexit $status`)
   })
 
   it('still has no test command when no workspace has tests either', async () => {

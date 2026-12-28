@@ -1,0 +1,91 @@
+/bin/sh: 1: jq: not found
+✔ ok (1.03041ms)
+✖ sync (4.0966ms)
+▶ suite
+  ✖ shell (4.47538ms)
+  ✖ async (5.9701ms)
+✖ suite (11.19639ms)
+ℹ tests 4
+ℹ suites 1
+ℹ pass 1
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 100.308951
+
+✖ failing tests:
+
+test at t/n.test.js:3:1
+✖ sync (4.0966ms)
+  Error: spawnSync jq ENOENT
+      at Object.spawnSync (node:internal/child_process:1176:20)
+      at spawnSync (node:child_process:1010:24)
+      at execFileSync (node:child_process:1053:15)
+      at TestContext.<anonymous> (/w/t/n.test.js:3:18)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+      at Test.postRun (node:internal/test_runner/test:1588:19)
+      at Test.run (node:internal/test_runner/test:1511:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:363:3) {
+    errno: -2,
+    code: 'ENOENT',
+    syscall: 'spawnSync jq',
+    path: 'jq',
+    spawnargs: [ '.' ],
+    error: Error: spawnSync jq ENOENT
+        at Object.spawnSync (node:internal/child_process:1176:20)
+        at spawnSync (node:child_process:1010:24)
+        at execFileSync (node:child_process:1053:15)
+        at TestContext.<anonymous> (/w/t/n.test.js:3:18)
+        at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+        at Test.run (node:internal/test_runner/test:1446:25)
+        at Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+        at Test.postRun (node:internal/test_runner/test:1588:19)
+        at Test.run (node:internal/test_runner/test:1511:12)
+        at async startSubtestAfterBootstrap (node:internal/test_runner/harness:363:3),
+    status: null,
+    signal: null,
+    output: null,
+    pid: 0,
+    stdout: undefined,
+    stderr: undefined
+  }
+
+test at t/n.test.js:4:23
+✖ shell (4.47538ms)
+  Error: Command failed: jq --version
+  /bin/sh: 1: jq: not found
+  
+      at genericNodeError (node:internal/errors:999:15)
+      at wrappedFn (node:internal/errors:544:14)
+      at checkExecSyncError (node:child_process:1024:11)
+      at execSync (node:child_process:1096:15)
+      at TestContext.<anonymous> (/w/t/n.test.js:4:41)
+      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+      at Test.run (node:internal/test_runner/test:1446:25)
+      at Test.start (node:internal/test_runner/test:1306:17)
+      at node:internal/test_runner/test:1949:81
+      at node:internal/per_context/primordials:567:39 {
+    status: 127,
+    signal: null,
+    output: [ null, <Buffer >, <Buffer 2f 62 69 6e 2f 73 68 3a 20 31 3a 20 6a 71 3a 20 6e 6f 74 20 66 6f 75 6e 64 0a> ],
+    pid: 22,
+    stdout: <Buffer >,
+    stderr: <Buffer 2f 62 69 6e 2f 73 68 3a 20 31 3a 20 6a 71 3a 20 6e 6f 74 20 66 6f 75 6e 64 0a>
+  }
+
+test at t/n.test.js:5:1
+✖ async (5.9701ms)
+  Error: spawn jq ENOENT
+      at ChildProcess._handle.onexit (node:internal/child_process:316:19)
+      at onErrorNT (node:internal/child_process:554:16)
+      at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {
+    errno: -2,
+    code: 'ENOENT',
+    syscall: 'spawn jq',
+    path: 'jq',
+    spawnargs: []
+  }
+

@@ -1,0 +1,34 @@
+
+.E/bin/sh: 1: jq: not found
+E
+======================================================================
+ERROR: test_run (test_u.T.test_run)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/w/test_u.py", line 4, in test_run
+    def test_run(self): subprocess.run(['jq','.'],check=True)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/subprocess.py", line 548, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/subprocess.py", line 1026, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+  File "/usr/local/lib/python3.12/subprocess.py", line 1955, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: 'jq'
+
+======================================================================
+ERROR: test_shell (test_u.T.test_shell)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/w/test_u.py", line 5, in test_shell
+    def test_shell(self): subprocess.run('jq .',shell=True,check=True)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/subprocess.py", line 571, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command 'jq .' returned non-zero exit status 127.
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.004s
+
+FAILED (errors=2)
