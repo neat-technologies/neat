@@ -431,11 +431,14 @@ describe('the sandboxed routes provider', () => {
     it("on both sides and taking the app down, never hides another route's break", async () => {
       await startable()
       let down = false
-      const docker = fakeDocker({ statusFor: (p, side) => (p === '/' ? ((down = false), 200) : p === '/api/hook' && (down = true), down ? null : p === '/orders' && side === 'head' ? 500 : 200) })
+      const docker = fakeDocker({ statusFor: (p, side) => (p === '/api/hook' && (down = true), down ? null : p === '/orders' && side === 'head' ? 500 : 200) })
+      // It is up again only in a fresh container.
+      const exec: Exec = (cmd, args, o) => (args.includes('--detach') && (down = false), docker.exec(cmd, args, o))
       const both: Array<[string, string]> = [['ALL', '/api/hook'], ['GET', '/orders']]
-      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(both, both))
-      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }], alreadyErroring: 0, unanswered: [{ pathTemplate: '/api/hook' }] } })
-      expect(r.evidence).not.toHaveProperty('notCompared')
+      const r = await sandboxRoutesProvider({ exec }).run(ctx(both, both))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }], alreadyErroring: 0, notCompared: [{ pathTemplate: '/api/hook' }] } })
+      expect(r.evidence).not.toHaveProperty('unanswered')
+      expect(r.detail).toContain('the app stopped answering before /api/hook')
     })
     it.each<[string, Array<[string, string]>]>([['new', []], ['on both sides', [['ALL', '/api/hook']]]])("%s and taking the app down, waits for a declared route's slash redirect", async (_name, hook) => {
       await startable()

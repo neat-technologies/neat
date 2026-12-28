@@ -77,6 +77,8 @@ export interface BootedApp {
   call(requests: AppRequest[], timeoutMs?: number): Promise<AppStatus[] | null>
   // The same calls, with the answer to each request's `contains` question.
   send(requests: AppRequest[], timeoutMs?: number): Promise<AppResponse[] | null>
+  // Whether the app still answers, asked at the path it was ready on.
+  alive(timeoutMs?: number): Promise<boolean>
   // End the app's container and keep its image, for `restart`.
   stop(): Promise<void>
   // Start the app again in a fresh container from the same image, and wait until it answers.
@@ -535,6 +537,7 @@ export async function withSandboxedApp<T>(
     const app: BootedApp = {
       send: (requests, timeoutMs) => send(requests, timeoutMs),
       call: async (requests, timeoutMs) => (await send(requests, timeoutMs))?.map((response) => response.status) ?? null,
+      alive: async (timeoutMs) => ((await send([{ method: 'GET', path: readyPath }], timeoutMs))?.[0]?.status ?? null) !== null,
       stop: () => removeContainer(exec, appName),
       restart: async (timeoutMs) => {
         await removeContainer(exec, appName)
