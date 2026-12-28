@@ -1,6 +1,7 @@
 import { GateCoverageEmptySchema, gateCoverageFor, gateTestFields, type GateCondition, type GateCoverageEmpty, type GateCoverageNote, type GateEvidenceSection, type GateRunRecord } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { markDeadlineOverrun, MIN_CHECK_START_MS, reportCheck } from './gate-progress.js'
+import { sayingEnvFiles } from './sandbox/context.js'
 
 // The condition-provider seam for the no-regression gate (ADR-277). The gate's four
 // built-in conditions are computed from the base and head graphs in pr-verdict.ts.
@@ -200,7 +201,7 @@ export async function evaluateGateProviders(
       continue
     }
     try {
-      const result = await withinDeadline(p.run(ctx), left())
+      const result = await withinDeadline(sayingEnvFiles(() => p.run(ctx)), left())
       if (result === null) {
         stopped = true
         markDeadlineOverrun()

@@ -191,6 +191,8 @@ const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'san
   'layer-failed': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
+  'user-refused': 'sandbox-unavailable',
+  'port-guessed': 'sandbox-unavailable',
 }
 
 /**

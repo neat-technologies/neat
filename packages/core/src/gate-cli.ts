@@ -18,6 +18,7 @@ import { gateSuiteFromBase, readReconSuite, resolveReconSuite, suiteDenyWords, s
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
+import { markWrittenFromTree } from './sandbox/context.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { gateScopeFromEnv } from './sandbox/test-scope.js'
 import { readTraffic } from './sandbox/traffic.js'
@@ -158,7 +159,7 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  */
 export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
   // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
-  const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv() })]
+  const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv(), deadline: gateDeadlineFromEnv() })]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
@@ -495,6 +496,7 @@ async function runRefForm(a: {
     let tooLarge: string | null = null
     const copy = async (sha: string, dir: string): Promise<void> => {
       try {
+        markWrittenFromTree(dir)
         const r = await materializeRef(repoRoot, sha, subdir, dir, full)
         linksLeftOut.push(...r.linksLeftOut)
       } catch (e) {

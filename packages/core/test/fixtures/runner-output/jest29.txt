@@ -1,0 +1,68 @@
+
+> test
+> jest
+
+FAIL ./b.test.js
+  ● Test suite failed to run
+
+    load
+
+    [0m[31m[1m>[22m[39m[90m 1 |[39m [36mthrow[39m [36mnew[39m [33mError[39m([32m"load"[39m)
+     [90m   |[39m                        [31m[1m^[22m[39m
+     [90m 2 |[39m[0m
+
+      at Object.<anonymous> (b.test.js:1:24)
+
+FAIL ./a.test.js
+  ● Console
+
+    console.log
+      hi
+
+      at Object.<anonymous> (a.test.js:1:18)
+
+  ● top fails
+
+    boom the message
+
+    [0m [90m 1 |[39m console[33m.[39mlog([32m"hi"[39m)
+     [90m 2 |[39m
+    [31m[1m>[22m[39m[90m 3 |[39m test([32m'top fails'[39m[33m,[39m()[33m=>[39m{[36mthrow[39m [36mnew[39m [33mError[39m([32m"boom the message"[39m)})
+     [90m   |[39m                             [31m[1m^[22m[39m
+     [90m 4 |[39m describe([32m'cart'[39m[33m,[39m()[33m=>[39m{it([32m'totals'[39m[33m,[39m()[33m=>[39m{})[33m;[39mit([32m'rounds'[39m[33m,[39m()[33m=>[39m{expect([35m1[39m)[33m.[39mtoBe([35m2[39m)})[33m;[39mdescribe([32m'tax'[39m[33m,[39m()[33m=>[39m{it([32m'is added'[39m[33m,[39m()[33m=>[39m{[36mthrow[39m [36mnew[39m [33mError[39m([32m"boom the message"[39m)})})})
+     [90m 5 |[39m[0m
+
+      at Object.<anonymous> (a.test.js:3:29)
+
+  ● cart › rounds
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+    [0m [90m 2 |[39m
+     [90m 3 |[39m test([32m'top fails'[39m[33m,[39m()[33m=>[39m{[36mthrow[39m [36mnew[39m [33mError[39m([32m"boom the message"[39m)})
+    [31m[1m>[22m[39m[90m 4 |[39m describe([32m'cart'[39m[33m,[39m()[33m=>[39m{it([32m'totals'[39m[33m,[39m()[33m=>[39m{})[33m;[39mit([32m'rounds'[39m[33m,[39m()[33m=>[39m{expect([35m1[39m)[33m.[39mtoBe([35m2[39m)})[33m;[39mdescribe([32m'tax'[39m[33m,[39m()[33m=>[39m{it([32m'is added'[39m[33m,[39m()[33m=>[39m{[36mthrow[39m [36mnew[39m [33mError[39m([32m"boom the message"[39m)})})})
+     [90m   |[39m                                                                     [31m[1m^[22m[39m
+     [90m 5 |[39m[0m
+
+      at Object.toBe (a.test.js:4:69)
+
+  ● cart › tax › is added
+
+    boom the message
+
+    [0m [90m 2 |[39m
+     [90m 3 |[39m test([32m'top fails'[39m[33m,[39m()[33m=>[39m{[36mthrow[39m [36mnew[39m [33mError[39m([32m"boom the message"[39m)})
+    [31m[1m>[22m[39m[90m 4 |[39m describe([32m'cart'[39m[33m,[39m()[33m=>[39m{it([32m'totals'[39m[33m,[39m()[33m=>[39m{})[33m;[39mit([32m'rounds'[39m[33m,[39m()[33m=>[39m{expect([35m1[39m)[33m.[39mtoBe([35m2[39m)})[33m;[39mdescribe([32m'tax'[39m[33m,[39m()[33m=>[39m{it([32m'is added'[39m[33m,[39m()[33m=>[39m{[36mthrow[39m [36mnew[39m [33mError[39m([32m"boom the message"[39m)})})})
+     [90m   |[39m                                                                                                                            [31m[1m^[22m[39m
+     [90m 5 |[39m[0m
+
+      at Object.<anonymous> (a.test.js:4:124)
+
+Test Suites: 2 failed, 2 total
+Tests:       3 failed, 1 passed, 4 total
+Snapshots:   0 total
+Time:        0.448 s
+Ran all test suites.
