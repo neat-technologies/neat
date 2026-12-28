@@ -13,6 +13,7 @@ import {
   type AppResponse,
   type BootFailure,
 } from './app.js'
+import { namesAppStart } from './qa-config.js'
 import { bootCompose, notReadyText, type BootedService, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
 import { leavesRepository } from './context.js'
@@ -145,10 +146,10 @@ export type SideAnswers =
 
 /**
  * Boot one side and send it `requests` in order (`replay`): the compose topology's root service
- * when the checkout has a compose file, else the checkout's root as one app.
+ * when the checkout has a compose file and base names no `app.start`, else the one app.
  */
 export async function sendToSide(exec: Exec, dir: string, requests: AppRequest[], appOptions: AppOptions): Promise<SideAnswers> {
-  const compose = await composeFileOf(dir)
+  const compose = (await namesAppStart(appOptions.configDir ?? dir)) ? null : await composeFileOf(dir)
   if (!compose) {
     const ran = await withSandboxedApp(dir, appOptions, (app) => sendAll(app, requests))
     return ran.ok ? ran : { ...ran, ...(bootFailureReason(ran.failure) ? { reason: bootFailureReason(ran.failure)! } : {}) }

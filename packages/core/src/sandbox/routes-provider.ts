@@ -236,7 +236,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const why = plan.skipped.length > 0 ? `${plan.skipped.length} skipped as destructive GETs, none left to call` : 'none extracted, not applicable'
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'no-routes' } })
         }
-        const appOptions = { exec, limits, installScripts: options.installScripts }
+        const appOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
         const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
         const isError = (status: number | null): boolean => status === null || status >= 500
 

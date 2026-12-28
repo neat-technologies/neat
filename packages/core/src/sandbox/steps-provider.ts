@@ -2,7 +2,7 @@ import type { GateUnknownReason } from '@neat.is/types'
 import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
-import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
+import { namesAppStart, namesCompose, QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
 import { planQaSteps, type DeniedStep } from './flow-steps.js'
 import { composeFileOf, withComposeTopology } from './compose-run.js'
 
@@ -174,18 +174,16 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
             evidence: { ...none, outcome: 'no-selected-flows', ...flowsRun },
           })
         }
-        const steps = toRun.map((s) => s.step)
-        if (steps.length === 0) {
+        if (toRun.length === 0) {
           return result('unknown', 'no QA steps were declared, so there was nothing to run', { ...none, outcome: 'no-steps' })
         }
 
         // A compose topology (sandbox-qa.md section 5): each step goes to its service, else the root.
-        const compose = await composeFileOf(ctx.headDir)
-        if (compose) {
+        const runOnCompose = async (compose: string, steps: PlannedStep[]): Promise<GateProviderResult> => {
           const ran = await withComposeTopology(exec, ctx.headDir, compose, async (topology) => {
             const graded: StepResult[] = []
             const unjudged: Array<{ name: string; service: string; reason?: GateUnknownReason; detail: string }> = []
-            for (const { step, from } of toRun) {
+            for (const { step, from } of steps) {
               const target = topology.target(step.service)
               if (!target.ok) {
                 unjudged.push({ name: step.name, service: target.service, ...(target.reason ? { reason: target.reason } : {}), detail: target.detail })
@@ -218,38 +216,61 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           return result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { ...evidence, outcome: 'passed' })
         }
 
-        const requests = steps.map(toRequest)
-        const ran = await withSandboxedApp(
-          ctx.headDir,
-          { exec, limits, installScripts: options.installScripts },
-          async (app) => ({ responses: await sendAll(app, requests), bootMs: app.bootMs }),
-        )
-        for (const n of ran.notes) notes.add(n)
-        if (!ran.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
+        const runOnApp = async (steps: PlannedStep[]): Promise<GateProviderResult> => {
+          const requests = steps.map((s) => toRequest(s.step))
+          const ran = await withSandboxedApp(
+            ctx.headDir,
+            { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir },
+            async (app) => ({ responses: await sendAll(app, requests), bootMs: app.bootMs }),
+          )
+          for (const n of ran.notes) notes.add(n)
+          if (!ran.ok) {
+            return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
+          }
+          const { responses, bootMs } = ran.value
+          if (responses === null) {
+            return result('unknown', 'the app booted, but the steps could not be run', { ...none, bootMs, outcome: 'calls-failed' })
+          }
+          const graded = steps.map(({ step, from }, i) => gradeStep(step, responses[i] ?? { status: null, contains: null }, from))
+          const failed = graded.filter((step) => step.status === 'fail')
+          const noun = steps.length === 1 ? 'step' : 'steps'
+          if (failed.length === 0) {
+            return result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed', ...flowsRun })
+          }
+          return result('fail', `${failed.length} of ${steps.length} QA ${noun} failed in the sandbox: ${failed[0]!.name}`, {
+            steps: graded,
+            bootMs,
+            outcome: 'failed',
+            ...flowsRun,
+          })
         }
-        const { responses, bootMs } = ran.value
-        if (responses === null) {
-          return result('unknown', 'the app booted, but the steps could not be run', { ...none, bootMs, outcome: 'calls-failed' })
-        }
-        const graded = toRun.map(({ step, from }, i) => gradeStep(step, responses[i] ?? { status: null, contains: null }, from))
-        const failed = graded.filter((step) => step.status === 'fail')
-        const noun = steps.length === 1 ? 'step' : 'steps'
-        if (failed.length === 0) {
-          return result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed', ...flowsRun })
-        }
-        return result('fail', `${failed.length} of ${steps.length} QA ${noun} failed in the sandbox: ${failed[0]!.name}`, {
-          steps: graded,
-          bootMs,
-          outcome: 'failed',
-          ...flowsRun,
-        })
+
+        // Base's `app.start` takes every step that names no compose service (sandbox-qa.md section 5, neat#2548).
+        const compose = await composeFileOf(ctx.headDir)
+        const appStart = await namesAppStart(ctx.baseDir)
+        const onCompose = compose ? toRun.filter((s) => !appStart || namesCompose(s.step)) : []
+        const onApp = toRun.filter((s) => !onCompose.includes(s))
+        if (onCompose.length === 0) return runOnApp(onApp)
+        if (onApp.length === 0) return runOnCompose(compose!, onCompose)
+        return bothParts(await runOnApp(onApp), await runOnCompose(compose!, onCompose), toRun)
       })()
       // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
       // without stage labels).
       return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
   }
+}
+
+type PlannedStep = { step: QaStep; from: StepSource }
+
+/** The app's steps and the compose services' as one answer: a fail in either is a fail, and neither passes for the other. */
+function bothParts(app: GateProviderResult, compose: GateProviderResult, order: readonly PlannedStep[]): GateProviderResult {
+  const decides = [app, compose].find((p) => p.status === 'fail') ?? [app, compose].find((p) => p.status === 'unknown') ?? app
+  const [a, c] = [app.evidence as SandboxStepsEvidence, compose.evidence as SandboxStepsEvidence]
+  const at = new Map(order.map((s, i) => [s.step.name, i]))
+  const steps = [...a.steps, ...c.steps].sort((x, y) => (at.get(x.name) ?? 0) - (at.get(y.name) ?? 0))
+  const evidence: SandboxStepsEvidence = { ...c, ...a, outcome: (decides.evidence as SandboxStepsEvidence).outcome, steps }
+  return { ...decides, detail: `the app: ${app.detail}; the compose services: ${compose.detail}`, evidence } as GateProviderResult
 }
 
 /** The reason a steps outcome carries when it leaves the check unknown (neat#2238). */
