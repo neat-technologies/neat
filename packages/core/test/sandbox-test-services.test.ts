@@ -276,7 +276,7 @@ describe('a repo that names no services', () => {
     expect(GateCoverageNoteSchema.parse(note).note.length).toBeLessThanOrEqual(200)
     expect(note.note).toContain('40 image services')
     for (const dir of [base, head]) await fs.rm(path.join(dir, 'compose.yaml'))
-    expect((await run()).r.coverage).toBeUndefined()
+    expect((await run()).r.coverage?.note ?? '').not.toContain('compose')
   })
 
   it('keeps the counts and the note a run already has, and drops only a note that no longer fits', () => {

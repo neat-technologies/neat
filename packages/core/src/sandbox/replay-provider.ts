@@ -90,7 +90,7 @@ export function sandboxReplayProvider(options: SandboxReplayOptions = {}): GateC
         }
 
         // One app, or the compose topology's root service (sandbox-qa.md section 5).
-        const appOptions = { exec, limits, installScripts: options.installScripts }
+        const appOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
         const base = await sendToSide(exec, ctx.baseDir, requests, appOptions)
         for (const n of base.notes) notes.add(n)
         if (!base.ok) {

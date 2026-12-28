@@ -94,15 +94,23 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | 'none-answered' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
   // The routes that error on head, both times, and did not on base, by template. Capped, so one broken
   // app cannot fill a verdict.
   errored: ErroredRoute[]
-  // How many routes error on head and on base alike.
+  // How many routes error on head and answered 5xx on base too.
   alreadyErroring: number
+  // Routes that error on head and that base never answered, so nothing says whether they're new.
+  // Capped like `errored`; `notComparedCount` is the full count.
+  notCompared?: ErroredRoute[]
+  notComparedCount?: number
+  // Handlers that serve every method and gave no answer on head or on base. They don't count in `called`.
+  // Capped like `errored`; `unansweredCount` is the full count.
+  unanswered?: Array<{ pathTemplate: string }>
+  unansweredCount?: number
   // The routes that errored on head alone and weren't seen to do it twice. Capped like `errored`.
   unconfirmed?: ErroredRoute[]
   // Head's second run, made before a fail: how many routes errored on head alone, and how many of those again.
@@ -304,6 +312,9 @@ function newEveryMethod(baseGraph: NeatGraph): (call: RouteCall) => boolean {
   return (call) => call.everyMethod === true && !onBase.has(normalizePathTemplate(call.pathTemplate))
 }
 
+/** Whether a handler that serves every method, for which nobody declared a GET, gave no answer. */
+const silentEvery = (call: RouteCall, status: AppStatus): boolean => call.everyMethod === true && !call.prefixUnknown && status === null
+
 /**
  * A side's answers to these calls. One redirected only over its trailing slash is asked again there, once.
  * Each side starts from the route's own path: the change can be about the slash itself.
@@ -327,6 +338,10 @@ async function sendPastSlash(app: BootedApp, calls: readonly RouteCall[], stopAt
 /** What head's app answered, what base answered to the calls that errored, and head's second try at those. */
 interface HeadRun {
   responses: AppResponse[] | null
+  // The calls base was asked, in the order of its answers and of head's second ones.
+  failing?: RouteCall[]
+  // Handlers that serve every method and that nobody could ask, because the app stopped answering.
+  lost?: ReadonlySet<RouteCall>
   bootMs: number
   base?: { ok: true; value: AppStatus[] | null } | { ok: false; failure: BootFailure }
   again?: { late: 'not-started' | 'cut-short' } | { refused: { failure: BootFailure; detail: string } } | { statuses: AppStatus[] | null }
@@ -350,6 +365,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       const notes = new Set<string>()
       // What the answer doesn't cover, for the detail and the coverage note. `short` leaves the names out.
       let uncovered: { full: string; short: string } | undefined
+      let silentHandlers: { full: string; short: string } | undefined
+      let appStopped: { full: string; short: string } | undefined
       const out = await (async (): Promise<GateProviderResult> => {
         const plan = routePlan(ctx.headGraph, options.methods, options.denyWords, await startedServices(ctx.headDir, ctx.headGraph))
         const isNew = newEveryMethod(ctx.baseGraph)
@@ -374,48 +391,89 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const why = plan.others.length > 0 ? uncalledWhy(plan.others) : 'none extracted, not applicable'
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'no-routes' } })
         }
-        const appOptions = { exec, limits, installScripts: options.installScripts }
+        const appOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
         // Declared routes, then handlers that serve every method, then the new ones among those. Each group is
         // asked in full, its slash redirects included, before the next can take the app down.
-        const ask = async (app: BootedApp, list: readonly RouteCall[], stopAt?: number): Promise<AppResponse[] | null> => {
+        // `up` is told whether the app had stopped answering once the handlers that serve every method were
+        // asked, when one of those gave no answer.
+        const ask = async (app: BootedApp, list: readonly RouteCall[], stopAt?: number, up?: { stopped: boolean }): Promise<AppResponse[] | null> => {
           const answers = new Map<RouteCall, AppResponse>()
           for (const group of [list.filter((c) => !c.everyMethod), list.filter((c) => c.everyMethod && !isNew(c)), list.filter(isNew)]) {
             if (group.length === 0) continue
             const got = await sendPastSlash(app, group, stopAt)
             if (got === null) return null
             group.forEach((c, i) => answers.set(c, got[i]!))
+            if (up && group.some((c, i) => silentEvery(c, got[i]!.status) && !isNew(c))) up.stopped = !(await app.alive(stopAt === undefined ? undefined : Math.max(1, stopAt - Date.now())))
           }
           return list.map((c) => answers.get(c)!)
         }
         const isError = (status: number | null): boolean => status === null || status >= 500
+        const stopAt = (options.deadline ?? Infinity) - RERUN_RESERVE_MS
+        // A fresh start for calls an app that stopped never got to. Null when they can't be made.
+        const askAgain = async (app: BootedApp, list: readonly RouteCall[], tookMs: number): Promise<{ answers: AppResponse[]; stopped: boolean } | null> => {
+          if (stopAt - Date.now() < tookMs * 1.1 || (await app.restart(stopAt - Date.now()))) return null
+          const up = { stopped: false }
+          const answers = await ask(app, list, stopAt, up)
+          return answers && { answers, stopped: up.stopped }
+        }
 
         const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => {
           const sentAt = Date.now()
-          const responses = await ask(app, calls)
+          const up = { stopped: false }
+          const responses = await ask(app, calls, undefined, up)
           const tookMs = app.bootMs + (Date.now() - sentAt)
           const first = { responses, bootMs: app.bootMs }
           const failing = calls.filter((call, i) => responses !== null && isError(responses[i]?.status ?? null) && !isNew(call))
-          if (failing.length === 0) return first
+          if (responses === null || failing.length === 0) return first
           // Something errors on head. Ask base the same calls to see which of them are new. Head's
           // app makes room for base's; its image is kept for the second start.
           await app.stop()
-          const base = await withSandboxedApp(ctx.baseDir, appOptions, async (b) => (await ask(b, failing))?.map((r) => r.status) ?? null)
+          const headStatus = (c: RouteCall): AppStatus => responses[calls.indexOf(c)]?.status ?? null
+          // The handlers that serve every method and gave no answer on either side, and those nobody could ask.
+          let silent: RouteCall[] = []
+          const lost = new Set<RouteCall>()
+          const baseUp = { stopped: false }
+          const base = await withSandboxedApp(ctx.baseDir, appOptions, async (b) => {
+            const askedAt = Date.now()
+            const statuses = (await ask(b, failing, undefined, baseUp))?.map((r) => r.status) ?? null
+            if (statuses === null) return null
+            silent = failing.filter((c, i) => silentEvery(c, statuses[i]!) && silentEvery(c, headStatus(c)))
+            if (!baseUp.stopped || silent.length === 0) return statuses
+            const more = await askAgain(b, silent, b.bootMs + (Date.now() - askedAt))
+            silent.forEach((c, i) => {
+              const status = more?.answers[i]?.status ?? null
+              statuses[failing.indexOf(c)] = status
+              if (status === null && (more === null || more.stopped)) lost.add(c)
+            })
+            return statuses
+          })
           for (const n of base.notes) notes.add(n)
-          const answered = base.ok && base.value !== null && base.value.some((s) => !isError(s))
-          if (!answered) return { ...first, base }
+          if (base.ok && base.value !== null && up.stopped && silent.length > 0) {
+            const onBase = base.value
+            // When only head's app stopped, the change may be why, so its silence isn't explained away.
+            const list = baseUp.stopped ? silent.filter((c) => !lost.has(c)) : []
+            const more = list.length > 0 ? await askAgain(app, list, tookMs) : null
+            list.forEach((c, i) => {
+              const response = more?.answers[i]
+              if (response && response.status !== null) responses[calls.indexOf(c)] = response
+            })
+            if (more === null || more.stopped) for (const c of silent) if (headStatus(c) === null && onBase[failing.indexOf(c)] === null) lost.add(c)
+          }
+          const seen = { ...first, failing, lost, base }
+          const statusesOnBase = base.ok ? base.value : null
+          if (statusesOnBase === null || !failing.some((c, i) => isError(headStatus(c)) && !isError(statusesOnBase[i]!))) return seen
           // Some are. Head gets what base got, a fresh start and only those calls, before any is a fail.
-          const stopAt = (options.deadline ?? Infinity) - RERUN_RESERVE_MS
-          if (stopAt - Date.now() < tookMs * 1.1) return { ...first, base, again: { late: 'not-started' as const } }
+          if (stopAt - Date.now() < tookMs * 1.1) return { ...seen, again: { late: 'not-started' as const } }
           const refused = await app.restart(stopAt - Date.now())
           const statuses = refused ? null : ((await ask(app, failing, stopAt))?.map((r) => r.status) ?? null)
-          if (statuses === null && Date.now() >= stopAt) return { ...first, base, again: { late: 'cut-short' as const } }
-          return { ...first, base, again: refused ? { refused } : { statuses } }
+          if (statuses === null && Date.now() >= stopAt) return { ...seen, again: { late: 'cut-short' as const } }
+          return { ...seen, again: refused ? { refused } : { statuses } }
         })
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
           return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure }, bootFailureReason(ran.failure))
         }
-        const { responses: answers, bootMs, base, again }: HeadRun = ran.value
+        const { responses: answers, bootMs, failing = [], lost = new Set<RouteCall>(), base, again }: HeadRun = ran.value
         if (answers === null) {
           // The driver is NEAT's: calls that couldn't be made are its side (neat#2238).
           return result('unknown', 'the app booted, but the route calls could not be made', {
@@ -433,14 +491,16 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           ),
         ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
         const at = calls.map((call, i) => ({ call, status: answers[i]?.status ?? null }))
-        // Where each call sits among those base was asked, which are head's errors on routes that aren't new.
-        const nth = new Map(at.filter((r) => isError(r.status) && !isNew(r.call)).map((r, i) => [r.call, i]))
+        // Where each call sits among those base was asked.
+        const nth = new Map(failing.map((call, i) => [call, i]))
         const onBase = (call: RouteCall): number | null => (base?.ok ? (base.value?.[nth.get(call)!] ?? null) : null)
         // Without its prefix, a route's answer may be another route's or a catch-all's. So only an error that
         // base doesn't have says something, by the same rules as for any other route.
         const says = (r: (typeof at)[number]): boolean => isError(r.status) && !isNew(r.call) && !(base?.ok && base.value !== null && isError(onBase(r.call)))
         const unsure = at.filter((r) => r.call.prefixUnknown && !says(r))
-        const asked = at.filter((r) => !unsure.includes(r))
+        // Nobody declared a GET for these, and no answer on either side says nothing about the change.
+        const mute = at.filter((r) => silentEvery(r.call, r.status) && !lost.has(r.call) && !unsure.includes(r) && !isNew(r.call) && base?.ok && base.value !== null && onBase(r.call) === null)
+        const asked = at.filter((r) => !unsure.includes(r) && !mute.includes(r))
         const total = asked.length
         const notCertain = `${unsure.length} not checked for certain, because NEAT can't read the prefix ${unsure.length === 1 ? 'it is' : 'they are'} served under (${named(unsure.map((r) => r.call), false)})`
         const locked = asked
@@ -466,6 +526,21 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
                 uncertainCount: unsure.length,
               }
             : {}),
+          ...(mute.length > 0 ? { unanswered: mute.slice(0, ERRORED_CAP).map((r) => ({ pathTemplate: r.call.pathTemplate })), unansweredCount: mute.length } : {}),
+        }
+        const missed = asked.filter((r) => lost.has(r.call)).map((r) => r.call)
+        if (missed.length > 0) {
+          const say = (who: string): string => `the app stopped answering before ${who} gave an answer, so NEAT didn't check ${missed.length === 1 ? 'it' : 'them'}`
+          appStopped = { full: say(named(missed)), short: say(`${missed.length} ${missed.length === 1 ? 'route' : 'routes'}`) }
+        }
+        if (mute.length > 0) {
+          const say = (who: string): string => `${who} gave no answer on head or on base, which doesn't count: nobody declared a GET for ${mute.length === 1 ? 'it' : 'them'}`
+          silentHandlers = { full: say(named(mute.map((r) => r.call))), short: say(`${mute.length} ${mute.length === 1 ? 'handler' : 'handlers'} that ${mute.length === 1 ? 'serves' : 'serve'} every method`) }
+          // Leaving them out must not make a pass in which no route was checked. An error left over is judged below.
+          if (!asked.some((r) => !isNew(r.call) && r.status !== 404)) {
+            if (unsure.length > 0) notes.add(notCertain)
+            return result('unknown', 'NEAT checked no route: none that somebody declared answered anything but a 404', { ...counts, errored: [], alreadyErroring: 0, outcome: 'none-answered' }, 'nothing-judged')
+          }
         }
         if (total === 0) {
           const why = `called no route it can judge: ${notCertain}`
@@ -548,15 +623,23 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }))
         const first = compared.filter((r) => !isError(r.baseStatus))
         const errored = compared.filter((r, i) => !isError(r.baseStatus) && second !== null && isError(second[nth.get(onHead[i]!.call)!] ?? null))
-        const alreadyErroring = compared.length - first.length
+        const notCompared = compared.filter((r) => r.baseStatus === null)
+        const alreadyErroring = compared.length - first.length - notCompared.length
         const unconfirmed = first.filter((r) => !errored.includes(r))
         const evidence = {
           ...counts,
           errored: errored.slice(0, ERRORED_CAP),
           alreadyErroring,
+          ...(notCompared.length > 0 ? { notCompared: notCompared.slice(0, ERRORED_CAP), notComparedCount: notCompared.length } : {}),
           ...(unconfirmed.length > 0 ? { unconfirmed: unconfirmed.slice(0, ERRORED_CAP) } : {}),
           ...(second ? { rerun: { first: first.length, again: errored.length } } : {}),
         }
+        const unanswered = `${notCompared.length} of ${total} ${noun} ${notCompared.length === 1 ? 'errors' : 'error'} on head and got no answer at all on base, so NEAT can't say whether this change broke ${notCompared.length === 1 ? 'it' : 'them'}: ${named(notCompared)}`
+        if (first.length === 0 && notCompared.length > 0) {
+          const alike = alreadyErroring > 0 ? `. ${alreadyErroring} ${alreadyErroring === 1 ? 'other errors' : 'others error'} on base and head alike` : ''
+          return result('unknown', `${unanswered}${alike}`, { ...evidence, outcome: 'not-compared' }, 'nothing-judged')
+        }
+        if (notCompared.length > 0) notes.add(unanswered)
         if (first.length === 0) {
           return result('judged', `called ${total} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
             ...evidence,
@@ -586,12 +669,13 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       })()
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).
-      const said = [...(uncovered ? [uncovered.full] : []), ...notes]
+      const tails = [uncovered, appStopped, silentHandlers].filter((t) => t !== undefined)
+      const said = [...tails.map((t) => t.full), ...notes]
       const detail = [out.detail, ...said].join('; ')
-      if (!uncovered) return { ...out, detail }
-      const note = (tail: string): string => [...(out.coverage ? [out.coverage.note] : []), tail].join('; ')
-      const full = note(uncovered.full)
-      return { ...out, detail, coverage: { ...out.coverage, note: full.length <= NOTE_MAX ? full : note(uncovered.short) } } as GateProviderResult
+      if (tails.length === 0) return { ...out, detail }
+      const note = (size: 'full' | 'short'): string => [...(out.coverage ? [out.coverage.note] : []), ...tails.map((t) => t[size])].join('; ')
+      const full = note('full')
+      return { ...out, detail, coverage: { ...out.coverage, note: full.length <= NOTE_MAX ? full : note('short') } } as GateProviderResult
     },
   }
 }
