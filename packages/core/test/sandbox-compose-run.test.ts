@@ -43,6 +43,7 @@ async function checkout(qa?: unknown): Promise<string> {
 function docker(answer: (url: string, p: string) => number = () => 200) {
   const sent: string[] = []
   const exec: Exec = async (_cmd, args) => {
+    if (args.includes('/usr/bin/id')) return ok({ stdout: '1000\n' })
     if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
     if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
     if (args[0] === 'inspect') return ok({ stdout: 'true\n' })

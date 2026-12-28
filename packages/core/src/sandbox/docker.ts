@@ -425,6 +425,20 @@ export async function imageRunsAsRoot(exec: Exec, image: string): Promise<boolea
   }
 }
 
+/**
+ * The uid an image's own user has inside it, or null when it doesn't say (sandbox-qa.md section 1). `id` by
+ * its full path, in a container with no network and the run's lockdown.
+ */
+export async function imageUid(exec: Exec, image: string, name: string, id: string): Promise<number | null> {
+  const r = await exec(
+    'docker',
+    ['run', '--rm', '--name', name, '--label', `${SANDBOX_LABEL}=${id}`, '--network', 'none', '--memory', '128m', '--pids-limit', '64', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', '/usr/bin/id', image, '-u'],
+    { timeoutMs: 60_000 },
+  )
+  const uid = r.stdout.trim()
+  return r.code === 0 && /^\d+$/.test(uid) ? Number(uid) : null
+}
+
 // What a program says when it was refused something root would have been allowed.
 const REFUSED = /\bEACCES\b|\bEPERM\b|permission denied|operation not permitted|must be (?:run|started|executed) (?:as|by) root/i
 
@@ -439,4 +453,13 @@ export async function exitedOverForcedUser(exec: Exec, container: string): Promi
   if (exit.stdout.trim() === '126') return false
   const logs = await exec('docker', ['logs', '--tail', '200', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
   return REFUSED.test(`${logs.stdout}\n${logs.stderr}`)
+}
+
+/**
+ * Whether a container with NEAT's own files in `folder` exited because one of them wasn't there
+ * (sandbox-qa.md section 3). Read here, never kept.
+ */
+export async function exitedOverNeatFiles(exec: Exec, container: string, folder: string): Promise<boolean> {
+  const logs = await exec('docker', ['logs', '--tail', '200', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  return `${logs.stdout}\n${logs.stderr}`.includes(`Cannot find module '${folder}/`)
 }

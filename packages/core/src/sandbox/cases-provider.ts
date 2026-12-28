@@ -55,6 +55,7 @@ const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUnknownReason> = 
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
   'user-refused': 'sandbox-unavailable',
+  'setup-failed': 'sandbox-unavailable',
   'port-guessed': 'sandbox-unavailable',
 }
 

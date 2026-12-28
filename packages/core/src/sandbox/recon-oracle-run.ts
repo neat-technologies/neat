@@ -195,6 +195,7 @@ const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'san
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
   'user-refused': 'sandbox-unavailable',
+  'setup-failed': 'sandbox-unavailable',
   'port-guessed': 'sandbox-unavailable',
 }
 
@@ -231,7 +232,7 @@ async function runComposeSide(
   try {
     sinkName = await startSink(exec, network, id)
     if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's ${RECEIVER_FAILED.replace(/^the /, '')}` } }
-    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv } })
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv, folder: OTEL_PREFIX } })
     const root = composeRootService(plan.services)
     const target = boot.services.find((s) => s.name === root.name)
     if (!target || target.state !== 'ready' || target.port === undefined) {
@@ -309,7 +310,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       await stopSink()
       return { failed: LAYER_FAILED }
     }
-    return { image: tag, env: otlpEnv(service), teardown: async () => { await stopSink(); await removeBuild(x, tag, id) } }
+    return { image: tag, folder: OTEL_PREFIX, env: otlpEnv(service), teardown: async () => { await stopSink(); await removeBuild(x, tag, id) } }
   }
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, beforeStart }, async (app) => {

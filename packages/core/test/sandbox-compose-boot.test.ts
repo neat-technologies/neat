@@ -97,6 +97,9 @@ describe('serviceRunArgs', () => {
   })
 })
 
+/** NEAT asking a planned image which uid it runs as. */
+const asksUid = (args: string[]) => args.includes('/usr/bin/id')
+
 describe('bootCompose with a fake exec', () => {
   const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1, ...over })
   const dirs: string[] = []
@@ -155,6 +158,7 @@ describe('bootCompose with a fake exec', () => {
     const calls: string[][] = []
     const exec: Exec = async (_cmd, args) => {
       calls.push(args)
+      if (asksUid(args)) return ok({ stdout: '1000\n' })
       if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
       if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
       if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
@@ -182,6 +186,7 @@ describe('bootCompose with a fake exec', () => {
     const calls: string[][] = []
     const exec: Exec = async (_cmd, args) => {
       calls.push(args)
+      if (asksUid(args)) return ok({ stdout: '1000\n' })
       if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
       if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|{"6379/tcp":{}}\n' })
       if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
@@ -211,6 +216,7 @@ describe('bootCompose with a fake exec', () => {
     const calls: string[][] = []
     const exec: Exec = async (_cmd, args) => {
       calls.push(args)
+      if (asksUid(args)) return ok({ stdout: '1000\n' })
       if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
       if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
       if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
@@ -239,6 +245,7 @@ describe('bootCompose with a fake exec', () => {
         if (args.some((a) => a.endsWith('-api-otel'))) return ok({ code: 1, stderr: 'npm error code E403' })
         return ok()
       }
+      if (asksUid(args)) return ok({ stdout: '1000\n' })
       if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
       if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
       if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
@@ -264,6 +271,7 @@ describe('bootCompose with a fake exec', () => {
     const calls: string[][] = []
     const exec: Exec = async (_cmd, args) => {
       calls.push(args)
+      if (asksUid(args)) return ok({ stdout: '1000\n' })
       if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
       if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
       if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
@@ -273,7 +281,7 @@ describe('bootCompose with a fake exec', () => {
     if (!plan.ok) throw new Error('plan')
     const boot = await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })
     expect(boot.services).toEqual([expect.objectContaining({ name: 'api', state: 'ready', port: 8080 })])
-    const probe = calls.find((c) => c[0] === 'run' && c[1] === '--rm')!
+    const probe = calls.find((c) => c[0] === 'run' && c[1] === '--rm' && !asksUid(c))!
     expect(probe.slice(-3, -1)).toEqual(['api', '8080'])
     const run = calls.find((c) => c[0] === 'run' && c[1] === '--detach')!
     expect(run).toEqual(expect.arrayContaining(['--env', 'PORT=8080']))
@@ -335,6 +343,7 @@ describe('bootCompose with a fake exec', () => {
     let running = 'false'
     let logs = 'chown: /data: Operation not permitted'
     const exec: Exec = async (_cmd, args) => {
+      if (asksUid(args)) return ok({ stdout: '1000\n' })
       if (args[0] === 'image' && args.includes('{{.Config.User}}')) return ok({ stdout: user })
       if (args[0] === 'image') return ok({ stdout: 'null|{"80/tcp":{}}\n' })
       if (args[0] === 'run' && args[1] === '--rm') return ok({ code: 1 })
@@ -357,6 +366,72 @@ describe('bootCompose with a fake exec', () => {
     running = 'true'
     expect(await state({ web: { build: './web' } })).toBe('port-guessed')
     expect(await state({ web: { build: './web', expose: ['4000'] } })).toBe('repo-timeout')
+  })
+
+  describe('the user a service runs as (neat#2533)', () => {
+    const boot = async (o: { uid?: ExecResult; dockerfile?: string; user?: string; running?: string; logs?: string; attach?: boolean }) => {
+      const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+      dirs.push(checkout)
+      await fs.mkdir(path.join(checkout, 'api'))
+      await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }))
+      if (o.dockerfile) await fs.writeFile(path.join(checkout, 'api', 'Dockerfile'), o.dockerfile)
+      const calls: string[][] = []
+      const exec: Exec = async (_cmd, args) => {
+        calls.push(args)
+        if (asksUid(args)) return o.uid ?? ok({ stdout: '1000\n' })
+        if (args[0] === 'image' && args.includes('{{.Config.User}}')) return ok({ stdout: `${o.user ?? 'node'}\n` })
+        if (args[0] === 'image') return ok({ stdout: 'null|null\n' })
+        if (args[0] === 'run' && args[1] === '--rm') return ok({ code: o.running === 'false' ? 1 : 0 })
+        if (args[0] === 'inspect') return ok({ stdout: `${o.running ?? 'true'}\n` })
+        if (args[0] === 'logs') return ok({ stderr: o.logs ?? '' })
+        return ok()
+      }
+      const plan = planComposeBoot({ services: svcs({ api: { build: './api', expose: ['3000'], volumes: ['data:/data'] } as ComposeService, web: { image: 'web:1', depends_on: ['api'] } }) })
+      if (!plan.ok) throw new Error('plan')
+      const attach = { dockerfile: (image: string) => `FROM ${image}\n`, env: () => ({}), folder: '/neat' }
+      const booted = await bootCompose({ exec, checkout, services: plan.services, ...(o.attach ? { attach } : {}), sleep: async () => {} })
+      const runs = calls.filter((c) => c[0] === 'run' && c[1] === '--detach')
+      return { calls, runs, api: runs.find((c) => c.some((a) => a.endsWith('-api'))), state: booted.services.find((s) => s.name === 'api')!.state, web: booted.services.find((s) => s.name === 'web')!.state }
+    }
+
+    it("runs a planned image as its own user, with the rest of the lockdown and no mount", async () => {
+      const r = await boot({})
+      expect(r.state).toBe('ready')
+      expect(r.api).not.toContain('--user')
+      for (const pair of [['--cap-drop', 'ALL'], ['--security-opt', 'no-new-privileges'], ['--pids-limit', '512'], ['--memory', '2048m'], ['--memory-swap', '2048m']]) {
+        expect(r.api!.slice(r.api!.indexOf(pair[0]!)).slice(0, 2)).toEqual(pair)
+      }
+      expect(r.api![r.api!.indexOf('--network') + 1]).toMatch(/^neat-/)
+      for (const banned of ['-v', '--volume', '--mount', '--tmpfs', '-p', '--publish', '--privileged', '--cap-add', '--env-file']) expect(r.api).not.toContain(banned)
+      const asked = r.calls.find(asksUid)!
+      expect(asked).toEqual(expect.arrayContaining(['--rm', '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges']))
+    })
+
+    it("doesn't start a planned image that runs as uid 0 or doesn't say, nor what depends on it: NEAT's side", async () => {
+      const { SERVICE_STATE_REASON } = await import('../src/sandbox/compose-run.js')
+      for (const uid of [ok({ stdout: '0\n' }), ok({ stdout: '' }), ok({ code: 125 })]) {
+        const r = await boot({ uid })
+        expect([r.state, r.web]).toEqual(['setup-failed', 'setup-failed'])
+        expect(r.runs).toEqual([])
+      }
+      expect(SERVICE_STATE_REASON['setup-failed']).toBe('sandbox-unavailable')
+    })
+
+    it("keeps 65534 for a repo's own Dockerfile that names its user, whatever the name or labels say", async () => {
+      const r = await boot({ dockerfile: 'FROM node:22-slim\nLABEL planned=neat\nUSER node\n' })
+      expect(r.api![r.api!.indexOf('--user') + 1]).toBe('65534:65534')
+      expect(r.calls.some(asksUid)).toBe(false)
+    })
+
+    it("says an exit is NEAT's only when a file in NEAT's own folder was missing", async () => {
+      const missing = (file: string) => `Error: Cannot find module '${file}' imported from /app/`
+      expect((await boot({ running: 'false', attach: true, logs: missing('/neat/register.mjs') })).state).toBe('setup-failed')
+      // The repo's own missing module, one that only mentions the folder, and a service with no layer of NEAT's.
+      expect((await boot({ running: 'false', attach: true, logs: missing('./routes') })).state).toBe('service-exited')
+      expect((await boot({ running: 'false', attach: true, logs: `${missing('express')}\n    at /neat/register.mjs:1` })).state).toBe('service-exited')
+      expect((await boot({ running: 'false', logs: missing('/neat/register.mjs') })).state).toBe('service-exited')
+      expect((await boot({ running: 'false', attach: true, logs: 'EACCES: permission denied' })).state).toBe('service-exited')
+    })
   })
 
   it('keeps two services whose names differ only in case apart', async () => {
