@@ -7887,12 +7887,16 @@ describe('Publish system contract (ADR-052)', () => {
       expect(df).toContain(`COPY --from=builder /repo/packages/${p}/node_modules ./packages/${p}/node_modules`)
       expect(df).toMatch(new RegExp(`mkdir -p[^&]*packages/${p}/node_modules`))
     }
-    for (const [workflow, push] of [['image-build.yml', 'push=true'], ['release-finish.yml', 'push: true']] as const) {
-      const yml = readFileSync(join(REPO_ROOT, '.github/workflows', workflow), 'utf8')
-      const check = yml.indexOf('scripts/check-image.mjs neat-image-check')
-      expect(check, workflow).toBeGreaterThan(-1)
-      expect(check, workflow).toBeLessThan(yml.indexOf(push))
-    }
+    const build = readFileSync(join(REPO_ROOT, '.github/workflows/image-build.yml'), 'utf8')
+    const check = build.indexOf('scripts/check-image.mjs neat-image-check')
+    expect(check).toBeGreaterThan(-1)
+    expect(check).toBeLessThan(build.indexOf('push=true'))
+    // It also runs on pull requests, which must only read: a release passes the right to push in.
+    expect(build).not.toMatch(/^\s*permissions:/m)
+    const finish = readFileSync(join(REPO_ROOT, '.github/workflows/release-finish.yml'), 'utf8')
+    expect(finish).toMatch(/uses:\s*\.\/\.github\/workflows\/image-build\.yml/)
+    expect(finish).toMatch(/uses:\s*\.\/\.github\/workflows\/container-image\.yml/)
+    expect(finish).not.toMatch(/build-push-action/)
   })
 
   it('publish workflow runs an auth smoke against the published image (ADR-073 §3 + container-publish)', () => {

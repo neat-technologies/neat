@@ -38,7 +38,8 @@ jobs:
   # Building arm64 under QEMU on the amd64 runner took 18 minutes for `npm ci`
   # alone and timed out the v0.12.0 publish, so emulation is gone. arm64 ships so
   # `docker run` works on Apple Silicon (#821). Layers cache per architecture in
-  # the GitHub Actions cache.
+  # the GitHub Actions cache. It asks for no permissions of its own: a release
+  # passes the right to push packages in, and a pull request run can only read.
   image_build:
     strategy:
       fail-fast: true
@@ -52,9 +53,6 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: write
     env:
       # Empty on a manual run and on a pull request, which build and check only.
       TAG: ${{ inputs.tag }}

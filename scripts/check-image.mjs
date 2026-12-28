@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Checks a built container image before it is pushed (publish-system.md, "Image check"):
 //   node scripts/check-image.mjs <image>
-// It starts each command the image ships, and compares every dependency a shipped package declares with the version
+// It starts each command the image ships, asks the daemon for the graph with and without its token, and compares every dependency a shipped package declares with the version
 // that package would load. A wrong version can start fine and fail later, so starting the commands isn't enough.
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -86,8 +86,15 @@ else {
   for (const end = Date.now() + 60_000; !up && Date.now() < end; await sleep(1000)) {
     up = await fetch(`http://127.0.0.1:${port}/health`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false)
   }
-  if (up) ok('neatd start serves /health')
-  else {
+  if (up) {
+    ok('neatd start serves /health')
+    // ADR-073 section 3: the graph needs the token.
+    const graph = (headers) =>
+      fetch(`http://127.0.0.1:${port}/graph`, { headers, signal: AbortSignal.timeout(10_000) }).then((r) => String(r.status), (e) => e.message)
+    const [without, mistaken, right] = [await graph({}), await graph({ authorization: 'Bearer wrong' }), await graph({ authorization: `Bearer ${token}` })]
+    if (without === '401' && mistaken === '401' && right === '200') ok('/graph answers 401 without the token or with a wrong one, and 200 with it')
+    else bad(`/graph answers 401 without the token or with a wrong one, and 200 with it (got ${without}, ${mistaken}, ${right})`)
+  } else {
     const logs = docker(['logs', id])
     bad('neatd start serves /health', logs.err || logs.out)
   }
