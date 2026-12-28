@@ -126,10 +126,12 @@ describe('every unknown carries a reason and a side (neat#2238)', () => {
   })
 
   it('names a reason for every way a boot can fail', () => {
-    const all: BootFailure[] = ['no-docker', 'bad-qa-config', 'no-plan', 'no-start-command', 'context-failed', 'build-failed', 'build-timed-out', 'start-failed', 'app-exited', 'sandbox-failed', 'not-ready', 'port-guessed']
+    const all: BootFailure[] = ['no-docker', 'bad-qa-config', 'no-plan', 'no-start-command', 'context-failed', 'build-failed', 'build-timed-out', 'start-failed', 'app-exited', 'user-refused', 'sandbox-failed', 'not-ready', 'port-guessed', 'outside-repo']
     for (const f of all) expect(GATE_UNKNOWN_REASON_SIDE[bootFailureReason(f)], f).toBeDefined()
     // NEAT's own git listing of the checkout failing is NEAT's; no answer on NEAT's guessed port is the repo's to say (neat-c7).
     expect(GATE_UNKNOWN_REASON_SIDE[bootFailureReason('context-failed')]).toBe('neat')
-    expect(bootFailureReason('port-guessed')).toBe('no-runtime-plan')
+    expect(bootFailureReason('port-guessed')).toBe('sandbox-unavailable')
+    expect(bootFailureReason('outside-repo')).toBe('sandbox-unavailable')
+    expect(bootFailureReason('user-refused')).toBe('sandbox-unavailable')
   })
 })

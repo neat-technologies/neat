@@ -31,6 +31,7 @@ import {
   type RefRegistry,
   type StaticLayer,
 } from '../ref-registry.js'
+import { forgetTree } from '../copy-links.js'
 import { defaultCloneCommit, scrubCloneToken, type CloneCommit } from '../connectors/hosted-repos.js'
 import { preserveRuntimeAttributes } from './candidate-stage.js'
 import { extractFromDirectory } from './index.js'
@@ -157,6 +158,7 @@ export async function buildStaticLayer(input: BuildLayerInput): Promise<StaticLa
     })
     return { graph, extractionErrors: result.extractionErrors, skippedFiles: result.skippedFiles }
   } finally {
+    forgetTree(tmp)
     await fs.rm(tmp, { recursive: true, force: true }).catch(() => {})
   }
 }

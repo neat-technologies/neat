@@ -16,6 +16,7 @@ import {
   type StatedConditionInput,
   BLAST_RADIUS_WARNS_TEXT,
   blastRadiusWarns,
+  gateCoverageEmptyText,
   blockingConditions,
 } from '@neat.is/types'
 import type { HttpClient } from '../client.js'
@@ -47,7 +48,10 @@ export async function gateVerdict(client: HttpClient, input: GateVerdictInput): 
   const notPassing = blockingConditions(v).filter((c) => c.status !== 'pass')
   // The wire name stays `security`; what an agent reads says what it measures (ADR-291).
   const label = (name: string): string => (name === 'security' ? 'security (dependency advisories only)' : name)
-  const lines = v.conditions.map((c) => `  • ${c.status === 'unknown' ? 'not run' : c.status}  ${label(c.name)}: ${c.detail}${blastRadiusWarns(v, c) ? ` ${BLAST_RADIUS_WARNS_TEXT}` : ''}`)
+  // A pass that checked nothing says so before its detail (neat-infra#757).
+  const statusWord = (c: (typeof v.conditions)[number]): string =>
+    c.status === 'unknown' ? 'not run' : c.status === 'pass' && c.coverage?.empty ? `pass, ${gateCoverageEmptyText(c.name, c.coverage.empty)}` : c.status
+  const lines = v.conditions.map((c) => `  • ${statusWord(c)}  ${label(c.name)}: ${c.detail}${blastRadiusWarns(v, c) ? ` ${BLAST_RADIUS_WARNS_TEXT}` : ''}`)
   if (v.findings.length > 0) lines.push(`  ${v.findings.length} finding(s) a fix can target.`)
   if (run.testsSource === 'attested') lines.push('  The tests outcome was attested by the caller (--tests), not run by NEAT.')
   // Only the count: a verdict may be posted on a public PR (ADR-310).

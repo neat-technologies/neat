@@ -31,9 +31,16 @@ import {
   type GateTestNeeds,
   gateTestFields,
   GateConditionNameSchema,
+  GateCoverageEmptySchema,
+  ReconReplaySetSchema,
+  ReconReproOutcomeSchema,
+  type GateCoverageEmpty,
+  type ReconReplaySet,
+  type ReconReproOutcome,
 } from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
+import { reconFindingId } from './sandbox/recon-repro.js'
 import { readSubject as readSubjectDefault } from './recon-subject.js'
 
 export { ReconDispatchSchema, type ReconDispatch }
@@ -46,6 +53,8 @@ export interface WorkerCoverage {
   note: string
   covered?: number
   total?: number
+  /** Only on a pass that checked nothing (no-regression-gate.md section 5, neat-infra#757). */
+  empty?: GateCoverageEmpty
 }
 
 export interface WorkerCondition {
@@ -76,7 +85,19 @@ export interface TerminalCallback {
   cases?: Omit<CasesEvidence, 'cases'> & { cases: WorkerCase[] }
   /** The `ui-replay` check's per-flow evidence (recon-worker.md rule 7, neat-infra#701). */
   uiFlows?: UiReplayEvidence
+  /** Each fetched finding the gate replayed, with its outcome (recon-worker.md rule 12). */
+  findings?: WorkerFindingOutcome[]
+  /** Base's suite set `recon-repro: warn`; only ever beside `findings`, and absent means required (recon-worker.md rule 12). */
+  findingsAdvisory?: true
 }
+
+export interface WorkerFindingOutcome {
+  id: string
+  outcome: ReconReproOutcome
+}
+
+/** Filed by the control plane from the findings' outcomes, and refused from the worker (recon-worker.md rule 12). */
+const CONTROL_PLANE_CONDITIONS: ReadonlySet<string> = new Set(['recon-agent', 'recon-repro'])
 
 /** Time kept back from the deadline for the terminal callback after the gate is stopped. */
 export const CALLBACK_RESERVE_MS = 60_000
@@ -139,9 +160,9 @@ const BUILTIN_NAMES: ReadonlySet<string> = new Set(GateConditionNameSchema.optio
 export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const advisory = new Set(record.advisory ?? [])
   const all = record.verdict.conditions
-  const sendable = all.filter((c) => CONDITION_NAME.test(c.name))
+  const sendable = all.filter((c) => CONDITION_NAME.test(c.name) && !CONTROL_PLANE_CONDITIONS.has(c.name))
   const mapped = sendable.map((c): WorkerCondition => {
-    const coverage = coverageOf(c.coverage)
+    const coverage = coverageOf(c.coverage, c.status)
     // The reason, never the detail: the control plane stores no free text (neat-infra recon-runs rule 10).
     // A built-in in `advisory` (an advisory blast radius, ADR-325) stays `oracle`, and says so when it
     // failed: a pass counts either way, so it carries nothing a control plane might not take. A
@@ -157,7 +178,8 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
       ...(c.status === 'unknown' ? gateTestFields(c) : {}),
     }
   })
-  if (mapped.length === all.length && mapped.length <= MAX_CONDITIONS) return mapped
+  const owned = all.filter((c) => !CONTROL_PLANE_CONDITIONS.has(c.name))
+  if (mapped.length === owned.length && mapped.length <= MAX_CONDITIONS) return mapped
   return [...mapped.slice(0, MAX_CONDITIONS - 1), { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }]
 }
 
@@ -182,14 +204,24 @@ export const MAX_CASES = 200
 
 /**
  * A condition's coverage note as the control plane takes it (recon-worker.md rule 6): one line of at most 200
- * characters, counts that are whole and `covered` never above `total`. Undefined when it couldn't take it.
+ * characters, counts that are whole and `covered` never above `total`, and `empty` only on a pass. Undefined when
+ * it couldn't take it.
  */
-export function coverageOf(c: { note?: unknown; covered?: unknown; total?: unknown } | undefined): WorkerCoverage | undefined {
+export function coverageOf(
+  c: { note?: unknown; covered?: unknown; total?: unknown; empty?: unknown } | undefined,
+  status?: 'pass' | 'fail' | 'unknown',
+): WorkerCoverage | undefined {
   if (!c || !line(c.note, 200)) return undefined
   const whole = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= MAX_COUNT
   if ((c.covered !== undefined && !whole(c.covered)) || (c.total !== undefined && !whole(c.total))) return undefined
   if (whole(c.covered) && whole(c.total) && c.covered > c.total) return undefined
-  return { note: c.note, ...(whole(c.covered) ? { covered: c.covered } : {}), ...(whole(c.total) ? { total: c.total } : {}) }
+  const empty = status === 'pass' ? GateCoverageEmptySchema.safeParse(c.empty) : undefined
+  return {
+    note: c.note,
+    ...(whole(c.covered) ? { covered: c.covered } : {}),
+    ...(whole(c.total) ? { total: c.total } : {}),
+    ...(empty?.success ? { empty: empty.data } : {}),
+  }
 }
 
 /**
@@ -399,7 +431,14 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
   const phase = (p: WorkerPhase) => callback({ phase: p })
   const finish = async (t: TerminalCallback): Promise<number> => {
     if (await callback(t as unknown as Record<string, unknown>)) return 0
-    // ui-replay's per-flow evidence is the newest thing a callback carries: a control plane that doesn't take it yet
+    // Base's `warn` is the newest field: a control plane that doesn't take it gets the rest whole, and files
+    // `recon-repro` required, as it did before. No later fallback carries it (recon-worker.md rule 12).
+    if (lastStatus === 400 && t.findingsAdvisory !== undefined) {
+      const { findingsAdvisory: _advisory, ...rest } = t
+      if (await callback(rest)) return 0
+      t = rest
+    }
+    // ui-replay's per-flow evidence is the next newest thing a callback carries: a control plane that doesn't take it yet
     // keeps the rest (neat-infra#701).
     if (lastStatus === 400 && t.uiFlows !== undefined) {
       const { uiFlows: _uiFlows, ...rest } = t
@@ -417,6 +456,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       t.workflows !== undefined ||
       t.cases !== undefined ||
       t.uiFlows !== undefined ||
+      t.findings !== undefined ||
       (t.conditions ?? []).some((c) => c.coverage !== undefined || c.reason !== undefined || c.testRunner !== undefined || c.testNeeds !== undefined || c.advisory !== undefined)
     if (lastStatus !== 400 || !extras) return 1
     err('neat recon worker: the control plane refused the evidence, so the conditions are sent without it\n')
@@ -429,6 +469,12 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
         ? { conditions: t.conditions.map(({ coverage: _coverage, reason: _reason, testRunner: _runner, testNeeds: _needs, advisory, ...c }) => (advisory ? { ...c, source: 'agent' as const } : c)) }
         : {}),
       ...(t.directives ? { directives: t.directives } : {}),
+    }
+    // The outcomes are dropped last: only a control plane that takes them dispatches findings, so a 400 is more
+    // likely about something else, and without them the control plane files `recon-repro` unknown (rule 12).
+    if (t.findings !== undefined) {
+      if (await callback({ ...plain, findings: t.findings })) return 0
+      if (lastStatus !== 400) return 1
     }
     return (await callback(plain)) ? 0 : 1
   }
@@ -488,6 +534,30 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       }
     }
 
+    // An agent pass's findings, when the attempt holds any (recon-worker.md rule 12). Written outside the
+    // checkout, so code under test never reads them. Nothing fetched means nothing replayed, never a fault.
+    const findingsArgs: string[] = []
+    let fetchedIds: ReadonlySet<string> = new Set()
+    if (dispatch.findings) {
+      // Only from the control plane's own origin: the run's credential goes nowhere else (rule 12).
+      const got = sameOrigin(dispatch.findings.url, dispatch.callbackUrl)
+        ? await fetchFindings(dispatch.findings.url, auth, doFetch)
+        : "their address is not the control plane's"
+      if (typeof got === 'string') {
+        err(`neat recon worker: the agent's findings were not replayed: ${got}\n`)
+      } else {
+        // A name with a space, which no repository name has: the checkout sits beside it, named after the repository.
+        const file = path.join(work, 'agent findings.json')
+        const written = await fs.writeFile(file, JSON.stringify(got), { mode: 0o600 }).then(() => true, () => false)
+        if (written) {
+          findingsArgs.push('--findings', file)
+          fetchedIds = new Set(got.findings.map((f) => reconFindingId(f)))
+        } else {
+          err("neat recon worker: the agent's findings were not replayed: they could not be written\n")
+        }
+      }
+    }
+
     await phase('exercise')
     const cli = deps.cliEntry ?? defaultCliEntry()
     if (!cli) return finish({ completed: true, reason: 'sandbox-unavailable' })
@@ -504,6 +574,8 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       NEAT_GATE_PROGRESS: '1',
       NEAT_GATE_DEADLINE: String(gateDeadline),
       NEAT_GATE_SCOPE: dispatch.scope === 'full' ? 'full' : 'blast-radius',
+      // A relaxation is taken only from a known base, and never when the dispatch says otherwise (rule 5).
+      NEAT_GATE_SUITE_FROM: dispatch.baseCommit && dispatch.suiteFrom === undefined ? 'base' : 'none',
     }
     const watch = progressWatch({ now, send: (p) => callback({ phase: 'exercise', progress: p }) })
     // The project's own ceilings, only those it set: an unset one is measured at its default and warns (ADR-325).
@@ -511,7 +583,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       ...(dispatch.blastRadius?.maxFiles !== undefined ? ['--max-files', String(dispatch.blastRadius.maxFiles)] : []),
       ...(dispatch.blastRadius?.maxServices !== undefined ? ['--max-services', String(dispatch.blastRadius.maxServices)] : []),
     ]
-    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, ...ceilings, '--json'], {
+    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, ...ceilings, ...findingsArgs, '--json'], {
       cwd: repo,
       timeoutMs: budget,
       env,
@@ -549,6 +621,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const cases = casesOf(parsed)
     const uiFlows = uiFlowsOf(parsed)
     for (const why of [workflows.why, cases.why, uiFlows.why]) if (why) err(`neat recon worker: ${why}, so it was not sent\n`)
+    const findings = findingOutcomesOf(parsed, fetchedIds)
     return finish({
       completed: true,
       conditions: conditionsOf(parsed),
@@ -556,6 +629,8 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       ...(workflows.workflows ? { workflows: workflows.workflows } : {}),
       ...(cases.cases ? { cases: cases.cases } : {}),
       ...(uiFlows.uiFlows ? { uiFlows: uiFlows.uiFlows } : {}),
+      // A relaxation is taken only from a known base: one the dispatch names (rule 12).
+      ...(findings.length > 0 ? { findings, ...(dispatch.baseCommit ? findingsAdvisoryOf(parsed) : {}) } : {}),
     })
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
@@ -647,6 +722,86 @@ async function resolveCloneUrl(dispatch: ReconDispatch, auth: Record<string, str
   }
 }
 
+/**
+ * The subject's findings as a replay set (at most 100), or why there are none to replay (recon-worker.md rule 12):
+ * 404 none held, 410 the steps were released, anything else a refusal or an answer outside the shape.
+ */
+export async function fetchFindings(url: string, auth: Record<string, string>, doFetch: typeof fetch): Promise<ReconReplaySet | string> {
+  try {
+    // A redirect is refused, so the run's credential is never sent on to another address.
+    const res = await doFetch(url, { headers: auth, redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+    if (res.status === 404) return 'the control plane holds none for this attempt'
+    if (res.status === 410) return 'their steps were released'
+    if (!res.ok) return `the control plane answered ${res.status}`
+    const text = await readCapped(res, FINDINGS_MAX_BYTES)
+    if (text === null) return `the answer was over ${FINDINGS_MAX_BYTES / (1024 * 1024)} MB`
+    let body: unknown = null
+    try {
+      body = JSON.parse(text)
+    } catch {
+      body = null
+    }
+    const parsed = ReconReplaySetSchema.safeParse(body)
+    return parsed.success ? parsed.data : 'the answer was not a replay set of at most 100 findings'
+  } catch {
+    return 'the control plane could not be reached'
+  }
+}
+
+/** `findingsAdvisory` when the gate ran `recon-repro` as advisory, which only base's suite can set (rule 12). */
+export function findingsAdvisoryOf(record: GateRunRecord): { findingsAdvisory?: true } {
+  return Array.isArray(record.advisory) && record.advisory.includes('recon-repro') ? { findingsAdvisory: true } : {}
+}
+
+/**
+ * Each fetched finding the gate replayed, with its outcome, from `recon-repro`'s evidence (recon-worker.md rule 12).
+ * Only ids the worker fetched, each once.
+ */
+export function findingOutcomesOf(record: GateRunRecord, fetched: ReadonlySet<string>): WorkerFindingOutcome[] {
+  const evidence = record.sandbox?.['recon-repro'] as { findings?: Array<{ id?: unknown; outcome?: unknown }> } | undefined
+  const out: WorkerFindingOutcome[] = []
+  const seen = new Set<string>()
+  for (const f of evidence?.findings ?? []) {
+    const outcome = ReconReproOutcomeSchema.safeParse(f.outcome)
+    if (typeof f.id !== 'string' || !fetched.has(f.id) || seen.has(f.id) || !outcome.success) continue
+    seen.add(f.id)
+    out.push({ id: f.id, outcome: outcome.data })
+  }
+  return out
+}
+
+/** The most of a findings answer the worker reads: 100 findings of 50 steps each, with room for request bodies. */
+export const FINDINGS_MAX_BYTES = 16 * 1024 * 1024
+
+/** A response body as text, or null once it passes `max` bytes (read no further). */
+async function readCapped(res: Response, max: number): Promise<string | null> {
+  const declared = Number(res.headers.get('content-length') ?? NaN)
+  if (Number.isFinite(declared) && declared > max) return null
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > max) {
+      await reader.cancel().catch(() => undefined)
+      return null
+    }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin
+  } catch {
+    return false
+  }
+}
+
 async function fetchTestData(dispatch: ReconDispatch, auth: Record<string, string>, ask: { names: string[]; database: boolean }, doFetch: typeof fetch): Promise<'ok' | 'ended' | 'failed'> {
   try {
     const res = await doFetch(dispatch.testData.url, {
@@ -724,5 +879,8 @@ export async function runReconWorkerCommand(argv: string[], deps: WorkerDeps = {
     err('neat recon worker: no run credential\n')
     return 64
   }
+  // The dispatch and the credential are in memory now, and nothing reads the files again, so they are
+  // removed before any container is built. A file on a read-only mount stays, and the run goes on.
+  for (const file of [tokenFile, dispatchFile]) if (file) await fs.rm(file, { force: true }).catch(() => undefined)
   return runReconWorker(dispatch, token, { ...deps, err })
 }

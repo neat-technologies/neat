@@ -1,0 +1,85 @@
+✔ adds (0.677791ms)
+✖ top fails (0.199608ms)
+▶ cart
+  ✔ totals (0.171759ms)
+  ✖ rounds # half (0.140994ms)
+  ▶ tax
+    ✖ is added (0.954104ms)
+  ✖ tax (1.157147ms)
+✖ cart (1.910938ms)
+⚠ later (0.124417ms) # TODO
+file:///app/nt/b.test.mjs:1
+throw new Error("load")
+      ^
+
+Error: load
+    at file:///app/nt/b.test.mjs:1:7
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.24.0
+✖ b.test.mjs (37.001931ms)
+ℹ tests 7
+ℹ suites 2
+ℹ pass 2
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 1
+ℹ duration_ms 74.309863
+
+✖ failing tests:
+
+test at a.test.mjs:3:1
+✖ top fails (0.199608ms)
+  Error: boom the message
+      at TestContext.<anonymous> (file:///app/nt/a.test.mjs:3:29)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Test.postRun (node:internal/test_runner/test:1572:19)
+      at Test.run (node:internal/test_runner/test:1497:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3)
+
+test at a.test.mjs:4:42
+✖ rounds # half (0.140994ms)
+  Error: boom the message
+      at TestContext.<anonymous> (file:///app/nt/a.test.mjs:4:72)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Suite.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Test.postRun (node:internal/test_runner/test:1572:19)
+      at Test.run (node:internal/test_runner/test:1497:12)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1935:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7)
+
+test at a.test.mjs:4:120
+✖ is added (0.954104ms)
+  Error: boom the message
+      at TestContext.<anonymous> (file:///app/nt/a.test.mjs:4:145)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.start (node:internal/test_runner/test:1292:17)
+      at node:internal/test_runner/test:1933:71
+      at node:internal/per_context/primordials:504:82
+      at new Promise (<anonymous>)
+      at new SafePromise (node:internal/per_context/primordials:478:3)
+      at node:internal/per_context/primordials:504:9
+      at Array.map (<anonymous>)
+
+test at a.test.mjs:5:1
+⚠ later (0.124417ms) # TODO
+  Error: boom the message
+      at TestContext.<anonymous> (file:///app/nt/a.test.mjs:5:37)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Suite.postRun (node:internal/test_runner/test:1572:19)
+      at Suite.run (node:internal/test_runner/test:1951:10)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7)
+
+test at b.test.mjs:1:1
+✖ b.test.mjs (37.001931ms)
+  'test failed'

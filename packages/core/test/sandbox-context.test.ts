@@ -3,11 +3,11 @@ import { execFileSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { GateContext } from '../src/gate-providers.js'
+import { evaluateGateProviders, type GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { NodeType } from '@neat.is/types'
 import { clearIgnoreCache } from '../src/extract/gitignore.js'
-import { BuildContextError, copyBuildContext } from '../src/sandbox/context.js'
+import { BuildContextError, copyBuildContext, envNote, markWrittenFromTree } from '../src/sandbox/context.js'
 import { imageRunsAsRoot, labelStages, labelStagesIfSafe, removeBuild, STAGES_NOT_LABELLED, UNPRIVILEGED_USER, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
@@ -86,12 +86,26 @@ describe('the filtered copy a build reads', () => {
     expect(await copied(path.join(out, 'ctx'))).toEqual(['.gitignore', 'pkg/.gitignore', 'pkg/index.js'])
   })
 
-  it('copies a symbolic link as a link, never the file it points at', async () => {
+  it('copies no env file from a directory git does not know, and only the examples from one the gate wrote from a commit', async () => {
+    for (const rel of ['.env', '.env.example', 'tests/api/.env']) await write(rel)
+    expect(await copyBuildContext(dir, path.join(out, 'plain'))).toMatchObject({ envCopied: [], envLeftOut: [] })
+    expect(await copied(path.join(out, 'plain'))).toEqual([])
+    markWrittenFromTree(dir)
+    expect(await copyBuildContext(dir, path.join(out, 'tree'))).toMatchObject({ envCopied: ['.env.example'], envLeftOut: ['.env', 'tests/api/.env'] })
+    expect(await copied(path.join(out, 'tree'))).toEqual(['.env.example'])
+  })
+
+  it('copies a symbolic link that stays inside as a link, and leaves out and names one that leads outside', async () => {
     const outside = path.join(out, 'host-secret')
     await fs.writeFile(outside, 'secret')
-    await fs.symlink(outside, path.join(dir, 'link'))
-    await copyBuildContext(dir, path.join(out, 'ctx'))
-    expect((await fs.lstat(path.join(out, 'ctx', 'link'))).isSymbolicLink()).toBe(true)
+    await write('real/a.txt')
+    for (const [name, target] of [['stays', 'real/a.txt'], ['real/up', '../real'], ['absolute', outside], ['climbs', '../x'], ['here', '.'], ['through', 'here/../..'], ['dangling', 'gone']] as const) await fs.symlink(target, path.join(dir, name))
+    const report = await copyBuildContext(dir, path.join(out, 'ctx'))
+    expect(await copied(path.join(out, 'ctx'))).toEqual(['dangling', 'here', 'real/a.txt', 'real/up', 'stays'])
+    for (const kept of ['stays', 'real/up', 'here', 'dangling']) expect((await fs.lstat(path.join(out, 'ctx', kept))).isSymbolicLink(), kept).toBe(true)
+    expect(report.linksLeftOut).toEqual(['absolute', 'climbs', 'through'])
+    expect(envNote(report)).toBe('3 symbolic links leaving the checkout not copied: absolute, climbs, through')
+    expect(envNote(report)).not.toContain(out)
   })
 
   describe('in a git checkout', () => {
@@ -124,6 +138,47 @@ describe('the filtered copy a build reads', () => {
       git('init', '-q')
       for (const rel of ['server.js', 'deploy.pem', 'certs/server.pem']) await write(rel)
       await copyBuildContext(dir, path.join(out, 'ctx'))
+      expect(await copied(path.join(out, 'ctx'))).toEqual(['server.js'])
+    })
+
+    it('copies the committed examples only, never a real env file by any name, and says both', async () => {
+      git('init', '-q')
+      const kept = ['.env.example', 'app/.env.local.template']
+      const left = ['.env', '.env.example.local', '.env.test', 'app/.env.production', 'test/fixtures/.env']
+      for (const rel of [...kept, ...left]) await write(rel)
+      git('add', '-A', '-f')
+      await write('.env.sample', 'untracked')
+      await write('.env.local', 'untracked')
+      const report = await copyBuildContext(dir, path.join(out, 'ctx'))
+      expect(await copied(path.join(out, 'ctx'))).toEqual(kept)
+      expect(report.envLeftOut).toEqual(left)
+      expect(envNote(report)).toBe('2 committed example env files used in the sandbox: .env.example, app/.env.local.template; 5 committed env files left out of the sandbox: .env, .env.example.local, .env.test, app/.env.production, test/fixtures/.env')
+    })
+
+    it('says so on a check that never mentions env files itself, and once on one that does', async () => {
+      git('init', '-q')
+      await write('.env.example')
+      git('add', '-A', '-f')
+      const note = '1 committed example env file used in the sandbox: .env.example'
+      const provider = (name: string, detail: string) => ({
+        name, required: true, run: async () => {
+          await copyBuildContext(dir, path.join(out, name))
+          return { name, status: 'unknown' as const, detail }
+        },
+      })
+      const ctx = { baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] }
+      const { evaluated } = await evaluateGateProviders([provider('silent', 'no'), provider('says', `no; ${note}`)], ctx)
+      expect(evaluated.map((e) => e.condition.detail)).toEqual([`no; ${note}`, `no; ${note}`])
+    })
+
+    it("leaves out a linked worktree's .git file, which names a host path", async () => {
+      git('init', '-q')
+      await write('server.js')
+      git('add', '-A')
+      git('-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-qm', 'x')
+      const linked = path.join(out, 'linked')
+      git('worktree', 'add', '-q', linked)
+      await copyBuildContext(linked, path.join(out, 'ctx'))
       expect(await copied(path.join(out, 'ctx'))).toEqual(['server.js'])
     })
 

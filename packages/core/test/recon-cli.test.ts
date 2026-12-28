@@ -231,6 +231,16 @@ describe('neat recon: local', () => {
     expect(await runReconCommand([], deps({ env: {}, gate }).d)).toBe(0)
   })
 
+  it('names a pass that checked nothing in its output (neat-infra#757)', async () => {
+    const empty = {
+      ...record(true),
+      verdict: { conditions: [{ name: 'ui', status: 'pass', detail: 'no pages to visit', coverage: { note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' } }], findings: [], passed: true },
+    }
+    const { d, out } = deps({ gate: async (_a: string[], io: { out: (s: string) => void }) => { io.out(JSON.stringify(empty)); return 0 } })
+    expect(await runReconCommand(['--local'], d)).toBe(0)
+    expect(out.join('')).toContain('empty   ui (no pages were opened)')
+  })
+
   it('exits 1 on no verdict, and 2 when the gate says misuse', async () => {
     expect(await runReconCommand(['--local'], deps({ gate: async () => 1 }).d)).toBe(1)
     expect(await runReconCommand(['--local'], deps({ gate: async () => 2 }).d)).toBe(2)

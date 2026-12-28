@@ -73,7 +73,7 @@ export function peerRouteTarget(
   const requestPath = serverRequestPath(span)
   if (!requestPath || !graph.hasNode(peerServiceId)) return undefined
   const name = (graph.getNodeAttributes(peerServiceId) as { name?: string }).name
-  return name ? findRouteNodeByRequestPath(graph, name, span.httpMethod, requestPath) : undefined
+  return name ? findRouteNodeByRequestPath(graph, name, span.httpMethod, requestPath, { pages: false }) : undefined
 }
 
 // The service a loopback HTTP call reached (#1969). `localhost:3102` names no
@@ -94,7 +94,7 @@ export function loopbackServiceTarget(graph: NeatGraph, span: ParsedSpan): strin
   })
   const owners = new Set<string>()
   for (const svc of services) {
-    const route = findRouteNodeByRequestPath(graph, svc, span.httpMethod, requestPath)
+    const route = findRouteNodeByRequestPath(graph, svc, span.httpMethod, requestPath, { pages: false })
     if (!route) continue
     for (const edgeId of graph.inboundEdges(route)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge

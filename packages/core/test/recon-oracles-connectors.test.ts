@@ -157,6 +157,7 @@ describe('the stub in the oracle run, with Docker scripted', () => {
         if (format.includes('IPAddress')) return ok({ stdout: args[3]!.includes('mailer') ? '172.20.0.9 \n' : '172.20.0.5 \n' })
         return ok({ stdout: format.includes('ExitCode') ? 'true 0\n' : 'true\n' })
       }
+      if (args.includes('/usr/bin/id')) return ok({ stdout: '1000\n' })
       if (args.at(-2)?.startsWith('http://')) return ok({ stdout: `${JSON.stringify((JSON.parse(args.at(-1)!) as unknown[]).map(() => ({ status: 200 })))}\n` })
       return ok()
     }

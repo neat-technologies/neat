@@ -10,9 +10,10 @@ import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type Bef
 import { buildImageRetryingFetch, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import { resolveServiceId } from '../ingest/service.js'
-import { bootCompose, type BootedService, type ServiceState } from './compose-boot.js'
+import { bootCompose, notReadyText, type BootedService, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
-import { driverSend } from './compose-run.js'
+import { COMPOSE_OUTSIDE_REPO, driverSend } from './compose-run.js'
+import { leavesRepository } from './context.js'
 import { planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
@@ -177,7 +178,8 @@ export type TrafficRequest = AppRequest & { service?: string }
 
 /** The requests a run sends, the same on both sides. */
 export async function oracleTraffic(ctx: GateContext, options: ReconOracleOptions): Promise<TrafficRequest[] | { malformed: string }> {
-  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? [])
+  // Not a handler that serves every method: an error to NEAT's GET would hide the same error on a declared route, since errors are keyed by service or file.
+  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? []).filter((c) => !c.everyMethod)
   const sourced: Array<{ step: QaStep; from: 'base' | 'head' }> = []
   const seen = new Set<string>()
   for (const [from, dir] of [['base', ctx.baseDir], ['head', ctx.headDir]] as const) {
@@ -202,8 +204,12 @@ type SideRun =
 const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'sandbox-unavailable' | 'repo-timeout' | 'service-exited'> = {
   'build-failed': 'build-failed',
   'layer-failed': 'sandbox-unavailable',
+  'outside-repo': 'sandbox-unavailable',
   'repo-timeout': 'repo-timeout',
   'service-exited': 'service-exited',
+  'user-refused': 'sandbox-unavailable',
+  'setup-failed': 'sandbox-unavailable',
+  'port-guessed': 'sandbox-unavailable',
 }
 
 /** A side of a run that needed no stub: nothing was called through one. */
@@ -291,6 +297,7 @@ async function runComposeSide(
   const exec = options.exec ?? spawnExec
   const dir = which === 'base' ? ctx.baseDir : ctx.headDir
   const extracted = which === 'base' ? ctx.baseGraph : ctx.headGraph
+  if (await leavesRepository(dir, composeFile)) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `${which}: ${COMPOSE_OUTSIDE_REPO}` } }
   const services = await readComposeServices(composeFile).catch(() => null)
   if (!services) return { ok: false, result: { status: 'unknown', reason: 'no-runtime-plan', detail: `the ${which} compose file could not be read` } }
   const plan = planComposeBoot({ services })
@@ -316,7 +323,7 @@ async function runComposeSide(
       stub = await startStub(exec, network, stubPlan, id, scratch, options.stubBase)
       if (!stub) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's stub could not be started` } }
     }
-    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, ...(stub ? { caPath: stub.caPath } : {}), attach: { dockerfile: attachDockerfile, env: otlpEnv } })
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, ...(stub ? { caPath: stub.caPath } : {}), attach: { dockerfile: attachDockerfile, env: otlpEnv, folder: OTEL_PREFIX } })
     const root = composeRootService(plan.services)
     const target = boot.services.find((s) => s.name === root.name)
     if (!target || target.state !== 'ready' || target.port === undefined) {
@@ -324,8 +331,9 @@ async function runComposeSide(
       // A state says whose; with none, a root the boot never started is NEAT's, and one with no port to reach is the repo's.
       const reason = state ? STATE_REASON[state] : !target ? 'sandbox-unavailable' : 'no-runtime-plan'
       // NEAT's own layer for it didn't build: said in the single app's words (neat#2448).
-      const detail = state === 'layer-failed' ? `the ${which} root service ${root.name} is not ready: ${LAYER_FAILED}` : `the ${which} root service ${root.name} is not ready`
-      return { ok: false, result: { status: 'unknown', reason, detail } }
+      const detail = state === 'layer-failed' ? `the ${which} root service ${root.name} is not ready: ${LAYER_FAILED}`
+        : state === 'outside-repo' ? notReadyText(`the ${which} root service ${root.name}`, state) : notReadyText(`the ${which} root service ${root.name}`, undefined, target?.mayBeWhy)
+      return { ok: false, result: { status: 'unknown', reason, detail, ...(target?.mayBeWhy ? { coverage: { note: target.mayBeWhy } } : {}) } }
     }
     // Each request to the service its step names, else the root, as the steps check sends it.
     // A target that isn't in the topology or isn't ready gets nothing: the oracles judge spans.
@@ -428,7 +436,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
       }
       run = tag
     }
-    return { image: run, ...(env ? { env } : {}), teardown }
+    return { image: run, ...(env ? { env, folder: OTEL_PREFIX } : {}), teardown }
   }
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, beforeStart }, async (app) => {
@@ -480,7 +488,8 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
     if (!head.ok) return all(head.result)
     const unattached = [...new Set([base.unattached, head.unattached].filter((s): s is string => s !== null))]
     const note = unattached.length > 0 ? { note: `unattached, so its calls are missing from the run graph: ${unattached.join(', ')}` } : null
-    const withNote = (r: GateProviderResult): GateProviderResult => (note && !r.coverage ? { ...r, coverage: note } : r)
+    // Only a result with no coverage note gets this one, so it never meets an empty pass's note.
+    const withNote = (r: GateProviderResult): GateProviderResult => (note && !r.coverage ? ({ ...r, coverage: note } as GateProviderResult) : r)
     // What the runs called that the stub didn't answer for: said on recon-connectors, never passed over.
     const answered = new Set([...plan.hosts.map((h) => h.host), ...booted.map((a) => a.toLowerCase())])
     const unserved = [...plan.unservable, ...calledHosts(base.side.graph), ...calledHosts(head.side.graph)].filter((h) => !answered.has(h))
@@ -505,7 +514,7 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
         }),
       ),
       // An unattached service's calls to a host the stub didn't serve leave no trace, so its note joins this one's.
-      'recon-connectors': note && connectors.coverage ? { ...connectors, coverage: { ...connectors.coverage, note: `${connectors.coverage.note}; ${note.note}` } } : connectors,
+      'recon-connectors': note && connectors.coverage ? { ...connectors, coverage: { ...connectors.coverage, note: `${connectors.coverage.note}; ${note.note}` } } as GateProviderResult : connectors,
     }
   } finally {
     await fs.rm(work, { recursive: true, force: true })
