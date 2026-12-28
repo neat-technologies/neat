@@ -276,4 +276,55 @@ describe('GET /connectors on a hosted daemon (connectors.md §8.2)', () => {
       await app.close()
     }
   })
+
+  it('tells a Railway connection refused its request logs from one with no traffic yet, on the same route', async () => {
+    const ref = (serviceId: string) =>
+      Buffer.from(JSON.stringify({ environmentId: `env-${serviceId}`, serviceId })).toString('base64url')
+    const realFetch = globalThis.fetch
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string> }
+      if (query.includes('LatestDeployment')) {
+        const node = { id: `dep-${variables.serviceId}`, status: 'SUCCESS', createdAt: '2026-07-03T09:00:00.000Z' }
+        return jsonResponse({ data: { deployments: { edges: [{ node }] } } })
+      }
+      if (query.includes('httpLogs')) {
+        return variables.deploymentId === 'dep-refused'
+          ? jsonResponse({ data: null, errors: [{ message: 'Not Authorized' }] })
+          : jsonResponse({ data: { httpLogs: [] } })
+      }
+      return jsonResponse({ data: { networkFlowLogs: [] } })
+    }) as typeof fetch
+    const app = await buildApi({ graph: getGraph() })
+    try {
+      stop = await startHostedConnectors({
+        deps: deps((async (url: string | URL | Request) => {
+          const u = String(url)
+          if (u.endsWith('/connections')) {
+            return jsonResponse([
+              { provider: 'railway', connectionId: 'production:acct', projectRef: ref('refused') },
+              { provider: 'railway', connectionId: 'staging:acct', projectRef: ref('quiet') },
+            ])
+          }
+          return jsonResponse({ provider: 'railway', accessToken: SECRET, expiresAt: null })
+        }) as typeof fetch),
+        graph: getGraph(),
+        projectDir: '/repo',
+        project: DEFAULT_PROJECT,
+      })
+      const read = async () => (await app.inject({ method: 'GET', url: '/connectors' })).json().hosted as Array<{ connectionId: string; status: Record<string, unknown> }>
+      await vi.waitFor(async () => expect((await read()).every((e) => e.status.lastPollAt !== null)).toBe(true))
+      const [production, staging] = await read()
+      expect(production).toMatchObject({
+        connectionId: 'production:acct',
+        status: { state: 'healthy', signalsLastPoll: 0, lastWarning: 'request logs not read: Railway GraphQL errors: Not Authorized' },
+      })
+      expect(staging).toMatchObject({ connectionId: 'staging:acct', status: { state: 'healthy', signalsLastPoll: 0 } })
+      expect(staging!.status.lastWarning).toBeUndefined()
+    } finally {
+      globalThis.fetch = realFetch
+      warn.mockRestore()
+      await app.close()
+    }
+  })
 })

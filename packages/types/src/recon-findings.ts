@@ -42,6 +42,20 @@ export const ReconAgentPassSchema = z
   .strict()
 export type ReconAgentPass = z.infer<typeof ReconAgentPassSchema>
 
+/** At most this many findings in one replay set: one or more passes' findings, as `recon-repro` replays them. */
+export const RECON_REPLAY_SET_LIMIT = 100
+
+/**
+ * What `recon-repro` replays (recon-findings.md section 1): the findings of one or more passes. `neat gate --findings`
+ * reads it, and the Recon worker reads a hosted subject's findings as one. One pass stays at RECON_FINDINGS_LIMIT.
+ */
+export const ReconReplaySetSchema = z
+  .object({
+    findings: z.array(ReconFindingSchema).max(RECON_REPLAY_SET_LIMIT),
+  })
+  .strict()
+export type ReconReplaySet = z.infer<typeof ReconReplaySetSchema>
+
 /** A finding's id: `finding:` plus 12 hex characters (recon-findings.md section 1). */
 export const ReconFindingIdSchema = z.string().regex(/^finding:[0-9a-f]{12}$/)
 

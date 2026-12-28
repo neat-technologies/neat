@@ -92,6 +92,9 @@ describe('uiConditions', () => {
     const out = valid(uiConditions(input({ planned: { web: 0 }, head: side(), base: side(), comparisons: [] })))
     expect(out.ui.result).toMatchObject({ status: 'pass', detail: 'no pages to visit' })
     expect(out.visual.result).toMatchObject({ status: 'pass', detail: 'no pages to compare' })
+    // A pass that checked nothing says so in the closed field (neat-infra#757).
+    expect(out.ui.result.coverage).toMatchObject({ covered: 0, total: 0, empty: 'nothing-to-check' })
+    expect(out.visual.result.coverage).toMatchObject({ total: 0, empty: 'nothing-to-check' })
   })
 
   it('lets checks.ui warn make ui non-required', () => {

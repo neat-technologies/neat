@@ -121,7 +121,9 @@ export type Attach =
       env: Record<string, string>
       /** The whole command to run instead, entrypoint included. Absent when it's unchanged. */
       command?: string[]
-      /** Whether the service can still run without its layer when the layer doesn't build. */
+      /** Where the layer keeps its files, when the app can't start without them. */
+      folder?: string
+      /** Whether the service runs without its layer when the layer doesn't build, or the app doesn't start under it. */
       optional: boolean
     }
   | { ok: false; reason: string }
@@ -130,10 +132,11 @@ export type Attach =
 export const NOT_PLANNED = 'NEAT did not plan its image'
 export const NOT_PLACED = "its start command is not one NEAT can attach to"
 export const NOT_INSTALLED = 'neat-otel did not install beside its dependencies'
+export const NOT_STARTED = 'it did not start with neat-otel attached'
 
 export function planAttach(o: { runtime: SandboxRuntime; image: string; serviceName: string | null; command: readonly string[] }): Attach {
   if (o.runtime === 'node') {
-    return { ok: true, dockerfile: nodeAttachDockerfile(o.image), env: otlpEnv(o.serviceName), optional: false }
+    return { ok: true, dockerfile: nodeAttachDockerfile(o.image), env: otlpEnv(o.serviceName), folder: OTEL_PREFIX, optional: false }
   }
   const command = wrapPythonCommand(o.command)
   if (!command) return { ok: false, reason: NOT_PLACED }

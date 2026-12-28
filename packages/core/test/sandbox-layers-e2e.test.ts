@@ -8,6 +8,8 @@ import { buildImage, createInternalNetwork, removeBuild, removeContainer, remove
 import { OTEL_PREFIX, nodeAttachDockerfile, otlpEnv, planAttach } from '../src/sandbox/attach.js'
 import { browserDockerfile, planImage, withBuildStep } from '../src/sandbox/runtime.js'
 import { POSTGRES_IMAGE } from '../src/sandbox/seeded-postgres.js'
+import { makeGraph } from '../src/graph.js'
+import { runReconOracles } from '../src/sandbox/recon-oracle-run.js'
 import { readSink, startSink } from '../src/sandbox/sink.js'
 
 // The two layers NEAT builds for itself, built for real (neat#2375): Dockerfile text alone can't
@@ -15,7 +17,7 @@ import { readSink, startSink } from '../src/sandbox/sink.js'
 // Chromium the unprivileged user can launch offline. The attach layer, FROM a planned image of a
 // pnpm workspace, must load otel-node from outside the app's tree and still trace the app's own
 // libraries: an HTTP server span and a pg span reach the sink. Opt in with NEAT_DOCKER_E2E=1; it
-// needs network for the builds. Nightly and the release checks run it. NEAT_E2E_OTEL_NODE_TGZ (below)
+// needs network for the builds. docker-tests.yml and the release checks run it. NEAT_E2E_OTEL_NODE_TGZ (below)
 // runs the attach layers with a local otel-node build instead of the published pin.
 
 process.env.DOCKER_CONFIG ??= path.join(os.userInfo().homedir, '.docker')
@@ -70,26 +72,28 @@ afterAll(async () => {
   for (const n of networks) await removeNetwork(exec, n)
   for (const t of [...tags].reverse()) await removeBuild(exec, t, id)
   for (const d of dirs) await fs.rm(d, { recursive: true, force: true })
-})
+  // Removing every image takes about 10 seconds, which is vitest's default limit for a hook.
+}, 120_000)
 
 describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () => {
-  it('gives the unprivileged user a Chromium that launches with no network', async () => {
+  // Node 26 with an older Playwright is the pair whose own install never ends (neat#2504).
+  it.each([['22', '1.63.0'], ['26', '1.58.2']])('gives the unprivileged user a Chromium that launches with no network, on Node %s with Playwright %s', async (node, version) => {
     const root = await scratch()
     const empty = path.join(root, 'empty')
     await fs.mkdir(empty)
-    const base = `neat-e2e-${id}-browsers`
-    const b = await build(browserDockerfile('node:22-slim', { browsers: ['chromium'], version: '1.63.0', why: null }), empty, base)
+    const base = `neat-e2e-${id}-browsers-${node}`
+    const b = await build(browserDockerfile(`node:${node}-slim`, { browsers: ['chromium'], version, why: null }), empty, base)
     expect(b.code, b.stderr).toBe(0)
     // What the tests image adds on top: the repo's own install, as node, of the same version.
     const app = path.join(root, 'app')
     await fs.mkdir(app)
-    const testsImage = `neat-e2e-${id}-tests`
-    const t = await build(`FROM ${base}\nRUN mkdir /app && chown node:node /app\nWORKDIR /app\nUSER node\nRUN npm install --no-audit --no-fund playwright-core@1.63.0\n`, app, testsImage)
+    const testsImage = `neat-e2e-${id}-tests-${node}`
+    const t = await build(`FROM ${base}\nRUN mkdir /app && chown node:node /app\nWORKDIR /app\nUSER node\nRUN npm install --no-audit --no-fund playwright-core@${version}\n`, app, testsImage)
     expect(t.code, t.stderr).toBe(0)
     const launched = await docker(['run', '--rm', '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', testsImage, 'node', '-e',
       "require('playwright-core').chromium.launch().then(async (b) => { const p = await b.newPage(); await p.setContent('<p>ok</p>'); console.log('launched', await p.textContent('p')); await b.close() })"], 180_000)
     expect(launched.stdout + launched.stderr).toContain('launched ok')
-    const owner = await docker(['run', '--rm', base, 'sh', '-c', 'test ! -e /opt/neat-playwright && echo tool-removed'])
+    const owner = await docker(['run', '--rm', base, 'sh', '-c', 'test ! -e /opt/neat-playwright && test ! -e /opt/neat-node && echo tool-removed'])
     expect(owner.stdout).toContain('tool-removed')
   }, 900_000)
 
@@ -203,6 +207,35 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     expect(read?.text).toContain('opentelemetry.instrumentation.flask')
   }, 900_000)
 
+  it.each(['one app', 'a compose topology'])('judges %s that exits only under the Python wrapper by booting it again without, never as the exit of the repo', async (shape) => {
+    const compose = shape !== 'one app'
+    const checkout = async (more = '') => {
+      const dir = await scratch()
+      await fs.mkdir(path.join(dir, '.neat'))
+      await fs.writeFile(path.join(dir, 'requirements.txt'), '')
+      await fs.writeFile(path.join(dir, 'main.py'), `import sys
+if 'opentelemetry' in sys.modules: sys.exit(3)
+${more}
+from http.server import HTTPServer, BaseHTTPRequestHandler
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
+HTTPServer(('0.0.0.0', 3000), H).serve_forever()
+`)
+      if (compose) await fs.writeFile(path.join(dir, 'compose.yaml'), 'services:\n  shop:\n    build: .\n    command: python main.py\n    expose: ["3000"]\n')
+      await fs.writeFile(path.join(dir, '.neat/qa.json'), JSON.stringify({ ...(compose ? {} : { app: { start: 'python main.py' } }), steps: [{ name: 'home', request: { path: '/' } }] }))
+      return dir
+    }
+    const oracles = async (baseDir: string, headDir: string) => (await runReconOracles({ baseDir, headDir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] }))['recon-errors']
+    const base = await checkout()
+    const unattached = await oracles(base, base)
+    expect(unattached.reason, unattached.detail).not.toBe('service-exited')
+    expect(JSON.stringify(unattached)).toContain('it did not start with neat-otel attached')
+    // Control: one that exits by itself still reads as the repo's.
+    const own = await checkout('sys.exit(3)')
+    expect(await oracles(own, own)).toMatchObject({ status: 'unknown', reason: 'service-exited' })
+  }, 900_000)
+
   it("traces an ES-module app's own imports through the attach layer: its queries and its routes (neat#2397)", async () => {
     const root = await scratch()
     const repo = path.join(root, 'esm')
@@ -283,6 +316,9 @@ describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () =>
     await fs.mkdir(repo)
     await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'old-shop', private: true, type: 'module', scripts: { start: 'node --import @neat.is/otel-node/register server.js' }, dependencies: { express: '4.21.2', pg: '8.13.1', '@neat.is/otel-node': '0.13.10' } }))
     await fs.writeFile(path.join(repo, 'server.js'), [
+      // A per-run line keeps the build context unique, so an earlier build that was cut off
+      // mid-install can't hand this run a cached layer with an empty node_modules (neat#2451).
+      `// run ${id}`,
       "import express from 'express'",
       "import pg from 'pg'",
       'const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })',

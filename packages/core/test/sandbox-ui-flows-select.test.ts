@@ -108,6 +108,7 @@ describe('runUiReplay with a selection and drafts (recon-ui-flows.md §4b)', () 
     const f = fakes()
     const v = await runUiReplay(ctx, { ...f, selected: new Set() })
     expect(v).toMatchObject({ status: 'pass', detail: expect.stringMatching(/no recorded flow is in the change radius/) })
+    expect(v!.coverage).toEqual({ note: 'recorded flows replayed', covered: 0, total: 0, empty: 'nothing-to-check' })
     expect(f.replayed).toEqual([])
   })
 

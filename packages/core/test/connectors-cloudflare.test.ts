@@ -319,6 +319,23 @@ describe('queryWorkerInvocations', () => {
     }
   })
 
+  it("puts an answer with no events list on the poll's warning, and drops it when the list is back", async () => {
+    const real = globalThis.fetch
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const connector = new CloudflareConnector(baseConfig())
+      globalThis.fetch = (async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as typeof fetch
+      expect(await connector.poll(baseCtx())).toEqual([])
+      expect(connector.pollWarning()).toBe('invocations not read: Cloudflare answered without an events list')
+      globalThis.fetch = (async () => new Response(JSON.stringify({ success: true, result: { events: { events: [] } } }), { status: 200 })) as typeof fetch
+      expect(await connector.poll(baseCtx())).toEqual([])
+      expect(connector.pollWarning()).toBeUndefined()
+    } finally {
+      globalThis.fetch = real
+      warnSpy.mockRestore()
+    }
+  })
+
   it('does not warn when result.events.events is legitimately an empty array (no events this window)', async () => {
     const fetchImpl = vi.fn(
       async () =>

@@ -16,6 +16,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { EdgeEvidence, ExtractionCoverage } from '@neat.is/types'
 import { appendLedgerRecords } from '../ledger-write.js'
+import { TextLimitError } from '../safe-parse.js'
 
 export interface ExtractionError {
   // Producer name (e.g. "http", "services", "infra docker-compose"). Stable
@@ -34,6 +35,8 @@ export interface ExtractionError {
   // Discriminator for `errors.ndjson` consumers — separates extract failures
   // from OTel error events that share the same file (ADR-033).
   source: 'extract'
+  // The file was past a limit in safe-parse.ts, so nothing in it was read.
+  refused?: true
 }
 
 const sink: ExtractionError[] = []
@@ -47,6 +50,8 @@ export function recordExtractionError(
   err: unknown,
 ): void {
   const e = err instanceof Error ? err : new Error(String(err))
+  const refused = e instanceof TextLimitError
+  if (refused && e.file) file = e.file
   sink.push({
     producer,
     file,
@@ -54,10 +59,19 @@ export function recordExtractionError(
     stack: e.stack,
     ts: new Date().toISOString(),
     source: 'extract',
+    ...(refused ? { refused: true as const } : {}),
   })
   // Visible warn preserved (pre-ADR-065 callers logged this). Banners
   // aggregate, but per-file context still useful for tail -f sessions.
   console.warn(`[neat] ${producer} skipped ${file}: ${e.message}`)
+}
+
+// The files a pass refused as past a limit, each once, relative to the scan with forward slashes.
+export function refusedFilesOf(errors: readonly ExtractionError[], scanPath: string): string[] {
+  const shown = errors
+    .filter((e) => e.refused)
+    .map((e) => (path.isAbsolute(e.file) ? path.relative(scanPath, e.file) : e.file).split(path.sep).join('/') || '.')
+  return [...new Set(shown)].sort()
 }
 
 // Drain all queued errors. Idempotent — subsequent calls return an empty

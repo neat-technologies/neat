@@ -98,6 +98,7 @@ describe('on a compose topology', () => {
       if (args[0] === 'image' && args.includes('{{.Config.User}}')) return ok({ stdout: 'sandbox\n' })
       if (args[0] === 'image') return ok({ stdout: 'null|null\n' })
       if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      if (args.includes('/usr/bin/id')) return ok({ stdout: '1000\n' })
       return ok()
     }
     const plan = planComposeBoot({ services: { api: { build: './api', ...service } } as never })
@@ -114,7 +115,7 @@ describe('on a compose topology', () => {
     expect(api).toMatchObject({ state: 'ready', attached: true, planned: 'python' })
     expect(run.slice(-3)).toEqual(['opentelemetry-instrument', 'gunicorn', 'app:app'])
     expect(run).toEqual(expect.arrayContaining(['OTEL_SERVICE_NAME=api', 'OTEL_TRACES_EXPORTER=otlp_json_http']))
-    expect(run).not.toContain('--user')
+    expect(run[run.indexOf('--user') + 1]).toBe('1000:1000')
   })
 
   it('starts the service without its layer when the command can\'t be placed or the layer doesn\'t build', async () => {
@@ -172,5 +173,80 @@ describe('one app, with Docker scripted', () => {
       }
       expect(results['recon-connectors'].status).toBe('pass')
     }
+  })
+
+  describe('when it does not start under the wrapper', () => {
+    const WRAPPED = 'opentelemetry-instrument python main.py'
+    /** An app that exits (or never listens) when `dies` says so of its start command, on one app or a compose topology. */
+    async function starts(dies: (start: string, nth: number) => boolean, o: { compose?: boolean; hangs?: boolean } = {}) {
+      const make = () => o.compose
+        ? checkout({
+            'api/requirements.txt': 'flask\n',
+            'compose.yaml': JSON.stringify({ services: { api: { build: './api', command: ['sh', '-c', 'python main.py'], expose: ['3000'] } } }),
+            '.neat/qa.json': JSON.stringify({ steps: [{ name: 'pay', request: { path: '/pay' } }] }),
+          })
+        : app('python main.py')
+      const [baseDir, headDir] = [await make(), await make()]
+      const started: string[] = []
+      const sinks: string[] = []
+      let dead = false
+      const exec: Exec = async (_cmd, args) => {
+        if (args.includes('/usr/bin/id')) return ok({ stdout: '1000\n' })
+        if (args[0] === 'run' && args.includes('--detach')) {
+          if (args.at(-1)!.includes('main.py')) {
+            dead = dies(args.at(-1)!, started.length)
+            started.push(args.at(-1)!)
+          } else sinks.push(args[args.indexOf('--name') + 1]!)
+          return ok()
+        }
+        if (args[0] === 'cp') {
+          await fs.writeFile(args[2]!, args[1]!.endsWith('/truncated') ? '0' : `${SPAN}\n`)
+          return ok()
+        }
+        if (args[0] === 'image') return ok({ stdout: args.includes('{{.Config.User}}') ? 'sandbox\n' : 'null|null\n' })
+        if (args[0] === 'inspect') {
+          const running = !dead || o.hangs === true
+          if (args[2]!.includes('OOMKilled')) return ok({ stdout: `${running} false\n` })
+          return ok({ stdout: args[2]!.includes('ExitCode') ? `${running} ${running ? 0 : 1}\n` : `${running}\n` })
+        }
+        if (args[0] === 'run' && dead && started.length > 0 && args.includes('-e')) return ok({ code: 1 })
+        if (args.at(-2)?.startsWith('http://')) return ok({ stdout: `${JSON.stringify((JSON.parse(args.at(-1)!) as unknown[]).map(() => ({ status: 200 })))}\n` })
+        return ok()
+      }
+      const ctx: GateContext = { baseDir, headDir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] }
+      return { started, sinks, results: await runReconOracles(ctx, { exec, sleep: async () => {} }) }
+    }
+    const wrapped = (start: string) => start.includes('opentelemetry-instrument')
+
+    for (const compose of [false, true]) {
+      const where = compose ? 'on a compose topology' : 'as one app'
+      it(`boots both sides again without the layer, ${where}, and never calls it the repo's exit`, async () => {
+        const { started, sinks, results } = await starts(wrapped, { compose })
+        expect(started).toEqual([WRAPPED, 'python main.py', WRAPPED, 'python main.py'])
+        // Nothing of the failed start is in what's judged: each boot has its own sink.
+        expect(new Set(sinks).size).toBe(4)
+        expect(results['recon-errors'].status).toBe('pass')
+        expect(results['recon-errors'].coverage?.note).toContain('it did not start with neat-otel attached')
+        for (const r of Object.values(results)) expect(r.reason).toBeUndefined()
+      })
+
+      it(`says the repo's app exited, ${where}, only once it has exited without the layer`, async () => {
+        const { started, results } = await starts(() => true, { compose })
+        expect(started).toEqual([WRAPPED, 'python main.py'])
+        expect(results['recon-errors']).toMatchObject({ status: 'unknown', reason: 'service-exited' })
+      })
+
+      it(`compares nothing, ${where}, when only one side starts under it`, async () => {
+        const { started, results } = await starts((start, nth) => nth > 0 && wrapped(start), { compose })
+        expect(started).toEqual([WRAPPED, WRAPPED, 'python main.py'])
+        expect(results['recon-errors']).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+      })
+    }
+
+    it('does the same for one that never gets ready', async () => {
+      const { started, results } = await starts(wrapped, { compose: true, hangs: true })
+      expect(started).toHaveLength(4)
+      expect(results['recon-errors'].status).toBe('pass')
+    })
   })
 })
