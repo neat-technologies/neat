@@ -1,6 +1,7 @@
 // The Railway connector only reads (connectors.md section 2, neat#2473). A member-access sign-in can write, so this
 // drives the real connector, its poll and its connection check, against a stub GraphQL server and fails if any request
-// is not a query, holds a mutation or a subscription, or asks for environment variables.
+// is not a query, holds a mutation or a subscription, or asks for environment variables or for configuration, which can
+// carry them.
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { MultiDirectedGraph } from 'graphology'
@@ -26,6 +27,8 @@ function notAReadOnlyQuery(raw: string): string | null {
   const doc = query.replace(/"""[\s\S]*?"""/g, '""').replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/#[^\n]*/g, '')
   if (/\b(mutation|subscription)\b/i.test(doc)) return 'it holds a mutation or a subscription'
   if (/variable/i.test(doc)) return 'it asks for variables'
+  // An environment's or a service's config can carry its variables, so no field named for config is read either.
+  if (/config/i.test(doc)) return 'it asks for configuration'
   // Every top-level definition is a named query: no shorthand, and no fragment that could stand in for another kind.
   const keywords: string[] = []
   let depth = 0
@@ -117,7 +120,7 @@ function graph(): NeatGraph {
 }
 
 describe('the Railway connector only reads (connectors.md section 2)', () => {
-  it('the check catches a mutation, a subscription, a variables read and a shorthand, and passes a plain query', () => {
+  it('the check catches a mutation, a subscription, a variables or config read and a shorthand, and passes a plain query', () => {
     const q = (query: string) => JSON.stringify({ query, variables: {} })
     expect(notAReadOnlyQuery(q('query A { me { id } }'))).toBeNull()
     expect(notAReadOnlyQuery(q('query A($v: String) { me(note: "mutation") { id } } # mutation'))).toBeNull()
@@ -125,13 +128,16 @@ describe('the Railway connector only reads (connectors.md section 2)', () => {
     expect(notAReadOnlyQuery(q('query A { me { id } } mutation B { x }'))).not.toBeNull()
     expect(notAReadOnlyQuery(q('subscription S { logs }'))).not.toBeNull()
     expect(notAReadOnlyQuery(q('query A { variables(environmentId: "e", serviceId: "s") }'))).not.toBeNull()
+    expect(notAReadOnlyQuery(q('query A { environment(id: "e") { config } }'))).not.toBeNull()
+    expect(notAReadOnlyQuery(q('query A { environment(id: "e") { id config(decryptVariables: true) } }'))).not.toBeNull()
+    expect(notAReadOnlyQuery(q('query A { serviceInstance(id: "s") { rawConfig } }'))).not.toBeNull()
     expect(notAReadOnlyQuery(q('query A { a { b { c } } d }'))).toBeNull()
     expect(notAReadOnlyQuery(q('{ me { id } }'))).not.toBeNull()
     expect(notAReadOnlyQuery(q('query A { me { ...F } } fragment F on User { id }'))).not.toBeNull()
     expect(notAReadOnlyQuery('not json')).not.toBeNull()
   })
 
-  it('every request a poll sends is a named query, with no mutation and no variables read', async () => {
+  it('every request a poll sends is a named query, with no mutation and no variables or config read', async () => {
     const connector = createRailwayConnector(graph(), config())
     const ctx = { projectDir: '/repo', credentials: { token: 'railway-test-token-not-real' } }
     await connector.poll(ctx)
