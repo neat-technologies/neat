@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { promisify } from 'node:util'
-import { gateCoverageEmptyText, type GateRunRecord, type ReconRunView, type ReconScope } from '@neat.is/types'
+import { gateCoverageEmptyText, type GateRunRecord, type ReconRunView, type ReconScope, type ReconSubject } from '@neat.is/types'
 import { runGateCommand } from './gate-cli.js'
 import { projectBindingAtRoot } from './project-resolve.js'
 import {
@@ -11,10 +11,13 @@ import {
   TransportError,
   isFinished,
   readReconRun,
+  readShipAnswer,
   readSubject,
   reconTarget,
   startReconRun,
   viewOfGateRun,
+  type ReconShipAnswer,
+  type ReconShipKind,
   type ReconTarget,
 } from './recon-run.js'
 import { mergeBaseOf, resolveRevision } from './security-diff.js'
@@ -32,11 +35,11 @@ const USAGE = [
   '  --timeout <min>     with --wait: give up after this many minutes (default 35)',
   '  --local             run locally in Docker, whatever the project is bound to',
   '  --base <ref>        hosted: the base commit for a pull-request or push run',
-  '  --scope <s>         blast-radius (default) or full',
+  '  --scope <s>         blast-radius (default) or full; publish and deploy are always full',
   '  --trigger <kind>    hosted: what asked for the run (default: pull-request or push in CI, else agent)',
   '  --json              print the run as JSON',
   '',
-  'exit codes: 0 passed; 1 failed, unknown, cancelled or no verdict in time; 2 misuse or set-up;',
+  'exit codes: 0 passed, or overridden for a publish or deploy; 1 failed, unknown, cancelled or no verdict in time; 2 misuse or set-up;',
   '3 the control plane is down or refused the credentials; 4 started, no verdict yet (no --wait)',
   '',
   'in CI:',
@@ -47,6 +50,8 @@ const USAGE = [
   '  a push workflow passes --base ${{ github.event.before }}. On a new branch\'s first push that',
   '  is all zeros, which has no base, so it exits 2.',
   '  a push to the production branch passes --scope full.',
+  '  before a publish or a deploy, pass --wait --trigger publish (or deploy). An old pass does not',
+  '  count there, and an override by an owner or admin does.',
   '',
 ].join('\n')
 
@@ -92,6 +97,8 @@ interface Parsed {
   base?: string
   scope: ReconScope
   trigger?: string
+  /** Set for a publish or a deploy, which ask the control plane their own question. */
+  ship?: ReconShipKind
   json: boolean
 }
 
@@ -128,6 +135,11 @@ function parse(argv: string[]): Parsed | string {
     } else return `unknown argument ${a}`
   }
   if (p.timeout !== undefined && !p.wait) return '--timeout needs --wait'
+  if (p.trigger === 'publish' || p.trigger === 'deploy') {
+    if (seen.has('--scope') && p.scope !== 'full') return `a ${p.trigger} is held to the full suite; leave --scope out, or pass --scope full`
+    p.scope = 'full'
+    p.ship = p.trigger
+  }
   return p
 }
 
@@ -146,6 +158,16 @@ function render(view: ReconRunView): string {
 }
 
 const exitFor = (view: ReconRunView): number => (view.verdict === 'passed' && view.status === 'completed' ? 0 : 1)
+
+/** A run as printed for a publish or deploy: the control plane's answer decides `blocks`, never the run. */
+type ShipView = ReconRunView & { ship: Omit<ReconShipAnswer, 'runId'> }
+
+function renderShip(view: ReconRunView, a: ReconShipAnswer): string {
+  if (a.override && !a.blocks && a.verdict !== 'passed') return `neat recon: Overridden by an owner or admin. Recon did not pass (${a.verdict})\n`
+  if (a.verdict === 'expired') return `neat recon: the pass on this commit is too old to count for a ${a.for}. Re-run it from Recon's page, then run this again\n`
+  const shown = render(view)
+  return a.blocks && view.verdict === 'passed' ? `${shown}neat recon: the run passed, but it does not count for this ${a.for} (${a.verdict})\n` : shown
+}
 
 /** `neat recon`. Returns the exit code; never calls process.exit. */
 export async function runReconCommand(argv: string[], deps: ReconCommandDeps = {}): Promise<number> {
@@ -217,7 +239,7 @@ async function runHosted(
   const fetchDeps = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}
 
   // The subject: one read, shared with the daemon and the hook (recon-run.ts readSubject).
-  let subject
+  let subject: ReconSubject
   try {
     subject = await readSubject(cwd)
   } catch (e) {
@@ -299,8 +321,48 @@ async function runHosted(
     return 1
   }
 
+  // A publish or a deploy (cli-surface.md, "A publish or a deploy asks its own question"): the
+  // control plane's answer decides the exit code, and the run is only what it is about.
+  const { ship } = p
+  const ask = async (): Promise<ReconShipAnswer | null> => {
+    if (!ship || target.kind !== 'hosted') return null
+    const a = await readShipAnswer(target, subject, ship, fetchDeps)
+    return 'unavailable' in a ? null : a
+  }
+  const conclude = async (a: ReconShipAnswer, known?: ReconRunView): Promise<number> => {
+    // What the run found is shown beside the answer. It never changes it, so a failed read is left out.
+    const run = known ?? (a.runId ? await readReconRun(target, a.runId, fetchDeps).catch(() => null) : null)
+    const about: ReconRunView = run ?? {
+      where: 'hosted',
+      status: a.verdict === 'in-flight' ? 'running' : a.verdict === 'cancelled' ? 'cancelled' : 'completed',
+      verdict: a.verdict === 'expired' ? 'none' : a.verdict, blocks: a.blocks,
+      subject: { owner: subject.owner, name: subject.name, commit: subject.commit, scope: 'full' }, conditions: [], directives: [],
+    }
+    const shown: ShipView = { ...about, blocks: a.blocks, ship: { for: a.for, verdict: a.verdict, blocks: a.blocks, ...(a.override ? { override: a.override } : {}) } }
+    out(p.json ? JSON.stringify(shown) + '\n' : renderShip(about, a))
+    return a.blocks ? 1 : 0
+  }
+  /** The exit for a finished run: its own verdict, or the control plane's answer for a publish or deploy. */
+  const settle = async (finished: ReconRunView): Promise<number> => {
+    if (!ship) {
+      print(finished)
+      return exitFor(finished)
+    }
+    try {
+      const a = await ask()
+      if (a) return await conclude(a, finished)
+    } catch (e) {
+      return failed(e)
+    }
+    err(`neat recon: the control plane could not say whether this commit may ${ship}, so it did not pass\n`)
+    print({ ...finished, blocks: true })
+    return 1
+  }
+
   let view: ReconRunView
   try {
+    const first = await ask()
+    if (first && (!first.blocks || first.verdict === 'expired')) return await conclude(first)
     view = await startReconRun(
       target,
       { scope: p.scope, subject: { owner: subject.owner, name: subject.name, commit: subject.commit }, ...(baseCommit ? { baseCommit } : {}), trigger },
@@ -313,8 +375,7 @@ async function runHosted(
   if (!p.wait) {
     if (isFinished(view) || !view.runId) {
       // Hosted Recon that couldn't take the run answers at once: that's its verdict.
-      print(view)
-      return exitFor(view)
+      return settle(view)
     }
     out(p.json ? JSON.stringify(view) + '\n' : `neat recon: started hosted run ${view.runId}; no verdict yet\n`)
     return 4
@@ -336,6 +397,11 @@ async function runHosted(
       const next = await readReconRun(target, runId, fetchDeps)
       // A 503 mid-poll reads as hosted Recon unavailable, with no run id: keep polling.
       if (next && !(next.reason === 'sandbox-unavailable' && !next.runId)) view = next
+      if (!isFinished(view)) {
+        // An owner or admin may override the block while this waits.
+        const a = await ask()
+        if (a?.override && !a.blocks) return await conclude(a)
+      }
     } catch (e) {
       if (e instanceof HttpError && e.status === 429) {
         // Honour Retry-After, but never past the deadline: the loop then times out.
@@ -346,6 +412,5 @@ async function runHosted(
       return failed(e)
     }
   }
-  print(view)
-  return exitFor(view)
+  return settle(view)
 }

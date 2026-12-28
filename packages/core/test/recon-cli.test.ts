@@ -246,3 +246,104 @@ describe('neat recon: local', () => {
     expect(await runReconCommand(['--local'], deps({ gate: async () => 2 }).d)).toBe(2)
   })
 })
+
+// A publish or a deploy is held to the control plane's own answer, not to the run it finds
+// (cli-surface.md, "A publish or a deploy asks its own question"; neat#2587).
+describe('neat recon --wait --trigger publish or deploy', () => {
+  const override = { by: 'owner', at: '2026-12-28T10:00:00.000Z', expiresAt: '2026-12-29T10:00:00.000Z' }
+  type Answer = Record<string, unknown> | number
+  /** Answers each verdict question in turn (the last one repeats); a finished run is always a `full` pass unless told. */
+  function plane(answers: Answer[], opts: { run?: Record<string, unknown>; polls?: Record<string, unknown>[] } = {}) {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = []
+    const run = opts.run ?? { ...hostedRun('completed', 'passed'), scope: 'full' }
+    let asked = 0
+    let polled = 0
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, method: init.method ?? 'GET', ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) })
+      if (url.includes('/recon/verdict?')) {
+        const a = answers[Math.min(asked++, answers.length - 1)]!
+        return typeof a === 'number' ? new Response('{}', { status: a }) : new Response(JSON.stringify(a), { status: 200 })
+      }
+      const body = init.method === 'POST' ? run : (opts.polls?.[Math.min(polled++, opts.polls.length - 1)] ?? run)
+      return new Response(JSON.stringify(body), { status: init.method === 'POST' ? 201 : 200 })
+    }) as unknown as typeof fetch
+    return { calls, fetchImpl, starts: () => calls.filter((c) => c.method === 'POST') }
+  }
+  const ARGS = ['--wait', '--trigger', 'publish']
+  const go = async (f: { fetchImpl: typeof fetch }, args = ARGS) => {
+    const { d, out, err } = deps({ fetchImpl: f.fetchImpl })
+    return { code: await runReconCommand(args, d), out: out.join(''), err: err.join('') }
+  }
+
+  it('asks at full scope, for the kind it was given, and passes on a pass that still counts without starting a run', async () => {
+    for (const kind of ['publish', 'deploy']) {
+      const f = plane([{ verdict: 'passed', blocks: false, runId: 'run_1' }])
+      expect((await go(f, ['--wait', '--trigger', kind])).code).toBe(0)
+      const q = new URL(f.calls[0]!.url).searchParams
+      expect(Object.fromEntries(q)).toEqual({ owner: 'acme', name: 'shop', commit: head, scope: 'full', for: kind })
+      expect(f.starts()).toEqual([])
+    }
+  })
+
+  it('does not pass on a pass too old to count, though the run itself says passed', async () => {
+    const f = plane([{ verdict: 'expired', blocks: true, runId: 'run_1' }])
+    const r = await go(f)
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('too old to count for a publish')
+    expect(f.starts()).toEqual([])
+    const json = JSON.parse((await go(plane([{ verdict: 'expired', blocks: true, runId: 'run_1' }]), [...ARGS, '--json'])).out)
+    expect(json).toMatchObject({ blocks: true, ship: { for: 'publish', verdict: 'expired', blocks: true } })
+  })
+
+  it('goes through under an override, says so, and never calls it a pass', async () => {
+    for (const verdict of ['failed', 'none', 'in-flight', 'expired']) {
+      const f = plane([{ verdict, blocks: false, override }])
+      const r = await go(f)
+      expect(r.code).toBe(0)
+      expect(r.out).toContain('Overridden by an owner or admin. Recon did not pass')
+      expect(f.starts()).toEqual([])
+    }
+  })
+
+  it('starts a full run when there is none, and asks again when it finishes', async () => {
+    const f = plane([{ verdict: 'none', blocks: true }, { verdict: 'in-flight', blocks: true }, { verdict: 'passed', blocks: false, runId: 'run_1' }], {
+      run: { ...hostedRun('queued'), scope: 'full' },
+      polls: [{ ...hostedRun('running'), scope: 'full' }, { ...hostedRun('completed', 'passed'), scope: 'full' }],
+    })
+    expect((await go(f)).code).toBe(0)
+    expect(f.starts().map((c) => c.body)).toEqual([{ owner: 'acme', name: 'shop', commit: head, scope: 'full', trigger: { kind: 'publish' } }])
+  })
+
+  it('takes an override made while it waits', async () => {
+    const f = plane([{ verdict: 'none', blocks: true }, { verdict: 'in-flight', blocks: true }, { verdict: 'in-flight', blocks: false, override }], {
+      run: { ...hostedRun('queued'), scope: 'full' }, polls: [{ ...hostedRun('running'), scope: 'full' }],
+    })
+    const r = await go(f)
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('Overridden by an owner or admin')
+  })
+
+  it('never passes on an answer it cannot get or read, whatever the run says', async () => {
+    const bad: Answer[] = [503, 500, {}, { verdict: 'passed' }, { verdict: 'great', blocks: false }, { verdict: 'failed', blocks: false }, { verdict: 'failed', blocks: false, override: { by: 'member', at: 'x', expiresAt: 'y' } }]
+    for (const a of bad) expect((await go(plane([a]))).code).toBe(1)
+    expect((await go(plane([401]))).code).toBe(3)
+  })
+
+  it('holds without --wait too, when the run it joins has already finished', async () => {
+    expect((await go(plane([{ verdict: 'unknown', blocks: true, runId: 'run_1' }]), ['--trigger', 'deploy'])).code).toBe(1)
+  })
+
+  it('refuses a narrower scope', async () => {
+    const { d, err } = deps()
+    expect(await runReconCommand([...ARGS, '--scope', 'blast-radius'], d)).toBe(2)
+    expect(err.join('')).toContain('full suite')
+  })
+
+  it('leaves every other trigger as it was: no question asked, and the run decides', async () => {
+    for (const trigger of ['agent', 'pull-request', 'push']) {
+      const f = plane([{ verdict: 'failed', blocks: false, override }], { run: hostedRun('completed', 'failed') })
+      expect((await go(f, ['--wait', '--trigger', trigger, '--base', 'HEAD~1'])).code).toBe(1)
+      expect(f.calls.some((c) => c.url.includes('/recon/verdict'))).toBe(false)
+    }
+  })
+})

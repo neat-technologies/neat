@@ -11,6 +11,7 @@
 import {
   RECON_YML_STARTER,
   ReconRunViewSchema,
+  ReconVerdictSchema,
   isReconRunFinished,
   GateCoverageEmptySchema,
   type GateCoverageEmpty,
@@ -431,6 +432,54 @@ export async function readHostedSubjectRun(
   const { creds, projectId } = await hostedProject(target, fetchImpl)
   const root = `${creds.cpUrl}/me/projects/${encodeURIComponent(projectId)}/recon`
   return subjectRun(fetchImpl, creds, root, { owner: subject.owner, name: subject.name, commit: subject.commit }, scope)
+}
+
+/** What a pipeline asks before it ships: a pass has a lifetime there, and an override counts (neat#2587). */
+export type ReconShipKind = 'publish' | 'deploy'
+
+/** The control plane's answer to it. `expired` is a pass too old to count. */
+export interface ReconShipAnswer {
+  for: ReconShipKind
+  verdict: ReconVerdict | 'expired'
+  blocks: boolean
+  override?: { by: 'owner' | 'admin'; at: string; expiresAt: string }
+  runId?: string
+}
+
+/**
+ * Whether one commit may be published or deployed: the verdict route at `full` scope, asked with
+ * `for` (cli-surface.md, `neat recon`). `unavailable` when hosted can't answer. An answer this
+ * can't read is `unknown` and blocks, and an override counts only when all of it can be read.
+ */
+export async function readShipAnswer(
+  target: Extract<ReconTarget, { kind: 'hosted' }>,
+  subject: Pick<ReconSubject, 'owner' | 'name' | 'commit'>,
+  kind: ReconShipKind,
+  deps: ReconRunDeps = {},
+): Promise<ReconShipAnswer | { unavailable: string[] }> {
+  const fetchImpl = deps.fetchImpl ?? fetch
+  if (!subject.owner || !subject.name) throw new ReconSetupError("hosted Recon needs a GitHub repository, and this checkout's origin isn't one")
+  const { creds, projectId } = await hostedProject(target, fetchImpl)
+  const q = new URLSearchParams({ owner: subject.owner, name: subject.name, commit: subject.commit, scope: 'full', for: kind })
+  const r = await call(fetchImpl, `${creds.cpUrl}/me/projects/${encodeURIComponent(projectId)}/recon/verdict?${q}`, { headers: authHeaders(creds.apiKey) })
+  if (r.status === 503 || missingRoute(r)) return { unavailable: blockersOf(r.body) }
+  if (r.status !== 200) return fail(r)
+  const b = (r.body ?? {}) as { verdict?: unknown; blocks?: unknown; override?: { by?: unknown; at?: unknown; expiresAt?: unknown }; runId?: unknown }
+  const known = ReconVerdictSchema.safeParse(b.verdict)
+  const verdict = b.verdict === 'expired' ? 'expired' : known.success ? known.data : 'unknown'
+  const o = b.override
+  const at = str(o?.at)
+  const expiresAt = str(o?.expiresAt)
+  const override = (o?.by === 'owner' || o?.by === 'admin') && at && expiresAt ? { by: o.by, at, expiresAt } : undefined
+  const runId = str(b.runId)
+  return {
+    for: kind,
+    verdict,
+    // Only a plain `false` lets it through, and only for a pass or an override.
+    blocks: !(b.blocks === false && (verdict === 'passed' || override)),
+    ...(override ? { override } : {}),
+    ...(runId ? { runId } : {}),
+  }
 }
 
 // Applying a flow proposal to qa.json and recon.yml (recon_suite_propose), from the module that

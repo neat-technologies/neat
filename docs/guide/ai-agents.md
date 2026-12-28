@@ -122,7 +122,7 @@ Recon runs a change in a sandbox and judges it against the base. Runs are local,
 | `recon_explore_http` | Sends one HTTP request to the app in an explore session and answers its status, headers and body (capped at 32 KiB). A destructive GET is refused, and NEAT keeps nothing the app returns. |
 | `recon_explore_end` | Ends the session, tearing down what it booted, and takes what you found as findings with their QA steps. |
 
-In CI, `neat recon --wait` runs the same check and exits non-zero on anything but a pass. `neat hooks --apply --recon` makes the push hook judge a push by its Recon verdict.
+In CI, `neat recon --wait` runs the same check and exits non-zero on anything but a pass. Before a publish or deploy, add `--trigger publish` (or `deploy`): it then checks the full suite, a pass that is too old doesn't count, and an owner's or admin's override does. `neat hooks --apply --recon` makes the push hook judge a push by its Recon verdict.
 
 A few rules that change what an answer means:
 
