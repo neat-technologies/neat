@@ -4,6 +4,7 @@ import { emptyPass, providerStatus, type GateConditionProvider, type GateProvide
 import type { NeatGraph } from '../graph.js'
 import { normalizePathTemplate } from '../identity/route.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type AppStatus, type BootedApp, type BootFailure } from './app.js'
+import { startedServices } from './started-service.js'
 import { isDestructiveGet } from './destructive-get.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
@@ -80,7 +81,7 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
@@ -99,6 +100,10 @@ export interface SandboxRoutesEvidence {
   skippedCount: number
   // How many routes answer only to methods the check doesn't call.
   otherMethodCount?: number
+  // GET and HEAD routes of services that weren't started, never called (neat#2546).
+  otherServices?: { routes: number; services: string[] }
+  // Services that answered 404 to every one of their calls, so they weren't running.
+  notRunning?: string[]
   uncounted?: UncountedRoute[]
   bootMs: number | null
   // Why base could not be booted, when that is the outcome.
@@ -160,8 +165,8 @@ export function routesApplicable(graph: NeatGraph, methods: readonly string[] = 
 }
 
 /** The calls to make for a graph: one per distinct method and path, for the allowed methods. */
-export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS, denyWords: readonly string[] = []): RouteCall[] {
-  return routePlan(graph, methods, denyWords).calls
+export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS, denyWords: readonly string[] = [], started: ReadonlySet<string> | null = null): RouteCall[] {
+  return routePlan(graph, methods, denyWords, started).calls
 }
 
 /**
@@ -170,12 +175,19 @@ export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_M
  * is never called, whatever its method. `pages` counts the declared pages, which are never called
  * here: the `ui` check opens and reports them (recon-ui.md section 3, neat#2452). A handler that
  * serves every method (`ALL`) is called with GET. `others` are the routes whose method isn't allowed.
+ * With `started`, only those services' routes are planned, and `elsewhere` holds the rest that could be read.
+ * `owners` says which services declare a call, by its method and path.
  */
 export function routePlan(
   graph: NeatGraph,
   methods: readonly string[] = SAFE_METHODS,
   denyWords: readonly string[] = [],
-): { calls: RouteCall[]; skipped: SkippedRoute[]; pages: number; others: Array<{ method: string; pathTemplate: string }> } {
+  started: ReadonlySet<string> | null = null,
+): { calls: RouteCall[]; skipped: SkippedRoute[]; pages: number; others: Array<{ method: string; pathTemplate: string }>; elsewhere: Array<{ service: string; method: string; pathTemplate: string }>; owners: Map<string, Set<string>> } {
+  // Before anything is told apart by path, so another service's twin never stands in for a route of this one.
+  const here = (service: string): boolean => started === null || started.has(service)
+  const elsewhere: Array<{ service: string; method: string; pathTemplate: string }> = []
+  const owners = new Map<string, Set<string>>()
   const allowed = new Set(methods.map((m) => m.toUpperCase()))
   const seen = new Set<string>()
   const calls: RouteCall[] = []
@@ -183,7 +195,7 @@ export function routePlan(
   const others: Array<{ method: string; pathTemplate: string }> = []
   const declaredGets = new Set<string>()
   graph.forEachNode((_id, attrs) => {
-    if (attrs.type === NodeType.RouteNode && !isPageRoute(attrs) && (attrs as RouteNode).method.toUpperCase() === 'GET') declaredGets.add(normalizePathTemplate((attrs as RouteNode).pathTemplate))
+    if (attrs.type === NodeType.RouteNode && !isPageRoute(attrs) && here((attrs as RouteNode).service) && (attrs as RouteNode).method.toUpperCase() === 'GET') declaredGets.add(normalizePathTemplate((attrs as RouteNode).pathTemplate))
   })
   let pages = 0
   graph.forEachNode((_id, attrs) => {
@@ -197,6 +209,12 @@ export function routePlan(
     if (route.framework === 'nginx') return
     const declared = route.method.toUpperCase()
     const method = declared === 'ALL' ? 'GET' : declared
+    if (!here(route.service)) {
+      if ((SAFE_METHODS as readonly string[]).includes(method)) elsewhere.push({ service: route.service, method: declared, pathTemplate: route.pathTemplate })
+      return
+    }
+    const at = `${method} ${fillPathTemplate(route.pathTemplate)}`
+    owners.set(at, (owners.get(at) ?? new Set()).add(route.service))
     const every = declared === 'ALL' && !declaredGets.has(normalizePathTemplate(route.pathTemplate)) ? { everyMethod: true as const } : {}
     const key = `${method} ${route.pathTemplate}`
     if (seen.has(key)) return
@@ -218,7 +236,8 @@ export function routePlan(
   calls.sort((a, b) => last(a) - last(b) || (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
   skipped.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
   others.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
-  return { calls, skipped, pages, others }
+  elsewhere.sort((a, b) => a.service.localeCompare(b.service) || a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
+  return { calls, skipped, pages, others, elsewhere, owners }
 }
 
 /** How many routes a detail names. The evidence keeps the rest. */
@@ -231,6 +250,9 @@ function named(routes: ReadonlyArray<{ method: string; pathTemplate: string; eve
     r.everyMethod || r.method === 'ALL' ? `${r.pathTemplate} (serves every method${called ? '; NEAT called it with GET' : ''})` : `${r.method} ${r.pathTemplate}`
   return `${routes.slice(0, NAMED_IN_DETAIL).map(name).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
+
+/** `web, api and 2 more`. */
+const services = (names: readonly string[]): string => `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`
 
 const WRITE_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE']
 
@@ -312,22 +334,30 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
     section: 'sandbox',
     async run(ctx) {
       const notes = new Set<string>()
+      // What the answer doesn't cover: other services' routes. Said in the detail and in the coverage note.
+      const uncovered: string[] = []
       const out = await (async (): Promise<GateProviderResult> => {
-        const plan = routePlan(ctx.headGraph, options.methods, options.denyWords)
+        const plan = routePlan(ctx.headGraph, options.methods, options.denyWords, await startedServices(ctx.headDir, ctx.headGraph))
         const isNew = newEveryMethod(ctx.baseGraph)
         const calls = [...plan.calls.filter((c) => !isNew(c)), ...plan.calls.filter(isNew)]
         if (plan.pages > 0) notes.add(`${plan.pages} ${plan.pages === 1 ? 'page' : 'pages'} left to the ui check`)
-        const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length, ...(plan.others.length > 0 ? { otherMethodCount: plan.others.length } : {}) }
+        const away = [...new Set(plan.elsewhere.map((r) => r.service))]
+        if (plan.elsewhere.length > 0) uncovered.push(`${plan.elsewhere.length} ${plan.elsewhere.length === 1 ? 'route' : 'routes'} of ${services(away)} not called: NEAT started another service`)
+        const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length, ...(plan.others.length > 0 ? { otherMethodCount: plan.others.length } : {}), ...(away.length > 0 ? { otherServices: { routes: plan.elsewhere.length, services: away.slice(0, ERRORED_CAP) } } : {}) }
         const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null, ...skips }
         if (calls.length === 0) {
           const leftOut = plan.others.filter((r) => ['ALL', ...SAFE_METHODS].includes(r.method))
-          const known = plan.skipped.length + leftOut.length
+          // An app whose own routes only write has nothing to call, whatever the other services have.
+          const elsewhere = plan.others.length > 0 ? 0 : plan.elsewhere.length
+          const known = plan.skipped.length + leftOut.length + elsewhere
           if (known > 0) {
             // Routes it could have read and never called are no evidence, so never a pass.
             const why = [
               ...(plan.skipped.length > 0 ? [`${plan.skipped.length} skipped as destructive GETs (${named(plan.skipped, false)})`] : []),
               ...(leftOut.length > 0 ? [`${leftOut.length} left out by routes.methods in .neat/qa.json (${named(leftOut, false)})`] : []),
+              ...(elsewhere > 0 ? [`${elsewhere} of ${services(away)}, and NEAT started another service`] : []),
             ].join('; ')
+            uncovered.length = 0
             return result('unknown', `NEAT knows of ${known} ${known === 1 ? 'route' : 'routes'} it could read and called none: ${why}`, { ...none, outcome: 'none-callable' }, 'nothing-judged')
           }
           // Nothing to call is not a failure: a library has no server. The contract has no
@@ -421,6 +451,19 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           counts.uncounted = uncounted.slice(0, ERRORED_CAP).map((r) => ({ pathTemplate: r.call.pathTemplate, status: r.status }))
           notes.add(`${named(uncounted.map((r) => r.call))} gave an error, which doesn't count: ${uncounted.length === 1 ? 'the route is' : 'the routes are'} new, and nobody declared a GET for ${uncounted.length === 1 ? 'it' : 'them'}`)
         }
+        // A 404 from an app that has no such route is no evidence. One beside other answers still is.
+        const notFound = (list: readonly RouteCall[]): boolean => list.length > 0 && list.every((c) => statuses[calls.indexOf(c)] === 404)
+        if (notFound(calls) && calls.some((c) => !isNew(c))) {
+          return result('unknown', `called ${calls.length} ${noun} in the sandbox and ${calls.length === 1 ? 'it' : 'each'} answered 404, so NEAT can't say that the app it started serves ${calls.length === 1 ? 'it' : 'them'}`, { ...counts, errored: [], alreadyErroring: 0, outcome: 'all-not-found' }, 'nothing-judged')
+        }
+        const owned = (service: string): RouteCall[] => calls.filter((c) => plan.owners.get(`${c.method} ${c.path}`)?.has(service))
+        const asked = [...new Set(calls.flatMap((c) => [...(plan.owners.get(`${c.method} ${c.path}`) ?? [])]))].sort()
+        const notRunning = asked.length > 1 ? asked.filter((s) => notFound(owned(s))) : []
+        if (notRunning.length > 0) {
+          counts.notRunning = notRunning.slice(0, ERRORED_CAP)
+          const n = new Set(notRunning.flatMap(owned)).size
+          uncovered.push(`${n} ${n === 1 ? 'route' : 'routes'} of ${services(notRunning)} answered only 404, so ${n === 1 ? "it doesn't" : "they don't"} count`)
+        }
         if (uncounted.length === calls.length) {
           const why = `called ${calls.length} new ${noun} in the sandbox, with no answer to judge`
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...counts, errored: [], alreadyErroring: 0, outcome: 'passed' } })
@@ -502,7 +545,9 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       })()
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).
-      return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
+      const said = [...uncovered, ...notes]
+      const note = [...(out.coverage ? [out.coverage.note] : []), ...uncovered].join('; ')
+      return { ...out, ...(said.length > 0 ? { detail: [out.detail, ...said].join('; ') } : {}), ...(uncovered.length > 0 ? { coverage: { ...out.coverage, note } } : {}) } as GateProviderResult
     },
   }
 }

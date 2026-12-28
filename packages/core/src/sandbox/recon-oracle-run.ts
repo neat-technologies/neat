@@ -17,6 +17,7 @@ import { readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
 import { reconDivergences, reconErrors, reconObservedBreaks } from './recon-oracles.js'
 import { routeCalls, SAFE_METHODS } from './routes-provider.js'
+import { serviceInFolder, startedServices } from './started-service.js'
 import { readSink, SINK_ALIAS, SINK_PORT, startSink } from './sink.js'
 import { toRequest } from './steps-provider.js'
 
@@ -164,10 +165,22 @@ export function attachDockerfile(image: string): string {
 /** One request of the run's traffic, with the compose service a QA step names (sandbox-qa.md section 5). */
 export type TrafficRequest = AppRequest & { service?: string }
 
+/** The services whose routes the run's traffic goes to: the compose root's, or the one app's (neat#2546). Null when NEAT can't tell. */
+async function routedServices(ctx: GateContext): Promise<ReadonlySet<string> | null> {
+  const compose = await findComposeFile(ctx.headDir)
+  if (!compose) return startedServices(ctx.headDir, ctx.headGraph)
+  if (await leavesRepository(ctx.headDir, compose)) return null
+  const services = await readComposeServices(compose).catch(() => null)
+  const plan = services && planComposeBoot({ services })
+  if (!plan || !plan.ok) return null
+  const { source } = composeRootService(plan.services)
+  return 'build' in source ? serviceInFolder(ctx.headGraph, source.build.context) : null
+}
+
 /** The requests a run sends, the same on both sides. */
 export async function oracleTraffic(ctx: GateContext, options: ReconOracleOptions): Promise<TrafficRequest[] | { malformed: string }> {
   // Not a handler that serves every method: an error to NEAT's GET would hide the same error on a declared route, since errors are keyed by service or file.
-  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? []).filter((c) => !c.everyMethod)
+  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? [], await routedServices(ctx)).filter((c) => !c.everyMethod)
   const sourced: Array<{ step: QaStep; from: 'base' | 'head' }> = []
   const seen = new Set<string>()
   for (const [from, dir] of [['base', ctx.baseDir], ['head', ctx.headDir]] as const) {
