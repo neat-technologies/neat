@@ -273,6 +273,7 @@ describe('runGateCommand, the ref form', () => {
         err: () => undefined,
         gate: async (input) => {
           for (const p of input.providers ?? []) results.push(await p.run({ baseDir: input.baseDir, headDir: input.headDir } as never))
+          expect(input.providers?.filter((p) => p.last)).toEqual([])
           return greenVerdict()
         },
       })
