@@ -29,6 +29,7 @@ import { parseUiDriverOutput, uiDriverPath } from './ui-driver.js'
 import { planUiPages } from './ui-pages.js'
 import { isDestructiveGet } from './destructive-get.js'
 import { servesPage } from './page-answer.js'
+import { RERUN_RESERVE_MS } from './tests-rerun.js'
 import { planUiPlatforms } from './ui-platforms.js'
 import { pageKey, uiConditions, type UiUnavailable } from './ui-verdict.js'
 
@@ -219,6 +220,11 @@ interface SideRun {
   brokeOnHeadOnly?: Array<{ template: string; status: number | null }>
   /** The declared pages and what became of each on this side (recon-ui.md section 3). Never judged. */
   declared?: { pages: DeclaredPage[]; outcomes: Map<string, PageOutcome> }
+}
+
+/** Whether something broke on head that only base can say was broken before. */
+function needsBase(head: SideRun): boolean {
+  return (head.broken?.length ?? 0) > 0 || ('runs' in head.side && head.side.runs.some((r) => r.pages.some((p) => p.outcome === 'broke')))
 }
 
 /** The pages for one side, from its route answers and the selected accepted flow steps. */
@@ -549,7 +555,20 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
   try {
     head = await runSide(ctx.headDir, ctx, options, plan, driver, flowSteps.steps)
     if ('runs' in head.side) {
+      const baseAt = Date.now()
       base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head)
+      if (!('runs' in base.side) && needsBase(head)) {
+        // One bad start of base's app mustn't block a change that broke nothing.
+        const first = base.side
+        const left = (gateDeadlineFromEnv() ?? Infinity) - RERUN_RESERVE_MS - Date.now()
+        if (left < (Date.now() - baseAt) * 1.1) {
+          base.side = { ...first, detail: `${first.detail}; the run had no time left to start base again` }
+        } else {
+          if (base.shotsDir) await removeShotsDir(base.shotsDir)
+          base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head)
+          if (!('runs' in base.side)) base.side = { ...base.side, detail: `${base.side.detail}, in two tries` }
+        }
+      }
       // Pages base served and head broke: head counts them broke without visiting (recon-ui.md section 3).
       const only = base.brokeOnHeadOnly ?? []
       if (only.length > 0 && 'runs' in head.side) {

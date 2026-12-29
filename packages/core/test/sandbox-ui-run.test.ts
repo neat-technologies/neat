@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -355,30 +355,40 @@ describe('a page broken on head is planned from base (recon-ui.md section 3)', (
   const LOOP: Answer = { status: 307, type: null, location: '/about' }
   const ERROR: Answer = { status: 500, type: 'text/html' }
 
-  it.each<[string, Answer, 'up' | 'down' | 'silent' | 'no-browser', string, string | undefined, string]>([
-    ['errors and base cannot start', ERROR, 'down', 'unknown', 'sandbox-unavailable', "1 GET route broke on head and base couldn't be checked"],
-    ['redirects in a loop and base cannot start', LOOP, 'down', 'unknown', 'sandbox-unavailable', "1 GET route broke on head and base couldn't be checked"],
-    ['errors and base starts but gives no answer', ERROR, 'silent', 'unknown', undefined, 'its pages could not be listed'],
-    ['errors and base has no browser', ERROR, 'no-browser', 'unknown', 'sandbox-unavailable', 'no browser'],
-    ['redirects in a loop and base serves it', LOOP, 'up', 'fail', undefined, 'route /about'],
-    ['works and base cannot start', PAGE, 'down', 'pass', undefined, 'none broke on head'],
-  ])('when a page on head %s', async (_name, onHead, base, status, reason, detail) => {
+  type BaseApp = 'up' | 'down' | 'silent' | 'no-browser'
+  // `then` is how base's second start goes; without it, as the first.
+  it.each<[string, Answer, { first: BaseApp; then?: BaseApp; sameOnBase?: true; opened?: 'broke'; deadline?: number }, string, string | undefined, string, number]>([
+    ['errors and base cannot start', ERROR, { first: 'down' }, 'unknown', 'sandbox-unavailable', "1 GET route broke on head and base couldn't be checked", 2],
+    ['redirects in a loop and base cannot start', LOOP, { first: 'down' }, 'unknown', 'sandbox-unavailable', 'in two tries', 2],
+    ['errors and base starts but gives no answer', ERROR, { first: 'silent' }, 'unknown', undefined, 'its pages could not be listed', 2],
+    ['errors and base has no browser', ERROR, { first: 'no-browser' }, 'unknown', 'sandbox-unavailable', 'no browser', 2],
+    ['redirects in a loop and base serves it', LOOP, { first: 'up' }, 'fail', undefined, 'route /about', 1],
+    ['redirects in a loop and base serves it on its second start', LOOP, { first: 'down', then: 'up' }, 'fail', undefined, 'route /about', 2],
+    ['redirects in a loop as it does on base, on its second start', LOOP, { first: 'down', then: 'up', sameOnBase: true }, 'pass', undefined, 'none broke on head', 2],
+    ['breaks in the browser and base serves it on its second start', PAGE, { first: 'down', then: 'up', opened: 'broke' }, 'fail', undefined, 'loaded on base', 2],
+    ['redirects in a loop and there is no time for a second start', LOOP, { first: 'down', then: 'up', deadline: 20_000 }, 'unknown', 'sandbox-unavailable', 'no time left to start base again', 1],
+    ['works and base cannot start', PAGE, { first: 'down' }, 'pass', undefined, 'none broke on head', 1],
+  ])('when a page on head %s', async (_name, onHead, app, status, reason, detail, starts) => {
+    if (app.deadline) vi.stubEnv('NEAT_GATE_DEADLINE', String(Date.now() + app.deadline))
     let side: 'base' | 'head' = 'head'
+    let started = 0
+    let base: BaseApp = app.first
     const exec: Exec = async (_cmd, args) => {
-      const down = side === 'base' && base === 'down'
       if (args[0] === 'build') side = (await fs.readFile(path.join(args[args.length - 1]!, 'side'), 'utf8').catch(() => 'head')) === 'base' ? 'base' : 'head'
+      if (args[0] === 'run' && args.includes('--detach') && side === 'base') base = started++ === 0 ? app.first : (app.then ?? app.first)
+      const down = side === 'base' && base === 'down'
       if (args[0] === 'inspect') return ok({ stdout: down ? 'false 137 true\n' : 'true 0 false\n' })
       if (args[0] === 'run' && !args.includes('--detach')) {
         const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
         if (side === 'base' && base === 'silent' && requests.some((r) => r.path === '/about')) return ok({ code: 1 })
-        return ok({ stdout: JSON.stringify(requests.map((r) => (down ? null : r.path === '/about' && side === 'head' ? onHead : PAGE))) + '\n' })
+        return ok({ stdout: JSON.stringify(requests.map((r) => (down ? null : r.path === '/about' && (side === 'head' || app.sameOnBase) ? onHead : PAGE))) + '\n' })
       }
       return ok()
     }
     const driver: UiDriver = {
       async visit(_app, plan) {
         if (side === 'base' && base === 'no-browser') return { reason: 'sandbox-unavailable', detail: 'no browser' }
-        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: false })) })) }
+        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: side === 'head' && app.opened ? app.opened : ('loaded' as const), statusClass: '2xx' as const, consoleErrors: 0, captured: false })) })) }
       },
       async compare() { return [] },
     }
@@ -387,7 +397,9 @@ describe('a page broken on head is planned from base (recon-ui.md section 3)', (
     const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'blast-radius' })
     const { evaluated } = await evaluateGateProviders(providers, ctxOf(g, g, { baseDir, headDir }))
     const ui = evaluated.find((e) => e.condition.name === 'ui')!.condition
+    vi.unstubAllEnvs()
     expect(ui.status).toBe(status)
+    expect(started).toBe(starts)
     expect(ui.reason).toBe(reason)
     expect(ui.detail).toContain(detail)
   })
