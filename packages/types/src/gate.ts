@@ -124,13 +124,29 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'platform-unavailable': 'neat',
 }
 
+// Why a passing check checked nothing (no-regression-gate.md section 5, neat-infra#757), so a host
+// can say "nothing to check" without reading the note's text or a 0 of 0:
+// - `nothing-to-check`: there was nothing for the check to do (no page planned, no route, no step
+//   left to run, no case declared);
+// - `no-production-graph`: a production-evidence check had no production graph to read.
+export const GateCoverageEmptySchema = z.enum(['nothing-to-check', 'no-production-graph'])
+export type GateCoverageEmpty = z.infer<typeof GateCoverageEmptySchema>
+
+/** The plain words for a pass that checked nothing, the same as the hosted check's (neat-infra#757). */
+export function gateCoverageEmptyText(name: string, empty: GateCoverageEmpty): string {
+  if (empty === 'no-production-graph') return 'production edges not checked: no production graph'
+  return name === 'ui' ? 'no pages were opened' : 'nothing to check'
+}
+
 // What a check that ran could not cover. `note` is one line; `covered` of `total` is the
-// measure when the check has one (Recon D2: production edges a run exercised).
+// measure when the check has one (Recon D2: production edges a run exercised). `empty` only on
+// a pass that checked nothing.
 export const GateCoverageNoteSchema = z
   .object({
     note: z.string().min(1),
     covered: z.number().int().min(0).optional(),
     total: z.number().int().min(0).optional(),
+    empty: GateCoverageEmptySchema.optional(),
   })
   .refine((c) => c.covered === undefined || c.total === undefined || c.covered <= c.total, {
     message: 'covered cannot exceed total',
@@ -159,6 +175,17 @@ export function gateTestFields(c: { reason?: string; testRunner?: GateTestRunner
   }
 }
 
+/**
+ * A condition's coverage note with `empty` kept only on a pass. The gate's condition rebuild goes
+ * through this, and the Recon worker's `coverageOf` holds the same rule, so neither sends an `empty`
+ * the schema refuses.
+ */
+export function gateCoverageFor<C extends { empty?: GateCoverageEmpty }>(status: GateStatus, coverage: C): C {
+  if (coverage.empty === undefined || status === 'pass') return coverage
+  const { empty: _empty, ...rest } = coverage
+  return rest as C
+}
+
 export const GateConditionSchema = z
   .object({
     name: z.string().min(1),
@@ -181,6 +208,10 @@ export const GateConditionSchema = z
   .refine((c) => c.reason === undefined || c.status === 'unknown', {
     message: 'reason is only set on an unknown condition',
     path: ['reason'],
+  })
+  .refine((c) => c.coverage?.empty === undefined || c.status === 'pass', {
+    message: 'coverage.empty is only set on a pass',
+    path: ['coverage', 'empty'],
   })
   .refine((c) => c.testRunner === undefined || c.reason === 'no-tests-ran', {
     message: 'testRunner is only set beside no-tests-ran',

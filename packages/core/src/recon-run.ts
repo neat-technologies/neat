@@ -12,6 +12,8 @@ import {
   RECON_YML_STARTER,
   ReconRunViewSchema,
   isReconRunFinished,
+  GateCoverageEmptySchema,
+  type GateCoverageEmpty,
   type GateRunRecord,
   type GateUnknownReason,
   type ReconDirective,
@@ -107,6 +109,7 @@ export function viewOfGateRun(record: GateRunRecord): ReconRunView {
     status: c.status,
     source: 'oracle',
     ...(c.reason ? { reason: c.reason } : {}),
+    ...(c.status === 'pass' && c.coverage?.empty ? { empty: c.coverage.empty } : {}),
   }))
   const verdict: ReconVerdict = record.verdict.passed ? 'passed' : conditions.some((c) => c.status === 'fail') ? 'failed' : 'unknown'
   const s = record.subject
@@ -161,6 +164,13 @@ interface HostedRun {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined)
 
+/** A hosted condition's `coverage.empty`, kept only on a pass and only from the closed set. */
+function hostedEmpty(c: Record<string, unknown>): { empty?: GateCoverageEmpty } {
+  if (c.status !== 'pass' || typeof c.coverage !== 'object' || c.coverage === null) return {}
+  const empty = GateCoverageEmptySchema.safeParse((c.coverage as Record<string, unknown>).empty)
+  return empty.success ? { empty: empty.data } : {}
+}
+
 /** K1's run as a Recon run view. A run still in flight is `in-flight`; a cancelled one `cancelled`. */
 export function viewOfHostedRun(run: HostedRun): ReconRunView {
   const status = run.status === 'queued' || run.status === 'running' || run.status === 'cancelled' ? run.status : 'completed'
@@ -171,6 +181,7 @@ export function viewOfHostedRun(run: HostedRun): ReconRunView {
           name: c.name as string,
           status: c.status as 'pass' | 'fail' | 'unknown',
           source: c.source === 'agent' ? ('agent' as const) : ('oracle' as const),
+          ...hostedEmpty(c),
         }))
     : []
   const verdict: ReconVerdict =

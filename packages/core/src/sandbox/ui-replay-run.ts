@@ -1,9 +1,10 @@
-import { existsSync, promises as fs } from 'node:fs'
+import { lstatSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { UI_REPLAY_EVIDENCE_LIMIT, type UiAnchorResult, type UiFlowRecording, type UiFlowSideResult, type UiReplayEvidence, type UiReplayFlowEvidence, type UiReplaySideEvidence } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
+import { leavesRepository, leftOutOfCopy, notReadText } from '../copy-links.js'
 import { bootFailureReason, withSandboxedApp } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { buildUiDriverImage, dockerUiDriver, enginesFor, type UiDriver, type UiReplayDriverPlan } from './ui-run.js'
@@ -25,6 +26,7 @@ export interface ReadRecordings {
 /** A checkout's recordings. A file that doesn't parse is listed, never skipped. */
 export async function readUiFlowRecordings(dir: string): Promise<ReadRecordings> {
   const folder = path.join(dir, UI_FLOWS_DIR)
+  if (await leavesRepository(dir, folder)) return { recordings: [], malformed: [notReadText(UI_FLOWS_DIR.split(path.sep).join('/'))] }
   let names: string[]
   try {
     names = (await fs.readdir(folder)).filter((n) => n.endsWith('.json')).sort()
@@ -34,6 +36,10 @@ export async function readUiFlowRecordings(dir: string): Promise<ReadRecordings>
   const recordings: UiFlowRecording[] = []
   const malformed: string[] = []
   for (const name of names) {
+    if (await leavesRepository(dir, path.join(folder, name))) {
+      malformed.push(notReadText(name))
+      continue
+    }
     const parsed = parseUiFlowRecording(await fs.readFile(path.join(folder, name), 'utf8'))
     if (!parsed.ok) malformed.push(`${name}: ${parsed.issues[0] ?? 'invalid'}`)
     else if (`${parsed.recording.name}.json` !== name) malformed.push(`${name}: its name is "${parsed.recording.name}"`)
@@ -42,9 +48,10 @@ export async function readUiFlowRecordings(dir: string): Promise<ReadRecordings>
   return { recordings, malformed }
 }
 
-/** Whether a checkout holds any recording file. */
+/** Whether a checkout holds a recordings folder, or a link where one would be. */
 export function hasUiFlows(dir: string): boolean {
-  return existsSync(path.join(dir, UI_FLOWS_DIR))
+  const folder = path.join(dir, UI_FLOWS_DIR)
+  return lstatSync(folder, { throwIfNoEntry: false }) !== undefined || leftOutOfCopy(dir, folder)
 }
 
 type Boot = typeof withSandboxedApp
@@ -67,7 +74,7 @@ export interface UiReplayOptions {
 const notRun = (reason: string): UiFlowSideResult => ({ status: 'not-run', reason })
 
 /** One side: boot once, then replay that side's recordings, one driver run per platform. */
-async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'head', driver: UiDriver, options: UiReplayOptions): Promise<Map<string, UiFlowSideResult>> {
+async function replaySide(dir: string, baseDir: string, plans: UiReplayPlan[], side: 'base' | 'head', driver: UiDriver, options: UiReplayOptions): Promise<Map<string, UiFlowSideResult>> {
   const out = new Map<string, UiFlowSideResult>()
   if (plans.length === 0) return out
   if (!driver.replay) {
@@ -75,7 +82,7 @@ async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'he
     return out
   }
   const boot = options.boot ?? withSandboxedApp
-  const ran = await boot(dir, { exec: options.exec ?? spawnExec, limits: options.limits ?? DEFAULT_LIMITS, installScripts: options.installScripts }, async (app) => {
+  const ran = await boot(dir, { exec: options.exec ?? spawnExec, limits: options.limits ?? DEFAULT_LIMITS, installScripts: options.installScripts, configDir: baseDir }, async (app) => {
     const byPlatform = new Map<string, UiReplayPlan[]>()
     for (const p of plans) {
       const platform = p[side].platform
@@ -197,7 +204,10 @@ export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'> 
   const withNotes = (r: GateProviderResult): GateProviderResult => (notes.length > 0 ? { ...r, detail: `${r.detail}; ${notes.join('; ')}` } : r)
   const pickedOf = (p: UiReplayPlan): Picked => (p.expectationChanged ? 'expectation-changed' : selected ? 'selected' : 'all')
   const withEvidence = (r: GateProviderResult, judged: readonly UiReplayOutcome[]): GateProviderResult => ({ ...r, evidence: uiReplayEvidence(judged, pickedOf, skipped, drafts) })
-  if (plans.length === 0) return withEvidence(withNotes({ name: 'ui-replay', status: 'pass', detail: 'no recorded flow is in the change radius' }), [])
+  if (plans.length === 0) {
+    const coverage = { note: 'recorded flows replayed', covered: 0, total: 0, empty: 'nothing-to-check' as const }
+    return withEvidence(withNotes({ name: 'ui-replay', status: 'pass', detail: 'no recorded flow is in the change radius', coverage }), [])
+  }
 
   // A platform with no runner yet is NEAT's gap, never booted and never a pass (ADR-320 decision 6).
   const built = (p: UiReplayPlan) => UI_REPLAY_BUILT_PLATFORMS.has(p.base.platform) && UI_REPLAY_BUILT_PLATFORMS.has(p.head.platform)
@@ -220,8 +230,8 @@ export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'> 
         }
         driver = dockerUiDriver(exec, options.limits ?? DEFAULT_LIMITS, tag)
       }
-      const headResults = await replaySide(ctx.headDir, runnable, 'head', driver, options)
-      const baseResults = await replaySide(ctx.baseDir, runnable, 'base', driver, options)
+      const headResults = await replaySide(ctx.headDir, ctx.baseDir, runnable, 'head', driver, options)
+      const baseResults = await replaySide(ctx.baseDir, ctx.baseDir, runnable, 'base', driver, options)
       for (const p of runnable) {
         outcomes.push({ plan: p, base: baseResults.get(p.name) ?? notRun('sandbox-unavailable'), head: headResults.get(p.name) ?? notRun('sandbox-unavailable') })
       }

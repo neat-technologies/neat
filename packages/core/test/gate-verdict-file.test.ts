@@ -110,6 +110,20 @@ describe('writing a verdict file', () => {
     expect((await readFile()).files.map((f) => f.path)).toEqual(['.gitignore', 'a.ts', 'src/b.ts'])
   })
 
+  it('covers a committed example env file, which the run got, and never a real or an uncommitted one', async () => {
+    await write('.env.example', 'TOKEN=\n')
+    await write('.env.test', 'TOKEN=x\n')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'env')
+    await write('src/.env.sample', 'TOKEN=\n')
+    await gate()
+    expect((await readFile()).files.map((f) => f.path)).toEqual(['.env.example', '.gitignore', 'a.ts', 'src/b.ts'])
+    await write('.env.test', 'TOKEN=y\n')
+    expect(await check()).toMatchObject({ code: 0, result: { ok: true } })
+    await write('.env.example', 'TOKEN=changed\n')
+    expect(await check()).toMatchObject({ code: 1, result: { ok: false, reason: 'stale' } })
+  })
+
   it('writes a run that did not pass as one, over an earlier pass', async () => {
     await gate()
     expect((await gate([], { gate: async () => verdict('unknown') })).code).toBe(1)

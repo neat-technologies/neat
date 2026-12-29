@@ -28,12 +28,14 @@ import {
   isMap,
   isScalar,
   isSeq,
-  parseDocument,
+  parseYamlDocument,
+  TextLimitError,
   type Document,
   type Node as YamlNode,
   type Pair,
   type YAMLMap,
-} from 'yaml'
+} from './safe-parse.js'
+import { leavesRepository, notReadText } from './copy-links.js'
 import { canonicalizeTemplate } from './identity/route.js'
 
 /** The path-item fields that are operations, per OpenAPI 3.0 and 3.1. */
@@ -92,6 +94,8 @@ export interface OpenApiSpecError {
   /** The repo-relative file the error is in. */
   file: string
   message: string
+  /** The repo-relative file nested past the reading limit, when that is the error (safe-parse.ts). */
+  refusedFile?: string
 }
 
 /**
@@ -116,7 +120,16 @@ interface LoadedDoc {
   lines: LineCounter
 }
 
-class SpecError extends Error {}
+class SpecError extends Error {
+  // The file nested past the reading limit (safe-parse.ts), when that is why.
+  refusedFile?: string
+}
+
+const specError = (file: string, err: SpecError): OpenApiSpecError => ({
+  file,
+  message: err.message,
+  ...(err.refusedFile !== undefined ? { refusedFile: err.refusedFile } : {}),
+})
 
 const toPosix = (p: string): string => p.split(path.sep).join('/')
 
@@ -185,6 +198,7 @@ class SpecReader {
   async load(abs: string, rel: string): Promise<LoadedDoc> {
     const cached = this.docs.get(abs)
     if (cached) return cached
+    if (await leavesRepository(this.root, abs)) throw new SpecError(notReadText(rel))
     let text: string
     try {
       text = await fs.readFile(abs, 'utf8')
@@ -193,7 +207,13 @@ class SpecReader {
       throw new SpecError(code === 'ENOENT' ? `${rel}: file not found` : `${rel}: ${(err as Error).message}`)
     }
     const lines = new LineCounter()
-    const doc = parseDocument(text, { lineCounter: lines, prettyErrors: false })
+    let doc
+    try {
+      doc = parseYamlDocument(text, { lineCounter: lines, prettyErrors: false })
+    } catch (err) {
+      if (!(err instanceof TextLimitError)) throw err
+      throw Object.assign(new SpecError(`${rel}: ${err.message}`), { refusedFile: rel })
+    }
     if (doc.errors.length > 0) {
       const first = doc.errors[0]!
       const at = lines.linePos(first.pos[0]).line
@@ -264,7 +284,7 @@ class SpecReader {
       await this.resolve(from, node)
     } catch (err) {
       if (!(err instanceof SpecError)) throw err
-      this.errors.push({ file: from.rel, message: err.message })
+      this.errors.push(specError(from.rel, err))
     }
   }
 
@@ -288,7 +308,7 @@ class SpecReader {
         r = await this.resolve(d, n)
       } catch (err) {
         if (!(err instanceof SpecError)) throw err
-        this.errors.push({ file: d.rel, message: err.message })
+        this.errors.push(specError(d.rel, err))
         return false
       }
       const key = `${r.doc.abs}#${r.pointer}`
@@ -389,7 +409,7 @@ export async function loadOpenApiSpec(root: string, specPath: string, options: {
     top = await reader.load(abs, rel)
   } catch (err) {
     if (!(err instanceof SpecError)) throw err
-    return { spec: null, errors: [{ file: rel, message: err.message }] }
+    return { spec: null, errors: [specError(rel, err)] }
   }
   const contents = top.doc.contents
   if (!isMap(contents)) {
@@ -505,7 +525,7 @@ async function operationShapes(reader: SpecReader, itemDoc: LoadedDoc, item: unk
       r = await reader.resolve(d, node, at)
     } catch (err) {
       if (!(err instanceof SpecError)) throw err
-      reader.errors.push({ file: d.rel, message: err.message })
+      reader.errors.push(specError(d.rel, err))
       return null
     }
     const ok = await reader.resolveBeneath(r.doc, r.node, new Set([`${r.doc.abs}#${r.pointer}`]))

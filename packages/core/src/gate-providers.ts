@@ -1,6 +1,7 @@
-import { gateTestFields, type GateCondition, type GateEvidenceSection, type GateRunRecord } from '@neat.is/types'
+import { GateCoverageEmptySchema, gateCoverageFor, gateTestFields, type GateCondition, type GateCoverageEmpty, type GateCoverageNote, type GateEvidenceSection, type GateRunRecord } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { markDeadlineOverrun, MIN_CHECK_START_MS, reportCheck } from './gate-progress.js'
+import { sayingEnvFiles } from './sandbox/context.js'
 
 // The condition-provider seam for the no-regression gate (ADR-277). The gate's four
 // built-in conditions are computed from the base and head graphs in pr-verdict.ts.
@@ -48,11 +49,70 @@ export interface GateConditionProvider {
   // present, replaces `required` for that run, and the detail says so. Any other provider's
   // run-result `required` is ignored, and a throw keeps `required` (no-regression-gate.md section 5).
   runWeighted?: boolean
+  // One more question about the check's own answer, asked once every check has answered, in the time
+  // left: a better result, or null to keep the one it had. A throw or running out of time keeps it too.
+  last?(ctx: GateContext, answer: GateProviderResult, leftMs: number): Promise<GateProviderResult | null>
 }
 
 // A condition plus an optional evidence blob for the stored gate run. The blob never
 // affects the verdict.
-export type GateProviderResult = GateCondition & { evidence?: unknown; required?: boolean }
+//
+// A pass says which kind it is (no-regression-gate.md section 5, neat-infra#757): it checked
+// nothing, and its coverage note carries `empty`, or it judged something, and carries
+// `judged: true`. A pass with neither doesn't type-check, and the condition rebuild turns one
+// that gets past the types into `unknown`, so a check that looked at nothing never reads as a
+// real pass. `judged` is the provider's word to the rebuild and never reaches the condition.
+type ProviderExtras = { evidence?: unknown; required?: boolean }
+type ProviderPass = Omit<GateCondition, 'status' | 'coverage'> & { status: 'pass' } & (
+  | { coverage: GateCoverageNote & { empty: GateCoverageEmpty }; judged?: never }
+  | { coverage?: GateCoverageNote & { empty?: never }; judged: true }
+)
+type ProviderNotPass = Omit<GateCondition, 'status'> & { status: 'fail' | 'unknown'; judged?: never }
+export type GateProviderResult = (ProviderPass | ProviderNotPass) & ProviderExtras
+/** A provider result without its name, keeping each pass's kind (a plain `Omit` would merge them). */
+export type GateProviderBody = GateProviderResult extends infer R ? (R extends unknown ? Omit<R, 'name'> : never) : never
+
+/**
+ * What a provider's result helper takes for its status: `judged` is a pass that judged something.
+ * A pass that checked nothing is built with `emptyPass`, never through a helper's status.
+ */
+export type ProviderStatus = 'fail' | 'unknown' | 'judged'
+
+/** A provider's result helper's status, as the condition's status and its `judged` mark. */
+export function providerStatus(s: ProviderStatus): { status: 'pass'; judged: true } | { status: 'fail' | 'unknown' } {
+  return s === 'judged' ? { status: 'pass', judged: true } : { status: s }
+}
+
+/** A pass that checked nothing, with the coverage note that says why. */
+export function emptyPass(
+  name: string,
+  detail: string,
+  coverage: GateCoverageNote & { empty: GateCoverageEmpty },
+  extras: ProviderExtras = {},
+): GateProviderResult {
+  return { name, status: 'pass', detail, coverage, ...extras }
+}
+
+// The longest coverage note a hosted run takes (recon-worker.md rule 6): it drops a longer one whole.
+const NOTE_CHARS = 200
+
+/** `r` with `say` at the end of its detail and its coverage note. A note without room for it is cut, from the end. */
+export function withNote(r: GateProviderResult, say: string): GateProviderResult {
+  const before = r.coverage?.note ?? ''
+  const room = NOTE_CHARS - say.length - 2
+  const kept = before.length <= room ? before : `${before.slice(0, room - 3).trimEnd()}...`
+  return { ...r, detail: `${r.detail}; ${say}`, coverage: { ...r.coverage, note: kept === '' ? say : `${kept}; ${say}` } } as GateProviderResult
+}
+
+/**
+ * True when a provider's pass says neither that it checked nothing nor that it judged something. Only a value
+ * from the closed set counts as `empty`: null, '' or a made-up string is no flag, and the worker would drop it.
+ */
+export function passUnclassified(r: { status: string; coverage?: { empty?: unknown } | null; judged?: unknown }): boolean {
+  if (r.status !== 'pass') return false
+  if (r.coverage?.empty !== undefined) return !GateCoverageEmptySchema.safeParse(r.coverage.empty).success
+  return r.judged !== true
+}
 
 // A provider's outcome, ready for buildGateVerdict.
 export interface EvaluatedCondition {
@@ -113,6 +173,39 @@ export interface EvaluateOptions {
   minStartMs?: number
 }
 
+/** Kept back from a check's last question, so its containers and images are gone before the run's deadline. */
+const LAST_RESERVE_MS = 20_000
+
+/** A provider's result as the run files it (no-regression-gate.md section 5). */
+function filed(p: GateConditionProvider, result: GateProviderResult): EvaluatedCondition {
+  const weighted = p.runWeighted === true && typeof result.required === 'boolean'
+  // A pass that says neither that it checked nothing nor that it judged something never
+  // files as a pass (no-regression-gate.md section 5): the types refuse one, and this holds
+  // for any that gets past them. NEAT's own code left it unclassified, so NEAT's side.
+  if (passUnclassified(result)) {
+    return {
+      condition: { name: p.name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${p.name} check passed without saying whether it judged anything` },
+      required: weighted ? result.required! : p.required,
+    }
+  }
+  // The provider's name wins over whatever `run` returned. Its reason (only on an
+  // unknown, as the schema holds), its coverage note, and the tests check's testRunner and
+  // testNeeds (beside the reasons that allow them, neat#2441) ride along unchanged.
+  const condition: GateCondition = {
+    name: p.name,
+    status: result.status,
+    detail: weighted ? `${result.detail} (${result.required ? 'required' : 'not required'} in this run)` : result.detail,
+    ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
+    ...(result.coverage ? { coverage: gateCoverageFor(result.status, result.coverage) } : {}),
+    ...(result.status === 'unknown' ? gateTestFields(result) : {}),
+  }
+  return {
+    condition,
+    required: weighted ? result.required! : p.required,
+    ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
+  }
+}
+
 export async function evaluateGateProviders(
   providers: readonly GateConditionProvider[],
   ctx: GateContext,
@@ -131,6 +224,7 @@ export async function evaluateGateProviders(
     seen.add(p.name)
   }
   const out: EvaluatedCondition[] = []
+  const answered: Array<{ at: number; p: GateConditionProvider; result: GateProviderResult }> = []
   const notes: string[] = []
   for (const [i, p] of providers.entries()) {
     reportCheck(p.name, i + 1, providers.length)
@@ -155,34 +249,36 @@ export async function evaluateGateProviders(
       continue
     }
     try {
-      const result = await withinDeadline(p.run(ctx), left())
+      const result = await withinDeadline(sayingEnvFiles(() => p.run(ctx)), left())
       if (result === null) {
         stopped = true
         markDeadlineOverrun()
         out.push(outOfTime(p, `the ${p.name} check was stopped at the run's deadline`))
         continue
       }
-      const weighted = p.runWeighted === true && typeof result.required === 'boolean'
-      // The provider's name wins over whatever `run` returned. Its reason (only on an
-      // unknown, as the schema holds), its coverage note, and the tests check's testRunner and
-      // testNeeds (beside the reasons that allow them, neat#2441) ride along unchanged.
-      const condition: GateCondition = {
-        name: p.name,
-        status: result.status,
-        detail: weighted ? `${result.detail} (${result.required ? 'required' : 'not required'} in this run)` : result.detail,
-        ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
-        ...(result.coverage ? { coverage: result.coverage } : {}),
-        ...(result.status === 'unknown' ? gateTestFields(result) : {}),
-      }
-      out.push({
-        condition,
-        required: weighted ? result.required! : p.required,
-        ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
-      })
+      out.push(filed(p, result))
+      answered.push({ at: out.length - 1, p, result })
     } catch {
       // NEAT's own code threw, so the reason is NEAT's side (no-regression-gate.md section 5, neat#2293).
       const condition: GateCondition = { name: p.name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${p.name} check errored, so it could not run` }
       out.push({ condition, required: p.required })
+    }
+  }
+  // Last, so it takes time from no check, and never at the cost of an answer already given.
+  for (const { at, p, result } of answered) {
+    const room = left() - LAST_RESERVE_MS
+    if (!p.last) continue
+    if (stopped || room < (opts.minStartMs ?? MIN_CHECK_START_MS)) break
+    try {
+      const better = await withinDeadline(sayingEnvFiles(async () => (await p.last!(ctx, result, room)) ?? { ...result }), room)
+      if (better === null) {
+        stopped = true
+        markDeadlineOverrun()
+        break
+      }
+      out[at] = filed(p, better)
+    } catch {
+      // The answer it had stands.
     }
   }
   return { evaluated: out, notes }

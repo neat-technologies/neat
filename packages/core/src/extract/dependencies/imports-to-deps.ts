@@ -26,10 +26,12 @@ import {
   makeJsParser,
   makePyParser,
   parseSource,
+  resolveAcrossPackages,
   resolveJsImport,
   type RawImport,
   type RawPyImport,
 } from '../imports.js'
+import { buildWorkspaceIndex, type WorkspaceIndex } from '../workspace-imports.js'
 import { normalizePypiName } from './resolved.js'
 import { GO_STDLIB } from './go-mod.js'
 import { n8nCodeImports } from '../n8n/code-imports.js'
@@ -109,6 +111,7 @@ async function jsHits(
   importerDir: string,
   service: DiscoveredService,
   tsPaths: Awaited<ReturnType<typeof loadTsPathConfig>>,
+  workspace: () => Promise<WorkspaceIndex | null>,
 ): Promise<Hit[]> {
   const hits: Hit[] = []
   for (const imp of imports) {
@@ -120,6 +123,9 @@ async function jsHits(
     // A tsconfig path alias that resolves inside the service is first-party,
     // even when its prefix looks like a package name.
     if ((await resolveJsImport(imp.specifier, importerDir, service.dir, tsPaths)) !== null) continue
+    // Another package of the workspace is first-party too: its edge is a file import, never a dependency's (neat#2482).
+    const ws = await workspace()
+    if (ws && (await resolveAcrossPackages(imp.specifier, service, tsPaths, ws)) !== null) continue
     hits.push({ depId, line: imp.line, snippet: imp.snippet, specifier: imp.specifier, bindings: imp.bindings ?? [] })
   }
   return hits
@@ -203,6 +209,9 @@ export async function addDependencyImports(
   let edgesAdded = 0
   let edgesRemoved = 0
 
+  let index: WorkspaceIndex | null = null
+  // Without a scan root nothing is linked between packages, so nothing is first-party by that route either.
+  const workspace = async (): Promise<WorkspaceIndex | null> => (scanPath ? (index ??= await buildWorkspaceIndex(services, scanPath)) : null)
   for (const service of services) {
     const svcName = service.pkg.name
     if (!svcName || !graph.hasNode(service.node.id)) continue
@@ -234,9 +243,9 @@ export async function addDependencyImports(
       : pypiByDist
     const golang = deps.get('Go') ?? new Map<string, string>()
     const goModule = golang.size
-      ? ((await fs.readFile(path.join(service.dir, 'go.mod'), 'utf8').catch(() => '')).match(/^\s*module\s+"?([^\s"]+)"?/m)?.[1] ?? null)
+      ? ((await fs.readFile(path.join(service.dir, 'go.mod'), 'utf8').catch(() => '')).match(/^[^\S\r\n\u2028\u2029]*module\s+"?([^\s"]+)"?/m)?.[1] ?? null)
       : null
-    const tsPaths = npm.size ? await loadTsPathConfig(service.dir) : null
+    const tsPaths = npm.size ? await loadTsPathConfig(service.dir, scanPath) : null
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
     const found: { importer: string; relFile: string; hits: Hit[] }[] = []
 
@@ -265,7 +274,7 @@ export async function addDependencyImports(
           if (!npm.size) continue
           const imports: RawImport[] = []
           parseWith(jsParser, file.content, collectJsImports, imports)
-          hits = await jsHits(imports, npm, path.dirname(file.path), service, tsPaths)
+          hits = await jsHits(imports, npm, path.dirname(file.path), service, tsPaths, workspace)
         } else continue
       } catch (err) {
         recordExtractionError('dependency imports', file.path, err)

@@ -18,10 +18,12 @@ import {
 import type { NeatGraph } from '../graph.js'
 import { isTestOrFixturePath, type DiscoveredService } from './shared.js'
 import { noteUnresolvedRoutePrefix, recordExtractionError } from './errors.js'
+import { djangoMounts, type DjangoMount } from './django-mounts.js'
 import { pyStaticStringText, pythonMountPrefixes, type MountedPrefix } from './python-mounts.js'
 import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shared.js'
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
-import { upsertRouteNode } from './route-node.js'
+import { nextSegment, readNextPages } from './next-pages.js'
+import { retireUndeclaredRoutes, upsertRouteNode } from './route-node.js'
 import { canonicalizeTemplate } from '../identity/route.js'
 import { GRAMMAR_BY_EXT } from './symbols.js'
 import { declared } from './declare.js'
@@ -145,6 +147,8 @@ export interface ExtractedRoute {
   // The pydantic settings defaults (`Settings.API_V1_STR`) the route's mount
   // prefix read, when it read any: an assumed prefix (python-mounts.ts).
   prefixSettings?: string[]
+  // The prefix this route's file is mounted under can't be read (django-mounts.ts).
+  prefixUnresolved?: true
 }
 
 // Gin, Echo, and Fiber all declare their route table the same way — a router
@@ -954,18 +958,6 @@ export function isNextPagesApiFile(relFile: string): boolean {
   return JS_ROUTE_EXTENSIONS.has(path.extname(base))
 }
 
-// Convert one Next path segment to its template form: route groups `(group)`
-// drop out, `[...slug]` / `[[...slug]]` catch-alls and `[id]` dynamics become
-// `:name`, everything else stays literal.
-function nextSegment(seg: string): string | null {
-  if (seg.startsWith('(') && seg.endsWith(')')) return null // route group — not in the URL
-  const catchAll = seg.match(/^\[\[?\.\.\.(.+?)\]?\]$/)
-  if (catchAll) return ':' + catchAll[1]
-  const dynamic = seg.match(/^\[(.+?)\]$/)
-  if (dynamic) return ':' + dynamic[1]
-  return seg
-}
-
 // Derive the URL path-template from an app-router `route.*` file's directory:
 // `app/users/[id]/route.ts` → `/users/:id`.
 function nextAppPathTemplate(relFile: string): string {
@@ -1270,10 +1262,11 @@ export function fastapiRoutesFromSource(source: string, parser: Parser): Extract
 // Django URLconf routes — `urlpatterns = [path('orders/<int:pk>/', view), …]`.
 // Django dispatches HTTP methods inside the view, not at the URLconf, so a route
 // is method-agnostic (`ALL`). Only the modern `path()` converter form is
-// recognised; an `include(...)` mount (cross-file, the Python analog of express
-// `app.use`) and legacy `re_path` regex patterns are a follow-on. The `<int:pk>`
+// recognised; legacy `re_path` regex patterns are a follow-on. The `<int:pk>`
 // converter param is kept verbatim and collapses to `:param` at match time.
-export function djangoRoutesFromSource(source: string, parser: Parser): ExtractedRoute[] {
+// `mount` is where the project's `include(...)` chain serves this file
+// (django-mounts.ts); without one the file's own paths are the full paths.
+export function djangoRoutesFromSource(source: string, parser: Parser, mount?: DjangoMount): ExtractedRoute[] {
   const tree = parseSource(parser, source)
   const out: ExtractedRoute[] = []
   walk(tree.rootNode, (node) => {
@@ -1290,15 +1283,18 @@ export function djangoRoutesFromSource(source: string, parser: Parser): Extracte
       if (first?.type !== 'string') continue
       const raw = pyStaticStringText(first)
       if (raw === null) continue
-      // Skip an `include(...)` mount — cross-file, deferred.
+      // An `include(...)` is a mount, whose prefix django-mounts.ts puts on the file it names.
       const second = args?.namedChild(1)
       if (second?.type === 'call' && second.childForFieldName('function')?.text === 'include') continue
-      out.push({
-        method: 'ALL',
-        pathTemplate: canonicalizeTemplate(raw),
-        line: el.startPosition.row + 1,
-        framework: 'django',
-      })
+      for (const prefix of mount?.prefixes.length ? mount.prefixes : ['']) {
+        out.push({
+          method: 'ALL',
+          pathTemplate: canonicalizeTemplate(prefix + raw),
+          line: el.startPosition.row + 1,
+          framework: 'django',
+          ...(mount && mount.prefixes.length === 0 ? { prefixUnresolved: true as const } : {}),
+        })
+      }
     }
   })
   return out
@@ -2862,6 +2858,12 @@ export async function addRoutes(
   let nodesAdded = 0
   let edgesAdded = 0
 
+  // Next.js pages are added after every route, so a `route.*` handler at the same path keeps it.
+  const nextServices: DiscoveredService[] = []
+  const handlers = new Set<string>()
+  // The urls modules this pass read, by service: a Django route one of them no longer declares is retired.
+  const djangoRead = new Map<string, Set<string>>()
+
   for (const service of services) {
     const deps = {
       ...(service.pkg.dependencies ?? {}),
@@ -2942,6 +2944,7 @@ export async function addRoutes(
     )
       continue
 
+    if (hasNext) nextServices.push(service)
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
     // Cross-file Express mount-prefix composition (ADR-160). Resolved once per
     // service after the file list is loaded; the per-file scan below prepends the
@@ -2957,6 +2960,12 @@ export async function addRoutes(
     const pyMounts =
       hasFastapi || hasFlask ? pythonMountPrefixes(files, service.dir) : null
     for (const gap of pyMounts?.unresolved ?? []) {
+      noteUnresolvedRoutePrefix({ service: service.pkg.name, ...gap })
+    }
+
+    // Django's include() chain, from ROOT_URLCONF down (neat#2527): the same idea.
+    const djMounts = hasDjango ? djangoMounts(files, service.dir) : null
+    for (const gap of djMounts?.unresolved ?? []) {
       noteUnresolvedRoutePrefix({ service: service.pkg.name, ...gap })
     }
 
@@ -3040,7 +3049,7 @@ export async function addRoutes(
               : []
           // Django's URLconf shape (a urlpatterns list) is independent of the
           // decorator shape, so a Django service's routes come from here too.
-          if (hasDjango) routes = routes.concat(djangoRoutesFromSource(file.content, pyParser))
+          if (hasDjango) routes = routes.concat(djangoRoutesFromSource(file.content, pyParser, djMounts?.mounts.get(relFile)))
         } else if (hasNext && (isNextAppRouteFile(relFile) || isNextPagesApiFile(relFile))) {
           routes = nextRoutesFromFile(file.content, relFile, jsParserFor(relFile))
         } else if (hasNestjs) {
@@ -3054,6 +3063,7 @@ export async function addRoutes(
         recordExtractionError('route extraction', file.path, err)
         continue
       }
+      if (isPy && djMounts?.mounts.has(relFile)) djangoRead.set(service.pkg.name, (djangoRead.get(service.pkg.name) ?? new Set()).add(relFile))
       if (routes.length === 0) continue
 
       // A cross-file Express mount prefix for this file's routes, if one resolved.
@@ -3078,8 +3088,10 @@ export async function addRoutes(
           ...(route.prefixSettings?.length
             ? { prefixSource: 'settings-default' as const, prefixSettings: route.prefixSettings }
             : {}),
+          ...(route.prefixUnresolved ? { prefixUnresolved: true as const } : {}),
         }
         if (upsertRouteNode(graph, node)) nodesAdded++
+        handlers.add(rid)
         // `service ──CONTAINS──▶ route` — the service owns its routes the same
         // way it owns its files (file-awareness.md §2). Structural ownership,
         // evidence pinned to the defining file:line.
@@ -3103,6 +3115,43 @@ export async function addRoutes(
           edgesAdded++
         }
       }
+    }
+  }
+
+  retireUndeclaredRoutes(graph, 'django', djangoRead, handlers)
+
+  // The pages a Next.js app declares, as GET routes marked `page` (static-extraction.md, neat#2452).
+  for (const service of nextServices) {
+    for (const page of await readNextPages(service.dir, service.excludeDirs)) {
+      const rid = routeId(service.pkg.name, 'GET', page.pathTemplate)
+      if (handlers.has(rid)) continue
+      const node: RouteNode = {
+        id: rid,
+        type: NodeType.RouteNode,
+        name: `GET ${page.pathTemplate}`,
+        service: service.pkg.name,
+        method: 'GET',
+        pathTemplate: page.pathTemplate,
+        path: page.file,
+        line: page.line,
+        framework: 'next',
+        page: true,
+        discoveredVia: 'static',
+      }
+      if (upsertRouteNode(graph, node)) nodesAdded++
+      const containsId = extractedEdgeId(service.node.id, rid, EdgeType.CONTAINS)
+      declared(graph, 'edge', containsId)
+      if (graph.hasEdge(containsId)) continue
+      graph.addEdgeWithKey(containsId, service.node.id, rid, {
+        id: containsId,
+        source: service.node.id,
+        target: rid,
+        type: EdgeType.CONTAINS,
+        provenance: Provenance.EXTRACTED,
+        confidence: confidenceForExtracted('structural'),
+        evidence: { file: page.file, line: page.line, snippet: page.snippet },
+      })
+      edgesAdded++
     }
   }
 

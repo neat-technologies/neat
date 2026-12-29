@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { NeatGraph } from '../graph.js'
-import { mayBeSpecFile, readDiscoveredSpec } from '../openapi.js'
+import { mayBeSpecFile, readDiscoveredSpec, type OpenApiSpecError } from '../openapi.js'
+import { TextLimitError } from '../safe-parse.js'
 import { setDiscoveredSpecs, type DiscoveredSpec } from '../spec-sources.js'
 import { isComposeFileName, isTestOrFixturePath, type DiscoveredService } from './shared.js'
 import { toPosix, walkSourceFiles } from './calls/shared.js'
@@ -29,6 +30,14 @@ export interface OpenApiDiscoveryResult {
   edgesAdded: 0
   /** Files read as specs this pass, errored ones included. */
   specs: number
+}
+
+// The file and error to record for one spec error: a file past the reading limit is named itself.
+function openApiFailure(root: string, abs: string, e: OpenApiSpecError): [string, Error] {
+  if (e.refusedFile === undefined) return [abs, new Error(e.message)]
+  const err = new TextLimitError('')
+  err.message = e.message
+  return [path.resolve(root, e.refusedFile), err]
 }
 
 // The deepest discovered service whose directory contains the file (ADR-200).
@@ -78,7 +87,7 @@ export async function discoverOpenApiSpecs(
       continue
     }
     if (read === null) continue
-    for (const e of read.errors) recordExtractionError('openapi', abs, new Error(e.message))
+    for (const e of read.errors) recordExtractionError('openapi', ...openApiFailure(root, abs, e))
     specs.push({ file: rel, ...(owner ? { service: owner.node.name } : {}), spec: read.spec, errors: read.errors })
   }
   setDiscoveredSpecs(graph, { root, ...(opts.source !== undefined ? { source: opts.source } : {}), specs })

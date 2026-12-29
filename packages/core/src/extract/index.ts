@@ -22,6 +22,7 @@ import { countGraphDrops, type DropCounter } from './drop-count.js'
 import { emitNeatEvent } from '../events.js'
 import { addServiceNodes, discoverServices } from './services.js'
 import { addServiceAliases } from './aliases.js'
+import { withSharedManifests } from './k8s-manifests.js'
 import { addFiles } from './files.js'
 import { addSymbols } from './symbols.js'
 import { addSymbolEdges } from './symbol-edges.js'
@@ -53,6 +54,7 @@ import { addDependencies } from './dependencies/index.js'
 import { addDependencyImports } from './dependencies/imports-to-deps.js'
 import {
   drainExtractionErrors,
+  refusedFilesOf,
   writeExtractionErrors,
   writeExtractionHealth,
   extractionHealthPathFor,
@@ -67,6 +69,7 @@ import {
   type DroppedExtractedEdge,
 } from './errors.js'
 import path from 'node:path'
+import type { PackageCoverage } from './dependencies/coverage.js'
 import { retireExtractedEdgesByMissingFile } from './retire.js'
 import { setExtractionSource } from './calls/shared.js'
 import { declaringGraph } from './declare.js'
@@ -76,6 +79,8 @@ import {
   invalidateSourceBaseline,
   type SourceCommit,
 } from './source-baseline.js'
+import { noteRefusedFiles } from './scan-guard.js'
+import { clearIgnoreCache } from './gitignore.js'
 
 export interface ExtractResult {
   nodesAdded: number
@@ -87,6 +92,12 @@ export interface ExtractResult {
   // present on every pass (zero is observable as a positive signal).
   extractionErrors: number
   errorEntries: ExtractionError[]
+  // The files among them that were past a limit in safe-parse.ts, relative to the scan. What they
+  // declare is missing from the graph, so a check over it can't pass (no-regression-gate.md §3).
+  refusedFiles: string[]
+  // What each service's manifest declares and whether its lockfile resolves it (dependency-inventory.md §3),
+  // for a check that has to know which packages a change uses.
+  packageCoverage: PackageCoverage[]
   // #140 — count of EXTRACTED edges retired this pass because their
   // evidence.file no longer exists on disk. Zero on a clean pass; non-zero
   // means the snapshot was carrying ghosts from deleted source.
@@ -175,10 +186,12 @@ export function extractFromDirectory(
   const pass = passQueue.then(async () => {
     const sourceGeneration = beginSourceExtraction(graph, opts.source, opts.sourceCommit)
     let result: ExtractResult | undefined
+    clearIgnoreCache()
     try {
       result = await runExtractionPass(graph, scanPath, opts)
       return result
     } finally {
+      clearIgnoreCache()
       finishSourceExtraction(graph, sourceGeneration, opts.source, opts.sourceCommit,
         result ?? { extractionErrors: 1, skippedFiles: 0 })
     }
@@ -199,7 +212,7 @@ async function runExtractionPass(
   // where every write lands, and always detached, even when the pass throws.
   const drops = countGraphDrops(liveGraph)
   try {
-    return await runCountedExtractionPass(liveGraph, scanPath, opts, drops)
+    return await withSharedManifests(() => runCountedExtractionPass(liveGraph, scanPath, opts, drops))
   } finally {
     drops.stop()
   }
@@ -239,7 +252,7 @@ async function runCountedExtractionPass(
   // hangs symbols off already exist; before calls so a future Phase-2 symbol→
   // symbol CALLS producer has the symbol inventory to resolve against.
   const symbolEnum = await addSymbols(graph, services)
-  const importGraph = await addImports(graph, services)
+  const importGraph = await addImports(graph, services, scanPath)
   // Static symbol edges (ADR-158 §3). Runs after addSymbols (the inventory it
   // resolves targets against) and after addImports (so the import graph is in
   // place). Confident heritage + call edges only, symbol→symbol, never guessed.
@@ -371,6 +384,8 @@ async function runCountedExtractionPass(
   // If a sidecar path was supplied, append the entries; otherwise return them
   // for the caller to surface.
   const errorEntries = drainExtractionErrors()
+  const refusedFiles = refusedFilesOf(errorEntries, scanPath)
+  noteRefusedFiles(refusedFiles)
   const routePrefixGaps = drainUnresolvedRoutePrefixes()
   if (opts.errorsPath && errorEntries.length > 0) {
     try {
@@ -487,6 +502,8 @@ async function runCountedExtractionPass(
     frontiersPromoted,
     extractionErrors: errorEntries.length,
     errorEntries,
+    refusedFiles,
+    packageCoverage: depPhase.coverage,
     ghostsRetired,
     extractedDropped: droppedEntries.length,
     droppedEntries,

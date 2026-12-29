@@ -32,6 +32,7 @@ import {
   fetchReplicaSets,
   fetchServices,
 } from './client.js'
+import { unreadWarning } from '../status.js'
 import { resolveK8sTransport } from './kubeconfig.js'
 import { faultedPods, mapWorkloadsToSignals, podLogKey, type K8sPodLogs } from './map.js'
 import { createK8sResolveTarget } from './resolve.js'
@@ -53,8 +54,15 @@ function names(items: Array<{ metadata?: { name?: string } }>): string[] {
   return items.map((i) => i.metadata?.name).filter((n): n is string => typeof n === 'string' && n.length > 0)
 }
 
+/** The status line for the lists that degraded to unread (connectors.md §8), or nothing when all were read. */
+function unreadLists(lists: Record<string, unknown[] | undefined>): string | undefined {
+  const unread = Object.keys(lists).filter((kind) => lists[kind] === undefined)
+  return unread.length > 0 ? unreadWarning(unread, 'the cluster refused or failed the list') : undefined
+}
+
 export class KubernetesConnector implements ObservedConnector {
   readonly provider = 'kubernetes'
+  private warning: string | undefined
 
   constructor(
     private readonly config: K8sConnectorConfig,
@@ -89,6 +97,20 @@ export class KubernetesConnector implements ObservedConnector {
       fetchConfigObjects(transport, namespace, opts),
       fetchConfigMaps(transport, namespace, opts),
     ])
+    this.warning = unreadLists({
+      services,
+      'replica sets': replicaSets,
+      events,
+      'config maps': configMaps,
+      'network policies': objects.networkPolicies,
+      'resource quotas': objects.resourceQuotas,
+      'mutating webhooks': objects.mutatingWebhooks,
+      roles: objects.roles,
+      'role bindings': objects.roleBindings,
+      'cluster roles': objects.clusterRoles,
+      'cluster role bindings': objects.clusterRoleBindings,
+      'priority classes': objects.priorityClasses,
+    })
     // Pull process logs ONLY for the pods of faulted workloads (ADR-237) — a
     // handful of unhealthy pods, never the whole namespace — so the extra read
     // stays cheap and the `pods/log` RBAC stays minimal. A missing grant degrades
@@ -108,6 +130,10 @@ export class KubernetesConnector implements ObservedConnector {
       ...(services ? [inventorySignal('k8s-service', namespace, names(services))] : []),
       ...(configMaps ? [inventorySignal('k8s-configmap', namespace, names(configMaps))] : []),
     ]
+  }
+
+  pollWarning(): string | undefined {
+    return this.warning
   }
 
   // Read once per neat-out; a failed read is tried again on the next poll.

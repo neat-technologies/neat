@@ -16,6 +16,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { EdgeEvidence, ExtractionCoverage } from '@neat.is/types'
 import { appendLedgerRecords } from '../ledger-write.js'
+import { TextLimitError } from '../safe-parse.js'
 
 export interface ExtractionError {
   // Producer name (e.g. "http", "services", "infra docker-compose"). Stable
@@ -34,7 +35,13 @@ export interface ExtractionError {
   // Discriminator for `errors.ndjson` consumers — separates extract failures
   // from OTel error events that share the same file (ADR-033).
   source: 'extract'
+  // The file was past a limit in safe-parse.ts, so nothing in it was read, or it holds a
+  // pattern repo-globs.ts doesn't read.
+  refused?: true
 }
+
+// The producer of a refused pattern's entry.
+export const REFUSED_PATTERN = 'repo patterns'
 
 const sink: ExtractionError[] = []
 
@@ -47,6 +54,8 @@ export function recordExtractionError(
   err: unknown,
 ): void {
   const e = err instanceof Error ? err : new Error(String(err))
+  const refused = e instanceof TextLimitError || producer === REFUSED_PATTERN
+  if (e instanceof TextLimitError && e.file) file = e.file
   sink.push({
     producer,
     file,
@@ -54,10 +63,37 @@ export function recordExtractionError(
     stack: e.stack,
     ts: new Date().toISOString(),
     source: 'extract',
+    ...(refused ? { refused: true as const } : {}),
   })
   // Visible warn preserved (pre-ADR-065 callers logged this). Banners
   // aggregate, but per-file context still useful for tail -f sessions.
   console.warn(`[neat] ${producer} skipped ${file}: ${e.message}`)
+}
+
+// The files a pass could not read in full, each once, relative to the scan with forward slashes.
+export function refusedFilesOf(errors: readonly ExtractionError[], scanPath: string): string[] {
+  const shown = errors
+    .filter((e) => e.refused)
+    .map((e) => (path.isAbsolute(e.file) ? path.relative(scanPath, e.file) : e.file).split(path.sep).join('/') || '.')
+  return [...new Set(shown)].sort()
+}
+
+/** Record the patterns of a file that weren't read, once a pass: several phases read the same file. */
+export function recordRefusedPatterns(file: string, refused: readonly Error[]): void {
+  for (const err of refused) {
+    if (sink.some((e) => e.producer === REFUSED_PATTERN && e.file === file && e.error === err.message)) continue
+    recordExtractionError(REFUSED_PATTERN, file, err)
+  }
+}
+
+/**
+ * The result of an extraction that read every pattern, for the security commands. They have no
+ * `unknown` to give, so one that was left unread is an error rather than a clean scan.
+ */
+export function requireEveryPattern<T extends { errorEntries?: readonly ExtractionError[] } | void>(result: T): T {
+  const refused = result?.errorEntries?.find((e) => e.producer === REFUSED_PATTERN)
+  if (refused) throw new Error(`${refused.file}: ${refused.error}`)
+  return result
 }
 
 // Drain all queued errors. Idempotent — subsequent calls return an empty

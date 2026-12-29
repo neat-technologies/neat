@@ -34,6 +34,7 @@ interface GuardState {
   limitMs: number | null
   budgetStoppedInPhase: string | null | undefined
   skipped: SkippedByGuard[]
+  refused: Set<string>
   lastWritten: string | null
 }
 
@@ -45,6 +46,7 @@ const state: GuardState = {
   limitMs: null,
   budgetStoppedInPhase: undefined,
   skipped: [],
+  refused: new Set(),
   lastWritten: null,
 }
 
@@ -73,6 +75,7 @@ export function configureScanGuard(config: ScanGuardConfig): void {
   state.limitMs = config.limitMs ?? null
   state.budgetStoppedInPhase = undefined
   state.skipped = []
+  state.refused = new Set()
   for (const e of entries) {
     if (e.path && !state.skipped.some((x) => x.path === e.path)) state.skipped.push({ path: e.path, reason: 'native-abort' })
   }
@@ -227,11 +230,41 @@ export function scanGuardReport(): {
 export function scanCoverage(): ScanCoverage | undefined {
   if (!state.configured) return undefined
   const { skipped, budget } = scanGuardReport()
+  const refused = [...state.refused].sort()
   return {
-    complete: skipped.length === 0 && budget === null,
+    complete: skipped.length === 0 && budget === null && refused.length === 0,
     ...(skipped.length > 0 ? { skippedFiles: skipped } : {}),
     ...(budget ? { budget } : {}),
+    ...(refused.length > 0 ? { notes: [refusedNote(refused)] } : {}),
   }
+}
+
+/** Record files a pass could not read in full (errors.ts, refusedFilesOf), for `scanCoverage`. */
+export function noteRefusedFiles(files: readonly string[]): void {
+  for (const f of files) state.refused.add(f)
+}
+
+function atMostFive(files: readonly string[]): string {
+  return `${files.slice(0, 5).join(', ')}${files.length > 5 ? `, and ${files.length - 5} more` : ''}`
+}
+
+/**
+ * One line naming the files NEAT could not read in full, at most five of them. `fixed` are those
+ * the change itself put right: the run stays unknown, since base's graph is short of what they say,
+ * and the owner is told that the next run won't be.
+ */
+export function refusedNote(files: readonly string[], fixed: readonly string[] = []): string {
+  const some = fixed.length > 0 && fixed.length < files.length ? `; merging this change fixes ${atMostFive(fixed)}` : allFixed(files, fixed)
+  return `${files.length} file(s) hold something NEAT could not read: ${atMostFive(files)}${some}`
+}
+
+/** The same without the names, for a hosted run, which keeps a condition's coverage note and not its detail. */
+export function refusedCount(files: readonly string[], fixed: readonly string[] = []): string {
+  return `${files.length} file(s) hold something NEAT could not read${allFixed(files, fixed)}`
+}
+
+function allFixed(files: readonly string[], fixed: readonly string[]): string {
+  return fixed.length === files.length ? `; merging this change fixes ${files.length === 1 ? 'it' : 'them'}` : ''
 }
 
 /**
@@ -249,5 +282,5 @@ export function coverageNote(coverage: ScanCoverage | undefined): string | null 
   if (coverage.budget) {
     parts.push(`the ${Math.round(coverage.budget.limitMs / 1000)}s budget ran out${coverage.budget.stoppedInPhase ? ` in ${coverage.budget.stoppedInPhase}` : ''}`)
   }
-  return [`coverage incomplete: ${parts.join('; ')}`, ...notes].join('; ')
+  return `coverage incomplete: ${[...parts, ...notes].join('; ')}`
 }

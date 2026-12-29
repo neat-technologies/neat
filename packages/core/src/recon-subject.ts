@@ -10,7 +10,7 @@ import { createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { ReconSubject } from '@neat.is/types'
 import { parseGitHubRemote } from './login-connect.js'
-import { excludedByName } from './sandbox/context.js'
+import { leftOutByName, trackedEnvFiles } from './sandbox/context.js'
 
 export class NotAGitCheckoutError extends Error {}
 
@@ -171,7 +171,7 @@ export async function checkoutOf(dir: string): Promise<{ root: string; commit: s
  * Every file a sandbox run on the checkout holding `dir` covers (no-regression-gate.md section 7):
  * the whole repository's tracked and unignored files, with the same path spelling, per-path hash
  * and digest as the subject above. Left out: what the sandbox's build copy leaves out by name (an
- * env file is never hashed), a file gone from the tree, and `exclude`, the verdict file itself.
+ * env file is never hashed, unless it's a committed example the run got), a file gone from the tree, and `exclude`, the verdict file itself.
  */
 export async function readCoveredTree(dir: string, exclude?: string): Promise<CoveredTree> {
   const { root, commit } = await checkoutOf(dir)
@@ -187,13 +187,16 @@ export async function readCoveredTree(dir: string, exclude?: string): Promise<Co
   } catch {
     throw new CoveredTreeError('git could not list the files in this checkout')
   }
+  const trackedEnv = await trackedEnvFiles(root).catch(() => {
+    throw new CoveredTreeError('git could not list the files in this checkout')
+  })
   const paths = new Map<string, Buffer>()
   for (const p of zPaths(listed)) {
     const bytes = p[p.length - 1] === 0x2f ? p.subarray(0, p.length - 1) : p
     const rel = bytes.toString('utf8')
     if (!Buffer.from(rel, 'utf8').equals(bytes)) throw new CoveredTreeError('a file name in this checkout is not valid UTF-8, so it cannot be named')
     const parts = rel.split('/')
-    if (rel === skip || parts.some((part, i) => excludedByName(part, i < parts.length - 1))) continue
+    if (rel === skip || parts.some((part, i) => leftOutByName(part, i < parts.length - 1, trackedEnv.has(rel)))) continue
     paths.set(rel, bytes)
   }
   const rels = [...paths.keys()]

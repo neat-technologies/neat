@@ -763,9 +763,8 @@ describe('Static-extraction contract (ADR-032)', () => {
     const walkers = [
       'extract/services.ts',
       'extract/configs.ts',
-      'extract/aliases.ts',
+      'extract/k8s-manifests.ts',
       'extract/calls/shared.ts',
-      'extract/infra/k8s.ts',
       'extract/infra/terraform.ts',
     ]
     for (const rel of walkers) {
@@ -7841,25 +7840,28 @@ describe('Publish system contract (ADR-052)', () => {
 
   it('publish workflow builds + pushes the container image to ghcr.io on tag (ADR-073 container-publish)', () => {
     const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
+    const build = readFileSync(join(REPO_ROOT, '.github/workflows/image-build.yml'), 'utf8')
     const img = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
     // The tag push calls the reusable image workflow; docker/build-push-action
     // drives the build there, and the ghcr.io path matches the org slug.
     expect(yml).toMatch(/uses:\s*\.\/\.github\/workflows\/container-image\.yml/)
-    expect(img).toMatch(/docker\/build-push-action@v5/)
+    expect(yml).toMatch(/uses:\s*\.\/\.github\/workflows\/image-build\.yml/)
+    expect(build).toMatch(/docker\/build-push-action@v5/)
     expect(img).toMatch(/ghcr\.io\/neat-technologies\/neat/)
     expect(yml).toMatch(/packages:\s*write/)
   })
 
   it('the image builds natively per arch, merges, smokes, and the Release waits on it (ADR-073, #336)', () => {
     const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
+    const build = readFileSync(join(REPO_ROOT, '.github/workflows/image-build.yml'), 'utf8')
     const img = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
     // arm64 under QEMU timed out the v0.12.0 publish: each arch builds on its
     // own runner, pushes by digest, and one job stitches the manifest list.
     expect(img).toMatch(/workflow_call:/)
-    expect(img).not.toMatch(/setup-qemu-action/)
-    expect(img).toMatch(/runner:\s*ubuntu-24\.04-arm/)
-    expect(img).toMatch(/push-by-digest=true/)
-    expect(img).toMatch(/cache-to:\s*type=gha/)
+    expect(build).not.toMatch(/setup-qemu-action/)
+    expect(build).toMatch(/runner:\s*ubuntu-24\.04-arm/)
+    expect(build).toMatch(/push-by-digest=true/)
+    expect(build).toMatch(/cache-to:\s*type=gha/)
     expect(img).toMatch(/docker buildx imagetools create/)
     const job = (src: string, name: string): string => {
       const start = src.indexOf(`\n  ${name}:\n`)
@@ -7868,11 +7870,32 @@ describe('Publish system contract (ADR-052)', () => {
       const next = rest.slice(1).search(/\n {2}[a-z_]+:\n/)
       return next === -1 ? rest : rest.slice(0, next + 1)
     }
-    expect(job(img, 'manifest')).toMatch(/needs:\s*image_build/)
     expect(job(img, 'manifest')).toMatch(/Container auth smoke/)
+    // npm can't take a version back, so the image is checked before npm gets anything (#2514).
+    expect(job(yml, 'publish')).toMatch(/needs:\s*image_build/)
     expect(job(yml, 'image')).toMatch(/needs:\s*publish/)
     expect(job(yml, 'release')).toMatch(/needs:\s*image/)
     expect(job(yml, 'release')).toMatch(/gh release create/)
+  })
+
+  it('the image ships each package\'s own dependencies and is checked before it is pushed (#2509)', () => {
+    const df = readFileSync(join(REPO_ROOT, 'Dockerfile'), 'utf8')
+    const shipped = [...df.matchAll(/^COPY --from=builder \/repo\/packages\/([\w-]+)\/dist /gm)].map((m) => m[1])
+    expect(shipped).toContain('core')
+    for (const p of shipped) {
+      expect(df).toContain(`COPY --from=builder /repo/packages/${p}/node_modules ./packages/${p}/node_modules`)
+      expect(df).toMatch(new RegExp(`mkdir -p[^&]*packages/${p}/node_modules`))
+    }
+    const build = readFileSync(join(REPO_ROOT, '.github/workflows/image-build.yml'), 'utf8')
+    const check = build.indexOf('scripts/check-image.mjs neat-image-check')
+    expect(check).toBeGreaterThan(-1)
+    expect(check).toBeLessThan(build.indexOf('push=true'))
+    // It also runs on pull requests, which must only read: a release passes the right to push in.
+    expect(build).not.toMatch(/^\s*permissions:/m)
+    const finish = readFileSync(join(REPO_ROOT, '.github/workflows/release-finish.yml'), 'utf8')
+    expect(finish).toMatch(/uses:\s*\.\/\.github\/workflows\/image-build\.yml/)
+    expect(finish).toMatch(/uses:\s*\.\/\.github\/workflows\/container-image\.yml/)
+    expect(finish).not.toMatch(/build-push-action/)
   })
 
   it('publish workflow runs an auth smoke against the published image (ADR-073 §3 + container-publish)', () => {

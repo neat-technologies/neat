@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import YAML from 'yaml'
+import { parseYamlDocument } from '../safe-parse.js'
 import {
   RECON_YML_STARTER,
   ReconSuiteSchema,
@@ -15,7 +15,9 @@ import {
   type ResolvedReconSuite,
 } from '@neat.is/types'
 import { canonicalJson } from '../spec-diff.js'
+import type { GateConditionProvider } from '../gate-providers.js'
 import { gitRootOf } from '../formal/gate-providers.js'
+import { leavesRepository, notReadText } from '../copy-links.js'
 import { schemaReason } from './repo-json.js'
 
 export const RECON_SUITE_PATH = path.join('.neat', 'recon.yml')
@@ -28,11 +30,51 @@ export type ReconSuiteRead =
   | { ok: false; reason: string; text?: string }
 
 
+/**
+ * Base's suite when the run may not take a relaxation from it (recon-suite.md section 5, neat#2477): every key but the ones that
+ * only relax, a `warn` and an auto-merge class. A relaxation is taken only from a known base. `flows.deny` and
+ * `flows.skip` stay, so nothing they leave out is sent, and `withholdUnnamedSkips` keeps them from earning a pass.
+ */
+export function suiteFromUnnamedBase(read: ReconSuiteRead): ReconSuiteRead {
+  if (!read.ok) return read
+  const { checks, autoMerge: _dropped, ...kept } = read.suite
+  const block = Object.fromEntries(Object.entries(checks ?? {}).filter(([, level]) => level === 'block'))
+  return { ...read, suite: { ...kept, ...(Object.keys(block).length > 0 ? { checks: block } : {}) } }
+}
+
+/**
+ * The checks that read `flows.deny` and `flows.skip`, when those came from a base the run may not relax from: what they
+ * leave out is never sent, and a pass becomes `unknown`, since it may rest on a relaxation. A fail stays a fail.
+ */
+export function withholdUnnamedSkips(providers: readonly GateConditionProvider[], base: ReconSuiteRead): GateConditionProvider[] {
+  const listed = base.ok && (base.suite.flows?.deny?.length ?? 0) + (base.suite.flows?.skip?.length ?? 0) > 0
+  if (!listed) return [...providers]
+  return providers.map((p) => ({
+    ...p,
+    run: async (ctx) => {
+      const out = await p.run(ctx)
+      if (out.status !== 'pass') return out
+      const { coverage: _coverage, judged: _judged, ...rest } = out
+      return {
+        ...rest,
+        status: 'unknown',
+        reason: 'sandbox-unavailable',
+        detail: `${out.detail}; ${LABEL} leaves flows or routes out, and the run may not take a relaxation from its base, so this can't count as a pass`,
+      }
+    },
+  }))
+}
+
+/** Whether the run may take a relaxation from base's files (`NEAT_GATE_SUITE_FROM`, recon-worker.md rule 5): unset or `base`. */
+export function gateSuiteFromBase(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NEAT_GATE_SUITE_FROM === undefined || env.NEAT_GATE_SUITE_FROM === 'base'
+}
+
 /** Parse the file's text. Any parser error or warning, including an explicit tag, is malformed. */
 export function parseReconSuite(text: string): ReconSuiteRead {
   let raw: unknown
   try {
-    const doc = YAML.parseDocument(text, { logLevel: 'silent', uniqueKeys: true })
+    const doc = parseYamlDocument(text, { logLevel: 'silent', uniqueKeys: true })
     if (doc.errors.length > 0 || doc.warnings.length > 0) return { ok: false, reason: `${LABEL}: not valid YAML` }
     raw = doc.toJS()
   } catch {
@@ -46,8 +88,10 @@ export function parseReconSuite(text: string): ReconSuiteRead {
 /** Read the suite from the root of the git working tree (or checkout) holding `dir`. */
 export async function readReconSuite(dir: string): Promise<ReconSuiteRead> {
   let text: string
+  const root = await gitRootOf(dir)
+  if (await leavesRepository(root, path.join(root, RECON_SUITE_PATH))) return { ok: false, reason: notReadText(LABEL) }
   try {
-    text = await fs.readFile(path.join(await gitRootOf(dir), RECON_SUITE_PATH), 'utf8')
+    text = await fs.readFile(path.join(root, RECON_SUITE_PATH), 'utf8')
   } catch (err) {
     // Only an absent file is the preset. One that is there and can't be read (a directory, no
     // permission) is malformed: unknown fails closed, so it must never read as missing.
