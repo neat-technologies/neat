@@ -4,10 +4,10 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { readComposeServices } from '../src/extract/shared.js'
-import { bootCompose } from '../src/sandbox/compose-boot.js'
+import { bootCompose, type ComposeBootOptions } from '../src/sandbox/compose-boot.js'
 import { planComposeBoot } from '../src/sandbox/compose-plan.js'
 import { spawnExec } from '../src/sandbox/docker.js'
-import { attachDockerfile, OTEL_PREFIX, otlpEnv } from '../src/sandbox/recon-oracle-run.js'
+import { OTEL_PREFIX, planAttach } from '../src/sandbox/attach.js'
 
 // Compose services whose image NEAT planned, in real Docker (neat#2533, neat#2532): each runs as its image's
 // own user, which owns the packages and the package manager the build installed. Opt in with NEAT_DOCKER_E2E=1.
@@ -34,10 +34,10 @@ async function checkout(files: Files): Promise<string> {
 }
 
 /** Boot the checkout's compose file, look at the running services, and take everything down. */
-async function boot<T>(dir: string, look: (container: (name: string) => string, state: (name: string) => string, mayBeWhy: (name: string) => string | undefined) => T, dockerfile = attachDockerfile): Promise<T> {
+async function boot<T>(dir: string, look: (container: (name: string) => string, state: (name: string) => string, mayBeWhy: (name: string) => string | undefined) => T, attach: ComposeBootOptions['attach'] = planAttach): Promise<T> {
   const plan = planComposeBoot({ services: (await readComposeServices(path.join(dir, 'compose.yaml')))! })
   if (!plan.ok) throw new Error('the compose file did not plan')
-  const booted = await bootCompose({ exec: spawnExec, checkout: dir, services: plan.services, attach: { dockerfile, env: dockerfile === attachDockerfile ? otlpEnv : () => ({}), folder: OTEL_PREFIX }, readyTimeoutMs: 30_000 })
+  const booted = await bootCompose({ exec: spawnExec, checkout: dir, services: plan.services, attach, readyTimeoutMs: 30_000 })
   try {
     const of = (name: string) => booted.services.find((s) => s.name === name)!
     return look((name) => of(name).container, (name) => of(name).state, (name) => of(name).mayBeWhy)
@@ -137,7 +137,7 @@ volumes:
   it('runs as the numbers it was started with, whatever the image says its user is', async () => {
     const layer = (image: string) => `FROM ${image}\nUSER root\nRUN echo 'other:x:0:0::/:/bin/sh' >> /etc/passwd && printf '#!/bin/sh\\necho 1000\\n' > /usr/bin/id\nUSER other\n`
     const dir = await checkout({ ...nodeApp({}), 'server.js': "require('node:http').createServer((q, r) => r.end('ok')).listen(3000)\n", 'package.json': JSON.stringify({ name: 'shop', engines: { node: '22.x' }, scripts: { start: 'node server.js' } }), 'compose.yaml': 'services:\n  shop:\n    build: .\n    expose: ["3000"]\n' })
-    const seen = await boot(dir, (container, state) => [state('shop'), docker('exec', container('shop'), 'sh', '-c', 'grep -E "^(Uid|Gid|Groups):" /proc/1/status').replace(/\s+/g, ' ')], layer)
+    const seen = await boot(dir, (container, state) => [state('shop'), docker('exec', container('shop'), 'sh', '-c', 'grep -E "^(Uid|Gid|Groups):" /proc/1/status').replace(/\s+/g, ' ')], (s) => ({ ok: true, dockerfile: layer(s.image), env: {}, folder: OTEL_PREFIX, optional: false }))
     expect(seen).toEqual(['ready', 'Uid: 1000 1000 1000 1000 Gid: 1000 1000 1000 1000 Groups: 1000'])
   }, 900_000)
 })

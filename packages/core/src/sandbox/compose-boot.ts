@@ -7,7 +7,8 @@ import { copyBuildContext, envNote, lookInCopy } from './context.js'
 import { buildImage, buildImageRetryingFetch, createInternalNetwork, exitedOverForcedUser, exitedOverNeatFiles, imageRunsAsRoot, imageUser, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, buildTrustLayer } from './stub-container.js'
-import { planImage, toolsLayerFailed, withBuildStep } from './runtime.js'
+import { planImage, toolsLayerFailed, withBuildStep, type SandboxRuntime } from './runtime.js'
+import { NOT_INSTALLED, NOT_PLANNED, type Attach } from './attach.js'
 
 // Booting a planned compose topology (sandbox-qa.md section 7). Each service is one
 // `docker run` under section 1's rules on one `--internal` network: an alias for its compose
@@ -42,9 +43,13 @@ export interface BootedService {
   /** The port readiness probed: its `expose`, else its image's first `ExposedPorts`. */
   port?: number
   /** The runtime of the image NEAT planned for it (a build context with no Dockerfile), absent for the repo's own image. */
-  planned?: 'node' | 'python'
+  planned?: SandboxRuntime
   /** It ran with the attach layer and the OTLP variables (recon-oracles.md section 2). */
   attached?: boolean
+  /** It ran attached, isn't ready, and could run without the layer: that has to be tried before the repo is blamed. */
+  layerMayBeWhy?: boolean
+  /** Why it ran without them, when the boot was asked to attach. */
+  unattached?: string
   /** For one that stopped, or that waits on one that did: something NEAT left out that may be why. Short enough for a coverage note. */
   mayBeWhy?: string
 }
@@ -59,16 +64,11 @@ export interface ComposeBootOptions {
   /** The run's CA (PEM path), when a stub serves external hosts. */
   caPath?: string
   /**
-   * Telemetry for a service whose image NEAT planned for Node (recon-oracles.md section 2): the
-   * attach layer's Dockerfile FROM its built image, and the variables it runs with. Applied to
-   * planned Node services only; every other service runs unattached.
+   * Telemetry for a service whose image NEAT planned (recon-oracles.md section 2), given its built
+   * image and the whole command it would run, entrypoint included (`planAttach`). Every other
+   * service runs unattached.
    */
-  attach?: {
-    dockerfile: (image: string) => string
-    env: (serviceName: string) => Record<string, string>
-    /** Where the layer keeps its files. */
-    folder?: string
-  }
+  attach?: (service: { serviceName: string; runtime: SandboxRuntime; image: string; command: readonly string[] }) => Attach
   readyTimeoutMs?: number
   buildTimeoutMs?: number
   /** Seconds a portless service must run without exiting. Section 7 says 5. */
@@ -119,6 +119,11 @@ export function serviceRunArgs(o: {
     ...epRest,
     ...(s.command ?? []),
   ]
+}
+
+/** A planned service's command: compose's, else the plan's start command when compose gives no entrypoint. */
+function startCommand(s: PlannedService, planned: readonly string[] | null): string[] {
+  return s.command ?? (s.entrypoint ? [] : [...(planned ?? [])])
 }
 
 /** The script a driver container runs to wait for a TCP port. Fixed text; the target goes in argv. */
@@ -197,9 +202,10 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   const built = new Map<string, string | null>()
   // Services whose image NEAT planned (sandbox-qa.md section 3, applied per service by section 7's
   // rule): their runtime and the start command the plan found.
-  const plannedFor = new Map<string, { runtime: 'node' | 'python'; startCommand: string[] | null }>()
-  // Services that run with the attach layer, so they get its variables.
-  const attached = new Set<string>()
+  const plannedFor = new Map<string, { runtime: SandboxRuntime; startCommand: string[] | null }>()
+  // Services that run with the attach layer, so they get its variables and its command.
+  const attached = new Map<string, Extract<Attach, { ok: true }>>()
+  const unattached = new Map<string, string>()
   // Planned services whose tools or attach layer didn't build: NEAT's failure, not the repo's.
   const layerFailed = new Set<string>()
   // Services whose build folder or Dockerfile leads out of the checkout.
@@ -262,16 +268,24 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     }
     // The attach layer, FROM the planned image (the build is the only phase with network). Every planned
     // Node service gets it, also one whose own start loads otel-node (recon-oracles.md, neat#2448).
-    if (image && o.attach && plannedFor.get(s.name)?.runtime === 'node') {
+    const planned = plannedFor.get(s.name)
+    const attach = image && o.attach && planned ? o.attach({ serviceName: s.name, runtime: planned.runtime, image, command: [...(s.entrypoint ?? []), ...startCommand(s, planned.startCommand)] }) : null
+    if (o.attach && !attach?.ok) unattached.set(s.name, attach ? attach.reason : NOT_PLANNED)
+    if (attach?.ok) {
       const layerDir = path.join(scratch, `attach-${slug(s)}`)
       await fs.mkdir(layerDir, { recursive: true })
-      await fs.writeFile(path.join(layerDir, 'Dockerfile'), o.attach.dockerfile(image))
+      await fs.writeFile(path.join(layerDir, 'Dockerfile'), attach.dockerfile)
       const tag = `neat-compose-${id}-${slug(s)}-otel`
       images.push(tag)
       const r = await buildImageRetryingFetch(exec, { contextDir: layerDir, dockerfile: path.join(layerDir, 'Dockerfile'), tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
-      if (r.code === 0) attached.add(s.name)
-      else layerFailed.add(s.name)
-      image = r.code === 0 ? tag : null
+      if (r.code === 0) {
+        attached.set(s.name, attach)
+        image = tag
+      } else if (attach.optional) unattached.set(s.name, NOT_INSTALLED)
+      else {
+        layerFailed.add(s.name)
+        image = null
+      }
     }
     if (image && o.caPath) {
       const tag = `neat-compose-${id}-${slug(s)}-trust`
@@ -308,8 +322,8 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     let run = s
     let guessed = false
     if (plan) {
-      const command = s.command ?? (s.entrypoint ? undefined : plan.startCommand ?? undefined)
-      if (!command && !s.entrypoint) {
+      const command = startCommand(s, plan.startCommand)
+      if (command.length === 0 && !s.entrypoint) {
         notes.push(
           `${s.name}: its planned ${plan.runtime} image has no start command NEAT can read (a package.json start script for Node); give the compose service a command`,
         )
@@ -322,9 +336,10 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       const envPort = /^\d{1,5}$/.test(s.env['PORT'] ?? '') ? Number(s.env['PORT']) : undefined
       const port = s.expose[0] ?? envPort ?? PLANNED_PORT
       guessed = s.expose[0] === undefined && envPort === undefined
-      run = { ...s, ...(command ? { command } : {}), expose: [port], env: { PORT: String(port), ...s.env } }
+      run = { ...s, ...(command.length > 0 ? { command } : {}), expose: [port], env: { PORT: String(port), ...s.env } }
     }
-    if (attached.has(s.name) && o.attach) run = { ...run, env: { ...run.env, ...o.attach.env(s.name) } }
+    const telemetry = attached.get(s.name)
+    if (telemetry) run = { ...run, env: { ...run.env, ...telemetry.env }, ...(telemetry.command ? { entrypoint: undefined, command: telemetry.command } : {}) }
     // `plan` is this boot's own record that NEAT wrote the image's Dockerfile. Its user owns what the build
     // installed, so the service starts as that user, by the numbers it answered (sandbox-qa.md section 1).
     const planUser = plan ? await imageUser(exec, image, `neat-compose-${id}-user-${slug(s)}`, id) : null
@@ -363,10 +378,10 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       }
     }
     if (state === 'service-exited' && asRoot && (await exitedOverForcedUser(exec, container))) state = 'user-refused'
-    if (state === 'service-exited' && attached.has(s.name) && o.attach?.folder && (await exitedOverNeatFiles(exec, container, o.attach.folder))) state = 'setup-failed'
+    if (state === 'service-exited' && telemetry?.folder && (await exitedOverNeatFiles(exec, container, telemetry.folder))) state = 'setup-failed'
     const mayBeWhy = s.hadVolumes && (state === 'service-exited' || state === 'user-refused') ? `${s.name.slice(0, 100)} stopped, and NEAT doesn't provide compose volumes, which may be why` : undefined
     states.set(s.name, state)
-    out.push({ name: s.name, container, state, ...(mayBeWhy ? { mayBeWhy } : {}), ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(attached.has(s.name) ? { attached: true } : {}) })
+    out.push({ name: s.name, container, state, ...(mayBeWhy ? { mayBeWhy } : {}), ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(telemetry ? { attached: true } : {}), ...(telemetry?.optional && state !== 'ready' ? { layerMayBeWhy: true } : {}), ...(unattached.has(s.name) ? { unattached: unattached.get(s.name) } : {}) })
   }
   return { network, services: out, notes, teardown }
 }

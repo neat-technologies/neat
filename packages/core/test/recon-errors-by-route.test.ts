@@ -33,6 +33,8 @@ interface Options {
   withheld?: boolean
   /** Both sides name a fixture for an outside host, so each start gets a stub. */
   stubbed?: boolean
+  /** A Python app, whose tracing layer can't be built the nth time. */
+  pythonLayerFails?: number
   /** The error is a call's below the request, which answers 200: what it says, the port it calls, and whether a connection was made. */
   below?: { system: 'postgresql' | 'http'; says: string; port?: (route: string) => number; connects?: (route: string) => boolean }
 }
@@ -75,6 +77,12 @@ async function run(sides: { base: Side; head: Side }, opts: Options = {}) {
     dirs.push(at[side])
     await fs.writeFile(path.join(at[side], 'side'), side)
     await fs.writeFile(path.join(at[side], 'package.json'), JSON.stringify({ name: 'web', scripts: { start: 'node server.js' } }))
+    if (opts.pythonLayerFails) {
+      await fs.rm(path.join(at[side], 'package.json'))
+      await fs.writeFile(path.join(at[side], 'requirements.txt'), 'flask\n')
+      await fs.mkdir(path.join(at[side], '.neat'), { recursive: true })
+      await fs.writeFile(path.join(at[side], '.neat', 'qa.json'), JSON.stringify({ app: { start: 'python main.py', port: 3000 } }))
+    }
     if (opts.stubbed) {
       await fs.mkdir(path.join(at[side], '.neat'))
       await fs.writeFile(path.join(at[side], '.neat', 'stubs.json'), JSON.stringify({ fixtures: [{ host: 'api.pay.test', method: 'GET', path: '/x', status: 200 }] }))
@@ -86,6 +94,7 @@ async function run(sides: { base: Side; head: Side }, opts: Options = {}) {
   const order: string[] = []
   let now: 'base' | 'head' = 'base'
   let stubs = 0
+  let layers = 0
   const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1, ...over })
   const exec: Exec = async (_cmd, args) => {
     const last = args[args.length - 1]!
@@ -94,6 +103,7 @@ async function run(sides: { base: Side; head: Side }, opts: Options = {}) {
       const from = readFileSync(args[args.indexOf('--file') + 1]!, 'utf8').match(/^FROM (\S+)/m)?.[1]
       const side = images.get(from ?? '') ?? (readFileSync(path.join(last, 'side'), 'utf8') as 'base' | 'head')
       images.set(args[args.indexOf('--tag') + 1]!, side)
+      if (from && images.has(from) && ++layers === opts.pythonLayerFails) return ok({ code: 1 })
       return ok()
     }
     if (args[0] === 'image' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
@@ -137,6 +147,12 @@ const NO_HOST = 'getaddrinfo ENOTFOUND other.internal'
 const OLD = { '/old': 'error' } as const
 
 describe('an error on one route that base raises on another (neat#2543)', () => {
+  it.each([3, 4])("doesn't take an error back when tracing failed in the second run (layer %i)", async (nth) => {
+    const { r, order } = await run({ base: { routes: { '/orders': 'ok' } }, head: { routes: { '/orders': 'error' } } }, { pythonLayerFails: nth })
+    expect(r).toMatchObject({ status: 'unknown', reason: 'no-run-spans', detail: expect.stringContaining('was not traced as the first was') })
+    expect(order).toHaveLength(nth)
+  })
+
   it('stubs the outside hosts in the second run as in the first', async () => {
     const { r, order, stubs } = await run({ base: { routes: { '/orders': 'ok', ...OLD } }, head: { routes: { '/orders': 'error', ...OLD } } }, { stubbed: true })
     expect(r.status, r.detail).toBe('fail')

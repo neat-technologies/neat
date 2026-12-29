@@ -6,7 +6,8 @@ import path from 'node:path'
 import { makeGraph } from '../src/graph.js'
 import type { Exec } from '../src/sandbox/docker.js'
 import { readSink, sinkRunArgs, SINK_ALIAS, SINK_SCRIPT } from '../src/sandbox/sink.js'
-import { attachDockerfile, oracleTraffic, reconOracleProviders, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
+import { OTEL_NODE_VERSION, otlpEnv, planAttach } from '../src/sandbox/attach.js'
+import { oracleTraffic, reconOracleProviders, rootServiceName } from '../src/sandbox/recon-oracle-run.js'
 import { buildScratchGraph, readSinkBodies } from '../src/sandbox/recon-scratch.js'
 import { reconErrors } from '../src/sandbox/recon-oracles.js'
 
@@ -110,17 +111,19 @@ describe('the sink container', () => {
 
 describe('attaching a planned Node image', () => {
   it('installs the pinned otel-node as node in its own directory FROM the planned image, never the app tree and never as root, and sets only the section 2 variables', () => {
-    expect(attachDockerfile('img:1')).toBe(
-      `FROM img:1\nRUN test ! -e /home/node/.neat-otel && mkdir -m 0755 /home/node/.neat-otel && cd /home/node/.neat-otel && : > /home/node/.neat-otel/.npm-globalconfig && npm install --no-save --no-package-lock --no-audit --no-fund --prefix /home/node/.neat-otel --userconfig=/dev/null --globalconfig=/home/node/.neat-otel/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null @neat.is/otel-node@${OTEL_NODE_VERSION}\n`,
-    )
-    expect(attachDockerfile('img:1')).not.toContain('USER root')
-    expect(otlpEnv('shop')).toEqual({
-      NODE_OPTIONS: '--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs',
-      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://neat-sink:4318',
-      OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
-      OTEL_SERVICE_NAME: 'shop',
-      OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment.name=recon',
-      OTEL_BSP_SCHEDULE_DELAY: '200',
+    expect(planAttach({ runtime: 'node', image: 'img:1', serviceName: 'shop', command: ['npm', 'start'] })).toEqual({
+      ok: true,
+      folder: '/home/node/.neat-otel',
+      optional: false,
+      dockerfile: `FROM img:1\nRUN test ! -e /home/node/.neat-otel && mkdir -m 0755 /home/node/.neat-otel && cd /home/node/.neat-otel && : > /home/node/.neat-otel/.npm-globalconfig && npm install --no-save --no-package-lock --no-audit --no-fund --prefix /home/node/.neat-otel --userconfig=/dev/null --globalconfig=/home/node/.neat-otel/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null @neat.is/otel-node@${OTEL_NODE_VERSION}\n`,
+      env: {
+        NODE_OPTIONS: '--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs',
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'http://neat-sink:4318',
+        OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+        OTEL_SERVICE_NAME: 'shop',
+        OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment.name=recon',
+        OTEL_BSP_SCHEDULE_DELAY: '200',
+      },
     })
   })
 
@@ -131,10 +134,12 @@ describe('attaching a planned Node image', () => {
     const pkg = JSON.parse(await fs.readFile(path.resolve(__dirname, '../../otel-node/package.json'), 'utf8')) as { exports: Record<string, { require?: string; import?: string }>; files: string[] }
     expect((pkg.exports['./register'] as { import?: string } | undefined)?.import).toBe('./register.mjs')
     expect(pkg.files).toContain('register.mjs')
-    const env = otlpEnv(null)
+    const attach = planAttach({ runtime: 'node', image: 'img', serviceName: null, command: ['npm', 'start'] })
+    if (!attach.ok) throw new Error(attach.reason)
+    const { env } = attach
     expect(env.NODE_OPTIONS).toBe('--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs')
     expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toMatch(/^http:\/\/\S+:\d+$/)
-    expect(attachDockerfile('img')).toContain(`@neat.is/otel-node@${OTEL_NODE_VERSION}`)
+    expect(attach.dockerfile).toContain(`@neat.is/otel-node@${OTEL_NODE_VERSION}`)
   })
 
   it('always preloads, also for an app whose own start loads otel-node (neat#2448)', () => {
