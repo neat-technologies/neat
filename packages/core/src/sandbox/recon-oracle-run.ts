@@ -465,7 +465,13 @@ export function reconOracleProviders(options: ReconOracleOptions = {}): GateCond
     applies,
     run: async (ctx: GateContext) => (await shared(ctx)).results[name],
     ...(name === 'recon-errors'
-      ? { last: async (ctx: GateContext, answer: GateProviderResult, leftMs: number) => errorsAgain(ctx, options, await shared(ctx), answer, leftMs) }
+      ? {
+          // Nothing ran a first time, so there is nothing to run again.
+          last: async (ctx: GateContext, answer: GateProviderResult, leftMs: number) => {
+            const first = runs.get(ctx)
+            return first ? errorsAgain(ctx, options, await first, answer, leftMs) : null
+          },
+        }
       : {}),
   }))
 }

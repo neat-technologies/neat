@@ -29,11 +29,24 @@ const app = (orders: string, tail = ''): string =>
     tail,
   ].join('\n')
 
+// `/legacy` asks a database the sandbox doesn't have, and copes.
+const store = (orders: string): string =>
+  [
+    "const express = require('express')",
+    "const { Pool } = require('pg')",
+    "const pool = new Pool({ host: 'orders-db', port: 5432, user: 'app', database: 'app', connectionTimeoutMillis: 3000 })",
+    'const app = express()',
+    "const rows = () => pool.query('select 1').then((r) => r.rows, () => [])",
+    `app.get('/orders', async (req, res) => { ${orders} })`,
+    "app.get('/legacy', async (req, res) => res.json(await rows()))",
+    "app.listen(3000, '0.0.0.0')",
+  ].join('\n')
+
 async function side(server: string) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-errors-e2e-'))
   dirs.push(dir)
   await fs.mkdir(path.join(dir, '.neat'))
-  await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'web', version: '1.0.0', scripts: { start: 'node server.js' }, dependencies: { express: '4.21.2' } }))
+  await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'web', version: '1.0.0', scripts: { start: 'node server.js' }, dependencies: { express: '4.21.2', pg: '8.13.1' } }))
   await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ app: { start: 'node server.js', port: 3000 } }))
   await fs.writeFile(path.join(dir, 'server.js'), server)
   const graph = makeGraph()
@@ -57,6 +70,12 @@ describe.runIf(run)('an old error on one route, in the real sandbox (neat#2543)'
     expect(c.status).toBe('fail')
     expect(c.detail).toContain('(GET /orders)')
     expect(c.detail).not.toContain('/legacy')
+  }, 900_000)
+
+  it("doesn't hold a second use of a database the sandbox lacks against the change", async () => {
+    const c = await errors(store('res.json([])'), store('res.json(await rows())'))
+    expect(c.status).toBe('pass')
+    expect(c.coverage?.note).toBe('head failed to reach on GET /orders what base failed to reach elsewhere')
   }, 900_000)
 
   it('leaves a change that does nothing alone', async () => {

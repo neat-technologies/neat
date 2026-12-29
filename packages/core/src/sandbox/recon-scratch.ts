@@ -1,6 +1,7 @@
 import { isPageRoute, type ErrorEvent } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { handleSpan, readErrorEvents, type IngestContext } from '../ingest.js'
+import { incidentMessage, peerAddressFromAttrs } from '../ingest/span.js'
 import { parseOtlpRequest, type OtlpTracesRequest, type ParsedSpan } from '../otel.js'
 import { RECON_ENV } from '../recon-coverage.js'
 import { canonicalizeTemplate, normalizePathTemplate } from '../identity/route.js'
@@ -46,6 +47,8 @@ export interface ScratchSide {
   routeOf: ReadonlyMap<string, ServedRoute>
   /** The `key` of every route the side served. */
   served: ReadonlySet<string>
+  /** By `spanKey`: a call that never reached what it called, with the address it tried, '' when it names none. */
+  unreached: ReadonlyMap<string, string>
 }
 
 /** A route as a run's server span names it. */
@@ -63,20 +66,69 @@ function routesOf(spans: readonly ParsedSpan[]): Pick<ScratchSide, 'routeOf' | '
   const byKey = new Map(spans.map((s) => [spanKey(s), s]))
   const routeOf = new Map<string, ServedRoute>()
   const served = new Set<string>()
+  const read = new Set<string>()
   for (const span of spans) {
-    const seen = new Set<string>()
-    let at: ParsedSpan | undefined = span
-    while (at && !seen.has(at.spanId) && !(at.kind === SPAN_KIND_SERVER && at.httpRoute)) {
-      seen.add(at.spanId)
+    // Up to a span already read, so each is walked through once.
+    const below: string[] = []
+    let route: ServedRoute | undefined
+    for (let at: ParsedSpan | undefined = span; at; ) {
+      const id = spanKey(at)
+      if (read.has(id)) {
+        route = routeOf.get(id)
+        break
+      }
+      read.add(id)
+      below.push(id)
+      if (at.kind === SPAN_KIND_SERVER && at.httpRoute) {
+        const method = (at.httpMethod ?? 'ANY').toUpperCase()
+        route = { key: `${at.service} ${method} ${normalizePathTemplate(at.httpRoute)}`, name: `${method} ${canonicalizeTemplate(at.httpRoute)}` }
+        served.add(route.key)
+        break
+      }
       at = at.parentSpanId ? byKey.get(spanKey({ traceId: at.traceId, spanId: at.parentSpanId })) : undefined
     }
-    if (!at || at.kind !== SPAN_KIND_SERVER || !at.httpRoute) continue
-    const method = (at.httpMethod ?? 'ANY').toUpperCase()
-    const key = `${at.service} ${method} ${normalizePathTemplate(at.httpRoute)}`
-    routeOf.set(spanKey(span), { key, name: `${method} ${canonicalizeTemplate(at.httpRoute)}` })
-    served.add(key)
+    if (route) for (const id of below) routeOf.set(id, route)
   }
   return { routeOf, served }
+}
+
+// How a runtime says that nothing answered: no such host, nothing listening, no way there, or no connection in
+// time. A server that answered with an error, a refused login or a failed query, is none of these.
+const NOT_REACHED =
+  /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT)\b|connection refused|connect(?:ion)? timeout|\bconnection to \S+ failed\b/i
+const ADDRESS_TRIED = /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT)\s+(\S+)/
+// The span of one raw connection, which holds no more than the address and whether it was made.
+const CONNECT_SPAN = 'tcp.connect'
+
+/** Where a span's call went, `host:port`. A server span's address is its own. */
+function addressOf(span: ParsedSpan): string | undefined {
+  const peer = span.kind === SPAN_KIND_SERVER ? undefined : peerAddressFromAttrs(span.attributes)
+  const port = span.attributes['server.port'] ?? span.attributes['net.peer.port']
+  return peer && `${peer}${port === undefined ? '' : `:${String(port)}`}`.toLowerCase()
+}
+
+/**
+ * The failed calls that never reached what they called: the span says so, or no connection to its address was
+ * made in the whole run. A database call's own words are gone by here (otel-ingest.md, redaction), so for one it
+ * is the connections that tell.
+ */
+function unreachedOf(spans: readonly ParsedSpan[]): Map<string, string> {
+  const failed = (span: ParsedSpan): boolean => span.statusCode === 2
+  const connected = new Set<string>()
+  const refused = new Set<string>()
+  for (const span of spans) {
+    const address = span.name === CONNECT_SPAN ? addressOf(span) : undefined
+    if (address) (failed(span) ? refused : connected).add(address)
+  }
+  const out = new Map<string, string>()
+  for (const span of spans) {
+    if (!failed(span)) continue
+    const address = addressOf(span)
+    const said = [span.errorMessage, span.exception?.type, incidentMessage(span), span.attributes['error.type']].filter((s) => typeof s === 'string').join('\n')
+    if (address && connected.has(address)) continue
+    if (NOT_REACHED.test(said) || (address && refused.has(address))) out.set(spanKey(span), address ?? (ADDRESS_TRIED.exec(said)?.[1] ?? '').toLowerCase())
+  }
+  return out
 }
 
 /** Counts of what a run's spans showed: an oracle's pass names them, so "nothing new" says how much it saw. */
@@ -172,5 +224,6 @@ export async function buildScratchGraph(input: {
     routedServices: [...routed].sort(),
     knownServices: [...known].sort(),
     ...routesOf(all),
+    unreached: unreachedOf(all),
   }
 }

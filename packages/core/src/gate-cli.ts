@@ -544,7 +544,7 @@ async function runRefForm(a: {
     if (tooLarge !== null) {
       // Nothing is judged on a partial copy: every condition is unknown with capacity, the repo's size.
       const why = tooLarge
-      providers = providers.map((p) => ({ ...p, run: async () => ({ name: p.name, status: 'unknown' as const, reason: 'capacity' as const, detail: why }) }))
+      providers = providers.map((p) => ({ ...p, last: undefined, run: async () => ({ name: p.name, status: 'unknown' as const, reason: 'capacity' as const, detail: why }) }))
     } else if (linksLeftOut.length > 0) {
       // One link on both sides is one link. A check on the working tree has said it of its own copy already.
       const note = linksNote([...new Set(linksLeftOut)])!

@@ -85,27 +85,39 @@ interface NewError {
   route?: string
 }
 
-/** What head raised and no base run did, by key. `onRoute` holds those base raised too, but never on that route. */
+/**
+ * What head raised and no base run did, by key. `onRoute` holds those base raised too, but never on that route,
+ * and `unreached` the ones of those where head failed to reach what base failed to reach as well.
+ */
 interface NewErrors {
   fresh: Map<string, NewError>
   onRoute: Map<string, NewError>
+  unreached: Map<string, NewError>
 }
 
 function newErrors(bases: readonly ScratchSide[], head: ScratchSide): NewErrors {
   const seen = new Set<string>()
   const served = new Set<string>()
+  const notReached = new Set<string>()
+  // The address tried is what says it's the same thing; without one, the error's own key is.
+  const tried = (side: ScratchSide, e: ScratchSide['incidents'][number]): string | undefined => {
+    const address = side.unreached.get(spanKey(e))
+    return address === '' ? errorKey(e) : address
+  }
   const routed = (side: ScratchSide, e: ScratchSide['incidents'][number]) => side.routeOf.get(spanKey(e))
   const onRouteKey = (e: ScratchSide['incidents'][number], route: string): string => `${errorKey(e)}\u0000${route}`
   for (const base of bases) {
     for (const route of base.served) served.add(route)
     for (const e of base.incidents) {
       seen.add(errorKey(e))
+      const address = tried(base, e)
+      if (address !== undefined) notReached.add(address)
       const route = routed(base, e)
       // On no known route, it may have been on any of them.
       seen.add(onRouteKey(e, route?.key ?? '*'))
     }
   }
-  const out: NewErrors = { fresh: new Map(), onRoute: new Map() }
+  const out: NewErrors = { fresh: new Map(), onRoute: new Map(), unreached: new Map() }
   for (const e of head.incidents) {
     const route = routed(head, e)
     const item: NewError = {
@@ -121,7 +133,9 @@ function newErrors(bases: readonly ScratchSide[], head: ScratchSide): NewErrors 
     // Only a route base served says that base didn't raise it there: a new or renamed one may reach an old error.
     if (!route || !served.has(route.key) || seen.has(onRouteKey(e, '*'))) continue
     const key = onRouteKey(e, route.key)
-    if (!seen.has(key) && !out.onRoute.has(key)) out.onRoute.set(key, item)
+    const address = tried(head, e)
+    const kept = address !== undefined && notReached.has(address) ? out.unreached : out.onRoute
+    if (!seen.has(key) && !kept.has(key)) kept.set(key, item)
   }
   return out
 }
@@ -134,10 +148,23 @@ function errorList(items: readonly NewError[]): { newErrors: NewError[]; on: str
   return { newErrors: list, on: [...new Set(list.map((e) => e.affectedNode))].join(', ') }
 }
 
-/** `GET /a, GET /b and 3 more`. */
-function routesNamed(items: Iterable<NewError>): string {
+/** `GET /a, GET /b and 3 more`, at most five and in `room` characters. The evidence names them all. */
+function routesNamed(items: Iterable<NewError>, room = 300): string {
   const names = [...new Set([...items].map((e) => e.route!))].sort()
-  return `${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}`
+  for (let n = Math.min(5, names.length); n > 0; n--) {
+    const text = `${names.slice(0, n).join(', ')}${names.length > n ? ` and ${names.length - n} more` : ''}`
+    if (text.length <= room) return text
+  }
+  return `${names.length} route${names.length === 1 ? '' : 's'}`
+}
+
+// What a pass says of the errors only their route tells apart: whole in a coverage note (gate-providers.ts).
+function routeNote({ onRoute, unreached }: NewErrors): string {
+  const room = onRoute.size > 0 && unreached.size > 0 ? 30 : 110
+  return [
+    ...(onRoute.size > 0 ? [`head raised an error on ${routesNamed(onRoute.values(), room)} that base raised only elsewhere, not confirmed`] : []),
+    ...(unreached.size > 0 ? [`head failed to reach on ${routesNamed(unreached.values(), room)} what base failed to reach elsewhere`] : []),
+  ].join('; ')
 }
 
 /** Whether a second run has anything to settle. */
@@ -151,36 +178,51 @@ export function hasNewErrors(base: ScratchSide, head: ScratchSide): boolean {
  * (affectedNode, incident kind, dependencyNode). The message is never part of the key.
  *
  * An error base raised too, but on another route, is judged on its own route (neat#2543). It fails only
- * when the second run confirms it (`settleErrors`); seen once, the pass says so.
+ * when the second run confirms it (`settleErrors`); unconfirmed, the pass says so. A failure to reach something
+ * base didn't reach either says nothing of the change, so that one is only said.
  */
 export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderResult {
   const name = 'recon-errors'
   const unknown = noSpans(name, base, head)
   if (unknown) return unknown
-  const { fresh, onRoute } = newErrors([base], head)
+  const found = newErrors([base], head)
+  const { fresh, onRoute, unreached } = found
+  const apart = {
+    ...(onRoute.size > 0 ? { unconfirmed: errorList([...onRoute.values()]).newErrors } : {}),
+    ...(unreached.size > 0 ? { unreached: errorList([...unreached.values()]).newErrors } : {}),
+  }
   if (fresh.size > 0) {
     const { newErrors: list, on } = errorList([...fresh.values()])
-    return { name, status: 'fail', detail: `${errorCount(list.length)} on ${on}`, evidence: { newErrors: list, ...(onRoute.size > 0 ? { unconfirmed: errorList([...onRoute.values()]).newErrors } : {}) } }
+    return { name, status: 'fail', detail: `${errorCount(list.length)} on ${on}`, evidence: { newErrors: list, ...apart } }
   }
   const { line, observed } = saw(base, head)
   const pass: GateProviderResult = { name, status: 'pass', judged: true, detail: `no error the base run did not raise (${line})`, evidence: { observed } }
-  if (onRoute.size === 0) return passOrIndistinct(pass, base, head)
-  const seenOnce = `head raised an error on ${routesNamed(onRoute.values())} that base raised only elsewhere, seen once`
-  return passOrIndistinct(withNote({ ...pass, evidence: { observed, unconfirmed: errorList([...onRoute.values()]).newErrors } } as GateProviderResult, seenOnce), base, head)
+  if (onRoute.size + unreached.size === 0) return passOrIndistinct(pass, base, head)
+  return passOrIndistinct(withNote({ ...pass, evidence: { observed, ...apart } } as GateProviderResult, routeNote(found)), base, head)
+}
+
+/** Whether a side raised the error of `key` (an `onRoute` one) on the same routes in both of its runs. */
+function steady(key: string, sides: readonly [ScratchSide, ScratchSide]): boolean {
+  const error = key.slice(0, key.lastIndexOf('\u0000'))
+  const [one, two] = sides.map((side) => new Set(side.incidents.filter((e) => errorKey(e) === error).map((e) => side.routeOf.get(spanKey(e))?.key ?? '*')))
+  return one!.size === two!.size && [...one!].every((route) => two!.has(route))
 }
 
 /**
  * The second run's say (sandbox-qa.md section 5, Flakes): an error is a fail when head raised it both times and
- * base neither time. Never a pass where the first answer wasn't one.
+ * base neither time. One only its route tells apart must also stay on its routes: an error that comes and goes on
+ * any of them says nothing of the change. Never a pass where the first answer wasn't one.
  */
 export function settleErrors(first: GateProviderResult, base: readonly [ScratchSide, ScratchSide], head: readonly [ScratchSide, ScratchSide]): GateProviderResult | null {
   const before = newErrors(base, head[0])
   const again = newErrors(base, head[1])
-  const both = (k: keyof NewErrors): NewError[] => [...before[k]].filter(([key]) => again[k].has(key)).map(([, e]) => e)
-  const confirmed = [...both('fresh'), ...both('onRoute')]
+  const both = (k: 'fresh' | 'onRoute', and = (_key: string): boolean => true): NewError[] =>
+    [...before[k]].filter(([key]) => again[k].has(key) && and(key)).map(([, e]) => e)
+  const onRoute = both('onRoute', (key) => steady(key, base) && steady(key, head))
+  const confirmed = [...both('fresh'), ...onRoute]
   if (confirmed.length > 0) {
     const { newErrors: list, on } = errorList(confirmed)
-    const routes = both('onRoute').length > 0 ? ` (${routesNamed(both('onRoute'))})` : ''
+    const routes = onRoute.length > 0 ? ` (${routesNamed(onRoute)})` : ''
     return { name: first.name, status: 'fail', detail: `${errorCount(list.length)} on ${on}${routes}, raised in both of head's runs and neither of base's`, evidence: { newErrors: list } }
   }
   if (first.status !== 'fail') return null

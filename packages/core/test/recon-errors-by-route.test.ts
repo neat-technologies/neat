@@ -7,6 +7,7 @@ import { evaluateGateProviders } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import { reconOracleProviders } from '../src/sandbox/recon-oracle-run.js'
+import { coverageOf } from '../src/recon-worker.js'
 import { withholdUnnamedSkips } from '../src/sandbox/recon-suite.js'
 
 // `recon-errors` knows an error by its route too, and asks head and base a second time before an error
@@ -30,8 +31,8 @@ interface Options {
   file?: string
   leftMs?: number
   withheld?: boolean
-  /** The error is a database call's below the request, which answers 200. */
-  below?: boolean
+  /** The error is a call's below the request, which answers 200: what it says, the port it calls, and whether a connection was made. */
+  below?: { system: 'postgresql' | 'http'; says: string; port?: (route: string) => number; connects?: (route: string) => boolean }
 }
 
 let traces = 1
@@ -49,8 +50,18 @@ function spans(side: Side, start: number, opts: Options): string {
       attributes: [text('http.request.method', 'GET'), text('http.route', route), ...where],
       ...(failed && !opts.below ? threw : { status: { code: 0 } }),
     }
-    const query = { traceId, spanId: '00000000000000b2', parentSpanId: server.spanId, name: 'pg.query', kind: 3, ...at, ...threw, attributes: [text('db.system.name', 'postgresql'), text('server.address', 'db.internal'), ...where] }
-    return failed && opts.below ? [server, query] : [server]
+    if (!failed || !opts.below) return [server]
+    // As the instrumentations send it: the call's reason in its status, and each raw connection as a span below it.
+    const { system, says, port, connects } = opts.below
+    const to = [text('net.peer.name', 'other.internal'), { key: 'net.peer.port', value: { intValue: port?.(route) ?? 5432 } }]
+    const call = {
+      traceId, spanId: '00000000000000b2', parentSpanId: server.spanId, name: 'call', kind: 3, ...at,
+      status: { code: 2, message: says },
+      attributes: [system === 'http' ? text('http.request.method', 'GET') : text('db.system.name', system), ...to, ...where],
+    }
+    const connection = { traceId, spanId: '00000000000000c3', parentSpanId: call.spanId, name: 'tcp.connect', kind: 1, ...at, status: { code: connects?.(route) ? 0 : 2 }, attributes: [text('net.transport', 'ip_tcp'), ...to] }
+    if (connects) return [server, call, connection]
+    return [server, call]
   })
   return `${JSON.stringify({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: 'web' } }] }, scopeSpans: [{ spans: out }] }] })}\n`
 }
@@ -102,18 +113,23 @@ async function run(sides: { base: Side; head: Side }, opts: Options = {}) {
   const deadline = opts.leftMs === undefined ? undefined : 1_000_000 + 20_000 + opts.leftMs
   const { evaluated } = await evaluateGateProviders(providers, { baseDir: at.base, headDir: at.head, baseGraph: graphs.base, headGraph: graphs.head, changedPaths: [] }, { ...(deadline !== undefined ? { deadline, now: () => 1_000_000, minStartMs: 0 } : {}) })
   const errors = evaluated.find((e) => e.condition.name === 'recon-errors')!
-  return { r: errors.condition, evidence: errors.evidence as { newErrors?: { route?: string }[]; unconfirmed?: { route?: string }[] }, order, evaluated }
+  return { r: errors.condition, evidence: errors.evidence as { newErrors?: { route?: string }[]; unconfirmed?: { route?: string }[]; unreached?: { route?: string }[] }, order, evaluated }
 }
 
 const once: Behaviour = (start) => (start === 1 ? 'error' : 'ok')
 const later: Behaviour = (start) => (start === 2 ? 'error' : 'ok')
+const BAD_QUERY = 'column "total" does not exist'
+const NO_HOST = 'getaddrinfo ENOTFOUND other.internal'
 const OLD = { '/old': 'error' } as const
 
 describe('an error on one route that base raises on another (neat#2543)', () => {
   it.each<[string, Options]>([
     ['known by its service only', {}],
     ['named by a file that holds both routes', { file: 'server.js' }],
-    ['a failed query below a request that answers 200', { file: 'server.js', below: true }],
+    ['a failed query below a request that answers 200', { file: 'server.js', below: { system: 'postgresql', says: BAD_QUERY } }],
+    ['a failed query on a database that answers', { file: 'server.js', below: { system: 'postgresql', says: BAD_QUERY, connects: () => true } }],
+    ['a failed query on a database base raised one on too, one connection lost', { file: 'server.js', below: { system: 'postgresql', says: BAD_QUERY, connects: (route) => route === '/orders' } }],
+    ['no way to reach a port base never tried', { file: 'server.js', below: { system: 'http', says: NO_HOST, port: (route) => (route === '/old' ? 80 : 81) } }],
   ])('fails once head raised it twice and base never did: %s', async (_name, opts) => {
     const { r, evidence, order } = await run({ base: { routes: { '/orders': 'ok', ...OLD } }, head: { routes: { '/orders': 'error', ...OLD } } }, opts)
     expect(r.status, r.detail).toBe('fail')
@@ -134,10 +150,10 @@ describe('an error on one route that base raises on another (neat#2543)', () => 
   it.each<[string, Behaviour, Behaviour, string[]]>([
     ['once on head', 'ok', once, ['base1', 'head1', 'head2']],
     ['on head both times and on base the second', later, 'error', ['base1', 'head1', 'head2', 'base2']],
-  ])('never blocks for an unsteady one, and says it was seen: %s', async (_name, base, head, order) => {
+  ])("passes one that didn't come both times, and says it was seen: %s", async (_name, base, head, order) => {
     const ran = await run({ base: { routes: { '/orders': base, ...OLD } }, head: { routes: { '/orders': head, ...OLD } } })
     expect(ran.r.status, ran.r.detail).toBe('pass')
-    expect(ran.r.coverage?.note).toBe('head raised an error on GET /orders that base raised only elsewhere, seen once')
+    expect(ran.r.coverage?.note).toBe('head raised an error on GET /orders that base raised only elsewhere, not confirmed')
     expect(ran.evidence.unconfirmed).toEqual([expect.objectContaining({ route: 'GET /orders' })])
     expect(ran.order).toEqual(order)
   })
@@ -148,7 +164,40 @@ describe('an error on one route that base raises on another (neat#2543)', () => 
   ])('never blocks when it could not be confirmed: %s', async (_name, head, opts) => {
     const { r } = await run({ base: { routes: { '/orders': 'ok', ...OLD } }, head }, opts)
     expect(r.status, r.detail).toBe('pass')
-    expect(r.coverage?.note).toContain('seen once')
+    expect(r.coverage?.note).toContain('not confirmed')
+  })
+
+  it.each<[string, NonNullable<Options['below']>]>([
+    ['a database', { system: 'postgresql', says: 'connect ECONNREFUSED 10.0.0.9:5432', connects: () => false }],
+    ['a vendor', { system: 'http', says: NO_HOST }],
+  ])('only says that head failed to reach what base failed to reach too: %s', async (_name, below) => {
+    const { r, evidence, order } = await run({ base: { routes: { '/orders': 'ok', ...OLD } }, head: { routes: { '/orders': 'error', ...OLD } } }, { file: 'server.js', below })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toBe('head failed to reach on GET /orders what base failed to reach elsewhere')
+    expect(new Set(evidence.unreached?.map((e) => e.route))).toEqual(new Set(['GET /orders']))
+    expect(order).toEqual(['base1', 'head1'])
+  })
+
+  it('passes one that came both times when the same error comes and goes on another route', async () => {
+    const { r } = await run({ base: { routes: { '/orders': 'ok', '/list': once, ...OLD } }, head: { routes: { '/orders': 'error', '/list': 'ok', ...OLD } } })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toContain('GET /orders')
+  })
+
+  it('keeps its note whole in a hosted run, however long the routes', async () => {
+    const long = ['projects/:projectId', 'members/:memberId', 'invoices/:invoiceId'].map((r) => `/api/v1/organizations/:organizationId/${r}`)
+    const all = (b: Behaviour) => Object.fromEntries(long.map((r) => [r, b]))
+    const { r, evidence } = await run({ base: { routes: { ...all('ok'), ...OLD } }, head: { routes: { ...all(once), ...OLD } } })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toContain('and 2 more that base raised only elsewhere, not confirmed')
+    expect(coverageOf(r.coverage, r.status)).toMatchObject({ note: r.coverage?.note })
+    expect(evidence.unconfirmed).toHaveLength(3)
+  })
+
+  it('runs nothing a second time when nothing ran a first', async () => {
+    const errors = reconOracleProviders({ exec: async () => { throw new Error('started') } }).find((p) => p.name === 'recon-errors')!
+    const ctx = { baseDir: '/none', headDir: '/none', baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] }
+    expect(await errors.last!(ctx, { name: 'recon-errors', status: 'unknown', reason: 'capacity', detail: 'too large' }, 60_000)).toBeNull()
   })
 
   it('takes a renamed parameter for the same route', async () => {
