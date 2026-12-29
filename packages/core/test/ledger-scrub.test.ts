@@ -161,6 +161,18 @@ describe('scrubLedgerAtRest', () => {
     expect(JSON.stringify(await readErrorEvents(p))).not.toContain('tok-c')
   })
 
+  it('rewrites a ledger the previous scrub version already marked, for the tokens it learnt since', async () => {
+    const p = await ledger()
+    // Built from parts, so no scanner takes it for a real token.
+    const token = `hf_${'a1B2'.repeat(9)}`
+    await fs.writeFile(p, JSON.stringify({ ...clean, errorMessage: `refused ${token}` }) + '\n')
+    // A literal, not LEDGER_SCRUB_VERSION - 1, so the test fails if the version isn't bumped past it.
+    await fs.writeFile(ledgerScrubMarkerPath(p), JSON.stringify({ version: 5 }) + '\n')
+    expect(await scrubLedgerAtRest(p)).toMatchObject({ status: 'rewritten', scrubbed: 1 })
+    expect(await fs.readFile(p, 'utf8')).not.toContain(token)
+    expect(JSON.parse(await fs.readFile(ledgerScrubMarkerPath(p), 'utf8')).version).toBe(LEDGER_SCRUB_VERSION)
+  })
+
   it('leaves a clean ledger untouched and marks it', async () => {
     const p = await ledger()
     const body = JSON.stringify(clean) + '\n' + JSON.stringify(extraction)

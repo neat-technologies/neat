@@ -39,6 +39,42 @@ describe('redactSecretValues: inline credentials', () => {
     })
   }
 
+  // Built from parts, so no scanner takes a test's made-up token for a real one.
+  const body = 'a1B2'.repeat(16)
+  const hex = '0a1b'.repeat(16)
+  const tokens: Array<[string, string]> = [
+    ['Hugging Face', `hf_${body.slice(0, 34)}`],
+    ['Hugging Face, an organisation', `api_org_${body.slice(0, 34)}`],
+    ['SendGrid', `SG.${body.slice(0, 22)}.${body.slice(0, 43)}`],
+    ['DigitalOcean', `dop_v1_${hex}`],
+    ['DigitalOcean, OAuth', `doo_v1_${hex}`],
+    ['Shopify', `shpat_${hex.slice(0, 32)}`],
+    ['Shopify, a shared secret', `shpss_${hex.slice(0, 32)}`],
+    ['Google, an access token', `ya29.${body}`],
+    ['Google, a client secret', `GOCSPX-${body.slice(0, 28)}`],
+    ['Slack, an app token', `xapp-1-${'A0B1C2D3'}-${'1234567890'}-${hex}`],
+    ['Slack, a refresh token', `xoxe-1-${body}`],
+  ]
+  it.each(tokens)('redacts a token of %s', (_name, token) => {
+    const out = redactSecretValues(`calls it with (${token}), then stops`)
+    expect(out).toBe('calls it with ([REDACTED]), then stops')
+    expect(redactSecretValues(out)).toBe(out)
+  })
+
+  it("redacts a Slack webhook's path, and keeps its host", () => {
+    const out = redactSecretValues(`posts to https://hooks.slack.com/services/${'T0A1B2C3D'}/${'B0A1B2C3D'}/${body.slice(0, 24)} once`)
+    expect(out).toBe('posts to https://hooks.slack.com/services/[REDACTED] once')
+    expect(redactSecretValues(out)).toBe(out)
+  })
+
+  it.each(['DB_PASS', 'DBPASS', 'PG_PASS', 'dbPass', 'passwords'])('redacts %s=', (name) => {
+    expect(redactSecretValues(`starts with ${name}=examplePassw0rd host=db`)).toBe(`starts with ${name}=[REDACTED] host=db`)
+  })
+
+  it('leaves names that only start like a token', () => {
+    for (const text of ['hf_hub_download(repo)', 'SG.add_rule(group)', 'shpat_ is a prefix', 'https://hooks.slack.com/services/ is the host', 'bypass=1', 'tests pass=12 fail=0', 'compass=north', '"pgpass": "1.0.5"', 'xapp-1-deployment-6d4b75c9f8-x2k4q', 'api_org_settings_page']) expect(redactSecretValues(text)).toBe(text)
+  })
+
   it('leaves code that carries no literal alone', () => {
     for (const text of [
       'function login(user: string, password: string): Promise<void>',
