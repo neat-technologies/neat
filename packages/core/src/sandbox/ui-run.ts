@@ -410,7 +410,8 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
     } else if ((pagesFrom.broken ?? []).length > 0) {
       // Base: which of head's broken templates base serves as a page, from the call this boot makes.
       const answers = await routeAnswers(app, ctx, options)
-      const htmlOnBase = new Set((answers ?? []).filter((r) => servesPage(r)).map((r) => r.template))
+      if (answers === null) return { side: { detail: 'the app booted, but its pages could not be listed' }, shotsDir, planned, pagesByPlatform }
+      const htmlOnBase = new Set(answers.filter((r) => servesPage(r)).map((r) => r.template))
       brokeOnHeadOnly = pagesFrom.broken!.filter((b) => htmlOnBase.has(b.template))
       for (const platform of plan.platforms) {
         if (platform === 'electron') continue
@@ -577,6 +578,7 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
     planned: head.planned,
     head: head.side,
     ...(base ? { base: base.side } : {}),
+    brokenOnHead: head.broken?.length ?? 0,
     ...(comparisons ? { comparisons } : base && 'runs' in base.side ? { comparisons: [] } : {}),
     checks: options.checks,
     runEngines: runEngineKeys(plan.platforms, options.scope ?? 'full'),

@@ -29,6 +29,8 @@ export interface UiVerdictInput {
   head: UiSideResult | UiUnavailable
   /** Base's result for the pages it was asked: all of them when `visual` is in the run, else only head's broken ones. Absent when base wasn't booted. */
   base?: UiSideResult | UiUnavailable
+  /** GET routes that broke on head and count only if base serves them as a page (recon-ui.md section 3). */
+  brokenOnHead?: number
   comparisons?: readonly UiComparison[]
   /** The resolved suite's `checks` (recon-suite.md section 3). */
   checks: Readonly<Record<string, 'block' | 'warn'>>
@@ -111,7 +113,11 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
   const headOut = outcomes(input.head)
   const brokeOnHead = [...headOut].filter(([, o]) => o === 'broke').map(([k]) => k)
   let ui: GateProviderResult
-  if (headOut.size === 0) {
+  const brokenOnHead = input.brokenOnHead ?? 0
+  if (brokenOnHead > 0 && brokeOnHead.length === 0 && isUnavailable(input.base)) {
+    // Only base could say whether these were pages, so nothing can say the change broke none.
+    ui = unknown('ui', `${brokenOnHead} GET ${brokenOnHead === 1 ? 'route' : 'routes'} broke on head and base couldn't be checked: ${input.base.detail}`, input.base.reason)
+  } else if (headOut.size === 0) {
     // Nothing visited is never a pass when pages were planned. With none planned there was
     // nothing to visit, the way `routes` passes with no route to call.
     ui = cov.total! > 0
