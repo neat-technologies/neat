@@ -16,40 +16,75 @@
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import ignore, { type Ignore } from 'ignore'
+import type { Ignore } from 'ignore'
+import { recordRefusedPatterns } from './errors.js'
+import { ignoreRules, NO_SIZE, refusedTogether, type IgnoreSize, type RefusedPatternError } from './repo-globs.js'
+import { displayPath } from './scan-guard.js'
 
 /** One `.gitignore`, and the directory its patterns are relative to. */
 export interface IgnoreLayer {
   dir: string
   ig: Ignore
+  size: IgnoreSize
+  /** The lines that weren't read (repo-globs.ts). */
+  refused?: readonly RefusedPatternError[]
 }
 
 /** Layers outermost first — the order git resolves them in. */
 export type IgnoreChain = readonly IgnoreLayer[]
 
-// One process-lifetime cache of "what does this directory's .gitignore say".
+// A cache of "what does this directory's .gitignore say", emptied before and after each pass.
 // The walk asks per directory, and a miss is a failed `readFile`; without this
 // a deep tree pays that on every descent. `null` records "no file here", which
 // is the common answer and worth remembering too.
+//
+// Compiled lines are large, and a repository can hold any number of files, so the layers asked for
+// longest ago are dropped past MAX_CACHED_WEIGHT. A walk keeps those above the folder it is in.
 const LAYER_CACHE = new Map<string, IgnoreLayer | null>()
+let cachedWeight = 0
+/** Roughly in units of a hundred bytes of compiled lines. Set above what real repositories hold. */
+export const MAX_CACHED_WEIGHT = 200_000
+const weightOf = (layer: IgnoreLayer | null): number => (layer ? 1 + 10 * layer.size.lines + 10 * layer.size.repeatingChars : 1)
 
-/** Reset between scans in tests; the cache is keyed by absolute path. */
+/** What the layers held now weigh, for tests. */
+export const cachedIgnoreWeight = (): number => cachedWeight
+
+/** Forget every layer: a file may change between passes, and the cache is keyed by absolute path. */
 export function clearIgnoreCache(): void {
   LAYER_CACHE.clear()
+  cachedWeight = 0
 }
 
 async function layerFor(dir: string): Promise<IgnoreLayer | null> {
-  const cached = LAYER_CACHE.get(dir)
-  if (cached !== undefined) return cached
-  let layer: IgnoreLayer | null = null
-  try {
-    const raw = await fs.readFile(path.join(dir, '.gitignore'), 'utf8')
-    layer = { dir, ig: ignore().add(raw) }
-  } catch {
-    layer = null
-  }
+  let layer = LAYER_CACHE.get(dir)
+  if (layer === undefined) {
+    const raw = await fs.readFile(path.join(dir, '.gitignore'), 'utf8').catch(() => null)
+    if (raw === null) layer = null
+    else {
+      const { rules, refused, size } = ignoreRules(raw)
+      layer = { dir, ig: rules, size, ...(refused.length > 0 ? { refused } : {}) }
+    }
+    if (!LAYER_CACHE.has(dir)) cachedWeight += weightOf(layer)
+  } else LAYER_CACHE.delete(dir)
+  // Last in the map is asked for last.
   LAYER_CACHE.set(dir, layer)
+  for (const [oldest, dropped] of LAYER_CACHE) {
+    if (cachedWeight <= MAX_CACHED_WEIGHT || oldest === dir) break
+    LAYER_CACHE.delete(oldest)
+    cachedWeight -= weightOf(dropped)
+  }
   return layer
+}
+
+// The chain with one more file under it. Every line of a chain may be tried on a path, so
+// a file that takes it past the limits is refused whole and adds no rules.
+function withLayer(chain: IgnoreChain, layer: IgnoreLayer | null): IgnoreChain {
+  if (!layer) return chain
+  const tooMuch = refusedTogether([...chain, layer].map((l) => l.size))
+  const read = tooMuch ? { dir: layer.dir, ig: ignoreRules('').rules, size: NO_SIZE, refused: [tooMuch] } : layer
+  // On every read, not only the first: each pass reports what it left out.
+  if (read.refused) recordRefusedPatterns(displayPath(path.join(layer.dir, '.gitignore')), read.refused)
+  return [...chain, read]
 }
 
 async function isRepoRoot(dir: string): Promise<boolean> {
@@ -83,18 +118,14 @@ export async function loadIgnoreChain(startDir: string): Promise<IgnoreChain> {
     current = parent
   }
   dirs.reverse() // outermost first
-  const layers: IgnoreLayer[] = []
-  for (const dir of dirs) {
-    const layer = await layerFor(dir)
-    if (layer) layers.push(layer)
-  }
-  return layers
+  let chain: IgnoreChain = []
+  for (const dir of dirs) chain = withLayer(chain, await layerFor(dir))
+  return chain
 }
 
 /** The chain plus `dir`'s own `.gitignore`, if it has one. */
 export async function extendIgnoreChain(chain: IgnoreChain, dir: string): Promise<IgnoreChain> {
-  const layer = await layerFor(path.resolve(dir))
-  return layer ? [...chain, layer] : chain
+  return withLayer(chain, await layerFor(path.resolve(dir)))
 }
 
 /**

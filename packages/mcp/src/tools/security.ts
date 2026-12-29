@@ -391,6 +391,7 @@ export async function scanDiff(client: HttpClient, input: ScanDiffInput): Promis
         ? `${r.head.ref} introduces no known vulnerability in imported dependencies`
         : `${r.head.ref} introduces ${n(r.introduced.length, 'known vulnerability', 'known vulnerabilities')} ${where}`
     const summary =
+      (r.packagesUnknown ? `Not everything could be checked: ${r.packagesUnknown} ` : '') +
       `${verdict}, removes ${r.removed.length} and leaves ${r.stillPresent.length} in place, against ${r.base.ref}.` +
       (r.context.introduced.length ? ` ${n(r.context.introduced.length, 'new match is', 'new matches are')} only in the lockfile (context).` : '') +
       ` ${advisorySourceLine(r as unknown as SecurityScanResult)} Both sides were judged against the same advisories.` +

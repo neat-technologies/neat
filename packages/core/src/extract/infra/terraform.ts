@@ -7,6 +7,7 @@ import { IGNORED_DIRS, isPythonVenvDir, makeEdgeId } from '../shared.js'
 import { toPosix } from '../calls/shared.js'
 import { makeInfraNode } from './shared.js'
 import { declared } from '../declare.js'
+import { lineAt } from '../linear-scan.js'
 
 // Light pass: catalogue `resource "aws_*" "name"` blocks in any *.tf file and
 // wire the references between them. We don't run a real Terraform backend, but
@@ -63,14 +64,6 @@ function blockBody(content: string, from: number): { body: string; offset: numbe
     }
   }
   return null
-}
-
-function lineAt(content: string, index: number): number {
-  let line = 1
-  for (let i = 0; i < index && i < content.length; i++) {
-    if (content[i] === '\n') line++
-  }
-  return line
 }
 
 export async function addTerraformResources(

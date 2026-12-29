@@ -243,7 +243,7 @@ export async function addDependencyImports(
       : pypiByDist
     const golang = deps.get('Go') ?? new Map<string, string>()
     const goModule = golang.size
-      ? ((await fs.readFile(path.join(service.dir, 'go.mod'), 'utf8').catch(() => '')).match(/^\s*module\s+"?([^\s"]+)"?/m)?.[1] ?? null)
+      ? ((await fs.readFile(path.join(service.dir, 'go.mod'), 'utf8').catch(() => '')).match(/^[^\S\r\n\u2028\u2029]*module\s+"?([^\s"]+)"?/m)?.[1] ?? null)
       : null
     const tsPaths = npm.size ? await loadTsPathConfig(service.dir, scanPath) : null
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
