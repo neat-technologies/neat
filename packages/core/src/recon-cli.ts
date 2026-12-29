@@ -342,6 +342,11 @@ async function runHosted(
         err('neat recon: the control plane refused the credentials\n')
         return 3
       }
+      // The other 409 a start gives: the pull request was pushed to since this job began.
+      if (e.status === 409 && /head is not that commit/.test(e.message)) {
+        err('neat recon: this commit is no longer the head of the pull request; run Recon on its new head\n')
+        return 1
+      }
       if (e.status === 409) {
         err('neat recon: the control plane is not running for this project\n')
         return 3

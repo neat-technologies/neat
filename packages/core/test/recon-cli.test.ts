@@ -288,6 +288,13 @@ describe('neat recon: what a CI run names (#2609)', () => {
     }
   })
 
+  it('says the pull request has moved on, not that the control plane is down, when its head is another commit', async () => {
+    const f = cp([{ status: 409, body: { error: "the pull request's head is not that commit" } }])
+    const { d, err } = deps({ fetchImpl: f.fetchImpl, ...pullRequestJob() })
+    expect(await runReconCommand([], d)).toBe(1)
+    expect(err.join('')).toContain('no longer the head of the pull request')
+  })
+
   it('takes --pull-request in another CI, and says so when the number is nowhere', async () => {
     const f = start()
     const other = { env: { ...ENV, CI: 'true' } }
