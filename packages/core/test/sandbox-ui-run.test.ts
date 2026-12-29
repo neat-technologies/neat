@@ -366,6 +366,7 @@ describe('a page broken on head is planned from base (recon-ui.md section 3)', (
     ['redirects in a loop and base serves it on its second start', LOOP, { first: 'down', then: 'up' }, 'fail', undefined, 'route /about', 2],
     ['redirects in a loop as it does on base, on its second start', LOOP, { first: 'down', then: 'up', sameOnBase: true }, 'pass', undefined, 'none broke on head', 2],
     ['breaks in the browser and base serves it on its second start', PAGE, { first: 'down', then: 'up', opened: 'broke' }, 'fail', undefined, 'loaded on base', 2],
+    ['breaks in the browser and base cannot start', PAGE, { first: 'down', opened: 'broke' }, 'unknown', 'sandbox-unavailable', 'Broke on head: web chromium route /', 2],
     ['redirects in a loop and there is no time for a second start', LOOP, { first: 'down', then: 'up', deadline: 20_000 }, 'unknown', 'sandbox-unavailable', 'no time left to start base again', 1],
     ['works and base cannot start', PAGE, { first: 'down' }, 'pass', undefined, 'none broke on head', 1],
   ])('when a page on head %s', async (_name, onHead, app, status, reason, detail, starts) => {

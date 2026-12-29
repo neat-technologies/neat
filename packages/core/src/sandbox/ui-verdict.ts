@@ -127,7 +127,7 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
     ui = { name: 'ui', status: 'pass', judged: true, detail: `${headOut.size} page visits, none broke on head`, coverage: cov }
   } else if (input.base === undefined || isUnavailable(input.base)) {
     const why = isUnavailable(input.base) ? input.base.detail : 'base was not booted'
-    ui = unknown('ui', `${brokeOnHead.length} page visits broke on head and base couldn't be checked: ${why}`, isUnavailable(input.base) ? input.base.reason : undefined)
+    ui = unknown('ui', `${brokeOnHead.length} page visits broke on head and base couldn't be checked: ${why}. Broke on head: ${brokeOnHead.slice(0, 5).join('; ')}${brokeOnHead.length > 5 ? '; ...' : ''}`, isUnavailable(input.base) ? input.base.reason : undefined)
   } else {
     const baseOut = outcomes(input.base)
     const regressed = brokeOnHead.filter((k) => baseOut.get(k) === 'loaded')

@@ -379,7 +379,7 @@ async function openDeclared(app: BootedApp, ctx: GateContext, options: UiRunOpti
   return { pages, outcomes }
 }
 
-async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, flowSteps: QaStep[], pagesFrom?: SideRun): Promise<SideRun> {
+async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, flowSteps: QaStep[], pagesFrom?: SideRun, stopAt?: number): Promise<SideRun> {
   const exec = options.exec ?? spawnExec
   const limits = options.limits ?? DEFAULT_LIMITS
   const shotsDir = await privateShotsDir()
@@ -398,7 +398,7 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
       return { side: { runs: electronRuns }, shotsDir, planned: electronPlanned, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
     }
   }
-  const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }, async (app): Promise<SideRun> => {
+  const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir, ...(stopAt === undefined ? {} : { stopAt }) }, async (app): Promise<SideRun> => {
     // Base visits head's pages, so the two sides compare like for like.
     const planned: Partial<Record<UiPlatform, number>> = { ...electronPlanned }
     const pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>> = { ...(pagesFrom?.pagesByPlatform ?? {}) }
@@ -560,12 +560,12 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
       if (!('runs' in base.side) && needsBase(head)) {
         // One bad start of base's app mustn't block a change that broke nothing.
         const first = base.side
-        const left = (gateDeadlineFromEnv() ?? Infinity) - RERUN_RESERVE_MS - Date.now()
-        if (left < (Date.now() - baseAt) * 1.1) {
+        const stopAt = (gateDeadlineFromEnv() ?? Infinity) - RERUN_RESERVE_MS
+        if (stopAt - Date.now() < (Date.now() - baseAt) * 1.1) {
           base.side = { ...first, detail: `${first.detail}; the run had no time left to start base again` }
         } else {
           if (base.shotsDir) await removeShotsDir(base.shotsDir)
-          base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head)
+          base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head, stopAt)
           if (!('runs' in base.side)) base.side = { ...base.side, detail: `${base.side.detail}, in two tries` }
         }
       }
