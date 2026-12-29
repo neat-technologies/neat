@@ -130,6 +130,8 @@ A list surface orders cards by:
 
 A scan or diff run by the CLI carries `coverage` (`ScanCoverage`): whether every source file was read, which were skipped after crashing a native parser, and whether the time budget ran out ([`cli-surface.md`](./cli-surface.md), the scan guard). A card's grade is only as complete as that coverage. A daemon's live-graph answer isn't an extraction run, and leaves `coverage` absent.
 
+A diff carries `packagesUnknown`, one line, when what head uses isn't known by the rule the gate holds ([`no-regression-gate.md`](./no-regression-gate.md) section 3). Zero introduced findings then says nothing of the packages it names. The CLI prints it first, `security fix` doesn't call a fix cleared over it, and the action's `security-gate: fail` fails the check.
+
 The MCP and REST surfaces that return cards (`get_cves`, `get_reachable_cves`, `is_reachable`, `scan_diff`, with REST parity) return this shape. Their names and parameters are set by the surface PR under mcp-tools.md and rest-api.md, against this card.
 
 On main, there is no `get_cves` tool; the security tools are `get_reachable_cves`, `is_reachable`, `scan_diff` and `security_fix_plan` (packages/mcp/src/session-surface.ts:51).

@@ -169,7 +169,7 @@ const DATABASE_UNREACHABLE = [
   /\b(pymysql\.err|MySQLdb|mysql\.connector\.errors)\.(OperationalError|InterfaceError|DatabaseError)\b/,
   /\basyncpg\.exceptions\.\w*(Connection|CannotConnectNow)\w*/,
   /\bcould not connect to server\b/,
-  /\bconnection to server at "?[^"\s]+"? \([^)]*\), port \d+ failed\b/,
+  /\bconnection to server at "?[^"\s]+"? \([^()]*\), port \d+ failed\b/,
   /\bECONNREFUSED\s+\S+:(5432|3306|27017|6379)\b/,
   /\bSequelizeConnection(Refused)?Error\b/,
   /\bPrismaClientInitializationError\b/,
@@ -189,7 +189,7 @@ const DATABASE_SUMMARY = / - (?:psycopg2?|sqlalchemy\.exc|django\.db\.utils|pymy
 
 const PYTEST_SUMMARY_HEADER = /^=+ short test summary info =+$/m
 // pytest's closing line, always last: "20 failed, 600 errors, 3 passed in 3.21s".
-const PYTEST_TOTALS = /^=*\s*((?:\d+ \w+(?: \w+)?, )*\d+ \w+(?: \w+)?) in [\d.]+s\b.*$/gm
+const PYTEST_TOTALS = /^=*[^\S\r\n\u2028\u2029]*((?:\d+ \w+(?: \w+)?, )*\d+ \w+(?: \w+)?) in [\d.]+s\b.*$/gm
 const CUT_MARKER = '\n[... output cut ...]\n'
 
 /**
@@ -209,7 +209,7 @@ export function databaseFailures(output: string): 'only' | 'mixed' | 'unclear' {
   const totals = [...output.matchAll(PYTEST_TOTALS)].pop()?.[1]
   if (!totals) return 'unclear'
   const count = (word: RegExp): number => Number(totals.match(word)?.[1] ?? 0)
-  const expected = count(/(\d+) failed\b/) + count(/(\d+) errors?\b/)
+  const expected = count(/(?<!\d)(\d+) failed\b/) + count(/(?<!\d)(\d+) errors?\b/)
   return lines.length === expected ? 'only' : 'unclear'
 }
 

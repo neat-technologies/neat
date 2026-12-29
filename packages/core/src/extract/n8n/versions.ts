@@ -39,7 +39,8 @@ export function unpinnedReason(image: string): Exclude<UnknownVersionReason, 'no
 const NODES_LOCK = /(?:^|\/)\.n8n\/nodes\/package-lock\.json$/
 // One token of an npm install line: a community package at an exact version.
 const PINNED_PACKAGE = /^((?:@[^/@\s]+\/)?n8n-nodes-[^/@\s]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
-const NPM_INSTALL = /\bnpm\s(?:.*\s)?(?:i|install|add)\s/
+const NPM_WORD = /(?:^|\W)npm$/
+const NPM_INSTALL_WORDS = new Set(['i', 'install', 'add'])
 
 /** Whether a file is one n8n's versions are read from, by its path. */
 export function isN8nVersionFile(file: string): boolean {
@@ -227,14 +228,16 @@ export function dockerfilePins(text: string): FilePin[] {
       if (version) pins.push({ name: 'n8n', version, line: instruction[0]!.line })
     } else if (/^\s*run\s/i.test(whole)) {
       // One shell command at a time, so `npm i a && echo b@1.2.3` installs only `a`.
-      let command = ''
+      let npm = false
+      let installs = false
       for (const { text: raw, line } of instruction) {
         for (const [i, part] of raw.replace(/["']/g, ' ').split(/&&|\|\||[;|]/).entries()) {
-          command = i === 0 ? `${command} ` : ''
+          if (i > 0) npm = installs = false
           for (const word of part.split(/\s+/)) {
             const pinned = PINNED_PACKAGE.exec(word)
-            if (pinned && NPM_INSTALL.test(command)) pins.push({ name: pinned[1]!, version: pinned[2]!, line })
-            command += `${word} `
+            if (pinned && installs) pins.push({ name: pinned[1]!, version: pinned[2]!, line })
+            if (npm && NPM_INSTALL_WORDS.has(word)) installs = true
+            if (NPM_WORD.test(word)) npm = true
           }
         }
       }

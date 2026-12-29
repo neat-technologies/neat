@@ -658,8 +658,8 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
     }
     try {
       expect(await run('base')).toEqual({ ui: true, steps: 'pass', sent: 'all-denied', routes: 'none-callable' })
-      // The routes check plans its calls whatever such a base lists: here it stops at an app with no way to start.
-      expect(await run('none')).toEqual({ ui: true, steps: 'unknown', sent: 'all-denied', routes: 'no-start-command' })
+      // The routes check plans its calls whatever such a base lists: here it stops at an app with no way to start, or without Docker.
+      expect(await run('none')).toEqual({ ui: true, steps: 'unknown', sent: 'all-denied', routes: expect.stringMatching(/^no-(start-command|docker)$/) })
     } finally {
       if (before === undefined) delete process.env.NEAT_GATE_SUITE_FROM
       else process.env.NEAT_GATE_SUITE_FROM = before

@@ -193,6 +193,7 @@ if (process.env.SELF_KILL) { process.stdout.write('partial'); process.kill(proce
 for (const h of hashes) {
   if (skip.some((s) => (s.hash || s) === h)) continue
   fs.appendFileSync(process.env.NEAT_SCAN_PROGRESS, h + '\\t/repo/' + h.slice(0, 6) + '.rb\\n')
+  process.chdir(require('os').tmpdir())
   process.abort()
 }
 process.stdout.write(JSON.stringify({ ok: true, skipped: skip.length, deadline: process.env.NEAT_SCAN_DEADLINE || null }))

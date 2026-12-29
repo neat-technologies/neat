@@ -255,7 +255,9 @@ export function buildImage(
  */
 export function failedPlannedStep(build: { stdout: string; stderr: string }, planned: string): string {
   const said = `${build.stderr}\n${build.stdout}`.split('\n').flatMap((line) => {
-    const m = /\/bin\/sh -c (.*)["'] (?:did not complete successfully: exit code|returned a non-zero code): (\d+)/.exec(line)
+    // A line can hold the opening many times; the first one decides.
+    const at = line.indexOf('/bin/sh -c ')
+    const m = at === -1 ? null : /^\/bin\/sh -c (.*)["'] (?:did not complete successfully: exit code|returned a non-zero code): (\d+)/.exec(line.slice(at))
     return m ? [{ command: m[1]!.replaceAll('\\"', '"'), code: m[2]! }] : []
   })
   for (const line of planned.split('\n')) {
