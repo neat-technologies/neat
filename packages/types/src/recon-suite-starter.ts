@@ -34,6 +34,7 @@ version: 1
 #   seeds: []
 #   database: seeded     # branch, seeded or staging; never production
 #   seed: db/seed.sql    # with database: seeded, a .sql file in this repository
+#   seedHook: qa/accounts.mjs   # a script that makes each recorded UI flow's accounts
 
 # autoMerge:
 #   classes: [advisory-bump]   # off until listed: merge a green advisory fix on its own

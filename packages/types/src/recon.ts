@@ -35,6 +35,13 @@ export const ReconSeedPathSchema = z
   .regex(/^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.sql$/)
   .refine((p) => !p.split('/').some((seg) => seg === '.' || seg === '..'), { message: 'no . or .. segment' })
 
+/** The seed hook's path (recon-ui-flows.md section 4c): the same path rules, a script NEAT knows how to start. */
+export const ReconSeedHookPathSchema = z
+  .string()
+  .max(200)
+  .regex(/^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:js|mjs|cjs|py|sh)$/)
+  .refine((p) => !p.split('/').some((seg) => seg === '.' || seg === '..'), { message: 'no . or .. segment' })
+
 export const ReconSuiteSchema = z
   .object({
     version: z.literal(1).optional(),
@@ -73,6 +80,9 @@ export const ReconSuiteSchema = z
         // The repo-relative path of one `.sql` file that fills a `seeded` database
         // (sandbox-qa.md section 10). A path, never SQL.
         seed: ReconSeedPathSchema.optional(),
+        // The repo-relative path of the script that makes a recorded UI flow's accounts, run in the
+        // sandbox before each replay (recon-ui-flows.md section 4c). A path, never a command.
+        seedHook: ReconSeedHookPathSchema.optional(),
       })
       .strict()
       .refine((t) => t.seed === undefined || t.database === 'seeded', {
@@ -100,7 +110,7 @@ export interface ResolvedReconSuite {
   platforms: string[]
   flows: { add: string[]; skip: string[]; deny: string[] }
   checks: Record<string, 'block' | 'warn'>
-  testData: { accounts: string[]; seeds: string[]; database?: 'branch' | 'seeded' | 'staging'; seed?: string }
+  testData: { accounts: string[]; seeds: string[]; database?: 'branch' | 'seeded' | 'staging'; seed?: string; seedHook?: string }
   autoMerge: { classes: z.infer<typeof GateChangeClassSchema>[] }
 }
 

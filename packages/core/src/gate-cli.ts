@@ -205,17 +205,18 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   // Recon's UI conditions (recon-ui.md). They decide from both graphs whether they're in the run
   // (`applies`), and say why not in a run note: no platform, or no UI driver yet.
   const resolved = resolveReconSuite({ preset: { budgets: { minutes: 30, fixAttempts: 0 }, personas: [], platforms: [] }, base: baseSuite, head: headSuite })
+  const suiteMalformed = resolved.malformed.length > 0 ? { suiteMalformed: resolved.malformed.map((m) => `${m.reason} (${m.side})`).join('; ') } : {}
   providers.push(
     ...guarded(sandboxUiProviders({
       suitePlatforms: resolved.suite.platforms,
       checks: resolved.suite.checks,
       denyWords,
       flows,
-      ...(resolved.malformed.length > 0 ? { suiteMalformed: resolved.malformed.map((m) => `${m.reason} (${m.side})`).join('; ') } : {}),
+      ...suiteMalformed,
       methods,
     })),
     // Recorded UI flows, replayed on base and head with no model (ADR-320, recon-ui-flows.md).
-    sandboxUiReplayProvider({ checks: resolved.suite.checks, scope }),
+    sandboxUiReplayProvider({ checks: resolved.suite.checks, scope, ...suiteMalformed }),
   )
   // A Recon QA agent pass's findings (recon-findings.md), run last so a long replay can't take the other checks'
   // time: it stops itself before the gate's deadline. The agent's call is advisory; the replay is what can block.

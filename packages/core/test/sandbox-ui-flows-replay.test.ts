@@ -116,7 +116,7 @@ async function checkout(recordings: Record<string, unknown>): Promise<string> {
   return dir
 }
 const recording = (over: Partial<UiFlowRecording> = {}): UiFlowRecording => ({
-  version: 1, name: 'book-trial', platform: 'web', start: '/book', inputs: { pickup: 'NR2 4AB' }, allow: [],
+  version: 1, name: 'book-trial', platform: 'web', start: '/book', inputs: { pickup: 'NR2 4AB' }, accounts: [], allow: [],
   steps: [{ op: 'press', role: 'button', label: 'See prices' }],
   anchors: { present: [{ role: 'heading', label: 'Trial lesson' }], absent: [] },
   ...over,

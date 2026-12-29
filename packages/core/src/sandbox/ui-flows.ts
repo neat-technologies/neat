@@ -161,10 +161,12 @@ export interface UiReplayOutcome {
   plan: UiReplayPlan
   base: UiFlowSideResult
   head: UiFlowSideResult
+  /** Why a side wasn't run, in words fit for the verdict: never a value. */
+  why?: string
 }
 
 // The order an unknown takes its reason in (recon-ui-flows.md §4).
-const REASON_ORDER: readonly GateUnknownReason[] = ['expectation-changed', 'platform-unavailable']
+const REASON_ORDER: readonly GateUnknownReason[] = ['expectation-changed', 'shared-account', 'platform-unavailable']
 
 function describe(r: UiFlowSideResult): string {
   if (r.status === 'step-missing') return `step ${r.step} missing`
@@ -180,7 +182,7 @@ function describe(r: UiFlowSideResult): string {
 export function flowVerdict(o: UiReplayOutcome): { outcome: 'passed' } | { outcome: 'regressed'; why: string } | { outcome: 'unknown'; reason: GateUnknownReason; why: string } {
   if (o.plan.expectationChanged) return { outcome: 'unknown', reason: 'expectation-changed', why: 'head changed its anchors; a person decides' }
   const notRun = o.base.status === 'not-run' ? o.base : o.head.status === 'not-run' ? o.head : undefined
-  if (notRun) return { outcome: 'unknown', reason: notRunReason(notRun.reason), why: `not run (${notRun.reason})` }
+  if (notRun) return { outcome: 'unknown', reason: notRunReason(notRun.reason), why: `not run (${notRun.reason}${o.why ? `: ${o.why}` : ''})` }
   if (o.base.status === 'passed' && o.head.status !== 'passed') return { outcome: 'regressed', why: `passed on base, ${describe(o.head)} on head` }
   if (o.base.status === 'step-missing' && o.head.status !== 'passed') return { outcome: 'unknown', reason: 'recording-stale', why: `${describe(o.base)} on base` }
   if (o.base.status === 'anchor-failed' && o.head.status !== 'passed') return { outcome: 'unknown', reason: 'failing-on-base', why: `${describe(o.base)} on base` }
