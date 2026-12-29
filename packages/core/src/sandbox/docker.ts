@@ -119,6 +119,18 @@ export async function testRunSize(exec: Exec): Promise<Pick<SandboxLimits, 'memo
   return { memoryMb: Math.max(DEFAULT_LIMITS.memoryMb, totalMb - Math.max(RESERVED_MB, Math.ceil(totalMb / 4))), cpus }
 }
 
+// The app's share of the test run's memory: its bounds, and what the containers beside it may take.
+const APP_MEMORY = { floorMb: DEFAULT_LIMITS.memoryMb, ceilingMb: 4096, browserMb: 2048, driverMb: 256 } as const
+
+/**
+ * The app container's memory (sandbox-qa.md section 1): the test run's, less a browser or a database, the driver
+ * and what else the caller starts beside it.
+ */
+export async function appMemoryMb(exec: Exec, besideMb = 0): Promise<number> {
+  const { memoryMb } = await testRunSize(exec)
+  return Math.max(APP_MEMORY.floorMb, Math.min(APP_MEMORY.ceilingMb, memoryMb - APP_MEMORY.browserMb - APP_MEMORY.driverMb - besideMb))
+}
+
 /** How many test workers fit: one per WORKER_MB, never more than the CPUs. */
 export function testWorkers(limits: Pick<SandboxLimits, 'memoryMb' | 'cpus'>): number {
   return Math.max(1, Math.min(Math.floor(limits.cpus), Math.floor(limits.memoryMb / WORKER_MB)))

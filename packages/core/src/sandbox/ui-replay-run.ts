@@ -123,7 +123,8 @@ async function replaySide(dir: string, baseDir: string, plans: UiReplayPlan[], s
     return { teardown: db.teardown }
   }
   const boot = options.boot ?? withSandboxedApp
-  const ran = await boot(dir, { exec: options.exec ?? spawnExec, limits: options.limits ?? DEFAULT_LIMITS, installScripts: options.installScripts, configDir: baseDir, ...(seed ? { beforeStart } : {}) }, async (app) => {
+  // A flow has the browser and the database up at once, and the app's share leaves room for only one of them.
+  const ran = await boot(dir, { exec: options.exec ?? spawnExec, limits: options.limits ?? DEFAULT_LIMITS, installScripts: options.installScripts, configDir: baseDir, ...(seed ? { beforeStart, besideMb: DEFAULT_LIMITS.memoryMb } : {}) }, async (app) => {
     if (databaseFailed !== null) {
       for (const p of plans) out.set(p.name, skipped('test-data-unavailable', databaseFailed))
       return

@@ -196,10 +196,12 @@ describe('runUiReplay with accounts', () => {
     const plans: UiReplayDriverPlan[] = []
     const events: string[] = []
     const files: (string | undefined)[] = []
+    const beside: (number | undefined)[] = []
     let n = 0
-    const boot = (async (dir: string, o: { beforeStart?: (c: unknown) => Promise<{ teardown?: () => Promise<void> } | null> }, use: (app: never) => Promise<unknown>) => {
+    const boot = (async (dir: string, o: { besideMb?: number; beforeStart?: (c: unknown) => Promise<{ teardown?: () => Promise<void> } | null> }, use: (app: never) => Promise<unknown>) => {
       const side = path.basename(dir)
       events.push(`boot ${side}`)
+      beside.push(o.besideMb)
       const before = await o.beforeStart?.({ exec: async () => ({ code: 0 }), network: `net-${side}` })
       const value = await use({ url: `http://${side}`, network: `net-${side}` } as never)
       await before?.teardown?.()
@@ -221,7 +223,7 @@ describe('runUiReplay with accounts', () => {
       events.push(`database ${o.network} ${o.sql}`)
       return { ok: true, teardown: async () => void events.push(`database gone ${o.network}`) }
     }) as never
-    return { boot, driver, seedHook, startDatabase, plans, events, files }
+    return { boot, driver, seedHook, startDatabase, plans, events, files, beside }
   }
   const HOOK = { '.neat/recon.yml': 'testData:\n  seedHook: qa/accounts.mjs\n' }
 
@@ -278,6 +280,8 @@ describe('runUiReplay with accounts', () => {
     const w = world()
     expect(await runUiReplay(await ctx([rec()], [rec()], files, { ...files, 'seed.sql': 'HEAD' }), w)).toMatchObject({ status: 'pass' })
     expect(w.events).toEqual(['boot head', 'database net-head BASE', 'database gone net-head', 'boot base', 'database net-base BASE', 'database gone net-base'])
+    // The browser is up too, so the app leaves room for both (sandbox-qa.md section 1).
+    expect(w.beside).toEqual([2048, 2048])
     const failing = { ...world(), startDatabase: (async () => ({ ok: false, detail: "the seed didn't load", teardown: async () => undefined })) as never }
     expect(await runUiReplay(await ctx([rec()], [rec()], files), failing)).toMatchObject({ status: 'unknown', reason: 'test-data-unavailable' })
     expect(failing.plans).toEqual([])

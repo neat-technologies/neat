@@ -209,7 +209,9 @@ function verifyPreserved(
   const origServers = (original.mcp_servers ?? {}) as Record<string, unknown>
   const nextServers = (next.mcp_servers ?? {}) as Record<string, unknown>
 
-  if (!isDeepStrictEqual(nextServers.neat, entry)) return false
+  // smol-toml 1.9 returns objects with no prototype and ours have one, which a
+  // strict compare counts as a difference. Cloning gives both sides the same kind.
+  if (!isDeepStrictEqual(structuredClone(nextServers.neat), structuredClone(entry))) return false
   for (const name of Object.keys(origServers)) {
     if (name === 'neat') continue
     if (!isDeepStrictEqual(nextServers[name], origServers[name])) return false
