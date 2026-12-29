@@ -6,10 +6,12 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { isBuiltin } from 'node:module'
 import semver from 'semver'
-import { minimatch } from 'minimatch'
 import { parseYaml, readingFile, TextLimitError } from '../safe-parse.js'
 import type { DiscoveredService } from './shared.js'
-import { expandWorkspaceGlobs, workspaceGlobs } from './services.js'
+import { expandWorkspaceGlobs, workspaceGlobs, workspacePatternStart } from './services.js'
+import { recordRefusedPatterns } from './errors.js'
+import type { RefusedPatternError } from './repo-globs.js'
+import { displayPath } from './scan-guard.js'
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']
 const BUILT_DIRS = new Set(['dist', 'build', 'lib', 'out'])
@@ -70,11 +72,11 @@ async function readJson(file: string): Promise<RawPackage | null> {
  * A `pnpm-workspace.yaml` the shared reader refuses throws its TextLimitError, never reading as no workspace; the
  * index keeps it so the pass names the file. A link out of the scan root is not read at all (`realInside`).
  */
-async function globsAt(dir: string, root: string): Promise<string[] | null> {
+async function globsAt(dir: string, root: string): Promise<{ file: string; globs: string[] } | null> {
   const manifest = await realInside(path.join(dir, 'package.json'), root)
   const pkg = manifest ? await readJson(manifest) : null
   const fromPkg = pkg ? workspaceGlobs(pkg as { workspaces?: string[] | { packages?: string[] } }) : null
-  if (fromPkg && fromPkg.length > 0) return fromPkg
+  if (fromPkg && fromPkg.length > 0) return { file: 'package.json', globs: fromPkg }
   const yamlFile = await realInside(path.join(dir, 'pnpm-workspace.yaml'), root)
   if (!yamlFile) return null
   const rel = path.relative(root, path.join(dir, 'pnpm-workspace.yaml')).split(path.sep).join('/')
@@ -82,7 +84,7 @@ async function globsAt(dir: string, root: string): Promise<string[] | null> {
     const text = await fs.readFile(yamlFile, 'utf8')
     const y = readingFile(rel, () => parseYaml(text)) as { packages?: unknown } | null
     const list = Array.isArray(y?.packages) ? y!.packages.filter((p): p is string => typeof p === 'string') : []
-    return list.length > 0 ? list : null
+    return list.length > 0 ? { file: 'pnpm-workspace.yaml', globs: list } : null
   } catch (err) {
     if (err instanceof TextLimitError) throw err
     return null
@@ -96,7 +98,7 @@ function isWithin(child: string, parent: string): boolean {
 
 /** The workspace globs that stay inside the scan root: one that leaves it is dropped before it is expanded, so nothing outside is even listed. */
 export function globsInside(globs: readonly string[], base: string, root: string): string[] {
-  return globs.filter((g) => isWithin(path.resolve(base, g.replace(/^!/, '').replace(/^\.\//, '').split('*')[0] || '.'), root))
+  return globs.filter((g) => isWithin(path.resolve(base, workspacePatternStart(g) || '.'), root))
 }
 
 /** Index the JavaScript packages among the discovered services, and which workspace each belongs to. */
@@ -140,20 +142,21 @@ export async function buildWorkspaceIndex(services: readonly DiscoveredService[]
   const refused: TextLimitError[] = []
   for (const candidate of candidates) {
     if (!owners.some((o) => isWithin(o.dir, candidate))) continue
-    let globs: string[] | null
+    let declared: { file: string; globs: string[] } | null
     try {
-      globs = await globsAt(candidate, root)
+      declared = await globsAt(candidate, root)
     } catch (err) {
       if (!(err instanceof TextLimitError)) throw err
       refused.push(err)
       continue
     }
-    if (!globs) continue
-    const inside = globsInside(globs, candidate, root)
-    const dirs = await expandWorkspaceGlobs(candidate, inside.filter((g) => !g.startsWith('!')))
-    const out = inside.filter((g) => g.startsWith('!')).map((g) => g.slice(1).replace(/^\.\//, ''))
-    const kept = dirs.filter((d) => !out.some((g) => minimatch(path.relative(candidate, d).split(path.sep).join('/'), g)))
-    const real = (await Promise.all(kept.map((d) => realInside(d, root)))).filter((d): d is string => d !== null)
+    if (!declared) continue
+    const inside = globsInside(declared.globs, candidate, root)
+    // A pattern that isn't read is reported against its file and left out (static-extraction.md, "A repository's globs").
+    const file = displayPath(path.join(scanRoot, path.relative(root, candidate), declared.file))
+    const unread = (err: RefusedPatternError): void => recordRefusedPatterns(file, [err])
+    const dirs = await expandWorkspaceGlobs(candidate, inside, unread)
+    const real = (await Promise.all(dirs.map((d) => realInside(d, root)))).filter((d): d is string => d !== null)
     members.set(candidate, new Set([candidate, ...real]))
   }
   // The nearest root that lists a service is its workspace.

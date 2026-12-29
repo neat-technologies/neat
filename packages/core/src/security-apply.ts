@@ -229,6 +229,6 @@ export async function applyAndReverify(
   const outcome = await applyFixAction(scanPath, card, applyOpts)
   if (!outcome.applied) return { outcome }
   const reverify = await scanDiffLocal(scanPath, { base: 'HEAD' }, scanOpts)
-  const cleared = reverify.removed.some((e) => e.advisoryId === card.advisory.id) && reverify.introduced.length === 0
+  const cleared = reverify.removed.some((e) => e.advisoryId === card.advisory.id) && reverify.introduced.length === 0 && !reverify.packagesUnknown
   return { outcome, reverify, cleared }
 }

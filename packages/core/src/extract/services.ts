@@ -1,7 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import ignore, { type Ignore } from 'ignore'
-import { minimatch } from 'minimatch'
+import type { Ignore } from 'ignore'
 import type { ServiceNode } from '@neat.is/types'
 import { NodeType, serviceId } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
@@ -27,7 +26,9 @@ import {
   hasDockerfileDeclaredService,
 } from './dockerfile-service.js'
 import { computeServiceOwner, loadCodeowners } from './owners.js'
-import { recordExtractionError } from './errors.js'
+import { recordExtractionError, recordRefusedPatterns } from './errors.js'
+import { globMatcher, ignoreRules, RefusedPatternError } from './repo-globs.js'
+import { displayPath } from './scan-guard.js'
 import { declared } from './declare.js'
 
 const DEFAULT_SCAN_DEPTH = 5
@@ -126,7 +127,9 @@ async function loadGitignore(scanPath: string): Promise<Ignore | null> {
   const gitignorePath = path.join(scanPath, '.gitignore')
   if (!(await exists(gitignorePath))) return null
   const raw = await fs.readFile(gitignorePath, 'utf8')
-  return ignore().add(raw)
+  const { rules, refused } = ignoreRules(raw)
+  recordRefusedPatterns(displayPath(gitignorePath), refused)
+  return rules
 }
 
 interface WalkOptions {
@@ -170,42 +173,84 @@ async function walkDirs(
   await recurse(start, 0)
 }
 
+// What makes part of a workspace pattern more than a name.
+const GLOB_CHARACTER = /[*?[{(]/
+
+const bangs = (pattern: string): number => /^!*/.exec(pattern)![0].length
+
+/** The folder a workspace pattern starts from: its parts before the first with a glob character. */
+export function workspacePatternStart(pattern: string): string {
+  const parts = pattern.replace(/^!+/, '').replace(/^\.?\/+/, '').split('/')
+  const first = parts.findIndex((p) => GLOB_CHARACTER.test(p))
+  return (first < 0 ? parts : parts.slice(0, first)).join('/')
+}
+
+/**
+ * The package directories a workspace list names, read as npm reads it. `!` leaves out what the rest of it matches,
+ * and a later pattern that it matches as text undoes it. A pattern that isn't read goes to `onRefused`, or is thrown
+ * when there is none.
+ */
 export async function expandWorkspaceGlobs(
   scanPath: string,
-  globs: string[],
+  globs: readonly string[],
+  onRefused?: (err: RefusedPatternError) => void,
 ): Promise<string[]> {
   const found = new Set<string>()
   const scanDepth = parseScanDepth()
+  const matcherOf = (pattern: string, options?: { dot: boolean }): ((path: string) => boolean) | null => {
+    try {
+      return globMatcher(pattern, options)
+    } catch (err) {
+      if (!onRefused || !(err instanceof RefusedPatternError)) throw err
+      onRefused(err)
+      return null
+    }
+  }
 
+  let patterns: string[] = []
+  let excluded: Array<{ text: (pattern: string) => boolean; dir: (rel: string) => boolean }> = []
   for (const raw of globs) {
-    const pattern = raw.replace(/^\.\//, '')
+    const marks = bangs(raw)
+    const pattern = raw.slice(marks).replace(/^\.?\/+/, '').replace(/\/+$/, '')
+    if (marks % 2 === 0) {
+      excluded = excluded.filter((x) => !x.text(pattern))
+      patterns.push(pattern)
+      continue
+    }
+    const text = matcherOf(pattern)
+    const dir = text && matcherOf(pattern, { dot: true })
+    if (text && dir) excluded.push({ text, dir: (rel) => dir(rel) || dir(`${rel}/`) })
+  }
+  patterns = patterns.filter((p) => !excluded.some((x) => x.text(p)))
+  const add = (dir: string): void => {
+    const rel = path.relative(scanPath, dir).split(path.sep).join('/')
+    if (!excluded.some((x) => x.dir(rel))) found.add(dir)
+  }
 
-    if (!pattern.includes('*')) {
+  for (const pattern of patterns) {
+    if (!GLOB_CHARACTER.test(pattern)) {
       const candidate = path.join(scanPath, pattern)
-      if (await exists(path.join(candidate, 'package.json'))) found.add(candidate)
+      if (await exists(path.join(candidate, 'package.json'))) add(candidate)
       continue
     }
 
-    const segments = pattern.split('/')
-    const staticSegments: string[] = []
-    for (const seg of segments) {
-      if (seg.includes('*')) break
-      staticSegments.push(seg)
-    }
-    const start = path.join(scanPath, ...staticSegments)
+    const from = workspacePatternStart(pattern)
+    const start = path.join(scanPath, from)
     if (!(await exists(start))) continue
+    const matches = matcherOf(pattern)
+    if (!matches) continue
 
-    const hasDoubleStar = pattern.includes('**')
-    const walkDepth = hasDoubleStar
-      ? scanDepth
-      : Math.max(0, segments.length - staticSegments.length - 1)
+    // A `/` inside braces counts too, so this is never too shallow for one of their alternatives.
+    const below = pattern.split('/').length - (from === '' ? 0 : from.split('/').length)
+    const walkDepth = pattern.includes('**') ? scanDepth : below - 1
 
-    await walkDirs(start, scanPath, { maxDepth: walkDepth, ig: null }, async (dir) => {
+    // With its `/` too, since `packages/b/**` names `packages/b` itself.
+    const visit = async (dir: string): Promise<void> => {
       const rel = path.relative(scanPath, dir).split(path.sep).join('/')
-      if (minimatch(rel, pattern) && (await exists(path.join(dir, 'package.json')))) {
-        found.add(dir)
-      }
-    })
+      if ((matches(rel) || matches(`${rel}/`)) && (await exists(path.join(dir, 'package.json')))) add(dir)
+    }
+    if (from !== '') await visit(start)
+    await walkDirs(start, scanPath, { maxDepth: walkDepth, ig: null }, visit)
   }
 
   return [...found]
@@ -358,7 +403,9 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
     // The root joins as a service only when it is itself an app; nearest-service
     // ownership (ADR-200, below) keeps its file walk out of the members.
     if (rootPkg && rootRunsItself(rootPkg)) candidateDirs.push(scanPath)
-    const members = await expandWorkspaceGlobs(scanPath, wsGlobs)
+    // A package the list leaves out with `!` is still the repository's, so it stays a service and is checked.
+    const named = wsGlobs.filter((g) => bangs(g) % 2 === 0)
+    const members = await expandWorkspaceGlobs(scanPath, named, (err) => recordRefusedPatterns(displayPath(rootPkgPath), [err]))
     // A glob can match a fixture app (`packages/**`, or `test/fixtures/*` itself). It is test material here too
     // (static-extraction.md, neat#2220), and it still prunes the walk below, so nothing in it is found again.
     candidateDirs.push(...members.filter((m) => !isTestOrFixtureDir(path.relative(scanPath, m))))
