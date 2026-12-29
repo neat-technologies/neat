@@ -85,7 +85,10 @@ export async function readK8sManifests(scanPath: string): Promise<K8sManifestFil
   for (const file of await walkYamlFiles(scanPath)) {
     const content = await fs.readFile(file, 'utf8')
     try {
-      const docs = parseAllYamlDocuments(content).map((d) => d.toJSON() as K8sDoc | null)
+      // A pnpm lockfile holds no manifest, but a read of it here is the only report of one past a limit that no
+      // service uses. It can be the repository's largest file, so its keys aren't each compared with every other.
+      const uniqueKeys = path.basename(file) !== 'pnpm-lock.yaml'
+      const docs = parseAllYamlDocuments(content, { uniqueKeys }).map((d) => d.toJSON() as K8sDoc | null)
       const resources = docs.flatMap((doc) => resourceOf(doc) ?? [])
       // Copied, because a short string cut from a text keeps the whole text in memory.
       if (resources.length > 0) out.push({ file, resources: structuredClone(resources) })

@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { ServiceNode } from '@neat.is/types'
 import { NodeType, serviceId } from '@neat.is/types'
 import { exists, type DiscoveredService, type PackageJson } from './shared.js'
+import { replaceSpans, xmlBlocks, xmlText } from './linear-scan.js'
 
 // Java service discovery (ADR-197), the build-manifest analog of extract/ruby.ts's
 // Gemfile reader, extract/php.ts's composer.json reader, and extract/go.ts's go.mod
@@ -50,24 +51,19 @@ export async function hasJavaManifest(dir: string): Promise<boolean> {
 // in the map is the gate a later Spring route recognizer reads.
 export function parsePomXml(source: string): JavaManifest {
   const dependencies: Record<string, string> = {}
-  const depBlock = /<dependency\b[^>]*>([\s\S]*?)<\/dependency>/g
-  let d: RegExpExecArray | null
-  while ((d = depBlock.exec(source)) !== null) {
-    const body = d[1] ?? ''
-    const groupId = body.match(/<groupId>\s*([^<]+?)\s*<\/groupId>/)?.[1]
-    const artifactId = body.match(/<artifactId>\s*([^<]+?)\s*<\/artifactId>/)?.[1]
+  for (const { body } of xmlBlocks(source, 'dependency')) {
+    const groupId = xmlText(body, 'groupId')
+    const artifactId = xmlText(body, 'artifactId')
     if (!groupId || !artifactId) continue
-    const version = body.match(/<version>\s*([^<]+?)\s*<\/version>/)?.[1]
+    const version = xmlText(body, 'version')
     dependencies[`${groupId}:${artifactId}`] = version ?? ''
   }
 
-  const withoutBlocks = source
-    .replace(/<parent\b[^>]*>[\s\S]*?<\/parent>/g, '')
-    .replace(/<dependencyManagement\b[^>]*>[\s\S]*?<\/dependencyManagement>/g, '')
-    .replace(/<dependencies\b[^>]*>[\s\S]*?<\/dependencies>/g, '')
-    .replace(/<build\b[^>]*>[\s\S]*?<\/build>/g, '')
-  const name = withoutBlocks.match(/<artifactId>\s*([^<]+?)\s*<\/artifactId>/)?.[1]
-  return { name, dependencies }
+  let withoutBlocks = source
+  for (const tag of ['parent', 'dependencyManagement', 'dependencies', 'build']) {
+    withoutBlocks = replaceSpans(withoutBlocks, xmlBlocks(withoutBlocks, tag))
+  }
+  return { name: xmlText(withoutBlocks, 'artifactId'), dependencies }
 }
 
 // The Gradle configurations that declare a runtime/compile dependency. A `gem`-line

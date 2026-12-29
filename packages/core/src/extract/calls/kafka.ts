@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { lineOf, snippet, type ExternalEndpoint, type SourceFile } from './shared.js'
 import { messagingDestinationIdentity } from '../../identity/messaging.js'
+import { closedSpans, lineAt } from '../linear-scan.js'
 
 // Match `producer.send({ topic: "orders" ... })` and `producer.send({
 // topic: 'orders' })` plus the two-arg form `producer.send("orders", ...)`.
@@ -36,7 +37,7 @@ const GO_PRODUCER_RE =
 
 // Consumer group: `consumerGroup.Consume(ctx, []string{"orders"}, handler)`. The
 // topic list is the `[]string{...}` argument; it may hold literals or identifiers.
-const GO_CONSUMER_RE = /\.Consume\s*\([\s\S]{0,120}?\[\]string\s*\{([^}]*)\}/g
+const GO_CONSUMER_OPEN_RE = /\.Consume\s*\([\s\S]{0,120}?\[\]string\s*\{/g
 
 // Every string literal (interpreted or raw) inside a captured `[]string{...}` body.
 const GO_STRING_LITERAL_RE = /"([^"]+)"|`([^`]+)`/g
@@ -107,10 +108,8 @@ function goSaramaEndpoints(text: string, emit: Emit): void {
     }
   }
 
-  GO_CONSUMER_RE.lastIndex = 0
-  while ((m = GO_CONSUMER_RE.exec(text)) !== null) {
-    const inside = m[1] ?? ''
-    const anchor = m.index + Math.max(0, m[0].indexOf('[]string'))
+  for (const { open, body: inside, start } of closedSpans(text, GO_CONSUMER_OPEN_RE, '}')) {
+    const anchor = start + open[0].indexOf('[]string')
     let sawLiteral = false
     GO_STRING_LITERAL_RE.lastIndex = 0
     let s: RegExpExecArray | null
@@ -151,7 +150,7 @@ export function kafkaEndpointsFromFile(
     // its literal lives elsewhere in the file), so count newlines up to it.
     const line =
       anchor !== undefined
-        ? file.content.slice(0, anchor).split('\n').length
+        ? lineAt(file.content, anchor)
         : lineOf(file.content, topic)
     const { id, kind } = messagingDestinationIdentity('kafka', topic)
     out.push({

@@ -152,7 +152,7 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 
 On a durable hosted tenant, `POST /snapshot`, `POST /graph/scan`, `POST /recon/external-runs` and the three proposal routes below answer only after the snapshot sidecar has committed the graph they produced, and answer `503` with `Retry-After` when it hasn't ([`persistence.md`](./persistence.md) §Durable hosted tenants, ADR-302).
 
-On main, the `/graph/scan` route returns `{ project, scanned, nodesAdded, edgesAdded, nodeCount, edgeCount }`, with `refusedFiles` naming each YAML file nested past the reading limit when there is one, and answers `409` when the project has no scan path (packages/core/src/api.ts:1544).
+On main, the `/graph/scan` route returns `{ project, scanned, nodesAdded, edgesAdded, nodeCount, edgeCount }`, with `refusedFiles` naming each file that holds something NEAT could not read (YAML nested past the limit, or a pattern it doesn't read) when there is one, and answers `409` when the project has no scan path (packages/core/src/api.ts:1544).
 
 ## `/extend` endpoints (ADR-081, ADR-086)
 
