@@ -3,6 +3,7 @@ import type { AppResponse } from './app.js'
 import { templateMatchesPath } from '../ingest/route.js'
 import { gradeStep } from './steps-provider.js'
 import type { StubLogRow } from './stub-server.js'
+import { describePacks } from './packs/index.js'
 import type { RowCount } from './case-rows.js'
 
 // Grading one case (sandbox-qa.md section 9). Pure: the case, the app's answer, the stub log
@@ -46,7 +47,8 @@ const label = (h: string, m?: string, p?: string): string => `${m ?? '*'} ${h}${
  * - otherwise a failed expectation or side-effect count fails it;
  * - an effect whose recipients couldn't be read is `unknown` (`stub-unread-body`), never `fail`;
  * - a `rows` entry whose table couldn't be counted is `unknown`, and a wrong count fails it;
- * - else it passes.
+ * - else it passes. A pass that got any answer from a NEAT pack says so and names the packs
+ *   (section 10): it was covered by NEAT's stand-in answers, never tested against the vendor.
  */
 export function gradeCase(input: {
   kase: QaCase
@@ -118,5 +120,8 @@ export function gradeCase(input: {
   if (uncounted) return uncounted
   if (unread) return { name, status: 'unknown', reason: 'stub-unread-body', detail: unread }
   const under = (kase.faults ?? []).map((f) => `${f.fault} on ${label(f.host, f.method, f.path)}`)
-  return { name, status: 'pass', detail: under.length > 0 ? `held under ${under.join(', ')}` : 'held' }
+  const held = under.length > 0 ? `held under ${under.join(', ')}` : 'held'
+  const packs = rows.flatMap((r) => (r.pack !== undefined && r.fault === undefined ? [r.pack] : []))
+  if (packs.length > 0) return { name, status: 'pass', detail: `${held}, covered by ${describePacks(packs)}: NEAT's stand-in answers, not the vendor's own` }
+  return { name, status: 'pass', detail: held }
 }

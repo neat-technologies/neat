@@ -40,6 +40,11 @@ export interface StubLogRow {
   path: string
   /** The template of the fixture or fault that matched, when one did. */
   template?: string
+  /**
+   * The vendor answer pack that answered, `google-sheets@1`, when a pack fixture did (sandbox-qa.md
+   * section 10): NEAT's stand-in, never the vendor's own answer.
+   */
+  pack?: string
   /** The status answered; null for a `timeout`, which answers nothing. */
   status: number | null
   fault?: StubFaultServed
@@ -209,12 +214,13 @@ export function createStub(opts: StubOptions): Stub {
 
     const faultIndex = (theCase.faults ?? []).findIndex((f) => matchesRequest(f, host, method, path))
     const fault = faultIndex === -1 ? undefined : theCase.faults![faultIndex]!
-    const normal = stubAnswer(opts.plan.fixtures, { host, method, path })
-    const row = (status: number | null, served?: StubFaultServed, template?: string): StubLogRow => ({
+    const normal = stubAnswer(opts.plan.fixtures, { host, method, path }, opts.plan.packs)
+    const row = (status: number | null, served?: StubFaultServed, template?: string, pack?: string): StubLogRow => ({
       host,
       method,
       path,
       ...(template ? { template } : {}),
+      ...(pack ? { pack } : {}),
       status,
       ...(served ? { fault: served } : {}),
       ms: now() - started,
@@ -253,13 +259,13 @@ export function createStub(opts: StubOptions): Stub {
         await new Promise((resolve) => setTimeout(resolve, slowOnceMs))
         held.delete(res)
         if (res.destroyed) return
-        log(row(normal.status, 'slow-once', normal.template ?? template))
+        log(row(normal.status, 'slow-once', normal.template ?? template, normal.pack))
         send(res, normal.status, normal.body)
         return
       }
     }
 
-    log(row(normal.status, undefined, normal.template))
+    log(row(normal.status, undefined, normal.template, normal.pack))
     send(res, normal.status, normal.body)
   }
 

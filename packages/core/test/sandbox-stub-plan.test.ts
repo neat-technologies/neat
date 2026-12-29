@@ -7,6 +7,7 @@ import { EdgeType, NodeType, Provenance, type GraphEdge, type GraphNode, type St
 import type { NeatGraph } from '../src/graph.js'
 import { templateLiteralCount, templateMatchesPath, templatesOverlap } from '../src/ingest/route.js'
 import { overlappingFaults, planStub, stubAnswer, STUB_DEFAULT_ANSWER } from '../src/sandbox/stub-plan.js'
+import type { VendorPack } from '../src/sandbox/packs/index.js'
 import { hasTiedFixtures, readStubFixtures, STUBS_PATH, STUBS_TIED_REASON } from '../src/sandbox/stubs.js'
 
 // The stub's plan from the graph (sandbox-qa.md §8 and §9, neat#1987).
@@ -98,6 +99,35 @@ describe('planStub', () => {
   it('refuses a fixture for a booted service, naming the host', () => {
     const r = planStub(graph(), { services: ['service:web'], aliases: ['web'], fixtures: [fx('/y', 200, { host: 'WEB' })] })
     expect(r).toEqual({ ok: false, reason: `${STUBS_PATH} has a fixture for web, which a booted service answers` })
+  })
+})
+
+describe('vendor answer packs in the plan (sandbox-qa.md section 10)', () => {
+  const pack: VendorPack = {
+    name: 'pay',
+    vendor: 'Pay',
+    version: 2,
+    nodes: ['n8n-nodes-base.pay'],
+    fixtures: [
+      { host: 'api.pay.test', method: 'GET', path: '/v1/items/{id}', status: 200, body: { from: 'pack' } },
+      { host: 'api.unseen.test', method: 'GET', path: '/v1/x', status: 200 },
+    ],
+  }
+
+  it("keeps a pack's fixtures only for hosts the stub serves, each with the pack's reference", () => {
+    const p = plan(graph(), { services: ['service:web'], aliases: [], fixtures: [], packs: [pack] })
+    expect(p.packs).toEqual([{ ...pack.fixtures[0], pack: 'pay@2' }])
+    expect(p.hosts.map((h) => h.host)).not.toContain('api.unseen.test')
+    expect(plan(graph(), { services: ['service:web'], aliases: [], fixtures: [] }).packs).toBeUndefined()
+  })
+
+  it("answers from a pack below the repo's fixtures, and with {} when neither matches", () => {
+    const packs = [{ ...pack.fixtures[0]!, pack: 'pay@2' }]
+    const req = { host: 'api.pay.test', method: 'GET', path: '/v1/items/7' }
+    expect(stubAnswer([], req, packs)).toEqual({ status: 200, body: { from: 'pack' }, template: '/v1/items/{id}', pack: 'pay@2' })
+    // A repo fixture wins even when it is more general than the pack's.
+    expect(stubAnswer([fx('/{a}/{b}/{c}', 202)], req, packs)).toEqual({ status: 202, body: {}, template: '/{a}/{b}/{c}' })
+    expect(stubAnswer([], { ...req, method: 'POST' }, packs)).toEqual(STUB_DEFAULT_ANSWER)
   })
 })
 
