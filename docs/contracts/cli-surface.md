@@ -469,7 +469,7 @@ The locked query allowlist is unchanged: `security` grows the config-command fam
 | Code | Meaning |
 |---|---|
 | `0` | Recon passed |
-| `1` | Recon failed, or is `unknown` (hosted Recon unavailable included), or the run was cancelled, or no verdict came in time; also a control-plane `4xx` not listed below, with its message on stderr |
+| `1` | Recon failed, or is `unknown` (hosted Recon unavailable included), or the run was cancelled, or no verdict came in time; also a pull request whose head has moved past this commit (the control plane's `409` for it), and a control-plane `4xx` not listed below, with its message on stderr |
 | `2` | misuse or set-up: an unknown or repeated flag, a malformed value, no git repository, a dirty working tree, an unpushed `HEAD`, or no base, branch or pull request number for a `pull-request` or `push` run that needs it on the hosted path, `--timeout` without `--wait`, or a control-plane `404` (the repository isn't bound to the project) |
 | `3` | the control plane can't be reached, refuses the credentials, or isn't running (connection refused, a timeout, a `401`, a `409` for a tenant that isn't running), so CI can tell "NEAT was down" from "the change didn't pass" |
 | `4` | hosted without `--wait`: the run started, and there's no verdict yet. The run id is on stdout |
