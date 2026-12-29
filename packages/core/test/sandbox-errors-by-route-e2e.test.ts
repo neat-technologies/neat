@@ -29,8 +29,8 @@ const app = (orders: string, tail = ''): string =>
     tail,
   ].join('\n')
 
-// `/archive` and `/legacy` ask a database the sandbox doesn't have, and cope. Two of them, since a driver's first
-// connection names another place in the code than its later ones, and that place is part of an error's key.
+// `/legacy` asks a database the sandbox doesn't have, and copes. A driver's first connection names another place in the
+// code than its later ones, so the second route's error can have a key base never raised (neat#2623).
 const store = (orders: string): string =>
   [
     "const express = require('express')",
@@ -39,7 +39,6 @@ const store = (orders: string): string =>
     'const app = express()',
     "const rows = () => pool.query('select 1').then((r) => r.rows, () => [])",
     `app.get('/orders', async (req, res) => { ${orders} })`,
-    "app.get('/archive', async (req, res) => res.json(await rows()))",
     "app.get('/legacy', async (req, res) => res.json(await rows()))",
     "app.listen(3000, '0.0.0.0')",
   ].join('\n')
@@ -77,7 +76,7 @@ describe.runIf(run)('an old error on one route, in the real sandbox (neat#2543)'
   it("doesn't hold a second use of a database the sandbox lacks against the change", async () => {
     const c = await errors(store('res.json([])'), store('res.json(await rows())'))
     expect(c.status).toBe('pass')
-    expect(c.coverage?.note).toBe('head failed to reach on GET /orders what base failed to reach elsewhere')
+    expect(c.coverage?.note).toBe('head failed to reach on GET /orders what base failed to reach too')
   }, 900_000)
 
   it('leaves a change that does nothing alone', async () => {

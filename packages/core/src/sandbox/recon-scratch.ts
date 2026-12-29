@@ -1,7 +1,7 @@
 import { isPageRoute, type ErrorEvent } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { handleSpan, readErrorEvents, type IngestContext } from '../ingest.js'
-import { incidentMessage, peerAddressFromAttrs } from '../ingest/span.js'
+import { httpResponseStatus, incidentMessage, peerAddressFromAttrs } from '../ingest/span.js'
 import { parseOtlpRequest, type OtlpTracesRequest, type ParsedSpan } from '../otel.js'
 import { RECON_ENV } from '../recon-coverage.js'
 import { canonicalizeTemplate, normalizePathTemplate } from '../identity/route.js'
@@ -116,10 +116,17 @@ function unreachedOf(spans: readonly ParsedSpan[]): Map<string, string> {
   const failed = (span: ParsedSpan): boolean => span.statusCode === 2
   const connected = new Set<string>()
   const refused = new Set<string>()
+  const clean = new Set<string>()
   for (const span of spans) {
-    const address = span.name === CONNECT_SPAN ? addressOf(span) : undefined
-    if (address) (failed(span) ? refused : connected).add(address)
+    const address = addressOf(span)
+    if (!address) continue
+    if (span.name === CONNECT_SPAN) (failed(span) ? refused : connected).add(address)
+    else if (span.kind !== SPAN_KIND_CLIENT) continue
+    else if ((httpResponseStatus(span) ?? 0) > 0) connected.add(address)
+    else if (!failed(span)) clean.add(address)
   }
+  // A client can end its own span clean though nothing answered (ioredis does), so a refused connection outweighs it.
+  for (const address of clean) if (!refused.has(address)) connected.add(address)
   const out = new Map<string, string>()
   for (const span of spans) {
     if (!failed(span)) continue

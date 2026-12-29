@@ -87,7 +87,7 @@ interface NewError {
 
 /**
  * What head raised and no base run did, by key. `onRoute` holds those base raised too, but never on that route,
- * and `unreached` the ones of those where head failed to reach what base failed to reach as well.
+ * and `unreached` those of either where head failed to reach what base failed to reach as well.
  */
 interface NewErrors {
   fresh: Map<string, NewError>
@@ -126,14 +126,16 @@ function newErrors(bases: readonly ScratchSide[], head: ScratchSide): NewErrors 
       ...(e.dependencyNode ? { dependencyNode: e.dependencyNode } : {}),
       ...(route ? { route: route.name } : {}),
     }
+    const address = tried(head, e)
     if (!seen.has(errorKey(e))) {
-      if (!out.fresh.has(errorKey(e))) out.fresh.set(errorKey(e), item)
+      // Without an address its own key stands in for one, which base never raised.
+      const kept = address !== undefined && notReached.has(address) ? out.unreached : out.fresh
+      if (!kept.has(errorKey(e))) kept.set(errorKey(e), item)
       continue
     }
     // Only a route base served says that base didn't raise it there: a new or renamed one may reach an old error.
     if (!route || !served.has(route.key) || seen.has(onRouteKey(e, '*'))) continue
     const key = onRouteKey(e, route.key)
-    const address = tried(head, e)
     const kept = address !== undefined && notReached.has(address) ? out.unreached : out.onRoute
     if (!seen.has(key) && !kept.has(key)) kept.set(key, item)
   }
@@ -161,9 +163,10 @@ function routesNamed(items: Iterable<NewError>, room = 300): string {
 // What a pass says of the errors only their route tells apart: whole in a coverage note (gate-providers.ts).
 function routeNote({ onRoute, unreached }: NewErrors): string {
   const room = onRoute.size > 0 && unreached.size > 0 ? 30 : 110
+  const at = [...unreached.values()].filter((e) => e.route)
   return [
     ...(onRoute.size > 0 ? [`head raised an error on ${routesNamed(onRoute.values(), room)} that base raised only elsewhere, not confirmed`] : []),
-    ...(unreached.size > 0 ? [`head failed to reach on ${routesNamed(unreached.values(), room)} what base failed to reach elsewhere`] : []),
+    ...(unreached.size > 0 ? [`head failed to reach ${at.length > 0 ? `on ${routesNamed(at, room)} ` : ''}what base failed to reach too`] : []),
   ].join('; ')
 }
 
@@ -178,8 +181,8 @@ export function hasNewErrors(base: ScratchSide, head: ScratchSide): boolean {
  * (affectedNode, incident kind, dependencyNode). The message is never part of the key.
  *
  * An error base raised too, but on another route, is judged on its own route (neat#2543). It fails only
- * when the second run confirms it (`settleErrors`); unconfirmed, the pass says so. A failure to reach something
- * base didn't reach either says nothing of the change, so that one is only said.
+ * when the second run confirms it (`settleErrors`); unconfirmed, the pass says so. A failure to reach an address
+ * base didn't reach either, new or not, says nothing of the change, so that one is only said (neat#2623).
  */
 export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderResult {
   const name = 'recon-errors'
