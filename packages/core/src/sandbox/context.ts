@@ -27,6 +27,14 @@ const isEnvFile = (name: string): boolean => name === '.env' || name.startsWith(
 // `.env` kept with the tests are real env files, so they stay out.
 const isExampleEnv = (name: string): boolean => /^\.env(?:\.[\w-]+)*[.-](?:example|sample|template|dist)$/i.test(name)
 
+/**
+ * Whether the filtered copy leaves this entry out by name alone. An env file stays out unless it's a
+ * committed example, so `tracked` says whether git tracks it.
+ */
+export function leftOutByName(name: string, isDir: boolean, tracked: boolean): boolean {
+  return EXCLUDED_DIRS.has(name) ? isDir || name === '.git' : !isDir && isEnvFile(name) && !(tracked && isExampleEnv(name))
+}
+
 export { leavesRepository, markWrittenFromTree } from '../copy-links.js'
 
 /** The copy could not be made safely. The message is fit to show in a condition's detail. */
@@ -108,7 +116,7 @@ export async function gitIgnoredPaths(dir: string): Promise<Set<string> | null> 
 }
 
 /** The env files git tracks under `dir`, relative to it. None outside a git checkout. */
-async function trackedEnvFiles(dir: string): Promise<Set<string>> {
+export async function trackedEnvFiles(dir: string): Promise<Set<string>> {
   if ((await gitRootAbove(dir)) === null) return new Set()
   return new Promise((resolve, reject) => {
     execFile('git', ['-C', dir, 'ls-files', '-z'], { maxBuffer: 256 * 1024 * 1024 }, (err, stdout) => {
