@@ -214,6 +214,13 @@ describe('the stub in the oracle run, with Docker scripted', () => {
     expect(d.calls.some((c) => c.some((a) => a.includes('neat-stub') || a.includes('-trust')))).toBe(false)
   })
 
+  it('leaves room beside the app for the stub and the sink (sandbox-qa.md section 1)', async () => {
+    const d = docker([[], []], (args) => (args[0] === 'info' ? ok({ stdout: `${8192 * 1024 * 1024} 8\n` }) : null))
+    expect((await run(d.exec))['recon-connectors'].status).toBe('pass')
+    const memory = d.calls.filter((c) => c[0] === 'run' && c.includes('--detach')).map((c) => c[c.indexOf('--memory') + 1])
+    expect(memory.filter((m) => m !== '256m')).toEqual(['3328m', '3328m'])
+  })
+
   it('with app.start beside a compose file, reads the calls of the app and of the services as one side (neat#2548)', async () => {
     for (const d of [base, head]) {
       await fs.writeFile(path.join(d, 'docker-compose.yml'), 'services:\n  web:\n    build: .\n  mailer:\n    image: acme/mailer:1\n    expose: ["8025"]\n')

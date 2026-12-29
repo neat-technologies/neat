@@ -21,7 +21,7 @@ import { RECON_ORACLES, reconConnectors, reconDivergences, reconErrors, reconObs
 import { routeCalls, SAFE_METHODS } from './routes-provider.js'
 import { readSink, startSink } from './sink.js'
 import { toRequest } from './steps-provider.js'
-import { buildTrustLayer, readStubLog, startStub } from './stub-container.js'
+import { STUB_LIMITS, buildTrustLayer, readStubLog, startStub } from './stub-container.js'
 import { externalHostOf, planRunStub, serviceIds, type StubPlan } from './stub-plan.js'
 import { readStubFixtures } from './stubs.js'
 
@@ -473,7 +473,8 @@ async function runAppSide(ctx: GateContext, which: 'base' | 'head', requests: Tr
     return { image: run, ...(attached?.ok ? { env: attached.env, ...(attached.folder ? { folder: attached.folder } : {}), ...(attached.command ? { command: attached.command } : {}) } : {}), teardown }
   }
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
-  const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir, beforeStart }, async (app) => {
+  // The stub and the sink are both up beside the app, each with the stub's memory.
+  const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir, beforeStart, besideMb: 2 * STUB_LIMITS.memoryMb }, async (app) => {
     if (requests.length > 0) await sendAll(app, requests.map(({ service: _service, ...r }) => r))
     await sleep(FLUSH_MS)
     // The one app made every call; with no service to name it by, who called can't be told.
