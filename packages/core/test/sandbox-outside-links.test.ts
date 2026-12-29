@@ -16,7 +16,9 @@ import { DEFAULT_LIMITS, type Exec, type ExecResult } from '../src/sandbox/docke
 import { readQaConfig } from '../src/sandbox/qa-config.js'
 import { LAYER_FAILED, runReconOracles } from '../src/sandbox/recon-oracle-run.js'
 import { readReconSuite } from '../src/sandbox/recon-suite.js'
+import { planTests } from '../src/sandbox/runtime.js'
 import { sandboxStepsProvider } from '../src/sandbox/steps-provider.js'
+import { monorepoGlobs } from '../src/sandbox/test-scope.js'
 import { hasUiFlows, readUiFlowRecordings } from '../src/sandbox/ui-replay-run.js'
 
 // A repo's own paths never lead a build or a read out of the repo (sandbox-qa.md section 1). Docker is scripted: it
@@ -212,6 +214,13 @@ describe("a check's own config, read from the checkout", () => {
     const [provider] = await formalGateProviders({ headDir: repo })
     expect(await provider!.run(ctx())).toMatchObject({ name: 'stated-conditions', status: 'unknown', detail: said('.neat/conditions.json') })
     expect(await loadOpenApiSpec(repo, 'spec.yaml')).toEqual({ spec: null, errors: [{ file: 'spec.yaml', message: said('spec.yaml') }] })
+  })
+
+  it('plans nothing from a package.json that leads outside', async () => {
+    await put(outside, { 'package.json': JSON.stringify({ name: MARKER, scripts: { start: `node ${MARKER}`, test: `node ${MARKER}` }, workspaces: [MARKER] }) })
+    await put(repo, {}, { 'package.json': path.join(outside, 'package.json') })
+    expect(await monorepoGlobs(repo)).toBeNull()
+    expect(JSON.stringify(await planTests(repo))).not.toContain(MARKER)
   })
 })
 

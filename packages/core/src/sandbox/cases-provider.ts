@@ -17,7 +17,7 @@ import { rowsSnapshot, rowsWritten, type CaseDatabase, type RowCount } from './c
 import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { namesAppStart, namesCompose, readQaConfig } from './qa-config.js'
 import { overlappingFaults, planStub } from './stub-plan.js'
-import { startStub, stubControlArgs, trustLayerDockerfile } from './stub-container.js'
+import { STUB_LIMITS, startStub, stubControlArgs, trustLayerDockerfile } from './stub-container.js'
 import type { StubLogRow } from './stub-server.js'
 import { readStubFixtures } from './stubs.js'
 import { toRequest } from './steps-provider.js'
@@ -506,7 +506,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           }
           return { image: tag, teardown: async () => { await removeBuild(x, tag, appId); await removeBuild(x, stub.image, appId); await dropDatabase() } }
         }
-        const ran = await withSandboxedApp(dir, { exec, limits, beforeStart, configDir: ctx.baseDir }, async (app) => {
+        const ran = await withSandboxedApp(dir, { exec, limits, beforeStart, besideMb: STUB_LIMITS.memoryMb, configDir: ctx.baseDir }, async (app) => {
           if (databaseFailed) return noDatabase(appCases, databaseFailed)
           const results: CaseResult[] = []
           for (const c of appCases) results.push(await runCase(exec, stubName!, c, async (r) => (await app.send([r]))?.[0] ?? null, undefined, undefined, rowsIn))

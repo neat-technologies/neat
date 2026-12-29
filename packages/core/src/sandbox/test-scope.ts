@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { minimatch } from 'minimatch'
+import { leavesRepository } from '../copy-links.js'
 import { parseYaml, TextLimitError } from '../safe-parse.js'
 import { expandWorkspaceGlobs, workspaceGlobs } from '../extract/services.js'
 import { WORKSPACE_LINE } from './tests-ran.js'
@@ -51,6 +51,7 @@ export function gateScopeFromEnv(env: NodeJS.ProcessEnv = process.env): GateScop
 }
 
 export async function readJson(file: string): Promise<Record<string, unknown> | null> {
+  if (await leavesRepository(path.dirname(file), file)) return null
   try {
     const v = JSON.parse(await fs.readFile(file, 'utf8')) as unknown
     return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
@@ -64,6 +65,7 @@ export async function monorepoGlobs(dir: string): Promise<string[] | null> {
   const root = await readJson(path.join(dir, 'package.json'))
   const fromPkg = root ? workspaceGlobs(root as { workspaces?: string[] | { packages?: string[] } }) : null
   if (fromPkg) return fromPkg
+  if (await leavesRepository(dir, path.join(dir, 'pnpm-workspace.yaml'))) return null
   try {
     const y = parseYaml(await fs.readFile(path.join(dir, 'pnpm-workspace.yaml'), 'utf8')) as { packages?: unknown } | null
     const pk = Array.isArray(y?.packages) ? y!.packages.filter((p): p is string => typeof p === 'string') : []
@@ -102,11 +104,7 @@ async function entryMissing(dir: string, pkg: Record<string, unknown>): Promise<
 export async function readWorkspaces(dir: string): Promise<Workspace[] | null> {
   const globs = await monorepoGlobs(dir)
   if (!globs) return null
-  const excluded = globs.filter((g) => g.startsWith('!')).map((g) => g.slice(1).replace(/^\.\//, ''))
-  const dirs = (await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!')))).filter((abs) => {
-    const rel = path.relative(dir, abs).split(path.sep).join('/')
-    return !excluded.some((g) => minimatch(rel, g))
-  })
+  const dirs = await expandWorkspaceGlobs(dir, globs)
   const raw: Array<{ name: string; dir: string; deps: string[]; scripts: Record<string, unknown>; entryMissing: boolean }> = []
   for (const abs of dirs) {
     const pkg = await readJson(path.join(abs, 'package.json'))

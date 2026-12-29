@@ -67,7 +67,8 @@ import { divergenceFindingId, vulnerabilityFindingId, vulnerabilityTarget } from
 import { scanDiffGraphs } from './security-diff.js'
 import { forgetTree, leavesRepository, linksNote, treeLinksLeftOut } from './copy-links.js'
 import { extractFromDirectory } from './extract.js'
-import { refusedNote } from './extract/scan-guard.js'
+import { refusedCount, refusedNote } from './extract/scan-guard.js'
+import { gapNote, packageGaps, passNote, type PackageGaps } from './extract/dependencies/coverage.js'
 import { makeGraph, type NeatGraph } from './graph.js'
 import { stagedCountForCommit } from './staged.js'
 import { getObservedDependencies } from './traverse.js'
@@ -438,6 +439,7 @@ async function computePrVerdict(
       headGraph,
       changedPaths,
     }, deadline - now() - PROVE_RESERVE_MS, deps.prove)
+    const refused = await refusedIn(baseRead, headRead)
     const built = buildGateVerdict({
       introducedDivergences,
       securityDiff,
@@ -449,7 +451,9 @@ async function computePrVerdict(
       // services ride the findings (ADR-291 ruling 3).
       observedEdges: observedEdgesAt(ctx.liveGraph, touched),
       uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base], checkoutDirProbe([headDir, baseDir])),
-      refusedFiles: refusedIn(baseRead, headRead),
+      // Two single commits: which of them came first isn't known, so nothing is said to be fixed.
+      ...refused,
+      packageGaps: packageGaps(baseRead, headRead),
       gate: ctx.gate,
       extra,
     })
@@ -477,6 +481,7 @@ async function computePrVerdict(
       // says static-only, and never all clear, when no production traffic is in this PR's scope.
       ...evidence,
       evidenceScope: 'pr',
+      unreadFiles: refused.refusedFiles,
     })
     // The Action finds its own sticky comment by this marker. A hosted comment that carried it would be taken
     // for the Action's on a repo running both, and the two would overwrite each other. The caller stamps its
@@ -765,9 +770,14 @@ export interface GateVerdictInput {
   // Changed source files (an extension NEAT extracts) that match no file in either
   // graph, so the change reaches code NEAT can't see (#1855). Absent or empty: none.
   uncoveredPaths?: string[]
-  // Files either extraction refused as past a limit in safe-parse.ts. With any, a condition that
-  // would pass is `unknown`, except `tests`, which doesn't read the graph.
+  // Files either extraction could not read in full: past a limit in safe-parse.ts, or holding a
+  // pattern repo-globs.ts doesn't read. With any, a condition that would pass is `unknown`,
+  // except `tests`, which doesn't read the graph.
   refusedFiles?: string[]
+  // Those of them the change itself put right. They count all the same.
+  refusedAndFixed?: string[]
+  // What of head's packages isn't known (dependency-inventory.md section 3). A passing `security` is `unknown` with any.
+  packageGaps?: PackageGaps
   gate?: GateInput
   // Conditions from gate providers (gate-providers.ts). One named after a built-in
   // replaces it in place and always counts; the rest follow the four, and only the
@@ -792,9 +802,14 @@ export function advisoryConditionNames(evaluated: readonly EvaluatedCondition[])
   return [...new Set(evaluated.filter((e) => !e.required && !BUILTIN_CONDITION_NAMES.includes(e.condition.name)).map((e) => e.condition.name))]
 }
 
-// The files either side's extraction refused. An injected extractor may return nothing.
-function refusedIn(...reads: Array<{ refusedFiles?: string[] } | undefined>): string[] {
-  return [...new Set(reads.flatMap((r) => r?.refusedFiles ?? []))].sort()
+// The files either side's extraction could not read in full. An injected extractor may return nothing.
+type Read = { refusedFiles?: string[] } | undefined
+async function refusedIn(base: Read, head: Read, headHoldsBase?: () => Promise<boolean>): Promise<{ refusedFiles: string[]; refusedAndFixed: string[] }> {
+  const onHead = new Set(head?.refusedFiles ?? [])
+  const onBase = base?.refusedFiles ?? []
+  const gone = onBase.filter((f) => !onHead.has(f))
+  const fixed = gone.length > 0 && headHoldsBase !== undefined && (await headHoldsBase().catch(() => false))
+  return { refusedFiles: [...new Set([...onBase, ...onHead])].sort(), refusedAndFixed: fixed ? gone : [] }
 }
 
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
@@ -869,6 +884,13 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
     }
   }
 
+  if (security.status === 'pass' && input.packageGaps) {
+    const gap = gapNote(input.packageGaps)
+    const note = gap ?? passNote(input.packageGaps)
+    if (gap) security = { name: 'security', status: 'unknown', reason: 'graph-uncovered', detail: gap, coverage: { note: gap } }
+    else if (note) security = { ...security, detail: `${security.detail}; ${note}`, coverage: { note } }
+  }
+
   // Blast radius warns instead of blocking when it is not unknown and exceeds no ceiling the
   // caller set (ADR-325). graph-uncovered stays blocking: that is missing coverage, not size.
   const blastAdvisory =
@@ -882,7 +904,7 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const unread = (c: GateCondition): GateCondition =>
     refused.length === 0 || c.status !== 'pass' || c.name === 'tests'
       ? c
-      : { name: c.name, status: 'unknown', reason: 'graph-uncovered', detail: `${c.detail}; ${refusedNote(refused)}` }
+      : { name: c.name, status: 'unknown', reason: 'graph-uncovered', detail: `${c.detail}; ${refusedNote(refused, input.refusedAndFixed)}`, coverage: { note: refusedCount(refused, input.refusedAndFixed) } }
   const builtins = [blastRadius, tests, noNewDivergence, security].map(unread)
   const extra = (input.extra ?? []).map((e) => ({ ...e, condition: unread(e.condition) }))
   // One name, one condition (no-regression-gate.md section 5), whichever entry point
@@ -939,6 +961,9 @@ export interface GateCheckoutsInput {
   // What the gate can't read from the two graphs: the test outcome (absent => the
   // tests condition is unknown) and the blast-radius ceiling.
   gate?: GateInput
+  // Whether base is a commit head contains, so whatever differs between them is the change. When it
+  // isn't, or that can't be told, a file only base holds may have come to the branch later.
+  headHoldsBase?: () => Promise<boolean>
   // Gate providers to run after extraction. Defaults to the process-wide registry's
   // providers; pass [] to run the four built-ins alone.
   providers?: readonly GateConditionProvider[]
@@ -1024,7 +1049,8 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     affectedServices: reach.services.length,
     observedEdges,
     uncoveredPaths,
-    refusedFiles: refusedIn(baseRead, headRead),
+    ...(await refusedIn(baseRead, headRead, input.headHoldsBase)),
+    packageGaps: packageGaps(baseRead, headRead),
     gate: input.gate,
     extra,
   })

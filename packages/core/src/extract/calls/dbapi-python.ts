@@ -51,7 +51,7 @@ import { snippet, toPosix, type ExternalEndpoint, type SourceFile } from './shar
 // is psycopg3; `psycopg2` its predecessor; `MySQLdb` is mysqlclient; `sqlite3` is the
 // stdlib driver.
 const DBAPI_IMPORT_RE =
-  /(?:^|\n)\s*(?:import|from)\s+(?:pymysql|MySQLdb|psycopg2|psycopg|sqlite3)\b/
+  /(?:^|\n)[^\S\n]*(?:import|from)\s+(?:pymysql|MySQLdb|psycopg2|psycopg|sqlite3)\b/
 
 // DB-API cursor statement methods. `executescript` (sqlite-only, multi-statement) is
 // intentionally excluded — it is not a single-statement, single-table shape.

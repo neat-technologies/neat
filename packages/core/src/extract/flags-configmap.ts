@@ -1,6 +1,7 @@
 import { parseAllYamlDocuments, parseYaml, TextLimitError } from '../safe-parse.js'
 import type { FlagDefinition } from '@neat.is/types'
 import { parseFlagDocument } from '../flags.js'
+import { closedSpans, replaceSpans } from './linear-scan.js'
 
 // Flag grain, EXTRACTED side, second source (ADR-242 amendment, #1454): flag
 // definitions embedded in a Kubernetes ConfigMap.
@@ -35,11 +36,11 @@ export interface ConfigMapFlags {
 }
 
 function untemplate(text: string): string {
-  return text
+  const kept = text
     .split('\n')
-    .filter((line) => !/^\s*\{\{-?[^}]*-?\}\}\s*$/.test(line))
+    .filter((line) => !/^\s*\{\{[^}]*\}\}\s*$/.test(line))
     .join('\n')
-    .replace(/\{\{-?[^}]*?-?\}\}/g, MARKER)
+  return replaceSpans(kept, closedSpans(kept, /\{\{/g, '}', /\}\}/y), MARKER)
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

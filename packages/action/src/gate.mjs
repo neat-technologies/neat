@@ -7,6 +7,8 @@
 // findings list. `passed` is true only when all four pass (fail-closed); an
 // unevaluable condition is `unknown` and never a pass.
 
+import { codeNames } from './security.mjs'
+
 export const GATE_MARKER = '<!-- neat-action:no-regression-gate -->'
 
 // A blast radius over the gate's default limit, which the verdict lists in `advisory`: shown, and
@@ -63,7 +65,7 @@ export function renderGate(verdict, mode) {
   L.push('| --- | --- | --- |')
   for (const c of verdict.conditions) {
     const warns = blastWarns(verdict, c)
-    L.push(`| ${warns ? '⚠️' : (STATUS_ICON[c.status] ?? '•')} | ${CONDITION_LABEL[c.name] ?? c.name} | ${c.detail}${warns ? ` ${BLAST_WARNS_TEXT}` : ''} |`)
+    L.push(`| ${warns ? '⚠️' : (STATUS_ICON[c.status] ?? '•')} | ${CONDITION_LABEL[c.name] ?? c.name} | ${c.name === 'security' ? codeNames(c.detail) : c.detail}${warns ? ` ${BLAST_WARNS_TEXT}` : ''} |`)
   }
 
   const findings = Array.isArray(verdict.findings) ? verdict.findings : []
