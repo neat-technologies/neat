@@ -33,7 +33,7 @@ interface Below {
   connects?: (route: string) => boolean
   /** Where the connection was made, when it isn't the name the call used. */
   connectedTo?: string
-  /** The app then calls the same address again: it succeeds, or fails with this HTTP status. */
+  /** `/old` then calls the same address again: it succeeds, or fails with this HTTP status. */
   thenAnswers?: 'ok' | number
 }
 interface Options {
@@ -77,7 +77,7 @@ function spans(side: Side, start: number, opts: Options): string {
     const connection = { traceId, spanId: '00000000000000c3', parentSpanId: call.spanId, name: 'tcp.connect', kind: 1, ...at, status: { code: connects?.(route) ? 0 : 2 }, attributes: [text('net.transport', 'ip_tcp'), ...to] }
     const byIp = { ...connection, spanId: '00000000000000d4', status: { code: 0 }, attributes: [text('net.peer.name', connectedTo ?? ''), ...to.slice(1)] }
     const again = { ...call, spanId: '00000000000000e5', status: { code: thenAnswers === 'ok' ? 0 : 2 }, attributes: [...to, ...(typeof thenAnswers === 'number' ? [{ key: 'http.response.status_code', value: { intValue: thenAnswers } }] : [])] }
-    return [server, call, ...(connects ? [connection] : []), ...(connectedTo ? [byIp] : []), ...(thenAnswers ? [again] : [])]
+    return [server, call, ...(connects ? [connection] : []), ...(connectedTo ? [byIp] : []), ...(thenAnswers && route === '/old' ? [again] : [])]
   })
   return `${JSON.stringify({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: 'web' } }] }, scopeSpans: [{ spans: out }] }] })}\n`
 }
