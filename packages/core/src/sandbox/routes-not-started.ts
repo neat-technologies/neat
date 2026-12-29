@@ -1,4 +1,4 @@
-import { emptyPass, type GateContext, type GateProviderResult } from '../gate-providers.js'
+import type { GateContext } from '../gate-providers.js'
 import { stoppedAlike, withSandboxedApp, type AppNotStarted, type AppOptions, type BootFailure } from './app.js'
 
 // `routes` when head's app can't start and nobody declared a route the check could call: base's app is
@@ -41,11 +41,4 @@ async function tryBase(ctx: GateContext, head: AppNotStarted, options: AppOption
   if (Date.now() >= stopAt) return { alike: false, why: late, notes }
   if (stoppedAlike(head, base)) return { alike: true, notes, tookMs: Date.now() - at }
   return { alike: false, why: `base's app can't be started either, but NEAT can't say it stops in the same way: ${base.detail}`, notes, baseFailure: base.failure }
-}
-
-/** The pass that judged nothing: the app starts on neither side, and stops in the same way. */
-export function startsOnNeither(calls: number, detail: string, evidence: object): GateProviderResult {
-  const why = "NEAT called nothing: the app can't be started in the sandbox, with this change or without it"
-  const routes = calls === 1 ? 'The one route it would call serves' : `All ${calls} routes it would call serve`
-  return emptyPass('routes', `${why}, and stops in the same way (${detail}). ${routes} every method, and nobody declared a GET`, { note: why, empty: 'nothing-to-check' }, { evidence })
 }
