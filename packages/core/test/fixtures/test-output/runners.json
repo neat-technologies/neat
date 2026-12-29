@@ -1,0 +1,922 @@
+{
+ "node20-tap/none": {
+  "code": 0,
+  "stdout": "TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3.30225\n",
+  "stderr": ""
+ },
+ "node20-tap/pass": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: works\nok 1 - works\n  ---\n  duration_ms: 0.586666\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 39.331666\n",
+  "stderr": ""
+ },
+ "node20-tap/skipped": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: later\nok 1 - later # SKIP\n  ---\n  duration_ms: 0.603375\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n# duration_ms 36.46275\n",
+  "stderr": ""
+ },
+ "node20-tap/some": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: works\nok 1 - works\n  ---\n  duration_ms: 0.612334\n  ...\n# Subtest: later\nok 2 - later # SKIP\n  ---\n  duration_ms: 0.05425\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n# duration_ms 43.382292\n",
+  "stderr": ""
+ },
+ "node20-tap/fail": {
+  "code": 1,
+  "stdout": "TAP version 13\n# Subtest: breaks\nnot ok 1 - breaks\n  ---\n  duration_ms: 1.501333\n  location: '/app/a.test.js:2:1'\n  failureType: 'testCodeFailure'\n  error: 'no'\n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    TestContext.<anonymous> (/app/a.test.js:2:30)\n    Test.runInAsyncScope (node:async_hooks:206:9)\n    Test.run (node:internal/test_runner/test:796:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:526:18)\n    node:internal/test_runner/harness:255:12\n    node:internal/process/task_queues:140:7\n    AsyncResource.runInAsyncScope (node:async_hooks:206:9)\n    AsyncResource.runMicrotask (node:internal/process/task_queues:137:8)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 44.483584\n",
+  "stderr": ""
+ },
+ "node20-tap/load": {
+  "code": 1,
+  "stdout": "TAP version 13\n# node:internal/modules/cjs/loader:1210\n#   throw err;\n#   ^\n# Error: Cannot find module './gone'\n# Require stack:\n# - /app/a.test.js\n#     at Module._resolveFilename (node:internal/modules/cjs/loader:1207:15)\n#     at Module._load (node:internal/modules/cjs/loader:1038:27)\n#     at Module.require (node:internal/modules/cjs/loader:1289:19)\n#     at require (node:internal/modules/helpers:182:18)\n#     at Object.<anonymous> (/app/a.test.js:2:1)\n#     at Module._compile (node:internal/modules/cjs/loader:1521:14)\n#     at Module._extensions..js (node:internal/modules/cjs/loader:1623:10)\n#     at Module.load (node:internal/modules/cjs/loader:1266:32)\n#     at Module._load (node:internal/modules/cjs/loader:1091:12)\n#     at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:164:12) {\n#   code: 'MODULE_NOT_FOUND',\n#   requireStack: [\n#     '/app/a.test.js'\n#   ]\n# }\n# Node.js v20.20.2\n# Subtest: /app/a.test.js\nnot ok 1 - /app/a.test.js\n  ---\n  duration_ms: 30.422709\n  location: '/app/a.test.js:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 33.012334\n",
+  "stderr": ""
+ },
+ "node20-tap/emptyfile": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: /app/a.test.js\nok 1 - /app/a.test.js\n  ---\n  duration_ms: 28.451125\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 31.297291\n",
+  "stderr": ""
+ },
+ "node20-spec/none": {
+  "code": 0,
+  "stdout": "ℹ tests 0\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 2.05325\n",
+  "stderr": ""
+ },
+ "node20-spec/pass": {
+  "code": 0,
+  "stdout": "✔ works (0.589833ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 37.293583\n",
+  "stderr": ""
+ },
+ "node20-spec/skipped": {
+  "code": 0,
+  "stdout": "﹣ later (0.618958ms) # SKIP\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 36.787875\n",
+  "stderr": ""
+ },
+ "node20-spec/some": {
+  "code": 0,
+  "stdout": "✔ works (0.59775ms)\n﹣ later (0.05175ms) # SKIP\nℹ tests 2\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 37.687\n",
+  "stderr": ""
+ },
+ "node20-spec/fail": {
+  "code": 1,
+  "stdout": "✖ breaks (0.648125ms)\n  Error: no\n      at TestContext.<anonymous> (/app/a.test.js:2:30)\n      at Test.runInAsyncScope (node:async_hooks:206:9)\n      at Test.run (node:internal/test_runner/test:796:25)\n      at Test.processPendingSubtests (node:internal/test_runner/test:526:18)\n      at node:internal/test_runner/harness:255:12\n      at node:internal/process/task_queues:140:7\n      at AsyncResource.runInAsyncScope (node:async_hooks:206:9)\n      at AsyncResource.runMicrotask (node:internal/process/task_queues:137:8)\n\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 37.14925\n\n✖ failing tests:\n\ntest at a.test.js:2:1\n✖ breaks (0.648125ms)\n  Error: no\n      at TestContext.<anonymous> (/app/a.test.js:2:30)\n      at Test.runInAsyncScope (node:async_hooks:206:9)\n      at Test.run (node:internal/test_runner/test:796:25)\n      at Test.processPendingSubtests (node:internal/test_runner/test:526:18)\n      at node:internal/test_runner/harness:255:12\n      at node:internal/process/task_queues:140:7\n      at AsyncResource.runInAsyncScope (node:async_hooks:206:9)\n      at AsyncResource.runMicrotask (node:internal/process/task_queues:137:8)\n",
+  "stderr": ""
+ },
+ "node20-spec/load": {
+  "code": 1,
+  "stdout": "node:internal/modules/cjs/loader:1210\n  throw err;\n  ^\n\nError: Cannot find module './gone'\nRequire stack:\n- /app/a.test.js\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1207:15)\n    at Module._load (node:internal/modules/cjs/loader:1038:27)\n    at Module.require (node:internal/modules/cjs/loader:1289:19)\n    at require (node:internal/modules/helpers:182:18)\n    at Object.<anonymous> (/app/a.test.js:2:1)\n    at Module._compile (node:internal/modules/cjs/loader:1521:14)\n    at Module._extensions..js (node:internal/modules/cjs/loader:1623:10)\n    at Module.load (node:internal/modules/cjs/loader:1266:32)\n    at Module._load (node:internal/modules/cjs/loader:1091:12)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:164:12) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: [\n    '/app/a.test.js'\n  ]\n}\n\nNode.js v20.20.2\n✖ /app/a.test.js (29.6595ms)\n  'test failed'\n\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 32.420875\n\n✖ failing tests:\n\ntest at a.test.js:1:1\n✖ /app/a.test.js (29.6595ms)\n  'test failed'\n",
+  "stderr": ""
+ },
+ "node20-spec/emptyfile": {
+  "code": 0,
+  "stdout": "✔ /app/a.test.js (30.881584ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 33.9185\n",
+  "stderr": ""
+ },
+ "node22-tap/none": {
+  "code": 0,
+  "stdout": "TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10.410416\n",
+  "stderr": ""
+ },
+ "node22-tap/pass": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: works\nok 1 - works\n  ---\n  duration_ms: 0.352917\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 44.585291\n",
+  "stderr": ""
+ },
+ "node22-tap/skipped": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: later\nok 1 - later # SKIP\n  ---\n  duration_ms: 0.421542\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n# duration_ms 43.22525\n",
+  "stderr": ""
+ },
+ "node22-tap/some": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: works\nok 1 - works\n  ---\n  duration_ms: 0.383333\n  type: 'test'\n  ...\n# Subtest: later\nok 2 - later # SKIP\n  ---\n  duration_ms: 0.055208\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n# duration_ms 43.890417\n",
+  "stderr": ""
+ },
+ "node22-tap/fail": {
+  "code": 1,
+  "stdout": "TAP version 13\n# Subtest: breaks\nnot ok 1 - breaks\n  ---\n  duration_ms: 0.38125\n  type: 'test'\n  location: '/app/a.test.js:2:1'\n  failureType: 'testCodeFailure'\n  error: 'no'\n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    TestContext.<anonymous> (/app/a.test.js:2:30)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 43.274833\n",
+  "stderr": ""
+ },
+ "node22-tap/load": {
+  "code": 1,
+  "stdout": "TAP version 13\n# node:internal/modules/cjs/loader:1433\n#   throw err;\n#   ^\n# Error: Cannot find module './gone'\n# Require stack:\n# - /app/a.test.js\n#     at Function._resolveFilename (node:internal/modules/cjs/loader:1430:15)\n#     at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)\n#     at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)\n#     at Function._load (node:internal/modules/cjs/loader:1216:25)\n#     at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n#     at Module.require (node:internal/modules/cjs/loader:1527:12)\n#     at require (node:internal/modules/helpers:147:16)\n#     at Object.<anonymous> (/app/a.test.js:2:1)\n#     at Module._compile (node:internal/modules/cjs/loader:1781:14)\n#     at Object..js (node:internal/modules/cjs/loader:1913:10) {\n#   code: 'MODULE_NOT_FOUND',\n#   requireStack: [\n#     '/app/a.test.js'\n#   ]\n# }\n# Node.js v22.24.0\n# Subtest: a.test.js\nnot ok 1 - a.test.js\n  ---\n  duration_ms: 29.835958\n  type: 'test'\n  location: '/app/a.test.js:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 36.880875\n",
+  "stderr": ""
+ },
+ "node22-tap/emptyfile": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: a.test.js\nok 1 - a.test.js\n  ---\n  duration_ms: 30.186334\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 37.547917\n",
+  "stderr": ""
+ },
+ "node22-spec/none": {
+  "code": 0,
+  "stdout": "ℹ tests 0\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 6.1475\n",
+  "stderr": ""
+ },
+ "node22-spec/pass": {
+  "code": 0,
+  "stdout": "✔ works (0.358167ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 42.842792\n",
+  "stderr": ""
+ },
+ "node22-spec/skipped": {
+  "code": 0,
+  "stdout": "﹣ later (0.381584ms) # SKIP\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 43.192625\n",
+  "stderr": ""
+ },
+ "node22-spec/some": {
+  "code": 0,
+  "stdout": "✔ works (0.370041ms)\n﹣ later (0.059625ms) # SKIP\nℹ tests 2\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 41.823542\n",
+  "stderr": ""
+ },
+ "node22-spec/fail": {
+  "code": 1,
+  "stdout": "✖ breaks (0.348334ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 41.333916\n\n✖ failing tests:\n\ntest at a.test.js:2:1\n✖ breaks (0.348334ms)\n  Error: no\n      at TestContext.<anonymous> (/app/a.test.js:2:30)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\n      at Test.run (node:internal/test_runner/test:1047:25)\n      at Test.start (node:internal/test_runner/test:944:17)\n      at startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n",
+  "stderr": ""
+ },
+ "node22-spec/load": {
+  "code": 1,
+  "stdout": "node:internal/modules/cjs/loader:1433\n  throw err;\n  ^\n\nError: Cannot find module './gone'\nRequire stack:\n- /app/a.test.js\n    at Function._resolveFilename (node:internal/modules/cjs/loader:1430:15)\n    at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)\n    at Function._load (node:internal/modules/cjs/loader:1216:25)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Module.require (node:internal/modules/cjs/loader:1527:12)\n    at require (node:internal/modules/helpers:147:16)\n    at Object.<anonymous> (/app/a.test.js:2:1)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: [\n    '/app/a.test.js'\n  ]\n}\n\nNode.js v22.24.0\n✖ a.test.js (30.049959ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 37.031292\n\n✖ failing tests:\n\ntest at a.test.js:1:1\n✖ a.test.js (30.049959ms)\n  'test failed'\n",
+  "stderr": ""
+ },
+ "node22-spec/emptyfile": {
+  "code": 0,
+  "stdout": "✔ a.test.js (28.429625ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 35.299625\n",
+  "stderr": ""
+ },
+ "node24-tap/none": {
+  "code": 0,
+  "stdout": "TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 14.015833\n",
+  "stderr": ""
+ },
+ "node24-tap/pass": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: works\nok 1 - works\n  ---\n  duration_ms: 0.334417\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 51.985125\n",
+  "stderr": ""
+ },
+ "node24-tap/skipped": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: later\nok 1 - later # SKIP\n  ---\n  duration_ms: 0.327875\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n# duration_ms 42.141583\n",
+  "stderr": ""
+ },
+ "node24-tap/some": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: works\nok 1 - works\n  ---\n  duration_ms: 0.312667\n  type: 'test'\n  ...\n# Subtest: later\nok 2 - later # SKIP\n  ---\n  duration_ms: 0.04175\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n# duration_ms 43.583333\n",
+  "stderr": ""
+ },
+ "node24-tap/fail": {
+  "code": 1,
+  "stdout": "TAP version 13\n# Subtest: breaks\nnot ok 1 - breaks\n  ---\n  duration_ms: 0.329666\n  type: 'test'\n  location: '/app/a.test.js:2:1'\n  failureType: 'testCodeFailure'\n  error: 'no'\n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    TestContext.<anonymous> (/app/a.test.js:2:30)\n    Test.runInAsyncScope (node:internal/test_runner/test:882:14)\n    Test.run (node:internal/test_runner/test:1432:25)\n    Test.start (node:internal/test_runner/test:1292:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:358:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 44.530334\n",
+  "stderr": ""
+ },
+ "node24-tap/load": {
+  "code": 1,
+  "stdout": "TAP version 13\n# node:internal/modules/cjs/loader:1580\n#   throw err;\n#   ^\n# Error: Cannot find module './gone'\n# Require stack:\n# - /app/a.test.js\n#     at Module._resolveFilename (node:internal/modules/cjs/loader:1576:15)\n#     at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)\n#     at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)\n#     at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)\n#     at Module._load (node:internal/modules/cjs/loader:1343:5)\n#     at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n#     at Module.require (node:internal/modules/cjs/loader:1686:12)\n#     at require (node:internal/modules/helpers:157:16)\n#     at Object.<anonymous> (/app/a.test.js:2:1)\n#     at Module._compile (node:internal/modules/cjs/loader:1941:14) {\n#   code: 'MODULE_NOT_FOUND',\n#   requireStack: [\n#     '/app/a.test.js'\n#   ]\n# }\n# Node.js v24.24.0\n# Subtest: a.test.js\nnot ok 1 - a.test.js\n  ---\n  duration_ms: 37.526875\n  type: 'test'\n  location: '/app/a.test.js:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 43.819958\n",
+  "stderr": ""
+ },
+ "node24-tap/emptyfile": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: a.test.js\nok 1 - a.test.js\n  ---\n  duration_ms: 33.558625\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 41.517\n",
+  "stderr": ""
+ },
+ "node24-spec/none": {
+  "code": 0,
+  "stdout": "ℹ tests 0\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 5.641792\n",
+  "stderr": ""
+ },
+ "node24-spec/pass": {
+  "code": 0,
+  "stdout": "✔ works (0.32875ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 49.306459\n",
+  "stderr": ""
+ },
+ "node24-spec/skipped": {
+  "code": 0,
+  "stdout": "﹣ later (0.308292ms) # SKIP\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 48.6355\n",
+  "stderr": ""
+ },
+ "node24-spec/some": {
+  "code": 0,
+  "stdout": "✔ works (0.408416ms)\n﹣ later (0.050917ms) # SKIP\nℹ tests 2\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 46.087458\n",
+  "stderr": ""
+ },
+ "node24-spec/fail": {
+  "code": 1,
+  "stdout": "✖ breaks (0.347917ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 41.46075\n\n✖ failing tests:\n\ntest at a.test.js:2:1\n✖ breaks (0.347917ms)\n  Error: no\n      at TestContext.<anonymous> (/app/a.test.js:2:30)\n      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)\n      at Test.run (node:internal/test_runner/test:1432:25)\n      at Test.start (node:internal/test_runner/test:1292:17)\n      at startSubtestAfterBootstrap (node:internal/test_runner/harness:358:17)\n",
+  "stderr": ""
+ },
+ "node24-spec/load": {
+  "code": 1,
+  "stdout": "node:internal/modules/cjs/loader:1580\n  throw err;\n  ^\n\nError: Cannot find module './gone'\nRequire stack:\n- /app/a.test.js\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1576:15)\n    at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)\n    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)\n    at Module._load (node:internal/modules/cjs/loader:1343:5)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.require (node:internal/modules/cjs/loader:1686:12)\n    at require (node:internal/modules/helpers:157:16)\n    at Object.<anonymous> (/app/a.test.js:2:1)\n    at Module._compile (node:internal/modules/cjs/loader:1941:14) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: [\n    '/app/a.test.js'\n  ]\n}\n\nNode.js v24.24.0\n✖ a.test.js (35.790833ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 42.77575\n\n✖ failing tests:\n\ntest at a.test.js:1:1\n✖ a.test.js (35.790833ms)\n  'test failed'\n",
+  "stderr": ""
+ },
+ "node24-spec/emptyfile": {
+  "code": 0,
+  "stdout": "✔ a.test.js (36.849584ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 43.217292\n",
+  "stderr": ""
+ },
+ "node26-tap/none": {
+  "code": 0,
+  "stdout": "TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 9.950292\n",
+  "stderr": ""
+ },
+ "node26-tap/pass": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: works\nok 1 - works\n  ---\n  duration_ms: 0.3045\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 51.719041\n",
+  "stderr": ""
+ },
+ "node26-tap/skipped": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: later\nok 1 - later # SKIP\n  ---\n  duration_ms: 0.343417\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n# duration_ms 45.484583\n",
+  "stderr": ""
+ },
+ "node26-tap/some": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: works\nok 1 - works\n  ---\n  duration_ms: 0.309625\n  type: 'test'\n  ...\n# Subtest: later\nok 2 - later # SKIP\n  ---\n  duration_ms: 0.055333\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n# duration_ms 42.790083\n",
+  "stderr": ""
+ },
+ "node26-tap/fail": {
+  "code": 1,
+  "stdout": "TAP version 13\n# Subtest: breaks\nnot ok 1 - breaks\n  ---\n  duration_ms: 0.320792\n  type: 'test'\n  location: '/app/a.test.js:2:1'\n  failureType: 'testCodeFailure'\n  error: 'no'\n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    TestContext.<anonymous> (/app/a.test.js:2:30)\n    Test.runInAsyncScope (node:internal/test_runner/test:896:14)\n    Test.run (node:internal/test_runner/test:1446:25)\n    Test.start (node:internal/test_runner/test:1306:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:363:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 43.498125\n",
+  "stderr": ""
+ },
+ "node26-tap/load": {
+  "code": 1,
+  "stdout": "TAP version 13\n# node:internal/modules/cjs/loader:1607\n#   throw err;\n#   ^\n# Error: Cannot find module './gone'\n# Require stack:\n# - /app/a.test.js\n#     at Module._resolveFilename (node:internal/modules/cjs/loader:1603:15)\n#     at wrapResolveFilename (node:internal/modules/cjs/loader:1145:27)\n#     at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1169:10)\n#     at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1196:12)\n#     at Module._load (node:internal/modules/cjs/loader:1370:5)\n#     at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n#     at Module.require (node:internal/modules/cjs/loader:1713:12)\n#     at require (node:internal/modules/helpers:332:16)\n#     at Object.<anonymous> (/app/a.test.js:2:1)\n#     at Module._compile (node:internal/modules/cjs/loader:1968:14) {\n#   code: 'MODULE_NOT_FOUND',\n#   requireStack: [\n#     '/app/a.test.js'\n#   ]\n# }\n# Node.js v26.15.1\n# Subtest: a.test.js\nnot ok 1 - a.test.js\n  ---\n  duration_ms: 42.709042\n  type: 'test'\n  location: '/app/a.test.js:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 50.87525\n",
+  "stderr": ""
+ },
+ "node26-tap/emptyfile": {
+  "code": 0,
+  "stdout": "TAP version 13\n# Subtest: a.test.js\nok 1 - a.test.js\n  ---\n  duration_ms: 38.381208\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 47.734042\n",
+  "stderr": ""
+ },
+ "node26-spec/none": {
+  "code": 0,
+  "stdout": "ℹ tests 0\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 5.432792\n",
+  "stderr": ""
+ },
+ "node26-spec/pass": {
+  "code": 0,
+  "stdout": "✔ works (0.310042ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 53.859917\n",
+  "stderr": ""
+ },
+ "node26-spec/skipped": {
+  "code": 0,
+  "stdout": "﹣ later (0.298667ms) # SKIP\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 47.543208\n",
+  "stderr": ""
+ },
+ "node26-spec/some": {
+  "code": 0,
+  "stdout": "✔ works (0.3175ms)\n﹣ later (0.053083ms) # SKIP\nℹ tests 2\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 51.067167\n",
+  "stderr": ""
+ },
+ "node26-spec/fail": {
+  "code": 1,
+  "stdout": "✖ breaks (0.3075ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 45.895083\n\n✖ failing tests:\n\ntest at a.test.js:2:1\n✖ breaks (0.3075ms)\n  Error: no\n      at TestContext.<anonymous> (/app/a.test.js:2:30)\n      at Test.runInAsyncScope (node:internal/test_runner/test:896:14)\n      at Test.run (node:internal/test_runner/test:1446:25)\n      at Test.start (node:internal/test_runner/test:1306:17)\n      at startSubtestAfterBootstrap (node:internal/test_runner/harness:363:17)\n",
+  "stderr": ""
+ },
+ "node26-spec/load": {
+  "code": 1,
+  "stdout": "node:internal/modules/cjs/loader:1607\n  throw err;\n  ^\n\nError: Cannot find module './gone'\nRequire stack:\n- /app/a.test.js\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1603:15)\n    at wrapResolveFilename (node:internal/modules/cjs/loader:1145:27)\n    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1169:10)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1196:12)\n    at Module._load (node:internal/modules/cjs/loader:1370:5)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.require (node:internal/modules/cjs/loader:1713:12)\n    at require (node:internal/modules/helpers:332:16)\n    at Object.<anonymous> (/app/a.test.js:2:1)\n    at Module._compile (node:internal/modules/cjs/loader:1968:14) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: [\n    '/app/a.test.js'\n  ]\n}\n\nNode.js v26.15.1\n✖ a.test.js (35.637833ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 41.669417\n\n✖ failing tests:\n\ntest at a.test.js:1:1\n✖ a.test.js (35.637833ms)\n  'test failed'\n",
+  "stderr": ""
+ },
+ "node26-spec/emptyfile": {
+  "code": 0,
+  "stdout": "✔ a.test.js (32.621417ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 38.366416\n",
+  "stderr": ""
+ },
+ "jest27/none": {
+  "code": 1,
+  "stdout": "No tests found, exiting with code 1\nRun with `--passWithNoTests` to exit with code 0\nIn /app\n  1 file checked.\n  testMatch: **/__tests__/**/*.[jt]s?(x), **/?(*.)+(spec|test).[tj]s?(x) - 0 matches\n  testPathIgnorePatterns: /node_modules/ - 1 match\n  testRegex:  - 0 matches\nPattern:  - 0 matches\n",
+  "stderr": ""
+ },
+ "jest27/allowed": {
+  "code": 0,
+  "stdout": "No tests found, exiting with code 0\n",
+  "stderr": ""
+ },
+ "jest27/pass": {
+  "code": 0,
+  "stdout": "",
+  "stderr": "PASS ./a.test.js\n  ✓ works\n\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\nSnapshots:   0 total\nTime:        0.131 s\nRan all test suites.\n"
+ },
+ "jest27/skipped": {
+  "code": 0,
+  "stdout": "",
+  "stderr": "Test Suites: 1 skipped, 0 of 1 total\nTests:       1 skipped, 1 total\nSnapshots:   0 total\nTime:        0.103 s\nRan all test suites.\n"
+ },
+ "jest27/some": {
+  "code": 0,
+  "stdout": "",
+  "stderr": "PASS ./a.test.js\n  ✓ works (1 ms)\n  ○ skipped later\n\nTest Suites: 1 passed, 1 total\nTests:       1 skipped, 1 passed, 2 total\nSnapshots:   0 total\nTime:        0.124 s\nRan all test suites.\n"
+ },
+ "jest27/fail": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "FAIL ./a.test.js\n  ✕ breaks\n\n  ● breaks\n\n    no\n\n    \u001b[0m\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 1 |\u001b[39m test(\u001b[32m'breaks'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m'no'\u001b[39m) })\n     \u001b[90m   |\u001b[39m                              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 2 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (a.test.js:1:30)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\nSnapshots:   0 total\nTime:        0.157 s\nRan all test suites.\n"
+ },
+ "jest27/load": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "FAIL ./a.test.js\n  ● Test suite failed to run\n\n    Cannot find module './gone' from 'a.test.js'\n\n    \u001b[0m\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 1 |\u001b[39m require(\u001b[32m'./gone'\u001b[39m)\n     \u001b[90m   |\u001b[39m                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 2 |\u001b[39m test(\u001b[32m'works'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\n     \u001b[90m 3 |\u001b[39m\u001b[0m\n\n      at Resolver.resolveModule (../../tools/jest27/node_modules/jest-resolve/build/resolver.js:324:11)\n      at Object.<anonymous> (a.test.js:1:18)\n      at TestScheduler.scheduleTests (../../tools/jest27/node_modules/@jest/core/build/TestScheduler.js:333:13)\n      at runJest (../../tools/jest27/node_modules/@jest/core/build/runJest.js:404:19)\n      at _run10000 (../../tools/jest27/node_modules/@jest/core/build/cli/index.js:320:7)\n      at runCLI (../../tools/jest27/node_modules/@jest/core/build/cli/index.js:173:3)\n\nTest Suites: 1 failed, 1 total\nTests:       0 total\nSnapshots:   0 total\nTime:        0.117 s\nRan all test suites.\n"
+ },
+ "jest27/emptyfile": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "FAIL ./a.test.js\n  ● Test suite failed to run\n\n    Your test suite must contain at least one test.\n\n      at onResult (../../tools/jest27/node_modules/@jest/core/build/TestScheduler.js:175:18)\n      at ../../tools/jest27/node_modules/@jest/core/build/TestScheduler.js:316:17\n      at ../../tools/jest27/node_modules/emittery/index.js:260:13\n          at Array.map (<anonymous>)\n      at Emittery.emit (../../tools/jest27/node_modules/emittery/index.js:258:23)\n\nTest Suites: 1 failed, 1 total\nTests:       0 total\nSnapshots:   0 total\nTime:        0.101 s\nRan all test suites.\n"
+ },
+ "jest29/none": {
+  "code": 1,
+  "stdout": "No tests found, exiting with code 1\nRun with `--passWithNoTests` to exit with code 0\nIn /app\n  1 file checked.\n  testMatch: **/__tests__/**/*.[jt]s?(x), **/?(*.)+(spec|test).[tj]s?(x) - 0 matches\n  testPathIgnorePatterns: /node_modules/ - 1 match\n  testRegex:  - 0 matches\nPattern:  - 0 matches\n",
+  "stderr": ""
+ },
+ "jest29/allowed": {
+  "code": 0,
+  "stdout": "No tests found, exiting with code 0\n",
+  "stderr": ""
+ },
+ "jest29/pass": {
+  "code": 0,
+  "stdout": "",
+  "stderr": "PASS ./a.test.js\n  ✓ works\n\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\nSnapshots:   0 total\nTime:        0.568 s\nRan all test suites.\n"
+ },
+ "jest29/skipped": {
+  "code": 0,
+  "stdout": "",
+  "stderr": "Test Suites: 1 skipped, 0 of 1 total\nTests:       1 skipped, 1 total\nSnapshots:   0 total\nTime:        0.112 s\nRan all test suites.\n"
+ },
+ "jest29/some": {
+  "code": 0,
+  "stdout": "",
+  "stderr": "PASS ./a.test.js\n  ✓ works\n  ○ skipped later\n\nTest Suites: 1 passed, 1 total\nTests:       1 skipped, 1 passed, 2 total\nSnapshots:   0 total\nTime:        0.115 s\nRan all test suites.\n"
+ },
+ "jest29/fail": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "FAIL ./a.test.js\n  ✕ breaks\n\n  ● breaks\n\n    no\n\n    \u001b[0m\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 1 |\u001b[39m test(\u001b[32m'breaks'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m'no'\u001b[39m) })\n     \u001b[90m   |\u001b[39m                              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 2 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (a.test.js:1:30)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\nSnapshots:   0 total\nTime:        0.133 s\nRan all test suites.\n"
+ },
+ "jest29/load": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "FAIL ./a.test.js\n  ● Test suite failed to run\n\n    Cannot find module './gone' from 'a.test.js'\n\n    \u001b[0m\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 1 |\u001b[39m require(\u001b[32m'./gone'\u001b[39m)\n     \u001b[90m   |\u001b[39m                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 2 |\u001b[39m test(\u001b[32m'works'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\n     \u001b[90m 3 |\u001b[39m\u001b[0m\n\n      at Resolver._throwModNotFoundError (../../tools/jest29/node_modules/jest-resolve/build/resolver.js:427:11)\n      at Object.<anonymous> (a.test.js:1:18)\n\nTest Suites: 1 failed, 1 total\nTests:       0 total\nSnapshots:   0 total\nTime:        0.175 s\nRan all test suites.\n"
+ },
+ "jest29/emptyfile": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "FAIL ./a.test.js\n  ● Test suite failed to run\n\n    Your test suite must contain at least one test.\n\n      at onResult (../../tools/jest29/node_modules/@jest/core/build/TestScheduler.js:133:18)\n      at ../../tools/jest29/node_modules/@jest/core/build/TestScheduler.js:254:19\n      at ../../tools/jest29/node_modules/emittery/index.js:363:13\n          at Array.map (<anonymous>)\n      at Emittery.emit (../../tools/jest29/node_modules/emittery/index.js:361:23)\n\nTest Suites: 1 failed, 1 total\nTests:       0 total\nSnapshots:   0 total\nTime:        0.122 s\nRan all test suites.\n"
+ },
+ "jest30/none": {
+  "code": 1,
+  "stdout": "No tests found, exiting with code 1\nRun with `--passWithNoTests` to exit with code 0\nIn /app\n  1 file checked.\n  testMatch: **/__tests__/**/*.?([mc])[jt]s?(x), **/?(*.)+(spec|test).?([mc])[jt]s?(x) - 0 matches\n  testPathIgnorePatterns: /node_modules/ - 1 match\n  testRegex:  - 0 matches\nPattern:  - 0 matches\n",
+  "stderr": ""
+ },
+ "jest30/allowed": {
+  "code": 0,
+  "stdout": "No tests found, exiting with code 0\n",
+  "stderr": ""
+ },
+ "jest30/pass": {
+  "code": 0,
+  "stdout": "",
+  "stderr": "PASS ./a.test.js\n  ✓ works (1 ms)\n\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\nSnapshots:   0 total\nTime:        0.214 s\nRan all test suites.\n"
+ },
+ "jest30/skipped": {
+  "code": 0,
+  "stdout": "",
+  "stderr": "Test Suites: 1 skipped, 0 of 1 total\nTests:       1 skipped, 1 total\nSnapshots:   0 total\nTime:        0.14 s\nRan all test suites.\n"
+ },
+ "jest30/some": {
+  "code": 0,
+  "stdout": "",
+  "stderr": "PASS ./a.test.js\n  ✓ works (1 ms)\n  ○ skipped later\n\nTest Suites: 1 passed, 1 total\nTests:       1 skipped, 1 passed, 2 total\nSnapshots:   0 total\nTime:        0.142 s\nRan all test suites.\n"
+ },
+ "jest30/fail": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "FAIL ./a.test.js\n  ✕ breaks (1 ms)\n\n  ● breaks\n\n    no\n\n    \u001b[0m\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 1 |\u001b[39m test(\u001b[32m'breaks'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m'no'\u001b[39m) })\n     \u001b[90m   |\u001b[39m                              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 2 |\u001b[39m\u001b[0m\n\n      at Object.<anonymous> (a.test.js:1:30)\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total\nSnapshots:   0 total\nTime:        0.144 s\nRan all test suites.\n"
+ },
+ "jest30/load": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "FAIL ./a.test.js\n  ● Test suite failed to run\n\n    Cannot find module './gone' from 'a.test.js'\n\n    \u001b[0m\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 1 |\u001b[39m require(\u001b[32m'./gone'\u001b[39m)\n     \u001b[90m   |\u001b[39m \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n     \u001b[90m 2 |\u001b[39m test(\u001b[32m'works'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\n     \u001b[90m 3 |\u001b[39m\u001b[0m\n\n      at Resolver._throwModNotFoundError (../../deps/node_modules/jest-resolve/build/index.js:1031:11)\n      at Object.require (a.test.js:1:1)\n\nTest Suites: 1 failed, 1 total\nTests:       0 total\nSnapshots:   0 total\nTime:        0.161 s\nRan all test suites.\n"
+ },
+ "jest30/emptyfile": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "FAIL ./a.test.js\n  ● Test suite failed to run\n\n    Your test suite must contain at least one test.\n\n      at onResult (../../deps/node_modules/@jest/core/build/index.js:1054:18)\n          at Array.map (<anonymous>)\n\nTest Suites: 1 failed, 1 total\nTests:       0 total\nSnapshots:   0 total\nTime:        0.161 s\nRan all test suites.\n"
+ },
+ "vitest1/none": {
+  "code": 1,
+  "stdout": "\n\u001b[7m\u001b[1m\u001b[36m RUN \u001b[39m\u001b[22m\u001b[27m \u001b[36mv1.6.1\u001b[39m \u001b[90m/app\u001b[39m\n\n",
+  "stderr": "\u001b[2minclude: \u001b[22m\u001b[33m**/*.{test,spec}.?(c|m)[jt]s?(x)\u001b[39m\n\u001b[2mexclude:  \u001b[22m\u001b[33m**/node_modules/**\u001b[2m, \u001b[22m**/dist/**\u001b[2m, \u001b[22m**/cypress/**\u001b[2m, \u001b[22m**/.{idea,git,cache,output,temp}/**\u001b[2m, \u001b[22m**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*\u001b[39m\n\u001b[2mwatch exclude:  \u001b[22m\u001b[33m**/node_modules/**\u001b[2m, \u001b[22m**/dist/**\u001b[39m\n\u001b[31m\nNo test files found, exiting with code 1\u001b[39m\n"
+ },
+ "vitest1/allowed": {
+  "code": 0,
+  "stdout": "\n\u001b[7m\u001b[1m\u001b[36m RUN \u001b[39m\u001b[22m\u001b[27m \u001b[36mv1.6.1\u001b[39m \u001b[90m/app\u001b[39m\n\nNo test files found, exiting with code 0\n\n",
+  "stderr": "\u001b[2minclude: \u001b[22m\u001b[33m**/*.{test,spec}.?(c|m)[jt]s?(x)\u001b[39m\n\u001b[2mexclude:  \u001b[22m\u001b[33m**/node_modules/**\u001b[2m, \u001b[22m**/dist/**\u001b[2m, \u001b[22m**/cypress/**\u001b[2m, \u001b[22m**/.{idea,git,cache,output,temp}/**\u001b[2m, \u001b[22m**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*\u001b[39m\n\u001b[2mwatch exclude:  \u001b[22m\u001b[33m**/node_modules/**\u001b[2m, \u001b[22m**/dist/**\u001b[39m\n"
+ },
+ "vitest1/pass": {
+  "code": 0,
+  "stdout": "\n\u001b[7m\u001b[1m\u001b[36m RUN \u001b[39m\u001b[22m\u001b[27m \u001b[36mv1.6.1\u001b[39m \u001b[90m/app\u001b[39m\n\n \u001b[32m✓\u001b[39m a.test.js \u001b[2m (\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m)\u001b[22m\u001b[90m 1\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:28\n\u001b[2m   Duration \u001b[22m 150ms\u001b[2m (transform 8ms, setup 1ms, collect 8ms, tests 1ms, environment 0ms, prepare 46ms)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest1/skipped": {
+  "code": 0,
+  "stdout": "\n\u001b[7m\u001b[1m\u001b[36m RUN \u001b[39m\u001b[22m\u001b[27m \u001b[36mv1.6.1\u001b[39m \u001b[90m/app\u001b[39m\n\n \u001b[2m\u001b[90m↓\u001b[39m\u001b[22m a.test.js \u001b[2m (\u001b[22m\u001b[2m1 test\u001b[22m \u001b[2m|\u001b[22m \u001b[33m1 skipped\u001b[39m\u001b[2m)\u001b[22m\n\n\u001b[2m Test Files \u001b[22m \u001b[33m1 skipped\u001b[39m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[33m1 skipped\u001b[39m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:28\n\u001b[2m   Duration \u001b[22m 171ms\u001b[2m (transform 10ms, setup 0ms, collect 12ms, tests 0ms, environment 0ms, prepare 56ms)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest1/some": {
+  "code": 0,
+  "stdout": "\n\u001b[7m\u001b[1m\u001b[36m RUN \u001b[39m\u001b[22m\u001b[27m \u001b[36mv1.6.1\u001b[39m \u001b[90m/app\u001b[39m\n\n \u001b[32m✓\u001b[39m a.test.js \u001b[2m (\u001b[22m\u001b[2m2 tests\u001b[22m \u001b[2m|\u001b[22m \u001b[33m1 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[90m 1\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[90m (2)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:29\n\u001b[2m   Duration \u001b[22m 274ms\u001b[2m (transform 10ms, setup 0ms, collect 8ms, tests 1ms, environment 0ms, prepare 49ms)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest1/fail": {
+  "code": 1,
+  "stdout": "\n\u001b[7m\u001b[1m\u001b[36m RUN \u001b[39m\u001b[22m\u001b[27m \u001b[36mv1.6.1\u001b[39m \u001b[90m/app\u001b[39m\n\n \u001b[33m❯\u001b[39m a.test.js \u001b[2m (\u001b[22m\u001b[2m1 test\u001b[22m \u001b[2m|\u001b[22m \u001b[31m1 failed\u001b[39m\u001b[2m)\u001b[22m\u001b[90m 4\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m   \u001b[33m❯\u001b[31m a.test.js\u001b[2m > \u001b[22mbreaks\u001b[39m\n\u001b[31m     → no\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:29\n\u001b[2m   Duration \u001b[22m 241ms\u001b[2m (transform 11ms, setup 0ms, collect 5ms, tests 4ms, environment 0ms, prepare 60ms)\u001b[22m\n\n",
+  "stderr": "\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[1m\u001b[7m Failed Tests 1 \u001b[27m\u001b[22m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[31m\u001b[1m\u001b[7m FAIL \u001b[27m\u001b[22m\u001b[39m a.test.js\u001b[2m > \u001b[22mbreaks\n\u001b[31m\u001b[1mError\u001b[22m: no\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.js:\u001b[2m2:30\u001b[22m\u001b[39m\n    \u001b[90m  1| \u001b[39m\u001b[35mimport\u001b[39m { test } \u001b[35mfrom\u001b[39m \u001b[32m'vitest'\u001b[39m\n    \u001b[90m  2| \u001b[39m\u001b[34mtest\u001b[39m(\u001b[32m'breaks'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[35mthrow\u001b[39m \u001b[35mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m'no'\u001b[39m) })\n    \u001b[90m   | \u001b[39m                             \u001b[31m^\u001b[39m\n    \u001b[90m  3| \u001b[39m\n\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest1/load": {
+  "code": 1,
+  "stdout": "\n\u001b[7m\u001b[1m\u001b[36m RUN \u001b[39m\u001b[22m\u001b[27m \u001b[36mv1.6.1\u001b[39m \u001b[90m/app\u001b[39m\n\n \u001b[33m❯\u001b[39m a.test.js \u001b[2m (\u001b[22m\u001b[2m0 test\u001b[22m\u001b[2m)\u001b[22m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[2mno tests\u001b[22m\n\u001b[2m   Start at \u001b[22m 09:55:30\n\u001b[2m   Duration \u001b[22m 229ms\u001b[2m (transform 12ms, setup 0ms, collect 0ms, tests 0ms, environment 0ms, prepare 60ms)\u001b[22m\n\n",
+  "stderr": "\u001b[31m⎯⎯⎯⎯⎯⎯\u001b[1m\u001b[7m Failed Suites 1 \u001b[27m\u001b[22m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[31m\u001b[1m\u001b[7m FAIL \u001b[27m\u001b[22m\u001b[39m a.test.js \u001b[2m[ a.test.js ]\u001b[22m\n\u001b[31m\u001b[1mError\u001b[22m: Failed to load url ./gone (resolved id: ./gone) in /app/a.test.js. Does the file exist?\u001b[39m\n\u001b[90m \u001b[2m❯\u001b[22m loadAndTransform ../../tools/vitest1/node_modules/vite/dist/node/chunks/dep-BK3b2jBa.js:\u001b[2m51969:17\u001b[22m\u001b[39m\n\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest1/emptyfile": {
+  "code": 1,
+  "stdout": "\n\u001b[7m\u001b[1m\u001b[36m RUN \u001b[39m\u001b[22m\u001b[27m \u001b[36mv1.6.1\u001b[39m \u001b[90m/app\u001b[39m\n\n \u001b[33m❯\u001b[39m a.test.js \u001b[2m (\u001b[22m\u001b[2m0 test\u001b[22m\u001b[2m)\u001b[22m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[2mno tests\u001b[22m\n\u001b[2m   Start at \u001b[22m 09:55:30\n\u001b[2m   Duration \u001b[22m 220ms\u001b[2m (transform 7ms, setup 0ms, collect 2ms, tests 0ms, environment 0ms, prepare 28ms)\u001b[22m\n\n",
+  "stderr": "\u001b[31m⎯⎯⎯⎯⎯⎯\u001b[1m\u001b[7m Failed Suites 1 \u001b[27m\u001b[22m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[31m\u001b[1m\u001b[7m FAIL \u001b[27m\u001b[22m\u001b[39m a.test.js \u001b[2m[ a.test.js ]\u001b[22m\n\u001b[31m\u001b[1mError\u001b[22m: No test suite found in file /app/a.test.js\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest2/none": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[7m\u001b[36m RUN \u001b[39m\u001b[27m\u001b[22m \u001b[36mv2.1.9 \u001b[39m\u001b[90m/app\u001b[39m\n\n",
+  "stderr": "\u001b[2minclude: \u001b[22m\u001b[33m**/*.{test,spec}.?(c|m)[jt]s?(x)\u001b[39m\n\u001b[2mexclude:  \u001b[22m\u001b[33m**/node_modules/**\u001b[2m, \u001b[22m**/dist/**\u001b[2m, \u001b[22m**/cypress/**\u001b[2m, \u001b[22m**/.{idea,git,cache,output,temp}/**\u001b[2m, \u001b[22m**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*\u001b[39m\n\u001b[31m\nNo test files found, exiting with code 1\u001b[39m\n"
+ },
+ "vitest2/allowed": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[7m\u001b[36m RUN \u001b[39m\u001b[27m\u001b[22m \u001b[36mv2.1.9 \u001b[39m\u001b[90m/app\u001b[39m\n\nNo test files found, exiting with code 0\n\n",
+  "stderr": "\u001b[2minclude: \u001b[22m\u001b[33m**/*.{test,spec}.?(c|m)[jt]s?(x)\u001b[39m\n\u001b[2mexclude:  \u001b[22m\u001b[33m**/node_modules/**\u001b[2m, \u001b[22m**/dist/**\u001b[2m, \u001b[22m**/cypress/**\u001b[2m, \u001b[22m**/.{idea,git,cache,output,temp}/**\u001b[2m, \u001b[22m**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*\u001b[39m\n"
+ },
+ "vitest2/pass": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[7m\u001b[36m RUN \u001b[39m\u001b[27m\u001b[22m \u001b[36mv2.1.9 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[32m✓\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m)\u001b[22m\u001b[90m 1\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:31\n\u001b[2m   Duration \u001b[22m 352ms\u001b[2m (transform 10ms, setup 0ms, collect 7ms, tests 1ms, environment 0ms, prepare 51ms)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest2/skipped": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[7m\u001b[36m RUN \u001b[39m\u001b[27m\u001b[22m \u001b[36mv2.1.9 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[2m\u001b[90m↓\u001b[39m\u001b[22m a.test.js \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[2m)\u001b[22m\n\n\u001b[2m Test Files \u001b[22m \u001b[33m1 skipped\u001b[39m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[33m1 skipped\u001b[39m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:32\n\u001b[2m   Duration \u001b[22m 308ms\u001b[2m (transform 14ms, setup 0ms, collect 6ms, tests 0ms, environment 0ms, prepare 68ms)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest2/some": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[7m\u001b[36m RUN \u001b[39m\u001b[27m\u001b[22m \u001b[36mv2.1.9 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[32m✓\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m2 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[90m 1\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[90m (2)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:32\n\u001b[2m   Duration \u001b[22m 251ms\u001b[2m (transform 10ms, setup 0ms, collect 6ms, tests 1ms, environment 0ms, prepare 44ms)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest2/fail": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[7m\u001b[36m RUN \u001b[39m\u001b[27m\u001b[22m \u001b[36mv2.1.9 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[31m❯\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m | \u001b[22m\u001b[31m1 failed\u001b[39m\u001b[2m)\u001b[22m\u001b[90m 2\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m   \u001b[31m×\u001b[31m breaks\u001b[90m 2\u001b[2mms\u001b[22m\u001b[31m\u001b[39m\n\u001b[31m     → no\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:33\n\u001b[2m   Duration \u001b[22m 388ms\u001b[2m (transform 9ms, setup 0ms, collect 5ms, tests 2ms, environment 0ms, prepare 59ms)\u001b[22m\n\n",
+  "stderr": "\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[1m\u001b[7m Failed Tests 1 \u001b[27m\u001b[22m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[31m\u001b[1m\u001b[7m FAIL \u001b[27m\u001b[22m\u001b[39m a.test.js\u001b[2m > \u001b[22mbreaks\n\u001b[31m\u001b[1mError\u001b[22m: no\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.js:\u001b[2m2:30\u001b[22m\u001b[39m\n    \u001b[90m  1| \u001b[39m\u001b[35mimport\u001b[39m { test } \u001b[35mfrom\u001b[39m \u001b[32m'vitest'\u001b[39m\n    \u001b[90m  2| \u001b[39m\u001b[34mtest\u001b[39m(\u001b[32m'breaks'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[35mthrow\u001b[39m \u001b[35mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m'no'\u001b[39m) })\n    \u001b[90m   | \u001b[39m                             \u001b[31m^\u001b[39m\n    \u001b[90m  3| \u001b[39m\n\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest2/load": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[7m\u001b[36m RUN \u001b[39m\u001b[27m\u001b[22m \u001b[36mv2.1.9 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[31m❯\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m0 test\u001b[22m\u001b[2m)\u001b[22m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[2mno tests\u001b[22m\n\u001b[2m   Start at \u001b[22m 09:55:34\n\u001b[2m   Duration \u001b[22m 321ms\u001b[2m (transform 10ms, setup 0ms, collect 0ms, tests 0ms, environment 0ms, prepare 39ms)\u001b[22m\n\n",
+  "stderr": "\u001b[31m⎯⎯⎯⎯⎯⎯\u001b[1m\u001b[7m Failed Suites 1 \u001b[27m\u001b[22m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[31m\u001b[1m\u001b[7m FAIL \u001b[27m\u001b[22m\u001b[39m a.test.js\u001b[2m [ a.test.js ]\u001b[22m\n\u001b[31m\u001b[1mError\u001b[22m: Failed to load url ./gone (resolved id: ./gone) in /app/a.test.js. Does the file exist?\u001b[39m\n\u001b[90m \u001b[2m❯\u001b[22m loadAndTransform ../../tools/vitest2/node_modules/vite/dist/node/chunks/dep-BK3b2jBa.js:\u001b[2m51969:17\u001b[22m\u001b[39m\n\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest2/emptyfile": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[7m\u001b[36m RUN \u001b[39m\u001b[27m\u001b[22m \u001b[36mv2.1.9 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[31m❯\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m0 test\u001b[22m\u001b[2m)\u001b[22m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[2mno tests\u001b[22m\n\u001b[2m   Start at \u001b[22m 09:55:34\n\u001b[2m   Duration \u001b[22m 276ms\u001b[2m (transform 8ms, setup 0ms, collect 2ms, tests 0ms, environment 0ms, prepare 68ms)\u001b[22m\n\n",
+  "stderr": "\u001b[31m⎯⎯⎯⎯⎯⎯\u001b[1m\u001b[7m Failed Suites 1 \u001b[27m\u001b[22m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[31m\u001b[1m\u001b[7m FAIL \u001b[27m\u001b[22m\u001b[39m a.test.js\u001b[2m [ a.test.js ]\u001b[22m\n\u001b[31m\u001b[1mError\u001b[22m: No test suite found in file /app/a.test.js\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest3/none": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[46m RUN \u001b[49m\u001b[22m \u001b[36mv3.2.7 \u001b[39m\u001b[90m/app\u001b[39m\n\n",
+  "stderr": "\u001b[31mNo test files found, exiting with code 1\n\u001b[39m\n\u001b[2minclude: \u001b[22m\u001b[33m**/*.{test,spec}.?(c|m)[jt]s?(x)\u001b[39m\n\u001b[2mexclude:  \u001b[22m\u001b[33m**/node_modules/**\u001b[2m, \u001b[22m**/dist/**\u001b[2m, \u001b[22m**/cypress/**\u001b[2m, \u001b[22m**/.{idea,git,cache,output,temp}/**\u001b[2m, \u001b[22m**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*\u001b[39m\n\n"
+ },
+ "vitest3/allowed": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[46m RUN \u001b[49m\u001b[22m \u001b[36mv3.2.7 \u001b[39m\u001b[90m/app\u001b[39m\n\nNo test files found, exiting with code 0\n\n",
+  "stderr": "\u001b[2minclude: \u001b[22m\u001b[33m**/*.{test,spec}.?(c|m)[jt]s?(x)\u001b[39m\n\u001b[2mexclude:  \u001b[22m\u001b[33m**/node_modules/**\u001b[2m, \u001b[22m**/dist/**\u001b[2m, \u001b[22m**/cypress/**\u001b[2m, \u001b[22m**/.{idea,git,cache,output,temp}/**\u001b[2m, \u001b[22m**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*\u001b[39m\n\n"
+ },
+ "vitest3/pass": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[46m RUN \u001b[49m\u001b[22m \u001b[36mv3.2.7 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[32m✓\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m)\u001b[22m\u001b[32m 1\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:35\n\u001b[2m   Duration \u001b[22m 300ms\u001b[2m (transform 12ms, setup 0ms, collect 9ms, tests 1ms, environment 0ms, prepare 47ms)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest3/skipped": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[46m RUN \u001b[49m\u001b[22m \u001b[36mv3.2.7 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[2m\u001b[90m↓\u001b[39m\u001b[22m a.test.js \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[2m)\u001b[22m\n\n\u001b[2m Test Files \u001b[22m \u001b[33m1 skipped\u001b[39m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[33m1 skipped\u001b[39m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:36\n\u001b[2m   Duration \u001b[22m 297ms\u001b[2m (transform 16ms, setup 0ms, collect 12ms, tests 0ms, environment 0ms, prepare 55ms)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest3/some": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[46m RUN \u001b[49m\u001b[22m \u001b[36mv3.2.7 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[32m✓\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m2 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[32m 1\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[90m (2)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:36\n\u001b[2m   Duration \u001b[22m 318ms\u001b[2m (transform 10ms, setup 0ms, collect 8ms, tests 1ms, environment 0ms, prepare 31ms)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest3/fail": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[46m RUN \u001b[49m\u001b[22m \u001b[36mv3.2.7 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[31m❯\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m | \u001b[22m\u001b[31m1 failed\u001b[39m\u001b[2m)\u001b[22m\u001b[32m 2\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m   \u001b[31m×\u001b[31m breaks\u001b[39m\u001b[32m 2\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m     → no\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:37\n\u001b[2m   Duration \u001b[22m 289ms\u001b[2m (transform 11ms, setup 0ms, collect 8ms, tests 2ms, environment 0ms, prepare 42ms)\u001b[22m\n\n",
+  "stderr": "\n\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Tests 1 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.js\u001b[2m > \u001b[22mbreaks\n\u001b[31m\u001b[1mError\u001b[22m: no\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.js:\u001b[2m2:30\u001b[22m\u001b[39m\n    \u001b[90m  1| \u001b[39m\u001b[35mimport\u001b[39m { test } \u001b[35mfrom\u001b[39m \u001b[32m'vitest'\u001b[39m\n    \u001b[90m  2| \u001b[39m\u001b[34mtest\u001b[39m(\u001b[32m'breaks'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[35mthrow\u001b[39m \u001b[35mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m'no'\u001b[39m) })\n    \u001b[90m   | \u001b[39m                             \u001b[31m^\u001b[39m\n    \u001b[90m  3| \u001b[39m\n\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest3/load": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[46m RUN \u001b[49m\u001b[22m \u001b[36mv3.2.7 \u001b[39m\u001b[90m/app\u001b[39m\n\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[2mno tests\u001b[22m\n\u001b[2m   Start at \u001b[22m 09:55:37\n\u001b[2m   Duration \u001b[22m 235ms\u001b[2m (transform 14ms, setup 0ms, collect 0ms, tests 0ms, environment 0ms, prepare 47ms)\u001b[22m\n\n",
+  "stderr": "\n\u001b[31m⎯⎯⎯⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Suites 1 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.js\u001b[2m [ a.test.js ]\u001b[22m\n\u001b[31m\u001b[1mError\u001b[22m: Cannot find module './gone' imported from '/app/a.test.js'\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.js:\u001b[2m2:1\u001b[22m\u001b[39m\n    \u001b[90m  1| \u001b[39m\u001b[35mimport\u001b[39m { test } \u001b[35mfrom\u001b[39m \u001b[32m'vitest'\u001b[39m\n    \u001b[90m  2| \u001b[39m\u001b[35mimport\u001b[39m \u001b[32m'./gone'\u001b[39m\n    \u001b[90m   | \u001b[39m\u001b[31m^\u001b[39m\n    \u001b[90m  3| \u001b[39m\u001b[34mtest\u001b[39m(\u001b[32m'works'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\n    \u001b[90m  4| \u001b[39m\n\n\u001b[31m\u001b[1mCaused by: Error\u001b[22m: Failed to load url ./gone (resolved id: ./gone) in /app/a.test.js. Does the file exist?\u001b[39m\n\u001b[90m \u001b[2m❯\u001b[22m loadAndTransform ../../tools/vitest3/node_modules/vite/dist/node/chunks/config.js:\u001b[2m22907:33\u001b[22m\u001b[39m\n\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest3/emptyfile": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[46m RUN \u001b[49m\u001b[22m \u001b[36mv3.2.7 \u001b[39m\u001b[90m/app\u001b[39m\n\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[2mno tests\u001b[22m\n\u001b[2m   Start at \u001b[22m 09:55:38\n\u001b[2m   Duration \u001b[22m 386ms\u001b[2m (transform 11ms, setup 0ms, collect 5ms, tests 0ms, environment 0ms, prepare 63ms)\u001b[22m\n\n",
+  "stderr": "\n\u001b[31m⎯⎯⎯⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Suites 1 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.js\u001b[2m [ a.test.js ]\u001b[22m\n\u001b[31m\u001b[1mError\u001b[22m: No test suite found in file /app/a.test.js\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest5/none": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/app\u001b[39m\n\n",
+  "stderr": "\u001b[31mNo test files found, exiting with code 1\n\u001b[39m\n\u001b[2minclude: \u001b[22m\u001b[33m**/*.{test,spec}.?(c|m)[jt]s?(x)\u001b[39m\n\u001b[2mexclude:  \u001b[22m\u001b[33m**/node_modules/**\u001b[2m, \u001b[22m**/.git/**\u001b[39m\n\n"
+ },
+ "vitest5/allowed": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/app\u001b[39m\n\nNo test files found, exiting with code 0\n\n",
+  "stderr": "\u001b[2minclude: \u001b[22m\u001b[33m**/*.{test,spec}.?(c|m)[jt]s?(x)\u001b[39m\n\u001b[2mexclude:  \u001b[22m\u001b[33m**/node_modules/**\u001b[2m, \u001b[22m**/.git/**\u001b[39m\n\n"
+ },
+ "vitest5/pass": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[32m✓\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m)\u001b[22m\u001b[32m 1\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:39\n\u001b[2m   Duration \u001b[22m 192ms\u001b[2m (transform 64%, import 25%, worker 7%, tests 4%)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest5/skipped": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[2m\u001b[90m↓\u001b[39m\u001b[22m a.test.js \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[2m)\u001b[22m\n\n\u001b[2m Test Files \u001b[22m \u001b[33m1 skipped\u001b[39m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[33m1 skipped\u001b[39m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:40\n\u001b[2m   Duration \u001b[22m 150ms\u001b[2m (transform 59%, import 26%, worker 14%)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest5/some": {
+  "code": 0,
+  "stdout": "\n\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[32m✓\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m2 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[32m 1\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[90m (2)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:40\n\u001b[2m   Duration \u001b[22m 140ms\u001b[2m (transform 58%, import 27%, worker 9%, tests 5%)\u001b[22m\n\n",
+  "stderr": ""
+ },
+ "vitest5/fail": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[31m❯\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m | \u001b[22m\u001b[31m1 failed\u001b[39m\u001b[2m)\u001b[22m\u001b[32m 3\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m   \u001b[31m×\u001b[31m breaks\u001b[39m\u001b[32m 2\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m   Start at \u001b[22m 09:55:40\n\u001b[2m   Duration \u001b[22m 183ms\u001b[2m (transform 53%, import 30%, tests 8%, worker 8%)\u001b[22m\n\n",
+  "stderr": "\n\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Tests 1 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.js\u001b[2m > \u001b[22mbreaks\n\u001b[31m\u001b[1mError\u001b[22m: no\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.js:\u001b[2m2:30\u001b[22m\u001b[39m\n    \u001b[90m  1|\u001b[39m \u001b[35mimport\u001b[39m { test } \u001b[35mfrom\u001b[39m \u001b[32m'vitest'\u001b[39m\n    \u001b[90m  2|\u001b[39m \u001b[34mtest\u001b[39m(\u001b[32m'breaks'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[35mthrow\u001b[39m \u001b[35mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m'no'\u001b[39m) })\n    \u001b[90m   |\u001b[39m                              \u001b[31m^\u001b[39m\n    \u001b[90m  3|\u001b[39m\n\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest5/load": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[31m❯\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m0 test\u001b[22m\u001b[2m)\u001b[22m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[2mno tests\u001b[22m\n\u001b[2m   Start at \u001b[22m 09:55:41\n\u001b[2m   Duration \u001b[22m 151ms\u001b[2m (worker 97%, environment 3%)\u001b[22m\n\n",
+  "stderr": "\n\u001b[31m⎯⎯⎯⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Suites 1 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.js\u001b[2m [ a.test.js ]\u001b[22m\n\u001b[31m\u001b[1mError\u001b[22m: Cannot find module './gone' imported from /app/a.test.js\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.js:\u001b[2m2:1\u001b[22m\u001b[39m\n    \u001b[90m  1|\u001b[39m \u001b[35mimport\u001b[39m { test } \u001b[35mfrom\u001b[39m \u001b[32m'vitest'\u001b[39m\n    \u001b[90m  2|\u001b[39m \u001b[35mimport\u001b[39m \u001b[32m'./gone'\u001b[39m\n    \u001b[90m   |\u001b[39m \u001b[31m^\u001b[39m\n    \u001b[90m  3|\u001b[39m \u001b[34mtest\u001b[39m(\u001b[32m'works'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\n    \u001b[90m  4|\u001b[39m\n\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "vitest5/emptyfile": {
+  "code": 1,
+  "stdout": "\n\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/app\u001b[39m\n\n \u001b[31m❯\u001b[39m a.test.js \u001b[2m(\u001b[22m\u001b[2m0 test\u001b[22m\u001b[2m)\u001b[22m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[2mno tests\u001b[22m\n\u001b[2m   Start at \u001b[22m 09:55:41\n\u001b[2m   Duration \u001b[22m 136ms\u001b[2m (transform 54%, import 34%, worker 12%)\u001b[22m\n\n",
+  "stderr": "\n\u001b[31m⎯⎯⎯⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Suites 1 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.js\u001b[2m [ a.test.js ]\u001b[22m\n\u001b[31m\u001b[1mError\u001b[22m: No test suite found in file /app/a.test.js\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\u001b[22m\u001b[39m\n\n"
+ },
+ "mocha11/none": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mError: No test files found\u001b[39m\n"
+ },
+ "mocha11/pass": {
+  "code": 0,
+  "stdout": "\n\n  ✔ works\n\n  1 passing (2ms)\n\n",
+  "stderr": ""
+ },
+ "mocha11/skipped": {
+  "code": 0,
+  "stdout": "\n\n  - later\n\n  0 passing (1ms)\n  1 pending\n\n",
+  "stderr": ""
+ },
+ "mocha11/some": {
+  "code": 0,
+  "stdout": "\n\n  ✔ works\n  - later\n\n  1 passing (1ms)\n  1 pending\n\n",
+  "stderr": ""
+ },
+ "mocha11/fail": {
+  "code": 1,
+  "stdout": "\n\n  1) breaks\n\n  0 passing (2ms)\n  1 failing\n\n  1) breaks:\n     Error: no\n      at Context.<anonymous> (test/a.js:2:30)\n      at process.processImmediate (node:internal/timers:574:21)\n\n\n\n",
+  "stderr": ""
+ },
+ "mocha11/load": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "\n Exception during run: Error: Cannot find module './gone'\nRequire stack:\n- /app/test/a.js\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1591:15)\n    at wrapResolveFilename (node:internal/modules/cjs/loader:1145:27)\n    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1169:10)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1196:12)\n    at Module._load (node:internal/modules/cjs/loader:1368:5)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.require (node:internal/modules/cjs/loader:1701:12)\n    at require (node:internal/modules/helpers:318:16)\n    at Object.<anonymous> (/app/test/a.js:2:1)\n    at Module._compile (node:internal/modules/cjs/loader:1956:14)\n    at Object..js (node:internal/modules/cjs/loader:2096:10)\n    at Module.load (node:internal/modules/cjs/loader:1678:32)\n    at Module._load (node:internal/modules/cjs/loader:1470:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at loadCJSModuleWithModuleLoad (node:internal/modules/esm/translators:376:15)\n    at ModuleWrap.<anonymous> (node:internal/modules/esm/translators:248:9)\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async formattedImport (/app/node_modules/mocha/lib/nodejs/esm-utils.js:10:14)\n    at async Object.requireModule [as requireOrImport] (/app/node_modules/mocha/lib/nodejs/esm-utils.js:105:30)\n    at async exports.loadFilesAsync (/app/node_modules/mocha/lib/nodejs/esm-utils.js:158:20)\n    at async singleRun (/app/node_modules/mocha/lib/cli/run-helpers.js:174:3)\n    at async exports.handler (/app/node_modules/mocha/lib/cli/run.js:389:5) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: [\n    '/app/test/a.js'\n  ]\n}\n"
+ },
+ "mocha11/emptyfile": {
+  "code": 0,
+  "stdout": "\n\n  0 passing (1ms)\n\n",
+  "stderr": ""
+ },
+ "mocha12/none": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mError: No test files found\u001b[39m\n"
+ },
+ "mocha12/pass": {
+  "code": 0,
+  "stdout": "\n\n  \u001b[32m✔\u001b[39m works\n\n  1 passing (2ms)\n\n",
+  "stderr": ""
+ },
+ "mocha12/skipped": {
+  "code": 0,
+  "stdout": "\n\n  - later\n\n  0 passing (2ms)\n  1 pending\n\n",
+  "stderr": ""
+ },
+ "mocha12/some": {
+  "code": 0,
+  "stdout": "\n\n  \u001b[32m✔\u001b[39m works\n  - later\n\n  1 passing (2ms)\n  1 pending\n\n",
+  "stderr": ""
+ },
+ "mocha12/fail": {
+  "code": 1,
+  "stdout": "\n\n  1) breaks\n\n  0 passing (2ms)\n  1 failing\n\n  1) breaks:\n     Error: no\n      at Context.<anonymous> (test/a.js:2:30)\n      at process.processImmediate (node:internal/timers:574:21)\n\n\n\n",
+  "stderr": ""
+ },
+ "mocha12/load": {
+  "code": 1,
+  "stdout": "",
+  "stderr": "\n Exception during run: Error: Cannot find module './gone'\nRequire stack:\n- /app/test/a.js\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1591:15)\n    at wrapResolveFilename (node:internal/modules/cjs/loader:1145:27)\n    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1169:10)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1196:12)\n    at Module._load (node:internal/modules/cjs/loader:1368:5)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.require (node:internal/modules/cjs/loader:1701:12)\n    at require (node:internal/modules/helpers:318:16)\n    at Object.<anonymous> (/app/test/a.js:2:1)\n    at Module._compile (node:internal/modules/cjs/loader:1956:14)\n    at Object..js (node:internal/modules/cjs/loader:2096:10)\n    at Module.load (node:internal/modules/cjs/loader:1678:32)\n    at Module._load (node:internal/modules/cjs/loader:1470:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at loadCJSModuleWithModuleLoad (node:internal/modules/esm/translators:376:15)\n    at ModuleWrap.<anonymous> (node:internal/modules/esm/translators:248:9)\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async formattedImport (/app/node_modules/mocha/lib/nodejs/esm-utils.cjs:11:14)\n    at async Object.requireModule [as requireOrImport] (/app/node_modules/mocha/lib/nodejs/esm-utils.cjs:106:30)\n    at async exports.loadFilesAsync (/app/node_modules/mocha/lib/nodejs/esm-utils.cjs:182:20)\n    at async singleRun (/app/node_modules/mocha/lib/cli/run-helpers.cjs:174:3)\n    at async exports.handler (/app/node_modules/mocha/lib/cli/run.cjs:143:5) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: [\n    '/app/test/a.js'\n  ]\n}\n"
+ },
+ "mocha12/emptyfile": {
+  "code": 0,
+  "stdout": "\n\n  0 passing (1ms)\n\n",
+  "stderr": ""
+ },
+ "playwright1.40-list/none": {
+  "code": 1,
+  "stdout": "Error: No tests found\n\n\n\n\n",
+  "stderr": ""
+ },
+ "playwright1.40-list/allowed": {
+  "code": 0,
+  "stdout": "\n",
+  "stderr": ""
+ },
+ "playwright1.40-dot/none": {
+  "code": 1,
+  "stdout": "\nError: No tests found\n\n\n\n\n\n",
+  "stderr": ""
+ },
+ "playwright1.40-dot/allowed": {
+  "code": 0,
+  "stdout": "\n\n",
+  "stderr": ""
+ },
+ "playwright1.40-line/none": {
+  "code": 1,
+  "stdout": "\u001b[1A\u001b[2KError: No tests found\n\n\n\n\n\n\n\n\u001b[1A\u001b[2K",
+  "stderr": ""
+ },
+ "playwright1.40-line/allowed": {
+  "code": 0,
+  "stdout": "\n\n\u001b[1A\u001b[2K",
+  "stderr": ""
+ },
+ "playwright1.40-list/pass": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n\n  ✓  1 a.spec.js:2:1 › works (9ms)\n\n  1 passed (253ms)\n",
+  "stderr": ""
+ },
+ "playwright1.40-dot/pass": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n·\n  1 passed (237ms)\n",
+  "stderr": ""
+ },
+ "playwright1.40-line/pass": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n\n\u001b[1A\u001b[2K[1/1] a.spec.js:2:1 › works\n\u001b[1A\u001b[2K  1 passed (241ms)\n",
+  "stderr": ""
+ },
+ "playwright1.40-list/skipped": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n\n  -  1 a.spec.js:2:6 › later\n\n  1 skipped\n",
+  "stderr": ""
+ },
+ "playwright1.40-dot/skipped": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n°\n  1 skipped\n",
+  "stderr": ""
+ },
+ "playwright1.40-line/skipped": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n\n\u001b[1A\u001b[2K[1/1] a.spec.js:2:6 › later\n\u001b[1A\u001b[2K  1 skipped\n",
+  "stderr": ""
+ },
+ "playwright1.40-list/some": {
+  "code": 0,
+  "stdout": "\nRunning 2 tests using 1 worker\n\n  ✓  1 a.spec.js:2:1 › works (10ms)\n  -  2 a.spec.js:3:6 › later\n\n  1 skipped\n  1 passed (225ms)\n",
+  "stderr": ""
+ },
+ "playwright1.40-dot/some": {
+  "code": 0,
+  "stdout": "\nRunning 2 tests using 1 worker\n·°\n  1 skipped\n  1 passed (218ms)\n",
+  "stderr": ""
+ },
+ "playwright1.40-line/some": {
+  "code": 0,
+  "stdout": "\nRunning 2 tests using 1 worker\n\n\u001b[1A\u001b[2K[1/2] a.spec.js:2:1 › works\n\u001b[1A\u001b[2K[2/2] a.spec.js:3:6 › later\n\u001b[1A\u001b[2K  1 skipped\n  1 passed (346ms)\n",
+  "stderr": ""
+ },
+ "playwright1.40-list/fail": {
+  "code": 1,
+  "stdout": "\nRunning 1 test using 1 worker\n\n  ✘  1 a.spec.js:2:1 › breaks (10ms)\n\n\n  1) a.spec.js:2:1 › breaks ────────────────────────────────────────────────────────────────────────\n\n    Error: no\n\n      1 | const { test } = require('@playwright/test')\n    > 2 | test('breaks', () => { throw new Error('no') })\n        |                              ^\n      3 |\n\n        at /app/a.spec.js:2:30\n\n  1 failed\n    a.spec.js:2:1 › breaks ─────────────────────────────────────────────────────────────────────────\n",
+  "stderr": ""
+ },
+ "playwright1.40-dot/fail": {
+  "code": 1,
+  "stdout": "\nRunning 1 test using 1 worker\nF\n\n  1) a.spec.js:2:1 › breaks ────────────────────────────────────────────────────────────────────────\n\n    Error: no\n\n      1 | const { test } = require('@playwright/test')\n    > 2 | test('breaks', () => { throw new Error('no') })\n        |                              ^\n      3 |\n\n        at /app/a.spec.js:2:30\n\n  1 failed\n    a.spec.js:2:1 › breaks ─────────────────────────────────────────────────────────────────────────\n",
+  "stderr": ""
+ },
+ "playwright1.40-line/fail": {
+  "code": 1,
+  "stdout": "\nRunning 1 test using 1 worker\n\n\u001b[1A\u001b[2K[1/1] a.spec.js:2:1 › breaks\n\u001b[1A\u001b[2K  1) a.spec.js:2:1 › breaks ────────────────────────────────────────────────────────────────────────\n\n    Error: no\n\n      1 | const { test } = require('@playwright/test')\n    > 2 | test('breaks', () => { throw new Error('no') })\n        |                              ^\n      3 |\n\n        at /app/a.spec.js:2:30\n\n\n\u001b[1A\u001b[2K  1 failed\n    a.spec.js:2:1 › breaks ─────────────────────────────────────────────────────────────────────────\n",
+  "stderr": ""
+ },
+ "playwright1.40-list/load": {
+  "code": 1,
+  "stdout": "Error: Cannot find module './gone'\nRequire stack:\n- /app/a.spec.js\n- /app/node_modules/playwright/lib/transform/transform.js\n- /app/node_modules/playwright/lib/common/config.js\n- /app/node_modules/playwright/lib/reporters/json.js\n- /app/node_modules/playwright/lib/reporters/html.js\n- /app/node_modules/playwright/lib/runner/reporters.js\n- /app/node_modules/playwright/lib/runner/runner.js\n- /app/node_modules/playwright/lib/cli.js\n- /app/node_modules/playwright/cli.js\n- /app/node_modules/@playwright/test/cli.js\n\n   at a.spec.js:2\n\n  1 | const { test } = require('@playwright/test')\n> 2 | require('./gone')\n    | ^\n  3 | test('works', () => {})\n  4 |\n\n    at Object.<anonymous> (/app/a.spec.js:2:1)\nError: No tests found\n\n\n\n\n",
+  "stderr": ""
+ },
+ "playwright1.40-dot/load": {
+  "code": 1,
+  "stdout": "\nError: Cannot find module './gone'\nRequire stack:\n- /app/a.spec.js\n- /app/node_modules/playwright/lib/transform/transform.js\n- /app/node_modules/playwright/lib/common/config.js\n- /app/node_modules/playwright/lib/reporters/json.js\n- /app/node_modules/playwright/lib/reporters/html.js\n- /app/node_modules/playwright/lib/runner/reporters.js\n- /app/node_modules/playwright/lib/runner/runner.js\n- /app/node_modules/playwright/lib/cli.js\n- /app/node_modules/playwright/cli.js\n- /app/node_modules/@playwright/test/cli.js\n\n   at a.spec.js:2\n\n  1 | const { test } = require('@playwright/test')\n> 2 | require('./gone')\n    | ^\n  3 | test('works', () => {})\n  4 |\n\n    at Object.<anonymous> (/app/a.spec.js:2:1)\n\nError: No tests found\n\n\n\n\n\n",
+  "stderr": ""
+ },
+ "playwright1.40-line/load": {
+  "code": 1,
+  "stdout": "\u001b[1A\u001b[2KError: Cannot find module './gone'\nRequire stack:\n- /app/a.spec.js\n- /app/node_modules/playwright/lib/transform/transform.js\n- /app/node_modules/playwright/lib/common/config.js\n- /app/node_modules/playwright/lib/reporters/json.js\n- /app/node_modules/playwright/lib/reporters/html.js\n- /app/node_modules/playwright/lib/runner/reporters.js\n- /app/node_modules/playwright/lib/runner/runner.js\n- /app/node_modules/playwright/lib/cli.js\n- /app/node_modules/playwright/cli.js\n- /app/node_modules/@playwright/test/cli.js\n\n   at a.spec.js:2\n\n  1 | const { test } = require('@playwright/test')\n> 2 | require('./gone')\n    | ^\n  3 | test('works', () => {})\n  4 |\n\n    at Object.<anonymous> (/app/a.spec.js:2:1)\n\n\n\u001b[1A\u001b[2KError: No tests found\n\n\n\n\n\n\n\n\u001b[1A\u001b[2K",
+  "stderr": ""
+ },
+ "playwright1.40-list/emptyfile": {
+  "code": 1,
+  "stdout": "Error: No tests found\n\n\n\n\n",
+  "stderr": ""
+ },
+ "playwright1.40-dot/emptyfile": {
+  "code": 1,
+  "stdout": "\nError: No tests found\n\n\n\n\n\n",
+  "stderr": ""
+ },
+ "playwright1.40-line/emptyfile": {
+  "code": 1,
+  "stdout": "\u001b[1A\u001b[2KError: No tests found\n\n\n\n\n\n\n\n\u001b[1A\u001b[2K",
+  "stderr": ""
+ },
+ "playwright1.66-list/none": {
+  "code": 1,
+  "stdout": "Error: No tests found\n\n",
+  "stderr": ""
+ },
+ "playwright1.66-list/allowed": {
+  "code": 0,
+  "stdout": "\n",
+  "stderr": ""
+ },
+ "playwright1.66-dot/none": {
+  "code": 1,
+  "stdout": "\nError: No tests found\n\n\n",
+  "stderr": ""
+ },
+ "playwright1.66-dot/allowed": {
+  "code": 0,
+  "stdout": "\n\n",
+  "stderr": ""
+ },
+ "playwright1.66-line/none": {
+  "code": 1,
+  "stdout": "Error: No tests found\n\n",
+  "stderr": ""
+ },
+ "playwright1.66-line/allowed": {
+  "code": 0,
+  "stdout": "",
+  "stderr": ""
+ },
+ "playwright1.66-list/pass": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n\n  ✓  1 a.spec.js:2:1 › works (0ms)\n\n  1 passed (272ms)\n",
+  "stderr": ""
+ },
+ "playwright1.66-dot/pass": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n·\n  1 passed (268ms)\n",
+  "stderr": ""
+ },
+ "playwright1.66-line/pass": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n\n[1/1] a.spec.js:2:1 › works\n  1 passed (269ms)\n",
+  "stderr": ""
+ },
+ "playwright1.66-list/skipped": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n\n  -  1 a.spec.js:2:6 › later\n\n  1 skipped\n",
+  "stderr": ""
+ },
+ "playwright1.66-dot/skipped": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n°\n  1 skipped\n",
+  "stderr": ""
+ },
+ "playwright1.66-line/skipped": {
+  "code": 0,
+  "stdout": "\nRunning 1 test using 1 worker\n\n[1/1] a.spec.js:2:6 › later\n  1 skipped\n",
+  "stderr": ""
+ },
+ "playwright1.66-list/some": {
+  "code": 0,
+  "stdout": "\nRunning 2 tests using 1 worker\n\n  ✓  1 a.spec.js:2:1 › works (0ms)\n  -  2 a.spec.js:3:6 › later\n\n  1 skipped\n  1 passed (252ms)\n",
+  "stderr": ""
+ },
+ "playwright1.66-dot/some": {
+  "code": 0,
+  "stdout": "\nRunning 2 tests using 1 worker\n·°\n  1 skipped\n  1 passed (263ms)\n",
+  "stderr": ""
+ },
+ "playwright1.66-line/some": {
+  "code": 0,
+  "stdout": "\nRunning 2 tests using 1 worker\n\n[1/2] a.spec.js:2:1 › works\n[2/2] a.spec.js:3:6 › later\n  1 skipped\n  1 passed (254ms)\n",
+  "stderr": ""
+ },
+ "playwright1.66-list/fail": {
+  "code": 1,
+  "stdout": "\nRunning 1 test using 1 worker\n\n  ✘  1 a.spec.js:2:1 › breaks (1ms)\n\n\n  1) a.spec.js:2:1 › breaks ────────────────────────────────────────────────────────────────────────\n\n    Error: no\n\n      1 | const { test } = require('@playwright/test')\n    > 2 | test('breaks', () => { throw new Error('no') })\n        |                              ^\n      3 |\n        at /app/a.spec.js:2:30\n\n    Error Context: test-results/a-breaks/error-context.md\n\n  1 failed\n    a.spec.js:2:1 › breaks ─────────────────────────────────────────────────────────────────────────\n",
+  "stderr": ""
+ },
+ "playwright1.66-dot/fail": {
+  "code": 1,
+  "stdout": "\nRunning 1 test using 1 worker\nF\n\n  1) a.spec.js:2:1 › breaks ────────────────────────────────────────────────────────────────────────\n\n    Error: no\n\n      1 | const { test } = require('@playwright/test')\n    > 2 | test('breaks', () => { throw new Error('no') })\n        |                              ^\n      3 |\n        at /app/a.spec.js:2:30\n\n    Error Context: test-results/a-breaks/error-context.md\n\n  1 failed\n    a.spec.js:2:1 › breaks ─────────────────────────────────────────────────────────────────────────\n",
+  "stderr": ""
+ },
+ "playwright1.66-line/fail": {
+  "code": 1,
+  "stdout": "\nRunning 1 test using 1 worker\n\n[1/1] a.spec.js:2:1 › breaks\n  1) a.spec.js:2:1 › breaks ────────────────────────────────────────────────────────────────────────\n\n    Error: no\n\n      1 | const { test } = require('@playwright/test')\n    > 2 | test('breaks', () => { throw new Error('no') })\n        |                              ^\n      3 |\n        at /app/a.spec.js:2:30\n\n    Error Context: test-results/a-breaks/error-context.md\n\n\n  1 failed\n    a.spec.js:2:1 › breaks ─────────────────────────────────────────────────────────────────────────\n",
+  "stderr": ""
+ },
+ "playwright1.66-list/load": {
+  "code": 1,
+  "stdout": "Error: Cannot find module './gone'\nRequire stack:\n- /app/a.spec.js\n- /app/node_modules/playwright/lib/common/index.js\n- /app/node_modules/playwright/lib/program.js\n- /app/node_modules/@playwright/test/cli.js\n\n   at a.spec.js:2\n\n  1 | const { test } = require('@playwright/test')\n> 2 | require('./gone')\n    | ^\n  3 | test('works', () => {})\n  4 |\n    at Object.<anonymous> (/app/a.spec.js:2:1)\nError: No tests found\n\n",
+  "stderr": ""
+ },
+ "playwright1.66-dot/load": {
+  "code": 1,
+  "stdout": "\nError: Cannot find module './gone'\nRequire stack:\n- /app/a.spec.js\n- /app/node_modules/playwright/lib/common/index.js\n- /app/node_modules/playwright/lib/program.js\n- /app/node_modules/@playwright/test/cli.js\n\n   at a.spec.js:2\n\n  1 | const { test } = require('@playwright/test')\n> 2 | require('./gone')\n    | ^\n  3 | test('works', () => {})\n  4 |\n    at Object.<anonymous> (/app/a.spec.js:2:1)\n\nError: No tests found\n\n\n",
+  "stderr": ""
+ },
+ "playwright1.66-line/load": {
+  "code": 1,
+  "stdout": "Error: Cannot find module './gone'\nRequire stack:\n- /app/a.spec.js\n- /app/node_modules/playwright/lib/common/index.js\n- /app/node_modules/playwright/lib/program.js\n- /app/node_modules/@playwright/test/cli.js\n\n   at a.spec.js:2\n\n  1 | const { test } = require('@playwright/test')\n> 2 | require('./gone')\n    | ^\n  3 | test('works', () => {})\n  4 |\n    at Object.<anonymous> (/app/a.spec.js:2:1)\n\nError: No tests found\n\n",
+  "stderr": ""
+ },
+ "playwright1.66-list/emptyfile": {
+  "code": 1,
+  "stdout": "Error: No tests found\n\n",
+  "stderr": ""
+ },
+ "playwright1.66-dot/emptyfile": {
+  "code": 1,
+  "stdout": "\nError: No tests found\n\n\n",
+  "stderr": ""
+ },
+ "playwright1.66-line/emptyfile": {
+  "code": 1,
+  "stdout": "Error: No tests found\n\n",
+  "stderr": ""
+ },
+ "pytest/none": {
+  "code": 5,
+  "stdout": "\nno tests ran in 0.00s\n",
+  "stderr": ""
+ },
+ "pytest/pass": {
+  "code": 0,
+  "stdout": ".                                                                        [100%]\n1 passed in 0.00s\n",
+  "stderr": ""
+ },
+ "pytest/skipped": {
+  "code": 0,
+  "stdout": "s                                                                        [100%]\n1 skipped in 0.00s\n",
+  "stderr": ""
+ },
+ "pytest/fail": {
+  "code": 1,
+  "stdout": "F                                                                        [100%]\n=================================== FAILURES ===================================\n____________________________________ test_a ____________________________________\n\n    def test_a():\n>       assert 0\nE       assert 0\n\ntest_a.py:2: AssertionError\n=========================== short test summary info ============================\nFAILED test_a.py::test_a - assert 0\n1 failed in 0.01s\n",
+  "stderr": ""
+ },
+ "pytest/load": {
+  "code": 2,
+  "stdout": "\n==================================== ERRORS ====================================\n__________________________ ERROR collecting test_a.py __________________________\nImportError while importing test module '/app/test_a.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntest_a.py:1: in <module>\n    import gone\nE   ModuleNotFoundError: No module named 'gone'\n=========================== short test summary info ============================\nERROR test_a.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.07s\n",
+  "stderr": ""
+ },
+ "unittest/none": {
+  "code": 5,
+  "stdout": "",
+  "stderr": "\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n"
+ },
+ "unittest/pass": {
+  "code": 0,
+  "stdout": "",
+  "stderr": ".\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n"
+ },
+ "unittest/skipped": {
+  "code": 0,
+  "stdout": "",
+  "stderr": "s\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK (skipped=1)\n"
+ },
+ "tape/pass": {
+  "code": 0,
+  "stdout": "TAP version 13\n# w\nok 1 (unnamed assert)\n\n1..1\n# tests 1\n# pass  1\n\n# ok\n\n",
+  "stderr": ""
+ },
+ "jasmine/pass": {
+  "code": 0,
+  "stdout": "Randomized with seed 85846\nStarted\n.\n\n\n1 spec, 0 failures\nFinished in 0.002 seconds\nRandomized with seed 85846 (jasmine --random=true --seed=85846)\n",
+  "stderr": ""
+ }
+}

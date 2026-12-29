@@ -26,14 +26,13 @@ function frozen<T>(value: T): T {
   return value
 }
 
-vi.mock('yaml', async (original) => {
-  const real = await original<typeof import('yaml')>()
+vi.mock('../src/extract/dependencies/pnpm-lock.js', async (original) => {
+  const real = await original<typeof import('../src/extract/dependencies/pnpm-lock.js')>()
   return {
     ...real,
-    parse: (text: string) => {
-      if (!text.includes('lockfileVersion')) return real.parse(text)
+    parsePnpmLock: (text: string) => {
       parsed.push('pnpm')
-      return frozen(real.parse(text))
+      return frozen(real.parsePnpmLock(text))
     },
   }
 })

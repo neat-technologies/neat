@@ -6,7 +6,7 @@ import path from 'node:path'
 import git from 'isomorphic-git'
 import { execFileSync } from 'node:child_process'
 import { SecurityDiffSchema, type SecurityCard } from '@neat.is/types'
-import { diffSecurityCards, scanDiffLocal } from '../src/security-diff.js'
+import { diffSecurityCards, materializeRef, scanDiffLocal } from '../src/security-diff.js'
 import { buildApi } from '../src/api.js'
 import { scanProjectCves } from '../src/security-scan.js'
 import { extractFromDirectory } from '../src/extract.js'
@@ -122,6 +122,88 @@ describe('scanDiffLocal', () => {
     expect(ids(d.removed).sort()).toEqual(['GHSA-35jh-r3h4-6jhm@shop', 'GHSA-p6mc-m468-83gw@shop'])
     expect(d.removed.every((e) => e.after === null && e.before!.dependency.version === '4.17.15')).toBe(true)
     expect(d.stillPresent).toEqual([])
+  })
+
+  it('says when it could not tell which packages head uses', async () => {
+    const dir = await repo('4.17.21')
+    await fs.writeFile(path.join(dir, 'package-lock.json'), '')
+    const d = await scanDiffLocal(dir, { base: 'main' }, { fetchImpl: osv, env: await env() })
+    expect(SecurityDiffSchema.parse(d)).toEqual(d)
+    expect(d.packagesUnknown).toMatch(/^package-lock\.json could not be read/)
+  })
+
+  it('reads a lockfile past the size limit of other files', async () => {
+    const dir = await repo('4.17.21')
+    await write(dir, '4.17.15', "const _ = require('lodash')\nmodule.exports = () => _.template('x')\n")
+    await fs.appendFile(path.join(dir, 'package-lock.json'), ' '.repeat(3 * 1024 * 1024))
+    await commit(dir, 'large')
+    const d = await scanDiffLocal(dir, { base: 'HEAD~1', head: 'main' }, { fetchImpl: osv, env: await env() })
+    expect(d.packagesUnknown).toBeUndefined()
+    expect(d.introduced).toHaveLength(2)
+  })
+
+  // Two commits of a Python project, the second with `head` on top, and what the diff can't tell.
+  async function unknownBetween(base: Record<string, string>, head: Record<string, string>, links: Record<string, string> = {}): Promise<{ note: string | undefined; packages: number }> {
+    const dir = path.join(await tmp('neat-scan-diff-repo-'), 'app')
+    const git = (...a: string[]) => void execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.symlinks=true', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, stdio: 'ignore' })
+    const put = async (files: Record<string, string>) => {
+      for (const [f, text] of Object.entries(files)) {
+        await fs.mkdir(path.dirname(path.join(dir, f)), { recursive: true })
+        await fs.writeFile(path.join(dir, f), text)
+      }
+      git('add', '-A')
+      git('commit', '-qm', 'x', '--allow-empty')
+    }
+    await fs.mkdir(dir)
+    git('init', '-q')
+    for (const [f, to] of Object.entries(links)) {
+      await fs.mkdir(path.dirname(path.join(dir, f)), { recursive: true })
+      await fs.symlink(to, path.join(dir, f))
+    }
+    await put({ 'main.py': 'x = 1\n', ...base })
+    await put(head)
+    const d = await scanDiffLocal(dir, { base: 'HEAD~1', head: 'HEAD' }, { fetchImpl: osv, env: await env() })
+    return { note: d.packagesUnknown, packages: d.head.inventory }
+  }
+
+  it('names a file too large to be copied once the change altered it', async () => {
+    const large = (c: string): string => `left==1.0.0\n${c.repeat(3 * 1024 * 1024)}`
+    const base = { 'requirements.txt': '-r pins.lst\n', 'pins.lst': large('#') }
+    expect((await unknownBetween(base, { 'main.py': 'x = 2\n' })).note).toBeUndefined()
+    expect((await unknownBetween(base, { 'pins.lst': large(' ') })).note).toMatch(/^pins\.lst could not be read/)
+    expect((await unknownBetween({ ...base, 'pins.lst': 'left==1.0.0\n' }, { 'pins.lst': large('#') })).note).toMatch(/^pins\.lst could not be read/)
+    // A lockfile or a requirements file has a larger limit.
+    expect(await unknownBetween({ 'requirements.txt': 'left==1.0.0\n' }, { 'requirements.txt': `added==1.0.0\n${large('#')}` })).toEqual({ note: undefined, packages: 2 })
+  }, 60_000)
+
+  it('names a link to a file too large to be copied', async () => {
+    const large = (c: string): string => `left==1.0.0\n${c.repeat(3 * 1024 * 1024)}`
+    const base = { 'data/all.lst': large('#') }
+    const links = { 'requirements.txt': 'data/all.lst', 'data/again': 'all.lst' }
+    expect((await unknownBetween(base, { 'data/all.lst': large(' ') }, links)).note).toMatch(/^requirements\.txt could not be read/)
+    expect((await unknownBetween(base, { 'data/all.lst': large(' ') }, { ...links, 'requirements.txt': 'data/again' })).note).toMatch(/^requirements\.txt could not be read/)
+    expect((await unknownBetween(base, { 'main.py': 'x = 2\n' }, links)).note).toBeUndefined()
+  }, 60_000)
+
+  it('copies a commit with two names that differ only in case, one of them a link', async () => {
+    const dir = await tmp('neat-scan-diff-case-')
+    const git = (...a: string[]) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim()
+    git('init', '-q')
+    await fs.writeFile(path.join(dir, 'text'), 'shared.txt')
+    const id = git('hash-object', '-w', 'text')
+    git('update-index', '--add', '--cacheinfo', `100644,${id},requirements.txt`, '--cacheinfo', `120000,${id},Requirements.txt`, '--cacheinfo', `100644,${id},shared.txt`)
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'x')
+    const out = path.join(dir, 'out')
+    const report = await materializeRef(dir, 'HEAD', '', out)
+    // Both on a disk that tells them apart, else one, and the other named.
+    expect((await fs.readdir(out)).length + report.leftOut.size).toBe(3)
+  })
+
+  it('reads a linked requirements file, and names one that leads out of the repository', async () => {
+    const shared = { 'shared/base.txt': 'left==1.0.0\n' }
+    expect(await unknownBetween(shared, { 'shared/base.txt': 'left==1.0.0\nadded==1.0.0\n' }, { 'requirements.txt': 'shared/base.txt' })).toEqual({ note: undefined, packages: 2 })
+    expect(await unknownBetween({ ...shared, 'requirements.txt': '-r base.txt\n' }, { 'shared/base.txt': 'left==1.0.0\nadded==1.0.0\n' }, { 'base.txt': 'shared/base.txt' })).toEqual({ note: undefined, packages: 2 })
+    expect((await unknownBetween({}, { 'main.py': 'x = 2\n' }, { 'requirements.txt': '/somewhere/requirements.txt' })).note).toBeUndefined()
   })
 
   it('a partial fix leaves the advisory 4.17.20 is still affected by in place', async () => {

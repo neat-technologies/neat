@@ -248,7 +248,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         const requests = planned.map((p) => buildOpenApiRequest(p.spec, p.op))
         base.called = planned.length
         base.calledWithStandIns = requests.filter((r) => r.standIn).length
-        const appOptions = { exec, limits, installScripts: options.installScripts }
+        const appOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
         const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => ({
           responses: await sendAll(app, requests.map((r) => r.request)),
           bootMs: app.bootMs,
