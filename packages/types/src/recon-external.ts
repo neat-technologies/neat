@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isIsoTime } from './iso-time.js'
 import { GateStatusSchema } from './gate.js'
 
 // A QA run made outside NEAT and posted to it (recon-external-runs.md, neat#2336): a simulator, device or
@@ -101,9 +102,6 @@ export type ExternalQaCheck = z.infer<typeof ExternalQaCheckSchema>
 
 export const ExternalQaPlatformSchema = z.enum(['ios', 'android', 'web'])
 
-// Seconds may be left out: a runner's clock often prints none.
-const RanAt = z.union([z.iso.datetime({ offset: true }), z.iso.datetime({ offset: true, precision: -1 })])
-
 export const ExternalQaRunSchema = z
   .object({
     runId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/, 'must be 1 to 128 letters, digits, dots, colons, dashes or underscores'),
@@ -117,7 +115,7 @@ export const ExternalQaRunSchema = z
       })
       .strict(),
     device: label(200).optional(),
-    ranAt: z.string().max(40, 'must be a time').refine((t) => RanAt.safeParse(t).success, 'must be an ISO 8601 time with a zone'),
+    ranAt: z.string().max(40, 'must be a time').refine(isIsoTime, 'must be an ISO 8601 time with a zone'),
     link: ExternalQaLinkSchema.optional(),
     checks: z.array(ExternalQaCheckSchema).min(1).max(EXTERNAL_QA_CHECKS_LIMIT, `must be at most ${EXTERNAL_QA_CHECKS_LIMIT}`),
   })
