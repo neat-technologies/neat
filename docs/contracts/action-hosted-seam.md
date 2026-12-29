@@ -44,6 +44,8 @@ The verdict comment is green ("all clear") only when it was checked against prod
 - **Static-only:** no findings, and either the line says `staticOnly: true`, or it counted edges in an environment that isn't production (`production` false or absent: staging, unlabelled traffic, or a host from before the field). The comment says no production traffic was in scope and that it is not a green result, and shows a non-production count for information only. It never says "all clear".
 - **Unverified:** no findings and no evidence line. Absence is never read as static-only ([`evidence-line.md`](./evidence-line.md) §4): the comment says production evidence is unknown, with the verdict's `evidenceAbsent` reason in fixed words when it has one. It is not green either (ADR-282: an unknown never passes).
 
+- **Unread:** what would be green, when base or head holds a file NEAT could not read in full ([`no-regression-gate.md`](./no-regression-gate.md)). The daemon passes those files as `unreadFiles`. In every tier the comment names them, at most five, and says it is not a green result.
+
 A yellow comment carries the same evidence sentence. A red one adds the count when the line has one.
 
 - **Which scope.** The daemon passes the gate verdict's own line, which counts the PR's touched set (evidence-line.md §3). The Action has no verdict from the host, so it passes the project's line from `GET /graph/evidence`, and the comment says "for this project" rather than "what this PR touches".

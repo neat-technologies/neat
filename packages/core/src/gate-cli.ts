@@ -18,7 +18,7 @@ import { gateSuiteFromBase, readReconSuite, resolveReconSuite, suiteDenyWords, s
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
-import { leavesRepository, linksNote } from './copy-links.js'
+import { gitRootAbove, leavesRepository, linksNote } from './copy-links.js'
 import { markWrittenFromTree } from './sandbox/context.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { gateScopeFromEnv, type GateScope } from './sandbox/test-scope.js'
@@ -29,7 +29,7 @@ import { stopSandbox } from './sandbox/cleanup.js'
 import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
 import { readSubject } from './recon-subject.js'
 import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
-import { CopyTooLargeError, materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
+import { CopyTooLargeError, holdsCommit, materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
 
 // `neat gate` (docs/contracts/no-regression-gate.md, cli-surface.md). One verdict and
@@ -418,7 +418,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
       const baseDir = path.resolve(cwd, base!)
       const headDir = path.resolve(cwd, head!)
       const providers = await providersFor(baseDir, headDir)
-      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers, ...(deadline !== undefined ? { deadline } : {}) }))
+      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers, headHoldsBase: () => checkoutHoldsBase(baseDir, headDir), ...(deadline !== undefined ? { deadline } : {}) }))
     } catch {
       // No provider, parser or filesystem exception may leak source. An unbuildable
       // graph is reported as unavailable (no verdict), which fails closed.
@@ -430,6 +430,13 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
     return verdict.passed ? 0 : 1
   }
   return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err, deadline })
+}
+
+/** The same question for two checkouts, asked of the repository head is in. */
+async function checkoutHoldsBase(baseDir: string, headDir: string): Promise<boolean> {
+  const [baseRoot, headRoot] = [await gitRootAbove(baseDir), await gitRootAbove(headDir)]
+  if (!baseRoot || !headRoot || baseRoot === headRoot) return false
+  return holdsCommit(headRoot, 'HEAD', await resolveRevision(baseRoot, 'HEAD'))
 }
 
 async function runRefForm(a: {
@@ -520,7 +527,7 @@ async function runRefForm(a: {
       try {
         markWrittenFromTree(dir)
         const r = await materializeRef(repoRoot, sha, subdir, dir, full)
-        markWrittenFromTree(dir, r.linksLeftOut)
+        markWrittenFromTree(dir, r.linksLeftOut, r.leftOut)
         linksLeftOut.push(...r.linksLeftOut)
       } catch (e) {
         if (!(e instanceof CopyTooLargeError)) throw e
@@ -548,6 +555,7 @@ async function runRefForm(a: {
       a.gate({
         baseDir,
         headDir,
+        headHoldsBase: () => holdsCommit(repoRoot, headSha ?? 'HEAD', baseSha),
         gate: a.gateInput,
         providers,
         onEvaluated: (e) => void (evaluated = e),

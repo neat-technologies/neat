@@ -405,6 +405,24 @@ test('fetchEvidence reads the host evidence line, and anything else is unknown',
   }
 })
 
+test('a file that could not be read in full is named in every tier, and is never green', () => {
+  const removed = { ...emptyDelta, routesRemoved: ['GET /legacy'] }
+  const files = { unreadFiles: ['.gitignore', 'k8s/a`b\n.yaml'] }
+  const each = [
+    [renderVerdict({ ...cleanDiff, ...files, evidence: line(12) }), 'unread'],
+    [renderVerdict({ ...cleanDiff, ...files, evidence: line(0) }), 'static-only'],
+    [renderVerdict({ ...cleanDiff, ...files }), 'unverified'],
+    [renderVerdict({ graph: emptyGraph, delta: removed, ...files, evidence: line(4) }), 'yellow'],
+    [renderVerdict(redInputs({ ...files, evidence: line(1) })), 'red'],
+  ]
+  for (const [{ tier, body }, expected] of each) {
+    assert.equal(tier, expected)
+    assert.ok(body.includes('**Not everything was read.** NEAT could not read all of `.gitignore`, `k8s/a?b?.yaml`, so'))
+    assert.ok(!body.includes('all clear') && !body.includes('\u2014'))
+  }
+  assert.equal(renderVerdict({ ...cleanDiff, evidence: line(12) }).tier, 'green')
+})
+
 // Customers read this comment on every pull request; it carries no em-dash (neat#2443).
 test('no tier, tone or fallback writes an em-dash into the comment', () => {
   const base = loadGraph(path.join(dir, 'fixtures/base.graph.json'))

@@ -32,6 +32,7 @@ import { statSync } from 'node:fs'
 import path from 'node:path'
 import type { SecurityCard, SecurityDiff, SecurityScanResult } from '@neat.is/types'
 import { extractFromDirectory } from './extract.js'
+import { requireEveryPattern } from './extract/errors.js'
 import { makeGraph } from './graph.js'
 import { scanProjectCves, type ScanOptions } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
@@ -106,7 +107,7 @@ function toScanOpts(o: SecurityEngineOptions): ScanOptions {
 
 const realScan: SecurityScanFn = async (target, opts) => {
   const graph = makeGraph()
-  await extractFromDirectory(graph, target, { announce: false, scope: 'security' })
+  requireEveryPattern(await extractFromDirectory(graph, target, { announce: false, scope: 'security' }))
   // The scratch graph is this run's own, so it loads the matched dependencies'
   // code itself, the step the daemon's dependency-code loop runs, and grades as
   // far as the daemon does (dependency-inventory.md §5).
@@ -182,6 +183,7 @@ function humanScan(r: SecurityScanResult): string[] {
 function humanDiff(r: SecurityDiff): string[] {
   const asOf = r.asOf ? `, as of ${r.asOf}` : ''
   const lines = [
+    ...(r.packagesUnknown ? [`neat security: not everything could be checked. ${r.packagesUnknown}`] : []),
     `neat security: ${r.introduced.length} introduced, ${r.removed.length} removed, ` +
       `${r.stillPresent.length} still present (base ${r.base.ref} to head ${r.head.ref}; ` +
       `advisories: ${r.advisories}${asOf}).`,
@@ -284,10 +286,12 @@ export async function runSecurityCommand(argv: string[], deps: SecurityCliDeps =
     const appliedOut = applied.flatMap((a) => (a.outcome.applied ? [{ dependencyId: a.dependencyId, edits: a.outcome.edits }] : []))
     // Re-verify against HEAD; a project that is not a git checkout cannot be
     // diffed, which is a reported limit, not a failed fix.
+    let unknown: string | undefined
     let reverify: { removed: number; introduced: number; stillPresent: number; cleared: boolean } | undefined
     try {
       const d = await diff(target, { base: 'HEAD' }, engineOpts)
-      reverify = { removed: d.removed.length, introduced: d.introduced.length, stillPresent: d.stillPresent.length, cleared: d.introduced.length === 0 && d.removed.length > 0 }
+      unknown = d.packagesUnknown
+      reverify = { removed: d.removed.length, introduced: d.introduced.length, stillPresent: d.stillPresent.length, cleared: d.introduced.length === 0 && d.removed.length > 0 && !d.packagesUnknown }
     } catch (e) {
       err(`neat security fix: applied ${appliedOut.length}, but could not re-verify: ${(e as Error).message}`)
     }
@@ -296,6 +300,7 @@ export async function runSecurityCommand(argv: string[], deps: SecurityCliDeps =
       out(`neat security fix: applied ${appliedOut.length} fix${appliedOut.length === 1 ? '' : 'es'}, ${skipped.length} not auto-fixable.`)
       for (const a of appliedOut) out(`  fixed ${a.dependencyId}`)
       if (reverify) out(`  re-verify: ${reverify.removed} removed, ${reverify.introduced} introduced, ${reverify.stillPresent} still present`)
+      if (unknown) out(`  not everything could be checked: ${unknown}`)
     }
     return 0
   }

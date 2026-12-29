@@ -2,6 +2,7 @@ import path from 'node:path'
 import { infraId } from '@neat.is/types'
 import { resolveJsImport } from '../imports.js'
 import { lineOf, snippet, toPosix, type ExternalEndpoint, type SourceFile } from './shared.js'
+import { closedSpans, forwardFinder } from '../linear-scan.js'
 
 // MongoDB collection call sites (ADR-147 in-file, ADR-149 cross-file). The
 // collection-grained analog of calls/supabase.ts: it names the collection a file
@@ -240,14 +241,46 @@ function parseDestructure(inner: string, specifier: string, out: ImportBinding[]
   }
 }
 
+// Each `import <clause> from '<specifier>'`, with the clause on one line. The first quote or
+// semicolon after `import` has to be the specifier's opening quote, so it is looked for once.
+function* esmImports(content: string): Generator<{ clause: string; spec: string }> {
+  const head = /import\s+/g
+  const mark = /[;'"`]/g
+  const nextNewline = forwardFinder(content, '\n')
+  let at = -1
+  let clauseEnd = -1
+  let specEnd = -1
+  for (let m = head.exec(content); m; m = head.exec(content)) {
+    const from = head.lastIndex
+    if (at < from) {
+      mark.lastIndex = from
+      at = mark.exec(content)?.index ?? content.length
+      if (at === content.length) return
+      let i = at
+      while (i > from && /\s/.test(content[i - 1]!)) i--
+      const word = i - 4
+      i = word
+      while (i > from && /\s/.test(content[i - 1]!)) i--
+      const isFrom = content[at] !== ';' && word > from && i < word && content.startsWith('from', word)
+      clauseEnd = isFrom ? i : -1
+      if (isFrom) {
+        const quote = /['"`]/g
+        quote.lastIndex = at + 1
+        specEnd = quote.exec(content)?.index ?? -1
+      }
+    }
+    if (clauseEnd <= from || specEnd <= at + 1) continue
+    const newline = nextNewline(from)
+    if (newline !== -1 && newline < clauseEnd) continue
+    yield { clause: content.slice(from, clauseEnd), spec: content.slice(at + 1, specEnd) }
+    head.lastIndex = specEnd + 1
+  }
+}
+
 function parseImportBindings(content: string): ImportBinding[] {
   const out: ImportBinding[] = []
 
-  const esm = /import\s+([^;'"`\n]+?)\s+from\s*['"`]([^'"`]+)['"`]/g
-  let m: RegExpExecArray | null
-  while ((m = esm.exec(content)) !== null) {
-    const clause = m[1]!.trim()
-    const spec = m[2]!
+  for (const { clause, spec } of esmImports(content)) {
     const ns = /^\*\s+as\s+(\w+)$/.exec(clause)
     if (ns) {
       out.push({ local: ns[1]!, kind: 'namespace', specifier: spec })
@@ -259,12 +292,19 @@ function parseImportBindings(content: string): ImportBinding[] {
     if (def && !clause.startsWith('{')) out.push({ local: def[1]!, kind: 'default', specifier: spec })
   }
 
-  const cjs = /(?:const|let|var)\s+(\{[^}]*\}|\w+)\s*=\s*require\(\s*['"`]([^'"`]+)['"`]\s*\)/g
-  while ((m = cjs.exec(content)) !== null) {
-    const lhs = m[1]!
-    const spec = m[2]!
-    if (lhs.startsWith('{')) parseDestructure(lhs.slice(1, -1), spec, out)
-    else out.push({ local: lhs, kind: 'whole', specifier: spec }) // require() default IS module.exports
+  // `{ … }` is read to its close; the rest of the statement decides.
+  const named = closedSpans(content, /(?:const|let|var)\s+\{/g, '}', /\}\s*=\s*require\(\s*['"`]([^'"`]+)['"`]\s*\)/y)
+  const whole = content.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"`]([^'"`]+)['"`]\s*\)/g)
+  const requires = [
+    ...[...named].map((s) => ({ start: s.start, end: s.end, spec: s.tail![1]!, inner: s.body, local: '' })),
+    ...[...whole].map((m) => ({ start: m.index, end: m.index + m[0].length, spec: m[2]!, inner: null, local: m[1]! })),
+  ].sort((a, b) => a.start - b.start)
+  let past = 0
+  for (const r of requires) {
+    if (r.start < past) continue
+    past = r.end
+    if (r.inner !== null) parseDestructure(r.inner, r.spec, out)
+    else out.push({ local: r.local, kind: 'whole', specifier: r.spec }) // require() default IS module.exports
   }
 
   return out
