@@ -87,6 +87,15 @@ function isFirestoreClientFactory(node: Parser.SyntaxNode | null): boolean {
   return false
 }
 
+// The variable a declarator binds to a Firestore client factory, awaited or not.
+function firestoreClientVar(node: Parser.SyntaxNode): string | null {
+  if (node.type !== 'variable_declarator') return null
+  const name = node.childForFieldName('name')
+  let value = node.childForFieldName('value')
+  if (value?.type === 'await_expression') value = namedChildren(value)[0] ?? null
+  return name?.type === 'identifier' && isFirestoreClientFactory(value) ? name.text : null
+}
+
 // Variables assigned from a Firestore client factory in this file, e.g.
 // `const db = getFirestore(app)` / `const db = admin.firestore()`. We scope the
 // `collection(db, …)` and `db.collection(…)` matching to these so an unrelated
@@ -95,14 +104,8 @@ function isFirestoreClientFactory(node: Parser.SyntaxNode | null): boolean {
 function firestoreClientVars(root: Parser.SyntaxNode): Set<string> {
   const vars = new Set<string>()
   const walk = (node: Parser.SyntaxNode): void => {
-    if (node.type === 'variable_declarator') {
-      const name = node.childForFieldName('name')
-      let value = node.childForFieldName('value')
-      if (value?.type === 'await_expression') value = namedChildren(value)[0] ?? null
-      if (name?.type === 'identifier' && isFirestoreClientFactory(value)) {
-        vars.add(name.text)
-      }
-    }
+    const client = firestoreClientVar(node)
+    if (client) vars.add(client)
     for (const c of namedChildren(node)) walk(c)
   }
   walk(root)
@@ -445,12 +448,8 @@ export function firestoreEndpointsFromFile(
 function exportedFirestoreClients(root: Parser.SyntaxNode): Set<string> {
   const out = new Set<string>()
   const collect = (node: Parser.SyntaxNode): void => {
-    if (node.type === 'variable_declarator') {
-      const name = node.childForFieldName('name')
-      let value = node.childForFieldName('value')
-      if (value?.type === 'await_expression') value = namedChildren(value)[0] ?? null
-      if (name?.type === 'identifier' && isFirestoreClientFactory(value)) out.add(name.text)
-    }
+    const client = firestoreClientVar(node)
+    if (client) out.add(client)
     for (const c of namedChildren(node)) collect(c)
   }
   const walk = (node: Parser.SyntaxNode): void => {

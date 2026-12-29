@@ -239,15 +239,32 @@ export function scanCoverage(): ScanCoverage | undefined {
   }
 }
 
-/** Record files a pass refused as past a limit in safe-parse.ts, for `scanCoverage`. */
+/** Record files a pass could not read in full (errors.ts, refusedFilesOf), for `scanCoverage`. */
 export function noteRefusedFiles(files: readonly string[]): void {
   for (const f of files) state.refused.add(f)
 }
 
-/** One line naming files past a limit, at most five of them. */
-export function refusedNote(files: readonly string[]): string {
-  const more = files.length > 5 ? `, and ${files.length - 5} more` : ''
-  return `${files.length} file(s) past NEAT's reading limits were not read: ${files.slice(0, 5).join(', ')}${more}`
+function atMostFive(files: readonly string[]): string {
+  return `${files.slice(0, 5).join(', ')}${files.length > 5 ? `, and ${files.length - 5} more` : ''}`
+}
+
+/**
+ * One line naming the files NEAT could not read in full, at most five of them. `fixed` are those
+ * the change itself put right: the run stays unknown, since base's graph is short of what they say,
+ * and the owner is told that the next run won't be.
+ */
+export function refusedNote(files: readonly string[], fixed: readonly string[] = []): string {
+  const some = fixed.length > 0 && fixed.length < files.length ? `; merging this change fixes ${atMostFive(fixed)}` : allFixed(files, fixed)
+  return `${files.length} file(s) hold something NEAT could not read: ${atMostFive(files)}${some}`
+}
+
+/** The same without the names, for a hosted run, which keeps a condition's coverage note and not its detail. */
+export function refusedCount(files: readonly string[], fixed: readonly string[] = []): string {
+  return `${files.length} file(s) hold something NEAT could not read${allFixed(files, fixed)}`
+}
+
+function allFixed(files: readonly string[], fixed: readonly string[]): string {
+  return fixed.length === files.length ? `; merging this change fixes ${files.length === 1 ? 'it' : 'them'}` : ''
 }
 
 /**

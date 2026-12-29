@@ -22,6 +22,10 @@ const LEVEL_TEXT = {
   present: 'in the lockfile only',
 }
 
+// A package name or path in a sentence, as code: `@scope/name` on its own is read as a mention.
+export const codeNames = (text) =>
+  String(text).replace(/`[^`]*`|[^\s():,;`]*[@/][^\s():,;`]*[^\s():,;.`]/g, (m) => (m.startsWith('`') ? m : `\`${m}\``))
+
 const MAX_LISTED = 15
 const MAX_IMPORTERS = 3
 
@@ -242,12 +246,15 @@ export function renderSecurity(result) {
 
     if (introduced.length) {
       L.push(`### NEAT security: this PR introduces ${countText(introduced)}`)
+    } else if (result.packagesUnknown) {
+      L.push('### NEAT security: not every dependency could be checked')
     } else if (still.length) {
       L.push('### NEAT security: no new known vulnerabilities in imported dependencies')
     } else {
       L.push(unknownHeadline(result) ?? '### NEAT security: no known vulnerabilities in imported dependencies')
     }
     L.push('')
+    if (result.packagesUnknown) L.push(`${codeNames(result.packagesUnknown)} Zero findings says nothing of what was not looked up.`, '')
     unknownSection(L, result)
     // One upgrade per package for everything still open at head, introduced or not.
     const covered = fixSection(L, [...introduced, ...still])
@@ -279,7 +286,7 @@ export function renderSecurity(result) {
     // advisory is limited to an OS this service doesn't build for (§2e), is listed but
     // never fails the check.
     const gating = introduced.filter((c) => c.reachability?.level !== 'precondition-unmet' && c.reachability?.platform?.applies !== false).length
-    return { marker: SECURITY_MARKER, body: L.join('\n'), introduced: gating, present: still.length, checked: true }
+    return { marker: SECURITY_MARKER, body: L.join('\n'), introduced: gating, present: still.length, checked: true, unknown: Boolean(result.packagesUnknown) }
   }
 
   // Head-only scan: what the code pulls in now, new or not.
@@ -309,9 +316,10 @@ export function renderSecurity(result) {
 
 /**
  * Whether the gate fails the check. Only `fail` mode ever does, and only on a
- * reachable vulnerability this PR introduced: a head-only scan can't attribute
+ * reachable vulnerability this PR introduced, or when the engine couldn't tell which
+ * packages the PR uses: a head-only scan can't attribute
  * anything to the PR, so it never fails a check on its own.
  */
 export function securityGateFails(rendered, mode) {
-  return mode === 'fail' && rendered.checked && typeof rendered.introduced === 'number' && rendered.introduced > 0
+  return mode === 'fail' && rendered.checked && typeof rendered.introduced === 'number' && (rendered.introduced > 0 || rendered.unknown === true)
 }

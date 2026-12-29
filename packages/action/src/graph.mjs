@@ -179,6 +179,19 @@ export function blastRadius(graph, nodeId, maxDepth = 10) {
   return dependents
 }
 
+// One changed file's line in a blast radius section: the files that depend on it.
+function dependentsLine(graph, file) {
+  const deps = blastRadius(graph, file)
+    .filter((d) => d.startsWith('file:'))
+    .map(shortId)
+  return (
+    '- ' +
+    fence(shortId(file)) +
+    ' → depended on by ' +
+    (deps.length ? deps.map(fence).join(', ') : '_nothing else in-repo_')
+  )
+}
+
 // Render the sticky comment. `changedFiles` are FileNode ids (from git ∩ graph);
 // `connected` flips the footer to the fused-tier message.
 export function renderComment({
@@ -210,17 +223,7 @@ export function renderComment({
   const filesInGraph = changedFiles.filter((f) => graph.nodes.has(f))
   if (filesInGraph.length) {
     L.push('', '**Blast radius**')
-    for (const f of filesInGraph) {
-      const deps = blastRadius(graph, f)
-        .filter((d) => d.startsWith('file:'))
-        .map(shortId)
-      L.push(
-        '- ' +
-          fence(shortId(f)) +
-          ' → depended on by ' +
-          (deps.length ? deps.map(fence).join(', ') : '_nothing else in-repo_'),
-      )
-    }
+    L.push(...filesInGraph.map((f) => dependentsLine(graph, f)))
   }
 
   if (divergences.length) {
@@ -311,6 +314,7 @@ const FUSION_NOTE =
 const NOT_CHECKED_COPY = {
   'static-only': '## ⚪ NEAT: static-only check',
   unverified: '## ⚪ NEAT: production evidence unknown',
+  unread: '## ⚪ NEAT: not every file could be read',
 }
 
 const STATIC_NOTE =
@@ -372,6 +376,17 @@ function evidenceNote({ evidence, evidenceAbsent, evidenceScope }) {
     kind: 'static-only',
     line: `**Static-only check.** ${none}${info}, so nothing here was checked against production. This is not a green result.`,
   }
+}
+
+// The files NEAT could not read in full, on base or head, and the blank line after them.
+function unreadNote(files) {
+  if (files.length === 0) return []
+  const shown = files.slice(0, 5).map((f) => fence(f.replace(/[`\p{Cc}]/gu, '?').slice(0, 200))).join(', ')
+  const more = files.length > 5 ? ` and ${files.length - 5} more` : ''
+  return [
+    `**Not everything was read.** NEAT could not read all of ${shown}${more}, so it may have missed something here. This is not a green result.`,
+    '',
+  ]
 }
 
 const TONE_COPY = {
@@ -444,9 +459,11 @@ export function renderVerdict({
   evidence,
   evidenceAbsent,
   evidenceScope = 'pr',
+  unreadFiles = [],
 }) {
   const copy = TONE_COPY[tone] ?? TONE_COPY.loud
   const checked = evidenceNote({ evidence, evidenceAbsent, evidenceScope })
+  const unread = unreadNote(unreadFiles)
 
   // Dedupe: a removed route/table that is an observed break is a 🔴 finding, so
   // don't also list it as a 🟠 static "removed reference."
@@ -492,7 +509,9 @@ export function renderVerdict({
       : findings.length > 0
         ? 'yellow'
         : checked.kind === 'checked'
-          ? 'green'
+          ? unread.length > 0
+            ? 'unread'
+            : 'green'
           : checked.kind
 
   const actionLinks = []
@@ -515,15 +534,16 @@ export function renderVerdict({
     return { marker: MARKER, body: L.join('\n'), tier }
   }
 
-  if (tier === 'static-only' || tier === 'unverified') {
+  if (tier === 'static-only' || tier === 'unverified' || tier === 'unread') {
     L.push(
       NOT_CHECKED_COPY[tier],
       '',
       checked.line,
       '',
+      ...unread,
       'The static check found no new divergences and no removed routes or tables.',
       '',
-      STATIC_NOTE,
+      tier === 'unread' ? FUSION_NOTE : STATIC_NOTE,
     )
     return { marker: MARKER, body: L.join('\n'), tier }
   }
@@ -543,7 +563,7 @@ export function renderVerdict({
     if (actionLinks.length) L.push('', ...actionLinks)
     // A yellow verdict says what it was checked against too: its findings may be
     // all there is only because no production traffic was in scope.
-    L.push('', checked.line, '', checked.kind === 'checked' ? FUSION_NOTE : STATIC_NOTE)
+    L.push('', ...unread, checked.line, '', checked.kind === 'checked' ? FUSION_NOTE : STATIC_NOTE)
     return { marker: MARKER, body: L.join('\n'), tier }
   }
 
@@ -572,23 +592,14 @@ export function renderVerdict({
   const filesInGraph = (changedFiles ?? []).filter((f) => graph?.nodes?.has(f))
   if (filesInGraph.length) {
     L.push('', '**Blast radius (in-repo)**')
-    for (const f of filesInGraph) {
-      const deps = blastRadius(graph, f)
-        .filter((d) => d.startsWith('file:'))
-        .map(shortId)
-      L.push(
-        '- ' +
-          fence(shortId(f)) +
-          ' → depended on by ' +
-          (deps.length ? deps.map(fence).join(', ') : '_nothing else in-repo_'),
-      )
-    }
+    L.push(...filesInGraph.map((f) => dependentsLine(graph, f)))
   }
   L.push('', '</details>')
   if (actionLinks.length) L.push('', ...actionLinks)
   // A red verdict rests on observed breaks, so it says how much production
   // evidence was in scope only when the line has a count to give.
   if (checked.kind === 'checked') L.push('', checked.line)
+  if (unread.length > 0) L.push('', unread[0])
   L.push('', FUSION_NOTE)
   return { marker: MARKER, body: L.join('\n'), tier }
 }

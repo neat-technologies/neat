@@ -69,6 +69,7 @@ import {
   type DroppedExtractedEdge,
 } from './errors.js'
 import path from 'node:path'
+import type { PackageCoverage } from './dependencies/coverage.js'
 import { retireExtractedEdgesByMissingFile } from './retire.js'
 import { setExtractionSource } from './calls/shared.js'
 import { declaringGraph } from './declare.js'
@@ -79,6 +80,7 @@ import {
   type SourceCommit,
 } from './source-baseline.js'
 import { noteRefusedFiles } from './scan-guard.js'
+import { clearIgnoreCache } from './gitignore.js'
 
 export interface ExtractResult {
   nodesAdded: number
@@ -93,6 +95,9 @@ export interface ExtractResult {
   // The files among them that were past a limit in safe-parse.ts, relative to the scan. What they
   // declare is missing from the graph, so a check over it can't pass (no-regression-gate.md §3).
   refusedFiles: string[]
+  // What each service's manifest declares and whether its lockfile resolves it (dependency-inventory.md §3),
+  // for a check that has to know which packages a change uses.
+  packageCoverage: PackageCoverage[]
   // #140 — count of EXTRACTED edges retired this pass because their
   // evidence.file no longer exists on disk. Zero on a clean pass; non-zero
   // means the snapshot was carrying ghosts from deleted source.
@@ -181,10 +186,12 @@ export function extractFromDirectory(
   const pass = passQueue.then(async () => {
     const sourceGeneration = beginSourceExtraction(graph, opts.source, opts.sourceCommit)
     let result: ExtractResult | undefined
+    clearIgnoreCache()
     try {
       result = await runExtractionPass(graph, scanPath, opts)
       return result
     } finally {
+      clearIgnoreCache()
       finishSourceExtraction(graph, sourceGeneration, opts.source, opts.sourceCommit,
         result ?? { extractionErrors: 1, skippedFiles: 0 })
     }
@@ -496,6 +503,7 @@ async function runCountedExtractionPass(
     extractionErrors: errorEntries.length,
     errorEntries,
     refusedFiles,
+    packageCoverage: depPhase.coverage,
     ghostsRetired,
     extractedDropped: droppedEntries.length,
     droppedEntries,
