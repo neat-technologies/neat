@@ -29,7 +29,7 @@ import {
   type RouteNode,
   isPageRoute,
 } from '@neat.is/types'
-import type { ZodIssue } from 'zod'
+import type { z } from 'zod'
 import type { NeatGraph } from './graph.js'
 import { redactAndClip, redactEmails, redactSecretValues } from './credential-scrub.js'
 import { canonicalizeTemplate, normalizePathTemplate } from './identity/route.js'
@@ -42,13 +42,19 @@ export type ExternalQaParsed = { run: ExternalQaRun } | { refused: string }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
+function valueAt(body: unknown, at: readonly PropertyKey[]): unknown {
+  return at.reduce<unknown>((v, key) => (typeof v === 'object' && v !== null ? (v as Record<PropertyKey, unknown>)[key] : undefined), body)
+}
+
 // One zod issue in a sentence. The field is named by its place in the schema, and nothing that was sent is
 // quoted: zod's own enum and unknown-key messages do, so those are worded here.
-function issueText(issue: ZodIssue): string {
-  const at = issue.path.map((p, i) => (typeof p === 'number' ? `[${p}]` : `${i ? '.' : ''}${p}`)).join('') || 'the run'
+function issueText(issue: z.core.$ZodIssue, body: unknown): string {
+  const at = issue.path.map((p, i) => (typeof p === 'number' ? `[${p}]` : `${i ? '.' : ''}${String(p)}`)).join('') || 'the run'
   if (issue.code === 'unrecognized_keys') return `${at} has a field NEAT doesn't take`
-  if (issue.code === 'invalid_enum_value') return `${at} must be one of ${issue.options.join(', ')}`
-  if (issue.code === 'invalid_type') return issue.received === 'undefined' ? `${at} is missing` : `${at} must be a ${issue.expected}`
+  if (issue.code === 'invalid_type' || issue.code === 'invalid_value') {
+    if (valueAt(body, issue.path) === undefined) return `${at} is missing`
+    return issue.code === 'invalid_value' ? `${at} must be one of ${issue.values.map(String).join(', ')}` : `${at} must be a ${issue.expected}`
+  }
   return `${at} ${issue.message}`
 }
 
@@ -99,14 +105,14 @@ export function parseExternalQaRun(body: unknown, now: number = Date.now()): Ext
     return { refused: 'the run has no checks, so it says nothing about the build: send at least one' }
   }
   const parsed = ExternalQaRunSchema.safeParse(body)
-  if (!parsed.success) return { refused: issueText(parsed.error.issues[0]!) }
+  if (!parsed.success) return { refused: issueText(parsed.error.issues[0]!, body) }
   const run = parsed.data
   if (Date.parse(run.ranAt) > now + EXTERNAL_QA_CLOCK_SKEW_MS) return { refused: 'ranAt is in the future' }
 
   const kept: string[] = [run.runId, ...[run.link, ...run.checks.flatMap((c) => [c.log, c.screenshot])].filter((l): l is string => l !== undefined)]
   if (kept.some((s) => redactSecretValues(s) !== s)) return { refused: 'the run id or a link holds something that looks like a credential' }
 
-  const clean = ExternalQaRunSchema.safeParse({
+  const scrubbed = {
     runId: run.runId,
     source: cleanLabel(run.source, 100),
     build: {
@@ -119,8 +125,9 @@ export function parseExternalQaRun(body: unknown, now: number = Date.now()): Ext
     ranAt: run.ranAt,
     ...(run.link ? { link: run.link } : {}),
     checks: run.checks.map(cleanCheck),
-  })
-  if (!clean.success) return { refused: issueText(clean.error.issues[0]!) }
+  }
+  const clean = ExternalQaRunSchema.safeParse(scrubbed)
+  if (!clean.success) return { refused: issueText(clean.error.issues[0]!, scrubbed) }
   const seen = new Set<string>()
   for (const [i, c] of clean.data.checks.entries()) {
     if (seen.has(c.name)) return { refused: `checks[${i}].name is the same as an earlier check's: each check is named once` }

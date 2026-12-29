@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isIsoTime } from './iso-time.js'
 import { GateStatusSchema } from './gate.js'
 
 // A QA run made outside NEAT and posted to it (recon-external-runs.md, neat#2336): a simulator, device or
@@ -79,7 +80,7 @@ export const ExternalQaTargetSchema = z.union(
     z.object({ route: routePath, method: z.string().regex(/^[A-Za-z]{1,10}$/, 'must be an HTTP method').transform((m) => m.toUpperCase()).optional(), service: service.optional() }).strict(),
     z.object({ service }).strict(),
   ],
-  { errorMap: () => ({ message: 'must be { screen, file?, service? }, { route, method?, service? } or { service }, and a route is a path with no query' }) },
+  { error: 'must be { screen, file?, service? }, { route, method?, service? } or { service }, and a route is a path with no query' },
 )
 export type ExternalQaTarget = z.infer<typeof ExternalQaTargetSchema>
 
@@ -114,7 +115,7 @@ export const ExternalQaRunSchema = z
       })
       .strict(),
     device: label(200).optional(),
-    ranAt: z.string().max(40, 'must be a time').datetime({ offset: true, message: 'must be an ISO 8601 time with a zone' }),
+    ranAt: z.string().max(40, 'must be a time').refine(isIsoTime, 'must be an ISO 8601 time with a zone'),
     link: ExternalQaLinkSchema.optional(),
     checks: z.array(ExternalQaCheckSchema).min(1).max(EXTERNAL_QA_CHECKS_LIMIT, `must be at most ${EXTERNAL_QA_CHECKS_LIMIT}`),
   })

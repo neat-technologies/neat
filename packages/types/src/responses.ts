@@ -71,7 +71,7 @@ export type GraphEdgesResponse = z.infer<typeof GraphEdgesResponseSchema>
 // is a positive signal; the field is absent only when no pass has recorded it.
 export const ExtractionCoverageSchema = z.object({
   skippedFiles: z.number().int().nonnegative(),
-  byProducer: z.record(z.number().int().nonnegative()),
+  byProducer: z.record(z.string(), z.number().int().nonnegative()),
   // Up to a bounded sample of the files that failed to parse this pass.
   files: z.array(z.string()),
   updatedAt: z.string(),

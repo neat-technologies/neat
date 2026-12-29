@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isIsoTime } from './iso-time.js'
 import { AgentKindSchema } from './nodes.js'
 
 // The wire shapes of the agent-session surface (ADR-287, agent-sessions.md §8):
@@ -21,7 +22,7 @@ const TouchCountSchema = z.number().int().min(0).max(1_000_000)
 // free-form string would sort wherever it happened to land. The daemon also
 // clamps a timestamp in the future to the time it received the session, so a
 // submission can't dodge the retention window by claiming a date years ahead.
-const SessionTimestampSchema = z.string().datetime({ offset: true })
+const SessionTimestampSchema = z.string().refine(isIsoTime, 'must be an ISO 8601 time with a zone').meta({ format: 'date-time' })
 
 export const SubmittedTouchSchema = z.object({
   absPath: z.string().min(1).max(4096).describe('Absolute path of a file the session touched, on this machine.'),

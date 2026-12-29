@@ -192,5 +192,9 @@ describe('REST agent-session routes', () => {
       payload: { sessionId: 's4', endedAt: 'last tuesday', touches: [] },
     })
     expect(res.statusCode).toBe(400)
+    // Seconds may be left out, a zone may not.
+    const post = (endedAt: string) => app!.inject({ method: 'POST', url: '/graph/sessions', payload: { sessionId: 's5', endedAt, touches: [] } })
+    expect((await post('2026-12-20T10:00')).statusCode).toBe(400)
+    expect((await post('2026-12-20T10:00Z')).statusCode).toBeLessThan(300)
   })
 })

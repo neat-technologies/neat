@@ -14,8 +14,8 @@ const EDGE_TYPES = Object.values(EdgeType) as [string, ...string[]]
 const NODE_TYPES = Object.values(NodeType) as [string, ...string[]]
 
 const NodeRef = z.string().min(1).describe('A node id, or a node name that exactly one node has.')
-const EdgeTypeName = z.enum(EDGE_TYPES, { errorMap: (_i, ctx) => ({ message: `${String(ctx.data)} is not an edge type` }) })
-const NodeTypeName = z.enum(NODE_TYPES, { errorMap: (_i, ctx) => ({ message: `${String(ctx.data)} is not a node type` }) })
+const EdgeTypeName = z.enum(EDGE_TYPES, { error: (issue) => `${String(issue.input)} is not an edge type` })
+const NodeTypeName = z.enum(NODE_TYPES, { error: (issue) => `${String(issue.input)} is not a node type` })
 
 export const StatedConditionSchema = z.discriminatedUnion('kind', [
   z
