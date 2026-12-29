@@ -83,6 +83,21 @@ describe('neat security', () => {
     expect(s.err).toEqual([])
   })
 
+  it('diff says first that not everything could be checked, and fix is not cleared over it', async () => {
+    const s = sinks()
+    const packagesUnknown = 'yarn.lock could not be read'
+    expect(await runSecurityCommand(['diff', '--base', 'main'], { diff: async () => diffResult({ packagesUnknown }), ...s.write })).toBe(0)
+    expect(s.out[0]).toBe('neat security: not everything could be checked. yarn.lock could not be read')
+    const f = sinks()
+    await runSecurityCommand(['fix', '--apply', '--json'], {
+      scan: async () => scanResult({ findings: [fixCard('lodash', '4.17.15', bump('4.17.21'))] }),
+      apply: async () => [depApplied('dep:npm:lodash@4.17.15')],
+      diff: async () => diffResult({ removed: [entry('lodash GHSA-a')], packagesUnknown }),
+      ...f.write,
+    })
+    expect(JSON.parse(f.out[0]!).reverify.cleared).toBe(false)
+  })
+
   it('diff defaults head to the working tree when --head is omitted', async () => {
     const s = sinks()
     let sawHead: string | undefined = 'unset'

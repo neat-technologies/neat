@@ -35,9 +35,13 @@ export interface ExtractionError {
   // Discriminator for `errors.ndjson` consumers — separates extract failures
   // from OTel error events that share the same file (ADR-033).
   source: 'extract'
-  // The file was past a limit in safe-parse.ts, so nothing in it was read.
+  // The file was past a limit in safe-parse.ts, so nothing in it was read, or it holds a
+  // pattern repo-globs.ts doesn't read.
   refused?: true
 }
+
+// The producer of a refused pattern's entry.
+export const REFUSED_PATTERN = 'repo patterns'
 
 const sink: ExtractionError[] = []
 
@@ -50,8 +54,8 @@ export function recordExtractionError(
   err: unknown,
 ): void {
   const e = err instanceof Error ? err : new Error(String(err))
-  const refused = e instanceof TextLimitError
-  if (refused && e.file) file = e.file
+  const refused = e instanceof TextLimitError || producer === REFUSED_PATTERN
+  if (e instanceof TextLimitError && e.file) file = e.file
   sink.push({
     producer,
     file,
@@ -66,12 +70,30 @@ export function recordExtractionError(
   console.warn(`[neat] ${producer} skipped ${file}: ${e.message}`)
 }
 
-// The files a pass refused as past a limit, each once, relative to the scan with forward slashes.
+// The files a pass could not read in full, each once, relative to the scan with forward slashes.
 export function refusedFilesOf(errors: readonly ExtractionError[], scanPath: string): string[] {
   const shown = errors
     .filter((e) => e.refused)
     .map((e) => (path.isAbsolute(e.file) ? path.relative(scanPath, e.file) : e.file).split(path.sep).join('/') || '.')
   return [...new Set(shown)].sort()
+}
+
+/** Record the patterns of a file that weren't read, once a pass: several phases read the same file. */
+export function recordRefusedPatterns(file: string, refused: readonly Error[]): void {
+  for (const err of refused) {
+    if (sink.some((e) => e.producer === REFUSED_PATTERN && e.file === file && e.error === err.message)) continue
+    recordExtractionError(REFUSED_PATTERN, file, err)
+  }
+}
+
+/**
+ * The result of an extraction that read every pattern, for the security commands. They have no
+ * `unknown` to give, so one that was left unread is an error rather than a clean scan.
+ */
+export function requireEveryPattern<T extends { errorEntries?: readonly ExtractionError[] } | void>(result: T): T {
+  const refused = result?.errorEntries?.find((e) => e.producer === REFUSED_PATTERN)
+  if (refused) throw new Error(`${refused.file}: ${refused.error}`)
+  return result
 }
 
 // Drain all queued errors. Idempotent — subsequent calls return an empty
@@ -80,13 +102,6 @@ export function refusedFilesOf(errors: readonly ExtractionError[], scanPath: str
 // the pass's failures.
 export function drainExtractionErrors(): ExtractionError[] {
   return sink.splice(0, sink.length)
-}
-
-// Read-only count of currently-queued errors. Used by callers that want the
-// count without consuming the sink (the banner case — we want the count for
-// display and the entries for `errors.ndjson`).
-export function pendingExtractionErrors(): number {
-  return sink.length
 }
 
 // Append the drained entries to `<projectDir>/neat-out/errors.ndjson`. The
@@ -251,10 +266,6 @@ export function drainDroppedExtracted(): DroppedExtractedEdge[] {
   return droppedSink.splice(0, droppedSink.length)
 }
 
-export function pendingDroppedExtracted(): number {
-  return droppedSink.length
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 // #1258 — files read but deliberately not parsed.
 //
@@ -285,10 +296,6 @@ export function drainSkippedFiles(): SkippedSourceFile[] {
   const out = [...skippedSink.values()]
   skippedSink.clear()
   return out
-}
-
-export function pendingSkippedFiles(): number {
-  return skippedSink.size
 }
 
 // Silent on zero — unlike the parse banner, which reports a clean run as

@@ -27,6 +27,7 @@ import { disambiguate } from '../symbols.js'
 import { triggerOf } from './triggers.js'
 import { EXECUTE_WORKFLOW_TRIGGER, subWorkflowRef, subWorkflowTrigger, type SubWorkflowUnknown } from './subworkflow.js'
 import { upsertRouteNode } from '../route-node.js'
+import { lineAt } from '../linear-scan.js'
 
 // n8n workflow extraction, piece 1 (ADR-293, static-extraction.md "n8n workflow
 // extraction"). A workflow export becomes:
@@ -494,12 +495,6 @@ export function stepLines(text: string, workflow: N8nWorkflow): Map<string, numb
     out.set(step.name, lineAt(text, m.index))
   }
   return out
-}
-
-function lineAt(text: string, index: number): number {
-  let line = 1
-  for (let i = 0; i < index; i++) if (text.charCodeAt(i) === 10) line++
-  return line
 }
 
 interface Owner {

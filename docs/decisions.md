@@ -2511,7 +2511,7 @@ The materials for both already exist. `neat skill`/`neat hooks` already write ex
 
 ## ADR-160 — Cross-file Express mount prefixes compose onto routes, so declared and observed routes fuse
 
-**Status:** Accepted, implementation pending. Refs #924. Amends [`static-extraction.md`](contracts/static-extraction.md) (supersedes the "Mount-prefix resolution … out of scope" clause for Express). Follows the cross-file resolution pattern of ADR-149 (`mongooseCrossFileEndpoints`).
+**Status:** Accepted, implementation pending. Refs #924. Amends [`static-extraction.md`](contracts/static-extraction.md) (supersedes the "Mount-prefix resolution … out of scope" clause for Express). Follows the cross-file resolution pattern of ADR-149 (`mongooseCrossFileEndpoints`). Amended by ADR-331: a router mounted at several paths has its routes at each.
 
 On main, the pass is built: `expressMountPrefixes` (`packages/core/src/extract/routes.ts:2680`).
 
@@ -8376,3 +8376,37 @@ The verdict already has a way to show a condition without letting it decide: a n
 - Merge on pass can merge a pull request whose blast radius went over the default, since that verdict passed.
 - A connector write still requires every condition to be `pass` (ADR-295 decision 2), so an advisory blast radius that failed still refuses a gated write.
 - An older daemon ignores `gate` in a `POST /pr-verdict` body and fails over the default as before. An older control plane refuses a callback condition carrying `advisory`, and the worker's resend sends that condition as `agent`, which it already never fails a run on.
+
+## ADR-331: An Express router's routes are declared at every path it is mounted at
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-29: yes, a router mounted at two paths has its routes listed at both. Amends ADR-160. Refs #2392, #2590.
+
+### Contracts
+
+`static-extraction.md`, "Express mounts".
+
+### Context
+
+ADR-160 joins a mount path onto a router's routes when it is written as plain text, and leaves the short path from the router's own file when the router resolves to no file or to many, so that NEAT never makes up a path. It doesn't mention one router mounted at two paths. The code kept one path per file, so it treated that as ambiguous too: the routes stayed at a short path the app doesn't serve, and the paths it does serve were missing.
+
+Two mounts written as plain text are not a guess. The app serves the router at both. NEAT already declares a Django module's routes under every prefix that includes it.
+
+### Decision
+
+1. **A router's routes are declared once under every path that can be read,** however it is mounted there: by name, in place, in a list, at a list of paths, below another router, or from a second app.
+2. **A path that can't be read never takes away one that can.** The gap is recorded. A route with no path that can be read keeps the one from its own file and carries `prefixUnresolved`. When the first value could be a path or a middleware (`app.use(config.prefix, router)`), the gap is recorded and the routes stay as declared, unmarked.
+3. **The path belongs to the router, not to its file.** Two routers in one file each have their own.
+4. **An app that another app mounts is served under that mount.**
+5. **There are limits,** and past one the paths already found stand and the gap is recorded: 32 paths for one router, 1,000 extra ones in a service, and 24 mounts below an app. Routers that mount each other, or themselves, are followed for one lap.
+
+FastAPI and Flask are not decided here. A router reached at two prefixes there keeps the path of its own file, as before.
+
+### Consequences
+
+- The declared route and the one production reports are the same node at each path the app serves.
+- Route ids change for an app with a router mounted where it is required (`app.use('/orders', require('./orders'))`, #2590), a router mounted twice, two routers in one file, a router in the app's own file, or an app inside an app. The old id is retired. One that production was seen calling stays, without its source location.
+- A router mounted twice is called at both paths in the sandbox, so those runs take longer, and one bug in it can be reported once per path.
+- A path the app serves and its OpenAPI file doesn't list is now reported as undeclared, which can block a repo that has that rule on.
+- Two routers built under one name in one file can't be told apart, so mounted at two paths their routes stay as declared and the gap is recorded.
