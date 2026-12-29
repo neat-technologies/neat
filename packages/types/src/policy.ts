@@ -343,10 +343,12 @@ export const PolicyStatusResponseSchema = z.object({
 })
 export type PolicyStatusResponse = z.infer<typeof PolicyStatusResponseSchema>
 
-// One OpenAPI spec an `openapi` rule names, as `GET /policies` lists it among the policy
-// sources (policy-tools.md, ADR-297 decision 8). `service` is the nearest discovered
-// service containing the file (ADR-200); a rule that names its own service carries it on
-// the policy. `operations` is present when the spec loaded.
+// One OpenAPI spec, named by an `openapi` rule or discovered by extraction, as
+// `GET /policies` lists it among the policy sources (policy-tools.md, ADR-297 decision 8).
+// `policies` is the ids of the rules naming it, empty for a discovered spec no rule names,
+// which is listed but never evaluated. `service` is the nearest discovered service
+// containing the file (ADR-200); a rule that names its own service carries it on the
+// policy. `operations` is present when the spec loaded.
 export const PolicySpecSourceSchema = z.object({
   file: z.string().min(1),
   service: z.string().optional(),

@@ -15,7 +15,9 @@ import type { FlagDefinition } from '@neat.is/types'
 import { isTestPath, makeEdgeId, maskCommentsInSource, type DiscoveredService } from './shared.js'
 import { ensureFileNode, isMinifiedSource, toPosix, walkSourceFiles } from './calls/shared.js'
 import { configMapFlagsFromYaml } from './flags-configmap.js'
+import { recordExtractionError } from './errors.js'
 import { declared as markDeclared } from './declare.js'
+import { lineAt } from './linear-scan.js'
 
 // Flag grain, EXTRACTED side (ADR-242). Two reads:
 //
@@ -109,8 +111,12 @@ async function findConfigMapFlagFiles(scanPath: string): Promise<FlagFile[]> {
   for await (const { relPath, text } of readFlagCandidates(scanPath, YAML_EXTENSIONS)) {
     // Cheap gate before a parse: a ConfigMap holding flag definitions.
     if (!text.includes('ConfigMap') || !text.includes('flags') || !text.includes('variants')) continue
-    for (const found of configMapFlagsFromYaml(text, providers)) {
-      out.push({ provider: found.provider, relPath, flags: found.flags })
+    try {
+      for (const found of configMapFlagsFromYaml(text, providers)) {
+        out.push({ provider: found.provider, relPath, flags: found.flags })
+      }
+    } catch (err) {
+      recordExtractionError('flags configmap', relPath, err)
     }
   }
   return out
@@ -131,9 +137,7 @@ function literalKeyLines(src: string, keys: ReadonlySet<string>): Map<string, nu
   while ((m = STRING_LITERAL_RE.exec(masked)) !== null) {
     const value = m[2]!
     if (!keys.has(value) || out.has(value)) continue
-    let line = 1
-    for (let i = 0; i < m.index; i++) if (masked.charCodeAt(i) === 10) line++
-    out.set(value, line)
+    out.set(value, lineAt(masked, m.index))
   }
   return out
 }

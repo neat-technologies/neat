@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadGraph, diffGraphs, blastRadius, renderComment, MARKER, changedFileNodeIds, pathsUnderScan } from '../src/graph.mjs'
+import { loadGraph, diffGraphs, changedNodesForObservedScan, blastRadius, renderComment, MARKER, changedFileNodeIds, pathsUnderScan } from '../src/graph.mjs'
 
 // Fixtures are two real NEAT snapshots — a "shop-api" service and a PR that adds
 // an items route + order_items table and removes the customers route + table.
@@ -45,7 +45,7 @@ test('fused tier renders the divergence section and the connected footer', () =>
     graph: head,
     delta,
     changedFiles: [],
-    divergences: ['missing-observed: `GET /customers` — declared, never observed in prod'],
+    divergences: ['missing-observed: `GET /customers`: declared, never observed in prod'],
     connected: true,
   })
   assert.ok(body.includes('Divergence (declared vs observed)'))
@@ -105,4 +105,14 @@ test('changed paths are re-based onto scan-path before matching', () => {
   assert.deepEqual(changedFileNodeIds(atWeb, pathsUnderScan(changed, 'apps/web')), ['file:web:src/index.js'])
   // No scan-path: the paths pass through.
   assert.deepEqual(pathsUnderScan(changed, ''), changed)
+})
+
+test('a page added, removed or changed is neither a route in the delta nor scanned for observed breaks', () => {
+  const page = (name, extra = {}) => ({ type: 'RouteNode', name, page: true, ...extra })
+  const graph = (entries) => ({ nodes: new Map(entries), edges: [] })
+  const from = graph([['route:web:GET /old', page('GET /old')], ['route:web:GET /same', page('GET /same', { line: 1 })], ['route:web:GET /api/a', { type: 'RouteNode', name: 'GET /api/a' }]])
+  const to = graph([['route:web:GET /new', page('GET /new')], ['route:web:GET /same', page('GET /same', { line: 9 })]])
+  const delta = diffGraphs(from, to)
+  assert.deepEqual([delta.routesAdded, delta.routesRemoved], [[], ['GET /api/a']])
+  assert.deepEqual(changedNodesForObservedScan(from, to).map((n) => n.id), ['route:web:GET /api/a'])
 })

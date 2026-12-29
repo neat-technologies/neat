@@ -100,10 +100,47 @@ describe('neat codex — the shipped block', () => {
     expect(parsed.mcp_servers.neat).toEqual(CODEX_MCP_SERVER)
   })
 
-  it('wires @neat.is/mcp over npx with NEAT_CORE_URL', () => {
+  it('wires @neat.is/mcp over npx with no daemon address, only the marker (ADR-321)', () => {
     expect(CODEX_MCP_SERVER.command).toBe('npx')
     expect(CODEX_MCP_SERVER.args).toContain('@neat.is/mcp')
-    expect(CODEX_MCP_SERVER.env.NEAT_CORE_URL).toMatch(/^https?:\/\//)
+    expect(CODEX_MCP_SERVER.env).toEqual({ NEAT_MCP_ENV: 'installer' })
+    expect(CODEX_NEAT_BLOCK).not.toContain('NEAT_CORE_URL')
+  })
+})
+
+describe('neat codex migrates an earlier table (ADR-321)', () => {
+  it("drops the fixed NEAT_CORE_URL an earlier NEAT wrote and keeps the user's other keys and servers", () => {
+    const before = [
+      '# my config',
+      'model = "o4"',
+      '',
+      '[mcp_servers.other]',
+      'command = "x"',
+      '',
+      '[mcp_servers.neat]',
+      'command = "npx"',
+      'args = ["-y", "@neat.is/mcp"]',
+      'env = { NEAT_CORE_URL = "http://localhost:8080", MY_FLAG = "1" }',
+      '',
+    ].join('\n')
+    const out = upsertCodexConfig(before)
+    expect(out.removed).toBe('http://localhost:8080')
+    const parsed = parseToml(out.text) as { model: string; mcp_servers: Record<string, { env?: Record<string, string> }> }
+    expect(parsed.model).toBe('o4')
+    expect(parsed.mcp_servers.other).toEqual({ command: 'x' })
+    expect(parsed.mcp_servers.neat!.env).toEqual({ MY_FLAG: '1', NEAT_MCP_ENV: 'installer' })
+    expect(out.text).toContain('# my config')
+  })
+
+  it('keeps a NEAT_CORE_URL the user set for a remote daemon', () => {
+    const out = upsertCodexConfig('[mcp_servers.neat]\ncommand = "npx"\nargs = ["-y", "@neat.is/mcp"]\nenv = { NEAT_CORE_URL = "https://neat.example.com" }\n')
+    expect(out.kept).toBe('https://neat.example.com')
+    expect((parseToml(out.text) as { mcp_servers: { neat: { env: Record<string, string> } } }).mcp_servers.neat.env).toEqual({ NEAT_CORE_URL: 'https://neat.example.com', NEAT_MCP_ENV: 'installer' })
+  })
+
+  it('a re-run over its own output changes nothing', () => {
+    const once = upsertCodexConfig('').text
+    expect(upsertCodexConfig(once).changed).toBe(false)
   })
 })
 

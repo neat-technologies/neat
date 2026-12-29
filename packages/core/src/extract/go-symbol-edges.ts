@@ -63,5 +63,5 @@ export async function addGoSymbolEdges(
 // The module path from the service's go.mod, or null without one (a GOPATH-era repo).
 async function goModulePath(dir: string): Promise<string | null> {
   const raw = await fs.readFile(path.join(dir, 'go.mod'), 'utf8').catch(() => null)
-  return raw?.match(/^\s*module\s+"?([^\s"]+)"?/m)?.[1] ?? null
+  return raw?.match(/^[^\S\r\n\u2028\u2029]*module\s+"?([^\s"]+)"?/m)?.[1] ?? null
 }

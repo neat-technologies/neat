@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import {
   NodeType,
+  PoliciesResponseSchema,
   PoliciesViolationsResponseSchema,
   PolicyStatusResponseSchema,
   type GateRunRecord,
@@ -20,6 +21,7 @@ import { PolicyViolationsLog } from '../src/policy.js'
 import { appendGateRun } from '../src/gate-runs.js'
 import { currentPolicyViolations, proofFor } from '../src/policy-status.js'
 import { HostedPolicySources } from '../src/policy-union.js'
+import { setDiscoveredSpecs } from '../src/spec-sources.js'
 import type { DirectoryPolicySources } from '../src/policy-sources.js'
 
 // #2175, ADR-297 decisions 6 and 8: policy reads answer with what the live graph violates
@@ -158,6 +160,7 @@ describe('policy reads over REST on a hosted project', () => {
   let dir: string
   let app: FastifyInstance
   let store: HostedPolicySources
+  let hostedGraph: NeatGraph
 
   const loaded = (policies: Policy[]): DirectoryPolicySources => ({
     status: 'loaded',
@@ -175,8 +178,9 @@ describe('policy reads over REST on a hosted project', () => {
     // A policy.json in the slot's own directory, which a hosted project does not read.
     writeFileSync(path.join(dir, 'policy.json'), JSON.stringify({ version: 1, policies: [{ ...owners, id: 'slot-file' }] }), 'utf8')
     store = new HostedPolicySources()
+    hostedGraph = graph()
     const projects = new Projects()
-    projects.set('default', { graph: graph(), scanPath: dir, paths: pathsForProject('default', dir) })
+    projects.set('default', { graph: hostedGraph, scanPath: dir, paths: pathsForProject('default', dir) })
     app = await buildApi({ projects, hostedPolicies: (name) => (name === 'default' ? () => store.merged() : undefined) })
   })
   afterEach(async () => {
@@ -220,6 +224,57 @@ describe('policy reads over REST on a hosted project', () => {
     })
     // The reads that evaluate still refuse a set with a spec that didn't load.
     expect((await app.inject({ method: 'GET', url: '/policies/violations' })).statusCode).toBe(400)
+  })
+
+  it("lists each repo's discovered specs after the named ones, from the set its pass kept, naming no clone directory", async () => {
+    const api = (id: string, spec: string): Policy => ({ id, name: id, severity: 'error', onViolation: 'log', rule: { type: 'openapi', spec } })
+    const ops = (n: number): never => ({ operations: Array.from({ length: n }, () => ({})) }) as never
+    store.retain(['acme/a', 'acme/b'])
+    store.set('acme/a', { ...loaded([api('a-api', './openapi.yaml')]), specs: new Map([['openapi.yaml', ops(2)]]) })
+    store.set('acme/b', { ...loaded([api('b-api', 'spec/api.yaml')]), errors: [{ file: 'spec/api.yaml', message: 'spec/api.yaml: file not found' }] })
+    // What each repo's last pass discovered in its clone, removed since.
+    const cloneA = path.join(tmpdir(), 'neat-repo-aaaaaa')
+    setDiscoveredSpecs(hostedGraph, {
+      root: cloneA,
+      source: 'acme/a',
+      specs: [
+        { file: 'openapi.yaml', service: 'api', spec: ops(2), errors: [] },
+        { file: 'admin.yaml', service: 'api', spec: ops(1), errors: [{ file: 'shared/r.yaml', message: `${cloneA}/shared/r.yaml: $ref names nothing` }] },
+      ],
+    })
+    setDiscoveredSpecs(hostedGraph, {
+      root: path.join(tmpdir(), 'neat-repo-bbbbbb'),
+      source: 'acme/b',
+      specs: [
+        // Named by a's rule, but b's own file: listed for b.
+        { file: 'openapi.yaml', spec: null, errors: [{ file: 'openapi.yaml', message: 'openapi.yaml: swagger 2.0 is not read; only OpenAPI 3.0 and 3.1 are read' }] },
+        // Named by b's own rule: listed once, as named.
+        { file: 'spec/api.yaml', spec: null, errors: [{ file: 'spec/api.yaml', message: 'spec/api.yaml: file not found' }] },
+      ],
+    })
+    // A repo no longer bound, and the slot's own directory: neither is the project's.
+    setDiscoveredSpecs(hostedGraph, { root: path.join(tmpdir(), 'neat-repo-cccccc'), source: 'acme/gone', specs: [{ file: 'gone.yaml', spec: ops(1), errors: [] }] })
+    setDiscoveredSpecs(hostedGraph, { root: dir, source: 'default', specs: [{ file: 'slot.yaml', spec: ops(1), errors: [] }] })
+    const res = await app.inject({ method: 'GET', url: '/policies' })
+    expect(res.statusCode).toBe(200)
+    const body = res.json() as { sources: unknown; repos: Array<{ repo: string }> }
+    expect(PoliciesResponseSchema.parse(body).sources).toEqual({
+      specs: [
+        { file: 'acme/a:openapi.yaml', policies: ['a-api'], loaded: true, operations: 2 },
+        { file: 'acme/b:spec/api.yaml', policies: ['b-api'], loaded: false },
+        { file: 'acme/a:admin.yaml', policies: [], loaded: true, operations: 1 },
+        { file: 'acme/b:openapi.yaml', policies: [], loaded: false },
+      ],
+      errors: [
+        { file: 'acme/b:spec/api.yaml', message: 'spec/api.yaml: file not found' },
+        { file: 'acme/b:openapi.yaml', message: 'openapi.yaml: swagger 2.0 is not read; only OpenAPI 3.0 and 3.1 are read' },
+      ],
+      skipped: [{ file: 'acme/a:shared/r.yaml', message: './shared/r.yaml: $ref names nothing' }],
+    })
+    expect(body.repos.map((r) => r.repo)).toEqual(['acme/a', 'acme/b'])
+    // The merged set the policy loop and the other reads share is left as it was.
+    const merged = store.merged()
+    expect(merged.ok ? merged.sources.specs : []).toHaveLength(2)
   })
 
   it('serves the violations of every repo\'s rule, and a status row naming the repos', async () => {

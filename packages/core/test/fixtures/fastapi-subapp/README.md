@@ -1,0 +1,1 @@
+The `mork` API from openfun/mork (https://github.com/openfun/mork, commit a6faa6aab3e8ddfef8d50e75c790d26d8a4bcaf9, `src/app/`), trimmed to its app, sub-app and router declarations. MIT, Copyright (c) 2024-present France Université Numérique.

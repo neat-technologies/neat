@@ -11,17 +11,30 @@ export interface GoModule {
   dependencies: Record<string, string>
 }
 
+// The text of each `keyword ( … )` block whose closing parenthesis starts a line.
+function* parenBlocks(source: string, keyword: string): Generator<string> {
+  const open = new RegExp(`^[^\\S\\r\\n\\u2028\\u2029]*${keyword}\\s*\\(`, 'gm')
+  const close = /^[^\S\r\n\u2028\u2029]*\)/gm
+  while (open.exec(source)) {
+    close.lastIndex = open.lastIndex
+    const end = close.exec(source)
+    if (!end) return
+    yield source.slice(open.lastIndex, end.index)
+    open.lastIndex = close.lastIndex
+  }
+}
+
 export function parseGoMod(source: string): GoModule | null {
-  const module = source.match(/^\s*module\s+(\S+)\s*$/m)?.[1]
+  const module = source.match(/^[^\S\r\n\u2028\u2029]*module\s+(\S+)\s*$/m)?.[1]
   if (!module) return null
-  const goVersion = source.match(/^\s*go\s+(\S+)\s*$/m)?.[1]
+  const goVersion = source.match(/^[^\S\r\n\u2028\u2029]*go\s+(\S+)\s*$/m)?.[1]
   const dependencies: Record<string, string> = {}
-  const block = source.match(/^\s*require\s*\(([^]*?)^\s*\)/m)?.[1] ?? ''
+  const block = parenBlocks(source, 'require').next().value ?? ''
   for (const line of block.split(/\r?\n/)) {
     const m = line.replace(/\/\/.*$/, '').trim().match(/^(\S+)\s+(v\S+)$/)
     if (m) dependencies[m[1]!] = m[2]!
   }
-  for (const m of source.matchAll(/^\s*require\s+(\S+)\s+(v\S+)(?:\s*\/\/.*)?$/gm)) {
+  for (const m of source.matchAll(/^[^\S\r\n\u2028\u2029]*require\s+(\S+)\s+(v\S+)(?:\s*\/\/.*)?$/gm)) {
     dependencies[m[1]!] = m[2]!
   }
   return { module, ...(goVersion ? { goVersion } : {}), dependencies }
@@ -40,16 +53,15 @@ function goFramework(deps: Record<string, string>): string | undefined {
   return undefined
 }
 
-const IMPORT_BLOCK = /^\s*import\s*\(([^]*?)^\s*\)/gm
-const IMPORT_SINGLE = /^\s*import\s+(?:[\w.]+\s+)?"([^"]+)"/gm
+const IMPORT_SINGLE = /^[^\S\r\n\u2028\u2029]*import\s+(?:[\w.]+\s+)?"([^"]+)"/gm
 const IMPORT_LINE = /^\s*(?:[\w.]+\s+)?"([^"]+)"/
 
 // The import paths a Go file names. Only the header matters, and the regexes stop
 // at the first match shape, so a string in a function body never reads as one.
 export function goImports(source: string): string[] {
   const out: string[] = []
-  for (const m of source.matchAll(IMPORT_BLOCK)) {
-    for (const line of m[1]!.split(/\r?\n/)) {
+  for (const block of parenBlocks(source, 'import')) {
+    for (const line of block.split(/\r?\n/)) {
       const im = IMPORT_LINE.exec(line.replace(/\/\/.*$/, ''))
       if (im) out.push(im[1]!)
     }
@@ -63,8 +75,8 @@ export function goImports(source: string): string[] {
 // dependency map a go.mod `require` block gives (ADR-256).
 export function parseGopkgLock(source: string): Record<string, string> {
   const deps: Record<string, string> = {}
-  for (const block of source.split(/^\s*\[\[(?:projects|constraint)\]\]\s*$/m).slice(1)) {
-    const field = (k: string): string | undefined => block.match(new RegExp(`^\\s*${k}\\s*=\\s*"([^"]+)"`, 'm'))?.[1]
+  for (const block of source.split(/^[^\S\r\n\u2028\u2029]*\[\[(?:projects|constraint)\]\]\s*$/m).slice(1)) {
+    const field = (k: string): string | undefined => block.match(new RegExp(`^[^\\S\\r\\n\\u2028\\u2029]*${k}\\s*=\\s*"([^"]+)"`, 'm'))?.[1]
     const name = field('name')
     if (!name) continue
     deps[name] = field('version') ?? field('branch') ?? field('revision') ?? '*'

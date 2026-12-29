@@ -17,11 +17,15 @@ import {
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { isTestOrFixturePath, type DiscoveredService } from './shared.js'
-import { recordExtractionError } from './errors.js'
+import { noteUnresolvedRoutePrefix, recordExtractionError } from './errors.js'
+import { djangoMounts, type DjangoMount } from './django-mounts.js'
+import { pyStaticStringText, pythonMountPrefixes, type MountedPrefix, type UnresolvedRoutePrefix } from './python-mounts.js'
 import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shared.js'
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
-import { upsertRouteNode } from './route-node.js'
+import { nextSegment, readNextPages } from './next-pages.js'
+import { retireUndeclaredRoutes, upsertRouteNode } from './route-node.js'
 import { canonicalizeTemplate } from '../identity/route.js'
+import { GRAMMAR_BY_EXT } from './symbols.js'
 import { declared } from './declare.js'
 
 // Server-route extraction (ADR-119). Reads a mainstream router's route table —
@@ -49,6 +53,25 @@ function makeJsParser(): Parser {
   const p = new Parser()
   p.setLanguage(JavaScript)
   return p
+}
+
+// A JS-family file is parsed with the grammar its extension names (`GRAMMAR_BY_EXT`, the one symbols.ts and
+// actions.ts use): `.ts` / `.tsx` through tree-sitter-typescript. Under the JavaScript grammar, TypeScript syntax is
+// a parse error, and tree-sitter's recovery can swallow a whole exported handler into an ERROR node (neat#2368).
+function jsFamilyParsers(): (file: string) => Parser {
+  const byGrammar = new Map<unknown, Parser>()
+  const fallback = makeJsParser()
+  return (file) => {
+    const grammar = GRAMMAR_BY_EXT[path.extname(file)]
+    if (!grammar) return fallback
+    let p = byGrammar.get(grammar)
+    if (!p) {
+      p = new Parser()
+      p.setLanguage(grammar)
+      byGrammar.set(grammar, p)
+    }
+    return p
+  }
 }
 
 function makePyParser(): Parser {
@@ -121,6 +144,14 @@ export interface ExtractedRoute {
   // the recogniser tests can assert the module/pluralisation logic the path
   // template alone can't show (a `scope module:` route differs only here).
   controller?: string
+  // The pydantic settings defaults (`Settings.API_V1_STR`) the route's mount
+  // prefix read, when it read any: an assumed prefix (python-mounts.ts).
+  prefixSettings?: string[]
+  // The prefix this route's file is mounted under can't be read (django-mounts.ts).
+  prefixUnresolved?: true
+  // The local the route is declared on (`router` in `router.get('/x')`), which the
+  // Express mount pass places. Kept off the graph.
+  receiver?: string
 }
 
 // Gin, Echo, and Fiber all declare their route table the same way — a router
@@ -611,9 +642,28 @@ function walk(node: Parser.SyntaxNode, visit: (n: Parser.SyntaxNode) => void): v
   }
 }
 
+// The value under TypeScript's type-only wrappers: `'GET' as const`, `{ … } satisfies RouteOptions`,
+// `<RouteOptions>{ … }`, `x!` and any parentheses around them all read as the expression inside (neat#2368). Every literal,
+// options-object and handler read in the JS-family route readers goes through this one helper, so a
+// `.ts` file reads the same routes the JavaScript grammar read before.
+const TS_WRAPPERS = new Set(['as_expression', 'satisfies_expression', 'non_null_expression', 'type_assertion', 'parenthesized_expression'])
+function tsValue(node: Parser.SyntaxNode): Parser.SyntaxNode
+function tsValue(node: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode | null
+function tsValue(node: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode | null {
+  let cur = node ?? null
+  while (cur && TS_WRAPPERS.has(cur.type)) {
+    const inner: Parser.SyntaxNode | null =
+      cur.type === 'type_assertion' ? cur.namedChild(cur.namedChildCount - 1) : cur.namedChild(0)
+    if (!inner) break
+    cur = inner
+  }
+  return cur
+}
+
 // The interior text of a string literal, stripped of quotes. Returns null for a
 // template string carrying interpolation (a route path is a static literal).
-function staticStringText(node: Parser.SyntaxNode): string | null {
+function staticStringText(raw: Parser.SyntaxNode): string | null {
+  const node = tsValue(raw)
   if (node.type === 'string') {
     for (let i = 0; i < node.namedChildCount; i++) {
       const child = node.namedChild(i)
@@ -657,7 +707,7 @@ function fastifyRouteMethods(objNode: Parser.SyntaxNode): string[] {
     const k = pair.childForFieldName('key')
     const kText = k ? (k.type === 'string' ? staticStringText(k) : k.text) : null
     if (kText !== 'method') continue
-    const v = pair.childForFieldName('value')
+    const v = tsValue(pair.childForFieldName('value'))
     if (!v) return []
     if (v.type === 'string' || v.type === 'template_string') {
       const s = staticStringText(v)
@@ -666,7 +716,7 @@ function fastifyRouteMethods(objNode: Parser.SyntaxNode): string[] {
     if (v.type === 'array') {
       const out: string[] = []
       for (let j = 0; j < v.namedChildCount; j++) {
-        const el = v.namedChild(j)
+        const el = tsValue(v.namedChild(j))
         if (el && (el.type === 'string' || el.type === 'template_string')) {
           const s = staticStringText(el)
           if (s) out.push(s.toUpperCase())
@@ -727,10 +777,11 @@ function nestStaticPaths(call: Parser.SyntaxNode): string[] {
   if (!first) return ['']
   const single = staticStringText(first)
   if (single !== null) return [single]
-  if (first.type !== 'array') return []
+  const list = tsValue(first)
+  if (list.type !== 'array') return []
   const paths: string[] = []
-  for (let i = 0; i < first.namedChildCount; i++) {
-    const item = first.namedChild(i)
+  for (let i = 0; i < list.namedChildCount; i++) {
+    const item = list.namedChild(i)
     if (!item) continue
     const value = staticStringText(item)
     if (value !== null) paths.push(value)
@@ -755,7 +806,8 @@ export function nestjsRoutesFromSource(source: string, parser: Parser): Extracte
 
   const out: ExtractedRoute[] = []
   walk(tree.rootNode, (node) => {
-    if (node.type !== 'class_declaration') return
+    // An `abstract class` is its own node type under the TypeScript grammar; the JavaScript grammar read it as a class.
+    if (node.type !== 'class_declaration' && node.type !== 'abstract_class_declaration') return
     const decoratorOwner = node.parent?.type === 'export_statement' ? node.parent : node
     const classDecorators: Parser.SyntaxNode[] = []
     for (let i = 0; i < decoratorOwner.namedChildCount; i++) {
@@ -772,12 +824,22 @@ export function nestjsRoutesFromSource(source: string, parser: Parser): Extracte
 
     const body = node.childForFieldName('body')
     if (!body) return
+    // A method's decorators sit inside its `method_definition` under the JavaScript grammar, and just
+    // before it in the class body under the TypeScript one (neat#2368); both are read.
+    let preceding: Parser.SyntaxNode[] = []
     for (let i = 0; i < body.namedChildCount; i++) {
       const methodNode = body.namedChild(i)
+      if (methodNode?.type === 'decorator') {
+        preceding.push(methodNode)
+        continue
+      }
+      // A comment between a decorator and its method is still the method's.
+      if (methodNode?.type === 'comment') continue
+      const before = preceding
+      preceding = []
       if (methodNode?.type !== 'method_definition') continue
-      for (let j = 0; j < methodNode.namedChildCount; j++) {
-        const decorator = methodNode.namedChild(j)
-        if (decorator?.type !== 'decorator') continue
+      const own = methodNode.namedChildren.filter((child) => child.type === 'decorator')
+      for (const decorator of [...before, ...own]) {
         const canonical = decoratorCanonicalName(decorator, imports)
         const method = canonical ? NESTJS_METHODS.get(canonical) : undefined
         const call = decoratorCall(decorator)
@@ -827,13 +889,13 @@ export function serverRoutesFromSource(
   const framework = hasExpress ? 'express' : hasFastify ? 'fastify' : hasHono ? 'hono' : 'unknown'
   walk(tree.rootNode, (node) => {
     if (node.type !== 'call_expression') return
-    const fn = node.childForFieldName('function')
+    const fn = tsValue(node.childForFieldName('function'))
     if (!fn || fn.type !== 'member_expression') return
     const prop = fn.childForFieldName('property')
     if (!prop) return
     const method = prop.text.toLowerCase()
     const args = node.childForFieldName('arguments')
-    const first = args?.namedChild(0)
+    const first = tsValue(args?.namedChild(0))
     if (!first) return
     const line = node.startPosition.row + 1
 
@@ -845,6 +907,7 @@ export function serverRoutesFromSource(
           pathTemplate: canonicalizeTemplate(p),
           line,
           framework,
+          ...(framework === 'express' ? { receiver: receiverOf(fn) } : {}),
         })
       }
       return
@@ -867,6 +930,13 @@ export function serverRoutesFromSource(
     }
   })
   return out
+}
+
+/** The local a chained call starts from: `router` for `router.get('/a', h).get('/b', h)`. */
+function receiverOf(member: Parser.SyntaxNode): string | undefined {
+  let at = tsValue(member.childForFieldName('object'))
+  while (at?.type === 'call_expression') at = tsValue(tsValue(at.childForFieldName('function'))?.childForFieldName('object'))
+  return at?.type === 'identifier' ? at.text : undefined
 }
 
 // ── Next.js file-convention routes ──────────────────────────────────────────
@@ -893,18 +963,6 @@ export function isNextPagesApiFile(relFile: string): boolean {
   const base = segs[segs.length - 1] ?? ''
   if (/^_(app|document|middleware)\./.test(base)) return false
   return JS_ROUTE_EXTENSIONS.has(path.extname(base))
-}
-
-// Convert one Next path segment to its template form: route groups `(group)`
-// drop out, `[...slug]` / `[[...slug]]` catch-alls and `[id]` dynamics become
-// `:name`, everything else stays literal.
-function nextSegment(seg: string): string | null {
-  if (seg.startsWith('(') && seg.endsWith(')')) return null // route group — not in the URL
-  const catchAll = seg.match(/^\[\[?\.\.\.(.+?)\]?\]$/)
-  if (catchAll) return ':' + catchAll[1]
-  const dynamic = seg.match(/^\[(.+?)\]$/)
-  if (dynamic) return ':' + dynamic[1]
-  return seg
 }
 
 // Derive the URL path-template from an app-router `route.*` file's directory:
@@ -941,14 +999,30 @@ function nextPagesApiPathTemplate(relFile: string): string {
 }
 
 // The exported HTTP-method handler names in an app-router `route.*` file:
-// `export async function GET() {}` / `export const POST = …`. Each is one route.
+// `export async function GET() {}` / `export const POST = …`, and a handler
+// exported under method names, `export { handler as GET, handler as POST }`
+// (an exported name, alias or not, is what Next reads). Each is one route.
+// A re-export from another module (`export { GET } from './x'`) counts too:
+// the route is this file's. A type-only export is never a route.
 function nextAppMethods(root: Parser.SyntaxNode): { method: string; line: number }[] {
   const out: { method: string; line: number }[] = []
   walk(root, (node) => {
     if (node.type !== 'export_statement') return
+    const line = node.startPosition.row + 1
+    const clause = node.namedChildren.find((c) => c.type === 'export_clause')
+    if (clause) {
+      // A type-only export (`export type { GET }`, `export { type GET }`) is erased at build and serves nothing.
+      if (node.children.some((c) => c.type === 'type')) return
+      for (const spec of clause.namedChildren) {
+        if (spec.type !== 'export_specifier') continue
+        if (spec.children.some((c) => c.type === 'type')) continue
+        const exported = (spec.childForFieldName('alias') ?? spec.childForFieldName('name'))?.text
+        if (exported && NEXT_APP_METHODS.has(exported)) out.push({ method: exported, line })
+      }
+      return
+    }
     const decl = node.childForFieldName('declaration')
     if (!decl) return
-    const line = node.startPosition.row + 1
     if (decl.type === 'function_declaration') {
       const name = decl.childForFieldName('name')?.text
       if (name && NEXT_APP_METHODS.has(name)) out.push({ method: name, line })
@@ -966,7 +1040,7 @@ function nextAppMethods(root: Parser.SyntaxNode): { method: string; line: number
   return out
 }
 
-function nextRoutesFromFile(
+export function nextRoutesFromFile(
   source: string,
   relFile: string,
   parser: Parser,
@@ -997,19 +1071,6 @@ function nextRoutesFromFile(
 }
 
 // ── Python / FastAPI decorator routes ───────────────────────────────────────
-
-// The interior text of a Python string literal, stripped of quotes. Returns
-// null for an f-string carrying interpolation (a route path is a static
-// literal); returns '' for an empty string (no `string_content` child).
-function pyStaticStringText(node: Parser.SyntaxNode): string | null {
-  if (node.type !== 'string') return null
-  for (let i = 0; i < node.namedChildCount; i++) {
-    const child = node.namedChild(i)
-    if (child?.type === 'interpolation') return null // f-string — not a static path
-    if (child?.type === 'string_content') return child.text
-  }
-  return ''
-}
 
 // Read a keyword argument whose value is a list of string literals:
 // `methods=['GET','POST']` → ['GET','POST']. Anything else → [].
@@ -1143,12 +1204,14 @@ function collectMountPrefixes(
 // The declared template keeps its `{id}` params verbatim so an OBSERVED server
 // span's `http.route` lands on the same node.
 //
-// Out of scope, deferred like express `app.use('/api', router)`: cross-file /
-// nested mounting. The one-level, in-file prefix is composed as-is.
+// Cross-file and nested mounting is composed by `pythonMountPrefixes`
+// (python-mounts.ts): `mounted` maps a router variable in this file to the full
+// prefix an app serves it under, and wins over the in-file composition.
 export function pythonRoutesFromSource(
   source: string,
   parser: Parser,
   framework: string,
+  mounted?: ReadonlyMap<string, MountedPrefix>,
 ): ExtractedRoute[] {
   const tree = parseSource(parser, source)
   const prefixes = collectPythonRouterPrefixes(tree.rootNode)
@@ -1175,20 +1238,24 @@ export function pythonRoutesFromSource(
     if (rawPath === null || !rawPath.startsWith('/')) return
 
     const obj = fn.childForFieldName('object')?.text
+    const composed = obj ? mounted?.get(obj) : undefined
     const routerPrefix = obj ? (prefixes.get(obj) ?? '') : ''
     const mountPrefix = obj ? (mounts.get(obj) ?? '') : ''
-    const pathTemplate = canonicalizeTemplate(mountPrefix + routerPrefix + rawPath)
+    const pathTemplate = canonicalizeTemplate(
+      composed !== undefined ? composed.prefix.replace(/\/+$/, '') + rawPath : mountPrefix + routerPrefix + rawPath,
+    )
     const line = node.startPosition.row + 1
+    const assumed = composed?.settings?.length ? { prefixSettings: composed.settings } : {}
 
     if (isVerb) {
-      out.push({ method: method.toUpperCase(), pathTemplate, line, framework })
+      out.push({ method: method.toUpperCase(), pathTemplate, line, framework, ...assumed })
       return
     }
     // `.route` (Flask, default GET) / `.api_route` (FastAPI) — one route per method.
     const methods = keywordArrayStrings(args!, 'methods')
     const list = methods.length > 0 ? methods : isFlaskRoute ? ['GET'] : ['ALL']
     for (const m of list) {
-      out.push({ method: m === 'ALL' ? 'ALL' : m.toUpperCase(), pathTemplate, line, framework })
+      out.push({ method: m === 'ALL' ? 'ALL' : m.toUpperCase(), pathTemplate, line, framework, ...assumed })
     }
   })
   return out
@@ -1197,10 +1264,11 @@ export function pythonRoutesFromSource(
 // Django URLconf routes — `urlpatterns = [path('orders/<int:pk>/', view), …]`.
 // Django dispatches HTTP methods inside the view, not at the URLconf, so a route
 // is method-agnostic (`ALL`). Only the modern `path()` converter form is
-// recognised; an `include(...)` mount (cross-file, the Python analog of express
-// `app.use`) and legacy `re_path` regex patterns are a follow-on. The `<int:pk>`
+// recognised; legacy `re_path` regex patterns are a follow-on. The `<int:pk>`
 // converter param is kept verbatim and collapses to `:param` at match time.
-export function djangoRoutesFromSource(source: string, parser: Parser): ExtractedRoute[] {
+// `mount` is where the project's `include(...)` chain serves this file
+// (django-mounts.ts); without one the file's own paths are the full paths.
+export function djangoRoutesFromSource(source: string, parser: Parser, mount?: DjangoMount): ExtractedRoute[] {
   const tree = parseSource(parser, source)
   const out: ExtractedRoute[] = []
   walk(tree.rootNode, (node) => {
@@ -1217,15 +1285,18 @@ export function djangoRoutesFromSource(source: string, parser: Parser): Extracte
       if (first?.type !== 'string') continue
       const raw = pyStaticStringText(first)
       if (raw === null) continue
-      // Skip an `include(...)` mount — cross-file, deferred.
+      // An `include(...)` is a mount, whose prefix django-mounts.ts puts on the file it names.
       const second = args?.namedChild(1)
       if (second?.type === 'call' && second.childForFieldName('function')?.text === 'include') continue
-      out.push({
-        method: 'ALL',
-        pathTemplate: canonicalizeTemplate(raw),
-        line: el.startPosition.row + 1,
-        framework: 'django',
-      })
+      for (const prefix of mount?.prefixes.length ? mount.prefixes : ['']) {
+        out.push({
+          method: 'ALL',
+          pathTemplate: canonicalizeTemplate(prefix + raw),
+          line: el.startPosition.row + 1,
+          framework: 'django',
+          ...(mount && mount.prefixes.length === 0 ? { prefixUnresolved: true as const } : {}),
+        })
+      }
     }
   })
   return out
@@ -2336,23 +2407,34 @@ function actixBuilderMethod(node: Parser.SyntaxNode): string | null {
 // that resolves to no file, leaves the leaf path un-prefixed rather than guessing.
 // A route at the wrong grain is an honest partial; a fabricated one is not.
 
-// One `<router>.use(<prefix>, ...handlers)` mount. `prefix` is '' when the router
-// is mounted at root (`app.use(router)`). `targets` are the handlers that are bare
-// identifiers: Express mounts every handler after the path at that path, so each
-// one is a candidate, and the walk composes onto those that resolve to a router.
-// A middleware identifier (`requireAuth`) resolves to no router and takes nothing;
-// a factory call (`cors()`), member expression or `require()` is never a target.
+// One `<router>.use(<prefix>, ...handlers)` mount. `prefixes` are the paths that can be
+// read, [''] when the router is mounted at root (`app.use(router)`). `targets` are the handlers that may be a
+// router, each as the local name `resolveTarget` reads: Express mounts every handler
+// after the path at that path, so each one is a candidate, and the walk composes onto
+// those that resolve to a router. A middleware (`requireAuth`) resolves to none and
+// takes nothing.
 interface Mount {
-  prefix: string
+  prefixes: string[]
   targets: string[]
+  // Handlers built by a call (`users(db)`), as the local name called: a router built
+  // in a function isn't read, so its routes are marked, never placed.
+  built: string[]
+  // What stands before the handlers when it's no literal path: certainly a path (or a
+  // list with one that can't be read), or a value named by `lead` that may be a path or a middleware.
+  unread?: 'path' | { lead: string | null; called: boolean }
+  line: number
+  expression: string
 }
 
 interface RouterVarInfo {
   declares: boolean // has a direct `<var>.get('/…')` route call
   mounts: Mount[] // the routers this var mounts, via `.use()`
   aliasOf?: string // `const r2 = r1` — r2 is r1 under another name
+  made: number // how many times the file builds a router or an app under this name
 }
 
+// A router mounted where no name is given to it, `app.use('/x', require('./x'))`, is
+// bound to this local, which no source identifier can spell.
 interface RawBinding {
   local: string
   specifier: string
@@ -2367,7 +2449,40 @@ interface FileRouterInfo {
   exportNamed: Map<string, string> // export name → routerVars key
   rawBindings: RawBinding[] // imports, before cross-file resolution
   importedRouters: Map<string, { file: string; sel: string }> // local → target file + export
+  pathLocals: Set<string> // consts bound to a string the mount can't use as written
+  functionLocals: Set<string> // functions this file defines
+  expressLocals: Set<string> // names of the express module
+  packageLocals: Set<string> // names a package gives
+  calledLocals: Map<string, string> // `const limit = rateLimit()` → the local called
 }
+
+/** Where a router's routes are served. */
+export interface ExpressPlace {
+  prefixes: string[] // every one that can be read, '' the root. None: the routes stay as declared
+  unread: boolean // served under a path that can't be read, and none that can
+}
+
+/** The Express mount pass's result: see `expressMountPrefixes`. */
+export interface ExpressMounts {
+  // Every file the pass read → its routers by name, and the place of a route on none of them.
+  files: Map<string, { routers: Map<string, ExpressPlace>; other: ExpressPlace }>
+  unresolved: UnresolvedRoutePrefix[]
+}
+
+const AS_DECLARED: ExpressPlace = { prefixes: [], unread: false }
+
+/** Where the routes of `file` declared on `receiver` are served. */
+export function expressPlaceOf(mounts: ExpressMounts, file: string, receiver?: string): ExpressPlace {
+  const at = mounts.files.get(file)
+  return (receiver !== undefined ? at?.routers.get(receiver) : undefined) ?? at?.other ?? AS_DECLARED
+}
+
+// Routers mounted many times over multiply below each other. Past a limit the known paths
+// stand and a gap says there are more (django-mounts.ts holds the same two numbers).
+const MAX_MOUNT_PREFIXES = 32
+const MAX_EXTRA_MOUNT_PREFIXES = 1000
+// How many mounts below an app a path is still composed.
+const MAX_MOUNT_DEPTH = 24
 
 // The named arguments of a call, comments skipped.
 function namedArgs(argsNode: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode[] {
@@ -2380,30 +2495,87 @@ function namedArgs(argsNode: Parser.SyntaxNode | null | undefined): Parser.Synta
   return out
 }
 
-// Parse a `.use(...)` call into a Mount, or null when it mounts no resolvable
-// router. `.use('/api', router)` → prefix '/api'; `.use(router)` → prefix '';
-// `.use('/api', requireAuth, router)` / `.use('/v2', cors(), limit, router)` /
-// `.use('/api', router, notFound)` → prefix over every identifier handler;
-// `.use(cors())` / `.use(PREFIX, router)` / `.use(mw, router)` → null. A computed
-// (non-literal) prefix is deliberately dropped — we compose only a literal one.
-function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
-  const args = namedArgs(callNode.childForFieldName('arguments'))
-  if (args.length === 0) return null
-  const first = args[0]!
-  const firstStr =
-    first.type === 'string' || first.type === 'template_string' ? staticStringText(first) : null
-  if (firstStr !== null && firstStr.startsWith('/')) {
-    const prefix = canonicalizeTemplate(firstStr)
-    // Not just the argument after the path: middleware can sit before the router
-    // or after it, and Express mounts all of them at the prefix.
-    const targets = args.slice(1).filter((a) => a.type === 'identifier').map((a) => a.text)
-    return { prefix: prefix === '/' ? '' : prefix, targets }
+// A module named in place: `require('./x')`, `require('./x').router`,
+// `(await import('./x')).default`. `sel` is the export it reads, 'default' for a
+// whole `require` (module.exports).
+function moduleRef(raw: Parser.SyntaxNode | null | undefined): { specifier: string; sel: string } | null {
+  const node = tsValue(raw)
+  if (!node) return null
+  if (node.type === 'member_expression') {
+    // One property at most: `require('./x').a.b` names no export.
+    const object = tsValue(node.childForFieldName('object'))
+    const whole = object?.type === 'member_expression' ? null : moduleRef(object)
+    const prop = node.childForFieldName('property')?.text
+    return whole && prop && (whole.sel === 'default' || whole.sel === 'namespace') ? { specifier: whole.specifier, sel: prop } : null
   }
-  // A single bare identifier is a router mounted at root (`app.use(router)`).
-  // Two args led by an identifier is a computed prefix or a middleware — not
-  // something we can compose, so we leave it alone.
-  if (args.length === 1 && first.type === 'identifier') return { prefix: '', targets: [first.text] }
-  return null
+  const awaited = node.type === 'await_expression'
+  const call = awaited ? tsValue(node.namedChild(0)) : node
+  if (call?.type !== 'call_expression') return null
+  const fn = tsValue(call.childForFieldName('function'))
+  if (awaited ? fn?.type !== 'import' : fn?.type !== 'identifier' || fn.text !== 'require') return null
+  const arg = namedArgs(call.childForFieldName('arguments'))[0]
+  const specifier = arg ? staticStringText(arg) : null
+  return specifier ? { specifier, sel: awaited ? 'namespace' : 'default' } : null
+}
+
+const inlineLocal = (ref: { specifier: string; sel: string }): string => `require:${ref.specifier}#${ref.sel}`
+
+// The local name a value is read through: an identifier, an inline module, or
+// `routes.users` on either. null for anything else.
+function localOf(raw: Parser.SyntaxNode | null | undefined): string | null {
+  const node = tsValue(raw)
+  if (!node) return null
+  if (node.type === 'identifier') return node.text
+  const ref = moduleRef(node)
+  if (ref) return inlineLocal(ref)
+  if (node.type !== 'member_expression') return null
+  const obj = tsValue(node.childForFieldName('object'))
+  const prop = node.childForFieldName('property')?.text
+  return obj?.type === 'identifier' && prop ? `${obj.text}.${prop}` : null
+}
+
+const FUNCTION_VALUES = new Set(['arrow_function', 'function_expression', 'generator_function', 'function'])
+const PATH_VALUES = new Set(['string', 'template_string', 'binary_expression', 'regex', 'array'])
+
+// Parse a `.use(...)` call into a Mount, or null when it mounts nothing that could be
+// a router. `.use('/api', router)` → prefix '/api'; `.use(router)` → prefix '';
+// `.use(['/a', '/b'], router)` → both;
+// `.use('/api', requireAuth, router)` / `.use('/v2', [cors(), limit], router)` /
+// `.use('/api', router, notFound)` → prefix over every handler; `.use(PREFIX, router)`
+// and `.use(auth, router)` → `unread`, for the walk to settle: a computed prefix is
+// reported, never composed.
+function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
+  const args = namedArgs(callNode.childForFieldName('arguments')).map((a) => tsValue(a))
+  const first = args[0]
+  if (!first) return null
+  // A list first is several paths when it holds one, and a list of handlers otherwise.
+  const isPath = PATH_VALUES.has(first.type) && (first.type !== 'array' || namedArgs(first).some((a) => PATH_VALUES.has(tsValue(a).type)))
+  const middlewareFirst = !isPath && args.length > 1 && !FUNCTION_VALUES.has(first.type) && first.type !== 'array'
+  const targets: string[] = []
+  const built: string[] = []
+  const handler = (raw: Parser.SyntaxNode): void => {
+    const node = tsValue(raw)
+    if (node.type === 'array') return namedArgs(node).forEach(handler)
+    const local = localOf(node)
+    if (local) targets.push(local)
+    else if (node.type === 'call_expression') {
+      const called = localOf(node.childForFieldName('function'))
+      if (called) built.push(called)
+    }
+  }
+  args.slice(isPath ? 1 : 0).forEach(handler)
+  if (targets.length === 0 && built.length === 0) return null
+  const paths = (!isPath ? [] : first.type === 'array' ? namedArgs(first) : [first]).map((a) => staticStringText(tsValue(a)))
+  const read = paths.filter((p): p is string => p?.startsWith('/') === true).map((p) => canonicalizeTemplate(p))
+  const called = first.type === 'call_expression'
+  return {
+    prefixes: isPath ? [...new Set(read.map((p) => (p === '/' ? '' : p)))] : [''],
+    targets,
+    built,
+    ...(isPath && read.length < paths.length ? { unread: 'path' as const } : middlewareFirst ? { unread: { lead: localOf(called ? first.childForFieldName('function') : first), called } } : {}),
+    line: callNode.startPosition.row + 1,
+    expression: first.text.slice(0, 80),
+  }
 }
 
 // Unwrap a router expression to its base and the `.use()` mounts chained onto it.
@@ -2411,18 +2583,19 @@ function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
 // → base 'app'; a bare `router` identifier → base { alias: 'router' }. Returns
 // null when the expression isn't a router value.
 function unwrapRouterExpr(
-  node: Parser.SyntaxNode,
+  raw: Parser.SyntaxNode,
   expressLocals: Set<string>,
   routerCtors: Set<string>,
 ): { base: 'app' | 'newRouter' | { alias: string }; mounts: Mount[] } | null {
+  const node = tsValue(raw)
   if (node.type === 'identifier') return { base: { alias: node.text }, mounts: [] }
   if (node.type !== 'call_expression') return null
-  const fn = node.childForFieldName('function')
+  const fn = tsValue(node.childForFieldName('function'))
   if (!fn) return null
 
   if (fn.type === 'member_expression') {
     const prop = fn.childForFieldName('property')?.text
-    const obj = fn.childForFieldName('object')
+    const obj = tsValue(fn.childForFieldName('object'))
     if (!prop || !obj) return null
     if (prop === 'use') {
       const inner = unwrapRouterExpr(obj, expressLocals, routerCtors)
@@ -2430,8 +2603,8 @@ function unwrapRouterExpr(
       const mount = parseUseMount(node)
       return { base: inner.base, mounts: mount ? [...inner.mounts, mount] : inner.mounts }
     }
-    // `express.Router()`
-    if (prop === 'Router' && obj.type === 'identifier' && expressLocals.has(obj.text)) {
+    // `express.Router()`, `require('express').Router()`
+    if (prop === 'Router' && (moduleRef(obj)?.specifier === 'express' || (obj.type === 'identifier' && expressLocals.has(obj.text)))) {
       return { base: 'newRouter', mounts: [] }
     }
     return null
@@ -2441,6 +2614,8 @@ function unwrapRouterExpr(
     if (expressLocals.has(fn.text)) return { base: 'app', mounts: [] } // express()
     if (routerCtors.has(fn.text)) return { base: 'newRouter', mounts: [] } // Router()
   }
+  const ref = moduleRef(fn)
+  if (ref?.specifier === 'express' && ref.sel === 'default') return { base: 'app', mounts: [] } // require('express')()
   return null
 }
 
@@ -2500,18 +2675,14 @@ function collectExpressImports(root: Parser.SyntaxNode): {
     }
 
     if (node.type === 'variable_declarator') {
-      const value = node.childForFieldName('value')
-      if (value?.type !== 'call_expression') return
-      const fn = value.childForFieldName('function')
-      if (fn?.type !== 'identifier' || fn.text !== 'require') return
-      const arg = namedArgs(value.childForFieldName('arguments'))[0]
-      const spec = arg ? staticStringText(arg) : null
-      if (!spec) return
+      const ref = moduleRef(node.childForFieldName('value'))
+      if (!ref) return
+      const spec = ref.specifier
       const name = node.childForFieldName('name')
       if (name?.type === 'identifier') {
-        if (spec === 'express') expressLocals.add(name.text)
-        else bindings.push({ local: name.text, specifier: spec, sel: 'default' }) // require = module.exports
-      } else if (name?.type === 'object_pattern') {
+        if (spec === 'express') addFromExpress(name.text, ref.sel, ref.sel)
+        else bindings.push({ local: name.text, specifier: spec, sel: ref.sel }) // require = module.exports
+      } else if (name?.type === 'object_pattern' && (ref.sel === 'default' || ref.sel === 'namespace')) {
         for (let i = 0; i < name.namedChildCount; i++) {
           const el = name.namedChild(i)
           if (!el) continue
@@ -2530,6 +2701,10 @@ function collectExpressImports(root: Parser.SyntaxNode): {
         }
       }
     }
+
+    // A module named in place, wherever it stands: the mounts and exports that read it use this local.
+    const inline = node.type === 'call_expression' || node.type === 'member_expression' || node.type === 'await_expression' ? moduleRef(node) : null
+    if (inline) bindings.push({ local: inlineLocal(inline), specifier: inline.specifier, sel: inline.sel })
   })
 
   return { expressLocals, routerCtors, bindings }
@@ -2543,11 +2718,14 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
   const appVars = new Set<string>()
   const exportNamed = new Map<string, string>()
   let exportDefaultName: string | null = null
+  const pathLocals = new Set<string>()
+  const functionLocals = new Set<string>()
+  const calledLocals = new Map<string, string>()
 
   const getVar = (name: string): RouterVarInfo => {
     let rv = routerVars.get(name)
     if (!rv) {
-      rv = { declares: false, mounts: [] }
+      rv = { declares: false, mounts: [], made: 0 }
       routerVars.set(name, rv)
     }
     return rv
@@ -2556,8 +2734,11 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
   // Resolve an exported expression to a routerVars key. A bare identifier names
   // a var directly; a `Router().use(...)` chain becomes a synthetic entry keyed
   // `key`, so every export is expressible as a var reference.
-  const refFromExpr = (expr: Parser.SyntaxNode, key: string): string | null => {
+  const refFromExpr = (raw: Parser.SyntaxNode, key: string): string | null => {
+    const expr = tsValue(raw)
     if (expr.type === 'identifier') return expr.text
+    const ref = moduleRef(expr) // `module.exports = require('./orders')`
+    if (ref) return inlineLocal(ref)
     const u = unwrapRouterExpr(expr, expressLocals, routerCtors)
     if (!u) return null
     const rv = getVar(key)
@@ -2573,27 +2754,37 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
 
   walk(root, (node) => {
     if (node.type === 'variable_declarator') {
-      const value = node.childForFieldName('value')
+      const value = tsValue(node.childForFieldName('value'))
       const name = node.childForFieldName('name')
       if (name?.type !== 'identifier' || !value) return
-      if (value.type === 'call_expression') {
-        const fn = value.childForFieldName('function')
-        if (fn?.type === 'identifier' && fn.text === 'require') return // an import, handled above
-      }
+      if (moduleRef(value)) return // an import, handled above
+      if (FUNCTION_VALUES.has(value.type)) functionLocals.add(name.text)
+      else if (PATH_VALUES.has(value.type)) pathLocals.add(name.text)
       const u = unwrapRouterExpr(value, expressLocals, routerCtors)
-      if (!u) return
+      if (!u) {
+        const called = value.type === 'call_expression' ? localOf(value.childForFieldName('function')) : null
+        if (called) calledLocals.set(name.text, called)
+        return
+      }
       const rv = getVar(name.text)
       for (const m of u.mounts) rv.mounts.push(m)
+      if (typeof u.base === 'string') rv.made++
       if (u.base === 'app') appVars.add(name.text)
       else if (typeof u.base === 'object') rv.aliasOf = u.base.alias
       if (isExported(node)) exportNamed.set(name.text, name.text)
       return
     }
 
+    if (node.type === 'function_declaration') {
+      const name = node.childForFieldName('name')?.text
+      if (name) functionLocals.add(name)
+      return
+    }
+
     if (node.type === 'call_expression') {
-      const fn = node.childForFieldName('function')
+      const fn = tsValue(node.childForFieldName('function'))
       if (fn?.type !== 'member_expression') return
-      const obj = fn.childForFieldName('object')
+      const obj = tsValue(fn.childForFieldName('object'))
       const prop = fn.childForFieldName('property')?.text
       if (obj?.type !== 'identifier' || !prop) return
       if (prop === 'use') {
@@ -2615,12 +2806,18 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
         if (c?.type === 'export_clause') clause = c
       }
       if (clause) {
+        // `export { default as orders } from './orders'` names another module's export.
+        const source = node.childForFieldName('source')
+        const from = source ? staticStringText(source) : null
         for (let i = 0; i < clause.namedChildCount; i++) {
           const spec = clause.namedChild(i)
           if (spec?.type !== 'export_specifier') continue
-          const local = spec.childForFieldName('name')?.text
-          if (!local) continue
-          const exportedAs = spec.childForFieldName('alias')?.text ?? local
+          const named = spec.childForFieldName('name')?.text
+          if (!named) continue
+          const ref = from ? { specifier: from, sel: named } : null
+          const local = ref ? inlineLocal(ref) : named
+          if (ref) bindings.push({ local, ...ref })
+          const exportedAs = spec.childForFieldName('alias')?.text ?? named
           if (exportedAs === 'default') exportDefaultName = local
           else exportNamed.set(exportedAs, local)
         }
@@ -2640,13 +2837,23 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
     }
 
     if (node.type === 'assignment_expression') {
-      const left = node.childForFieldName('left')
+      const left = tsValue(node.childForFieldName('left'))
       const right = node.childForFieldName('right')
+      if (left?.type === 'identifier' && right && typeof unwrapRouterExpr(right, expressLocals, routerCtors)?.base === 'string') getVar(left.text).made++
       if (left?.type !== 'member_expression' || !right) return
       const lobj = left.childForFieldName('object')?.text
       const lprop = left.childForFieldName('property')?.text
-      if (lobj === 'module' && lprop === 'exports') exportDefaultName = refFromExpr(right, '#default')
-      else if (lobj === 'exports' && lprop) {
+      const value = tsValue(right)
+      if (lobj === 'module' && lprop === 'exports' && value.type === 'object') {
+        // `module.exports = { router, users: require('./users') }`
+        for (const el of namedArgs(value)) {
+          if (el.type === 'shorthand_property_identifier') exportNamed.set(el.text, el.text)
+          const key = el.type === 'pair' ? el.childForFieldName('key')?.text : undefined
+          const named = key ? refFromExpr(el.childForFieldName('value')!, `#exp:${key}`) : null
+          if (key && named) exportNamed.set(key, named)
+        }
+      } else if (lobj === 'module' && lprop === 'exports') exportDefaultName = refFromExpr(right, '#default')
+      else if ((lobj === 'exports' || lobj === 'module.exports') && lprop) {
         const key = refFromExpr(right, `#exp:${lprop}`)
         if (key) exportNamed.set(lprop, key)
       }
@@ -2661,24 +2868,30 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
     exportNamed,
     rawBindings: bindings,
     importedRouters: new Map(),
+    pathLocals,
+    functionLocals,
+    expressLocals,
+    packageLocals: new Set(),
+    calledLocals,
   }
 }
 
 /**
  * Whole-program pass (ADR-160): compose Express cross-file mount prefixes onto
- * the routes they mount. Returns a map from a route-declaring file's
- * service-relative path to the prefix its routes serve under — e.g. a controller
- * mounted through `app.use(routes)` → `Router().use('/api', api)` → `.use(ctrl)`
- * lands `'/api'`. Files with no composed prefix are absent (their leaf paths
- * stand as declared). `files` should be the service's source files; only Express
+ * the routes they mount. Each router gets every prefix its routes serve under:
+ * a controller mounted through `app.use(routes)` → `Router().use('/api', api)` →
+ * `.use(ctrl)` lands `'/api'`. A mount path that can't be read is reported in
+ * `unresolved`. `files` should be the service's source files; only Express
  * `.js`/`.ts` files are analysed.
  */
 export async function expressMountPrefixes(
   files: SourceFile[],
   serviceDir: string,
   tsPaths: TsPathConfig | null,
-): Promise<Map<string, string>> {
-  const jsParser = makeJsParser()
+  // The parser for each file; the grammar its extension names unless a test pins one.
+  jsParserFor: (file: string) => Parser = jsFamilyParsers(),
+): Promise<ExpressMounts> {
+  const out: ExpressMounts = { files: new Map(), unresolved: [] }
   const fileInfo = new Map<string, FileRouterInfo>()
 
   for (const f of files) {
@@ -2687,13 +2900,13 @@ export async function expressMountPrefixes(
     if (isTestOrFixturePath(path.relative(serviceDir, f.path))) continue
     const rel = toPosix(path.relative(serviceDir, f.path))
     try {
-      const tree = parseSource(jsParser, f.content)
+      const tree = parseSource(jsParserFor(f.path), f.content)
       fileInfo.set(rel, analyzeExpressFile(tree.rootNode, path.dirname(f.path)))
     } catch {
       // A file that won't parse contributes no mounts; leave its routes bare.
     }
   }
-  if (fileInfo.size === 0) return new Map()
+  if (fileInfo.size === 0) return out
 
   // Resolve each import binding to its defining file through the import graph —
   // the same specifier→file resolution imports.ts uses (ADR-149). A specifier
@@ -2702,6 +2915,7 @@ export async function expressMountPrefixes(
   for (const info of fileInfo.values()) {
     for (const b of info.rawBindings) {
       const resolved = await resolveJsImport(b.specifier, info.dir, serviceDir, tsPaths)
+      if (!resolved && !b.specifier.startsWith('.')) info.packageLocals.add(b.local)
       if (!resolved || !fileInfo.has(resolved)) continue
       info.importedRouters.set(b.local, { file: resolved, sel: b.sel === 'namespace' ? 'default' : b.sel })
     }
@@ -2710,64 +2924,176 @@ export async function expressMountPrefixes(
   // Resolve a mounted identifier to (file, routerVars-key) — a local router var,
   // or a cross-file import's selected export. null when it names no router we can
   // reach, which leaves the leaf un-prefixed.
-  const resolveTarget = (name: string, file: string): { file: string; name: string } | null => {
-    const info = fileInfo.get(file)
-    if (!info) return null
-    if (info.routerVars.has(name)) return { file, name }
-    const imp = info.importedRouters.get(name)
-    if (!imp) return null
-    const target = fileInfo.get(imp.file)
-    if (!target) return null
-    const key = imp.sel === 'default' ? target.exportDefaultName : target.exportNamed.get(imp.sel)
-    if (!key) return null
-    return { file: imp.file, name: key }
-  }
-
-  const filePrefix = new Map<string, string>()
-  const conflicted = new Set<string>()
-  const apply = (file: string, prefix: string): void => {
-    if (conflicted.has(file)) return
-    const existing = filePrefix.get(file)
-    if (existing === undefined) filePrefix.set(file, prefix)
-    else if (existing !== prefix) {
-      // The same file reached at two different prefixes — genuinely ambiguous.
-      // Drop it rather than pick one (ADR-160 discipline).
-      filePrefix.delete(file)
-      conflicted.add(file)
+  const resolveTarget = (from: string, fromFile: string): { file: string; name: string } | null => {
+    let [name, file] = [from, fromFile]
+    for (const seen = new Set<string>(); !seen.has(`${file}|${name}`); ) {
+      seen.add(`${file}|${name}`)
+      const info = fileInfo.get(file)
+      if (!info) return null
+      if (info.routerVars.has(name)) return { file, name }
+      let imp = info.importedRouters.get(name)
+      if (!imp && name.includes('.')) {
+        // `routes.users`, on a module bound whole.
+        const dot = name.indexOf('.')
+        const whole = info.importedRouters.get(name.slice(0, dot))
+        if (whole?.sel === 'default') imp = { file: whole.file, sel: name.slice(dot + 1) }
+      }
+      const target = imp && fileInfo.get(imp.file)
+      if (!imp || !target) return null
+      const key = imp.sel === 'default' ? target.exportDefaultName : target.exportNamed.get(imp.sel)
+      if (!key) return null
+      // An index file exports what it imported itself, so the name is followed on from there.
+      ;[name, file] = [key, imp.file]
     }
+    return null
   }
 
-  const visited = new Set<string>()
-  const collect = (file: string, name: string, accPrefix: string): void => {
-    const key = `${file}|${name}|${accPrefix}`
-    if (visited.has(key)) return
-    visited.add(key)
-    const info = fileInfo.get(file)
-    const rv = info?.routerVars.get(name)
-    if (!info || !rv) return
-    // A file that also hosts an express() app serves its declared routes at the
-    // app root; don't push a mount prefix onto them.
-    if (rv.declares && info.appVars.size === 0) apply(file, accPrefix)
+  // Certainly a middleware: a function defined here, `express.json()`, or a package called by name
+  // (`cors()`). `config.get('prefix')` and `apiPath('v1')` may each be a path, so they aren't.
+  const isMiddleware = (info: FileRouterInfo, lead: { lead: string | null; called: boolean }): boolean => {
+    if (lead.lead === null) return false
+    const made = info.calledLocals.get(lead.lead)
+    const name = made ?? lead.lead
+    if (info.expressLocals.has(name.split('.')[0]!)) return true
+    return made !== undefined || lead.called ? info.packageLocals.has(name) : info.functionLocals.has(name)
+  }
+
+  const idOf = (file: string, name: string): string => `${file}|${name}`
+  const reached = new Map<string, Set<string>>() // router → every prefix it is mounted at
+  const gaps = new Set<string>() // routers under a mount that couldn't be read
+  let extra = 0
+  const noted = new Set<string>()
+  const note = (gap: UnresolvedRoutePrefix): void => {
+    const key = JSON.stringify([gap.file, gap.line, gap.reason])
+    if (!noted.has(key)) out.unresolved.push(gap)
+    noted.add(key)
+  }
+
+  type At = { file: string; name: string }
+  // What one router mounts: `known` for each path it can be read under, `lost` for one that can't be.
+  // `gap` is the unread mount above, when there is one: nothing below it has a known path.
+  const mountsOf = (
+    { file, name }: At,
+    prefix: string,
+    gap: UnresolvedRoutePrefix | null,
+    known: (at: At, prefix: string) => void,
+    lose: (at: At, gap: UnresolvedRoutePrefix) => void,
+  ): void => {
+    const info = fileInfo.get(file)!
+    const rv = info.routerVars.get(name)!
     for (const m of rv.mounts) {
+      const at = { file, line: m.line, expression: m.expression }
+      const first = typeof m.unread === 'object' ? m.unread : null
+      const lead = first && !first.called ? first.lead : null
+      const isPath = m.unread === 'path' || (lead !== null && info.pathLocals.has(lead))
+      const unsure = first !== null && !isPath && !isMiddleware(info, first)
+      const lost = gap ?? (isPath ? { ...at, reason: 'the mount path is not a plain string' } : null)
+      const prefixes = lead !== null && isPath ? [] : m.prefixes
       for (const target of m.targets) {
         const t = resolveTarget(target, file)
-        if (t) collect(t.file, t.name, accPrefix + m.prefix)
+        if (!t) continue
+        // `app.use(x, router)`: x may be a path or a middleware, so the router is left as its file declares it.
+        if (unsure && target !== lead) note({ ...at, reason: 'the first value may be a path or a middleware' })
+        else {
+          if (!gap) for (const p of prefixes) known(t, prefix + p)
+          if (lost) lose(t, lost)
+        }
+      }
+      for (const called of m.built) {
+        const root = info.importedRouters.get(called) ?? info.importedRouters.get(called.split('.')[0]!)
+        const target = root && fileInfo.get(root.file)
+        if (!root || !target || target.appVars.size > 0 || !(lost || prefixes.some((p) => prefix + p))) continue
+        for (const [local, v] of target.routerVars) {
+          if (!v.declares || gaps.has(idOf(root.file, local))) continue
+          gaps.add(idOf(root.file, local))
+          note(lost ?? { ...at, reason: 'the router is built by a call' })
+        }
       }
     }
-    if (rv.aliasOf) {
-      const t = resolveTarget(rv.aliasOf, file)
-      if (t) collect(t.file, t.name, accPrefix)
+    const t = rv.aliasOf ? resolveTarget(rv.aliasOf, file) : null
+    if (t) gap ? lose(t, gap) : known(t, prefix)
+  }
+
+  // Everything below a mount that couldn't be read, however deep, visited once.
+  const lose = (from: At, why: UnresolvedRoutePrefix, above: ReadonlySet<string>): void => {
+    const left: Array<[At, UnresolvedRoutePrefix]> = [[from, why]]
+    for (let next = left.pop(); next; next = left.pop()) {
+      const [at, gap] = next
+      const id = idOf(at.file, at.name)
+      if (above.has(id) || gaps.has(id)) continue
+      gaps.add(id)
+      if (fileInfo.get(at.file)!.routerVars.get(at.name)!.declares) note(gap)
+      mountsOf(at, '', gap, () => {}, (t, g) => left.push([t, g]))
     }
+  }
+
+  // `above` is the routers this walk came through: one that mounts itself, or two that mount
+  // each other, are followed for one lap.
+  const collect = (at: At, prefix: string, above: ReadonlySet<string>): void => {
+    const id = idOf(at.file, at.name)
+    if (above.has(id)) return
+    const under = reached.get(id) ?? new Set<string>()
+    if (under.has(prefix)) return
+    const past =
+      above.size > MAX_MOUNT_DEPTH
+        ? 'mounted deeper than NEAT follows'
+        : under.size >= MAX_MOUNT_PREFIXES || (under.size > 0 && extra >= MAX_EXTRA_MOUNT_PREFIXES)
+          ? 'mounted at more paths than NEAT follows'
+          : null
+    if (past) return lose(at, { file: at.file, line: 1, expression: at.file, reason: past }, above)
+    if (under.size > 0) extra++
+    reached.set(id, under.add(prefix))
+    const through = new Set(above).add(id)
+    mountsOf(at, prefix, null, (t, p) => collect(t, p, through), (t, gap) => lose(t, gap, through))
   }
 
   // Root the walk at each express() app. What the app mounts is what the server
-  // actually serves, so the prefix path from the app down is the real one.
-  for (const [rel, info] of fileInfo) {
-    for (const appVar of info.appVars) collect(rel, appVar, '')
+  // actually serves, so the prefix path from the app down is the real one. An app
+  // another one mounts is served there, so it is reached from its parent; one the
+  // walk then never reached (two that mount each other) is a root after all.
+  const apps = [...fileInfo].flatMap(([file, info]) => [...info.appVars].map((name) => ({ file, name })))
+  const mounted = new Set<string>()
+  for (const [file, info] of fileInfo) {
+    for (const [name, rv] of info.routerVars) {
+      for (const m of rv.mounts) {
+        for (const target of m.targets) {
+          const t = resolveTarget(target, file)
+          if (t && (t.file !== file || t.name !== name)) mounted.add(idOf(t.file, t.name))
+        }
+      }
+    }
   }
+  const isReached = (id: string): boolean => reached.has(id) || gaps.has(id)
+  for (const app of apps) if (!mounted.has(idOf(app.file, app.name))) collect(app, '', new Set())
+  for (const app of apps) if (!isReached(idOf(app.file, app.name))) collect(app, '', new Set())
 
-  const out = new Map<string, string>()
-  for (const [file, prefix] of filePrefix) if (prefix && prefix !== '/') out.set(file, prefix)
+  for (const [file, info] of fileInfo) {
+    const routers = new Map<string, ExpressPlace>()
+    for (const [name, rv] of info.routerVars) {
+      if (!rv.declares) continue
+      // `const r2 = r1`, with r1 mounted and the routes on r2.
+      let local = name
+      for (const seen = new Set<string>(); !isReached(idOf(file, local)) && !seen.has(local); ) {
+        seen.add(local)
+        local = info.routerVars.get(local)?.aliasOf ?? local
+      }
+      const id = idOf(file, local)
+      if (!isReached(id)) continue
+      const prefixes = [...(reached.get(id) ?? [])].sort()
+      // Two routers under one name: which routes are on which isn't known, so several paths, or a file
+      // where an app serves its own routes too, give them none.
+      if (rv.made > 1 && prefixes.some((p) => p !== '') && (prefixes.length > 1 || info.appVars.size > 0)) {
+        note({ file, line: 1, expression: name, reason: `more than one router is named ${name}` })
+        routers.set(name, { prefixes: [], unread: !prefixes.includes('') })
+      } else routers.set(name, { prefixes, unread: prefixes.length === 0 })
+    }
+    // A route on a receiver this pass can't place (a parameter, a router never mounted) goes where the
+    // file's routers all go. In an app's own file it stays as declared.
+    const places = new Map([...routers.values()].map((p) => [JSON.stringify(p), p]))
+    const [only] = places.values()
+    const other = info.appVars.size > 0 || !only ? AS_DECLARED : places.size === 1 ? only : { prefixes: [], unread: true }
+    out.files.set(file, { routers, other })
+  }
   return out
 }
 
@@ -2777,7 +3103,7 @@ export async function addRoutes(
   graph: NeatGraph,
   services: DiscoveredService[],
 ): Promise<{ nodesAdded: number; edgesAdded: number }> {
-  const jsParser = makeJsParser()
+  const jsParserFor = jsFamilyParsers()
   const pyParser = makePyParser()
   const goParser = makeGoParser()
   const rubyParser = makeRubyParser()
@@ -2785,6 +3111,14 @@ export async function addRoutes(
   const rustParser = makeRustParser()
   let nodesAdded = 0
   let edgesAdded = 0
+
+  // Next.js pages are added after every route, so a `route.*` handler at the same path keeps it.
+  const nextServices: DiscoveredService[] = []
+  const handlers = new Set<string>()
+  // The urls modules this pass read, by service: a Django route one of them no longer declares is retired.
+  const djangoRead = new Map<string, Set<string>>()
+  // The same for the files the Express mount pass read.
+  const expressRead = new Map<string, Set<string>>()
 
   for (const service of services) {
     const deps = {
@@ -2866,14 +3200,33 @@ export async function addRoutes(
     )
       continue
 
+    if (hasNext) nextServices.push(service)
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
     // Cross-file Express mount-prefix composition (ADR-160). Resolved once per
     // service after the file list is loaded; the per-file scan below prepends the
     // composed prefix so a mounted controller's leaf path (`/tags`) becomes the
     // full path a production span carries (`/api/tags`), and the two fuse.
-    const mountPrefixes = hasExpress
+    const mounts = hasExpress
       ? await expressMountPrefixes(files, service.dir, await loadTsPathConfig(service.dir))
-      : new Map<string, string>()
+      : null
+    for (const gap of mounts?.unresolved ?? []) {
+      noteUnresolvedRoutePrefix({ service: service.pkg.name, ...gap })
+    }
+    // Cross-file FastAPI / Flask mount-prefix composition (#2270): the same
+    // whole-program idea for Python, from each app down through include_router /
+    // register_blueprint and the imports between them. An unresolvable prefix is
+    // recorded, never guessed.
+    const pyMounts =
+      hasFastapi || hasFlask ? pythonMountPrefixes(files, service.dir) : null
+    for (const gap of pyMounts?.unresolved ?? []) {
+      noteUnresolvedRoutePrefix({ service: service.pkg.name, ...gap })
+    }
+
+    // Django's include() chain, from ROOT_URLCONF down (neat#2527): the same idea.
+    const djMounts = hasDjango ? djangoMounts(files, service.dir) : null
+    for (const gap of djMounts?.unresolved ?? []) {
+      noteUnresolvedRoutePrefix({ service: service.pkg.name, ...gap })
+    }
 
     for (const file of files) {
       // ADR-065 #1 — test-scope exclusion. A test that spins up a router isn't
@@ -2946,17 +3299,22 @@ export async function addRoutes(
         } else if (isPy) {
           routes =
             hasFastapi || hasFlask
-              ? pythonRoutesFromSource(file.content, pyParser, hasFastapi ? 'fastapi' : 'flask')
+              ? pythonRoutesFromSource(
+                  file.content,
+                  pyParser,
+                  hasFastapi ? 'fastapi' : 'flask',
+                  pyMounts?.prefixes.get(relFile),
+                )
               : []
           // Django's URLconf shape (a urlpatterns list) is independent of the
           // decorator shape, so a Django service's routes come from here too.
-          if (hasDjango) routes = routes.concat(djangoRoutesFromSource(file.content, pyParser))
+          if (hasDjango) routes = routes.concat(djangoRoutesFromSource(file.content, pyParser, djMounts?.mounts.get(relFile)))
         } else if (hasNext && (isNextAppRouteFile(relFile) || isNextPagesApiFile(relFile))) {
-          routes = nextRoutesFromFile(file.content, relFile, jsParser)
+          routes = nextRoutesFromFile(file.content, relFile, jsParserFor(relFile))
         } else if (hasNestjs) {
-          routes = nestjsRoutesFromSource(file.content, jsParser)
+          routes = nestjsRoutesFromSource(file.content, jsParserFor(relFile))
         } else if (hasExpress || hasFastify || hasHono) {
-          routes = serverRoutesFromSource(file.content, jsParser, hasExpress, hasFastify, hasHono)
+          routes = serverRoutesFromSource(file.content, jsParserFor(relFile), hasExpress, hasFastify, hasHono)
         } else {
           routes = []
         }
@@ -2964,15 +3322,21 @@ export async function addRoutes(
         recordExtractionError('route extraction', file.path, err)
         continue
       }
+      if (isPy && djMounts?.mounts.has(relFile)) djangoRead.set(service.pkg.name, (djangoRead.get(service.pkg.name) ?? new Set()).add(relFile))
+      if (mounts?.files.has(relFile)) expressRead.set(service.pkg.name, (expressRead.get(service.pkg.name) ?? new Set()).add(relFile))
+      // Every path an Express mount gives these routes, one route each.
+      if (mounts) {
+        routes = routes.flatMap(({ receiver, ...route }) => {
+          if (route.framework !== 'express') return [route]
+          const { prefixes, unread } = expressPlaceOf(mounts, relFile, receiver)
+          if (prefixes.length === 0) return [unread ? { ...route, prefixUnresolved: true as const } : route]
+          return prefixes.map((prefix) => ({ ...route, pathTemplate: prefix ? canonicalizeTemplate(prefix + route.pathTemplate) : route.pathTemplate }))
+        })
+      }
       if (routes.length === 0) continue
 
-      // A cross-file Express mount prefix for this file's routes, if one resolved.
-      const mountPrefix = mountPrefixes.get(relFile)
-
       for (const route of routes) {
-        const pathTemplate = mountPrefix
-          ? canonicalizeTemplate(mountPrefix + route.pathTemplate)
-          : route.pathTemplate
+        const { pathTemplate } = route
         const rid = routeId(service.pkg.name, route.method, pathTemplate)
         const node: RouteNode = {
           id: rid,
@@ -2985,8 +3349,13 @@ export async function addRoutes(
           line: route.line,
           framework: route.framework,
           discoveredVia: 'static',
+          ...(route.prefixSettings?.length
+            ? { prefixSource: 'settings-default' as const, prefixSettings: route.prefixSettings }
+            : {}),
+          ...(route.prefixUnresolved ? { prefixUnresolved: true as const } : {}),
         }
         if (upsertRouteNode(graph, node)) nodesAdded++
+        handlers.add(rid)
         // `service ──CONTAINS──▶ route` — the service owns its routes the same
         // way it owns its files (file-awareness.md §2). Structural ownership,
         // evidence pinned to the defining file:line.
@@ -3010,6 +3379,44 @@ export async function addRoutes(
           edgesAdded++
         }
       }
+    }
+  }
+
+  retireUndeclaredRoutes(graph, 'django', djangoRead, handlers)
+  retireUndeclaredRoutes(graph, 'express', expressRead, handlers)
+
+  // The pages a Next.js app declares, as GET routes marked `page` (static-extraction.md, neat#2452).
+  for (const service of nextServices) {
+    for (const page of await readNextPages(service.dir, service.excludeDirs)) {
+      const rid = routeId(service.pkg.name, 'GET', page.pathTemplate)
+      if (handlers.has(rid)) continue
+      const node: RouteNode = {
+        id: rid,
+        type: NodeType.RouteNode,
+        name: `GET ${page.pathTemplate}`,
+        service: service.pkg.name,
+        method: 'GET',
+        pathTemplate: page.pathTemplate,
+        path: page.file,
+        line: page.line,
+        framework: 'next',
+        page: true,
+        discoveredVia: 'static',
+      }
+      if (upsertRouteNode(graph, node)) nodesAdded++
+      const containsId = extractedEdgeId(service.node.id, rid, EdgeType.CONTAINS)
+      declared(graph, 'edge', containsId)
+      if (graph.hasEdge(containsId)) continue
+      graph.addEdgeWithKey(containsId, service.node.id, rid, {
+        id: containsId,
+        source: service.node.id,
+        target: rid,
+        type: EdgeType.CONTAINS,
+        provenance: Provenance.EXTRACTED,
+        confidence: confidenceForExtracted('structural'),
+        evidence: { file: page.file, line: page.line, snippet: page.snippet },
+      })
+      edgesAdded++
     }
   }
 

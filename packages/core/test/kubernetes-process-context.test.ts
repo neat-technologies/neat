@@ -4,6 +4,7 @@ import {
   capProcessLog,
   describeEnvVar,
   isSecretKey,
+  maskCredentialUrls,
   redactArg,
   redactArgs,
   redactText,
@@ -49,14 +50,14 @@ describe('process-context redactor — by value shape (credential URLs)', () => 
 
   it('masks a credential URL anywhere in a string, every occurrence', () => {
     const v = 'primary=redis://u:p1@a secondary=amqp://u:p2@b'
-    const out = redactText(v)
+    const out = maskCredentialUrls(v)
     expect(out).toBe(`primary=redis://u:${REDACTED}@a secondary=amqp://u:${REDACTED}@b`)
     expect(out).not.toContain('p1')
     expect(out).not.toContain('p2')
   })
 
   it('leaves a URL with no inline credentials untouched', () => {
-    expect(redactText('https://api.example.com/v1')).toBe('https://api.example.com/v1')
+    expect(maskCredentialUrls('https://api.example.com/v1')).toBe('https://api.example.com/v1')
   })
 })
 

@@ -32,6 +32,8 @@ import {
   type SupabaseConnectorConfig,
   type SupabaseEdgeLogRow,
 } from '../src/connectors/supabase/index.js'
+import { DbJunctionTimeoutError } from '../src/connectors/junction.js'
+import { PostgresReadRefusedError } from '../src/connectors/postgres-read.js'
 import type { NeatGraph } from '../src/graph.js'
 import logsAllFixture from './fixtures/supabase/logs-all-response.json' with { type: 'json' }
 import pgStatStatementsFixture from './fixtures/supabase/pg-stat-statements.json' with { type: 'json' }
@@ -728,6 +730,9 @@ describe('Supabase connector — full pull/map/fuse via runConnectorPoll (docs/c
     )
 
     expect(result).toEqual({ signalCount: 2, edgesCreated: 1, edgesUpdated: 1, unresolved: 0 })
+    expect(connector.pollWarning?.()).toBe(
+      'database statements not read: permission denied; grant pg_read_all_stats to the configured Postgres role',
+    )
     expect(summaries).toHaveLength(1)
     expect(summaries[0]).toContain('pg_read_all_stats')
     expect(summaries[0]).toContain('continuing with Management API log surface')
@@ -747,6 +752,17 @@ describe('Supabase connector — full pull/map/fuse via runConnectorPoll (docs/c
     expect(summary).toContain('continuing with Management API log surface')
     expect(summary).not.toContain('postgres://secret')
     expect(summary).not.toContain('relation "pg_stat_statements" does not exist')
+  })
+
+  it('says in plain words that the database is slow, silent or not trusted', () => {
+    const reason = (err: Error) => describeSupabasePostgresSurfaceFailure(API_PROJECT_REF, err)
+    expect(reason(new DbJunctionTimeoutError(10_000))).toContain('(the database did not answer within 10 s)')
+    expect(reason(new PostgresReadRefusedError({ code: '42704' }))).toContain('refused the time limits NEAT reads under (42704)')
+    expect(reason(Object.assign(new Error('x'), { code: '25P03' }))).toContain('(NEAT paused for too long during the read')
+    expect(reason(Object.assign(new Error('x'), { code: '57014' }))).toContain('(the database took too long to answer)')
+    expect(reason(Object.assign(new Error('x'), { code: 'SELF_SIGNED_CERT_IN_CHAIN' }))).toContain(
+      "(the database's TLS certificate is not from an authority this machine trusts)",
+    )
   })
 })
 

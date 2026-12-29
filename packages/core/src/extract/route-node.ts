@@ -1,8 +1,9 @@
 import type { GraphEdge, RouteNode } from '@neat.is/types'
 import { EdgeType, NodeType, Provenance, confidenceForExtracted, extractedEdgeId, routeId } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { snippet, type SourceFile } from './calls/shared.js'
-import { declared } from './declare.js'
+import { extractionSource, snippet, type SourceFile } from './calls/shared.js'
+import { declared, liveGraphOf } from './declare.js'
+import { retireSupersededNode } from './retire.js'
 import type { DiscoveredService } from './shared.js'
 
 // Add a statically-extracted RouteNode. A route a SERVER span already minted
@@ -25,6 +26,26 @@ export function upsertRouteNode(graph: NeatGraph, node: RouteNode): boolean {
       discoveredVia: 'merged',
     })
   }
+  // Whether the path is a page or an API route follows the latest declaration too (neat#2452): a
+  // page replaced by a `route.*` handler at the same path drops the marker, and its location moves.
+  if ((existing.page === true) !== (node.page === true)) {
+    graph.mergeNodeAttributes(node.id, {
+      ...(node.path !== undefined ? { path: node.path } : {}),
+      ...(node.line !== undefined ? { line: node.line } : {}),
+    })
+    if (node.page) graph.mergeNodeAttributes(node.id, { page: true })
+    else graph.removeNodeAttribute(node.id, 'page' as never)
+  }
+  // Whether the declared prefix is assumed from a settings default follows the
+  // latest declaration, so a prefix that became a literal drops the marker.
+  if (node.prefixSource) {
+    graph.mergeNodeAttributes(node.id, { prefixSource: node.prefixSource, prefixSettings: node.prefixSettings })
+  } else if (existing.prefixSource) {
+    graph.removeNodeAttribute(node.id, 'prefixSource' as never)
+    graph.removeNodeAttribute(node.id, 'prefixSettings' as never)
+  }
+  // The same for a prefix that can't be read: one declaration with a full path settles it.
+  if (existing.prefixUnresolved && !node.prefixUnresolved) graph.removeNodeAttribute(node.id, 'prefixUnresolved' as never)
   return false
 }
 
@@ -71,4 +92,28 @@ export function mintFileRoutes(
     edgesAdded++
   }
   return { nodesAdded, edgesAdded }
+}
+
+/**
+ * Retire a framework's routes that the files this pass read no longer declare: a prefix that changed or can
+ * now be read gives a route a new id, and nothing else removes the old one (neat#2527). `read` is the
+ * files by service, `kept` the ids this pass declared. A route that production was seen serving stays,
+ * as the observed-only route it now is.
+ */
+export function retireUndeclaredRoutes(graph: NeatGraph, framework: string, read: ReadonlyMap<string, ReadonlySet<string>>, kept: ReadonlySet<string>): void {
+  // The live graph, so the pass's handle doesn't stamp the lowered declarer list again.
+  const live = liveGraphOf(graph)
+  const old: string[] = []
+  live.forEachNode((id, attrs) => {
+    if (attrs.type !== NodeType.RouteNode) return
+    const route = attrs as RouteNode
+    if (route.framework === framework && !kept.has(id) && route.path !== undefined && read.get(route.service)?.has(route.path)) old.push(id)
+  })
+  for (const id of old) {
+    if (retireSupersededNode(live, id, extractionSource())) continue
+    const route = live.getNodeAttributes(id) as RouteNode
+    if (route.declaredBy || !live.edges(id).some((e) => (live.getEdgeAttributes(e) as GraphEdge).provenance === Provenance.OBSERVED)) continue
+    for (const field of ['path', 'line', 'framework', 'prefixUnresolved'] as const) live.removeNodeAttribute(id, field as never)
+    live.mergeNodeAttributes(id, { discoveredVia: 'otel' })
+  }
 }

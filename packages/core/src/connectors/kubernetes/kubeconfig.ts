@@ -8,7 +8,7 @@
 // and nowhere else (connectors.md §6).
 
 import { readFileSync } from 'node:fs'
-import { parse as parseYaml } from 'yaml'
+import { parseYaml } from '../../safe-parse.js'
 import type { K8sConnectorConfig, K8sCredentials } from './types.js'
 
 /** The resolved connection — what `client.ts` needs to make an authenticated read. */

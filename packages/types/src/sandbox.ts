@@ -130,6 +130,17 @@ export const CaseEffectSchema = z
     }
   })
 
+// How many rows a case writes to a table of the run's seeded Postgres (sandbox-qa.md §9, neat-infra#488):
+// inserted or updated while the case ran, and still there. The name is matched as Postgres stores it.
+export const CaseRowsSchema = z
+  .object({
+    table: z.string().max(127).regex(/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/),
+    exactly: z.number().int().min(0).optional(),
+    atMost: z.number().int().min(0).optional(),
+  })
+  .strict()
+  .refine((r) => (r.exactly === undefined) !== (r.atMost === undefined), 'a rows entry has exactly or atMost, one of them')
+
 export const QaCaseSchema = z
   .object({
     name: z.string().min(1).max(100),
@@ -144,6 +155,7 @@ export const QaCaseSchema = z
     expect: QaExpectSchema.optional(),
     faults: z.array(CaseFaultSchema).max(10).optional(),
     effects: z.array(CaseEffectSchema).max(20).optional(),
+    rows: z.array(CaseRowsSchema).min(1).max(20).optional(),
   })
   .strict()
   .superRefine((c, ctx) => {
@@ -159,6 +171,7 @@ export const QaCaseSchema = z
 export type QaCase = z.infer<typeof QaCaseSchema>
 export type CaseFault = z.infer<typeof CaseFaultSchema>
 export type CaseEffect = z.infer<typeof CaseEffectSchema>
+export type CaseRows = z.infer<typeof CaseRowsSchema>
 
 export const QaConfigSchema = z
   .object({

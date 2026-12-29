@@ -3,7 +3,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"]
+      "outputs": ["dist/**", "stub-dist/**", ".next/**", "!.next/cache/**"]
     },
     "test": {
       "dependsOn": ["build"],

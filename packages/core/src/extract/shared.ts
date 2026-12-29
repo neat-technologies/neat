@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parse as parseYaml } from 'yaml'
+import { parseYaml, readingFile } from '../safe-parse.js'
 import type { ServiceNode } from '@neat.is/types'
 
 export interface PackageJson {
@@ -338,7 +338,7 @@ export async function readJson<T>(filePath: string): Promise<T> {
 
 export async function readYaml<T>(filePath: string): Promise<T> {
   const raw = await fs.readFile(filePath, 'utf8')
-  return parseYaml(raw) as T
+  return readingFile(filePath, () => parseYaml(raw)) as T
 }
 
 export async function exists(p: string): Promise<boolean> {
@@ -404,6 +404,17 @@ export function composeDependsOn(svc: ComposeService): string[] {
 // `docker-compose.yml`, `docker-compose.prod.yml`, `compose.override.yaml`.
 export function isComposeFileName(base: string): boolean {
   return /^(?:docker-)?compose(?:[.-][^/]*)?\.ya?ml$/.test(base)
+}
+
+// A Dockerfile by lowercased base name: `dockerfile`, `dockerfile.prod`, `n8n.dockerfile`.
+export function isDockerfileName(base: string): boolean {
+  return base === 'dockerfile' || base.startsWith('dockerfile.') || base.endsWith('.dockerfile')
+}
+
+/** Whether a file holds container configuration, where a version is an image tag or an install line. */
+export function isContainerFile(file: string): boolean {
+  const base = path.posix.basename(file).toLowerCase()
+  return isDockerfileName(base) || isComposeFileName(base)
 }
 
 // Thin re-export so existing callers (calls/, configs.ts, databases/, infra/)

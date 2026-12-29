@@ -51,9 +51,20 @@ const REDACTED = '***REDACTED***'
 const SECRET_KEY_RE =
   /TOKEN|SECRET|KEY|PASSW(?:OR)?D|PWD|(?:^|[^A-Z])PASS(?:$|[^A-Z])|CREDENTIAL|(?:^|[^A-Z])AUTH|PRIVATE|DSN|COOKIE|SESSION|SALT|SIGNATURE|CERT|CONN(?:ECTION)?_?STR/i
 
+// A URL carrying inline credentials: `scheme://user:password@host`. The password
+// between the first `:` after the authority's userinfo and the `@` is the secret;
+// the scheme/host/path around it are safe context worth keeping. Global so every
+// occurrence in a value is masked.
+const CREDENTIAL_URL_RE = /(:\/\/(?<=[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\s:/@]+:)([^\s/@]+)(@)/g
+
 /** Does this env var / flag name mark its value as a secret? */
 export function isSecretKey(name: string): boolean {
   return SECRET_KEY_RE.test(name)
+}
+
+/** Mask the inline password inside any credential URL embedded in `value`. */
+export function maskCredentialUrls(value: string): string {
+  return value.replace(CREDENTIAL_URL_RE, (_m, prefix: string, _pw: string, at: string) => `${prefix}${REDACTED}${at}`)
 }
 
 // The value-shape gates every free-text value goes through — a non-secret-named
@@ -63,22 +74,52 @@ export function isSecretKey(name: string): boolean {
 // A PEM private key block, whole.
 const PRIVATE_KEY_BLOCK_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g
 // The tail of a key block whose BEGIN line fell outside the fetched log.
-const PRIVATE_KEY_TAIL_RE = /(?:^[A-Za-z0-9+/=]{32,}\r?\n)+-----END [A-Z ]*PRIVATE KEY-----/gm
+const PRIVATE_KEY_TAIL_RE = /^(?<!^[A-Za-z0-9+/=]{32,}\r?\n)(?:^[A-Za-z0-9+/=]{32,}\r?\n)+-----END [A-Z ]*PRIVATE KEY-----/gm
 // Any URL userinfo: `scheme://user:pass@` keeps the user and masks the password;
 // `scheme://:pass@` (Redis) and `scheme://<key>@` (a Sentry-style DSN, where the
 // userinfo IS the credential) are masked whole.
-const URL_USERINFO_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@]*)@/g
+const URL_USERINFO_RE = /(:\/\/(?<=[a-zA-Z][a-zA-Z0-9+.-]*:\/\/))([^\s/@]*)@/g
 // A secret-named key followed by a value: `Password=x;` (ADO.NET), `password=x`
 // (libpq / a query string), `DB_PASSWORD=x` (an env dump in a log), `"token": "x"`
 // (JSON), `api_key: x` (YAML). The key stems are word-bounded so a log line like
 // `3 tests passed: 12` keeps its number.
 const SECRET_PAIR_RE =
-  /((?:^|[\s?&;,{("'])[A-Za-z0-9_.-]*?(?:passw(?:or)?d|pwd|(?<![a-z])pass(?![a-z])|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|credentials?|(?<![a-z])auth(?![a-z])|(?<![a-z])dsn(?![a-z]))[A-Za-z0-9_.-]*["']?\s*[=:]\s*["']?)([^\s&;,"'})]+)/gi
+  /((?:^|[\s?&;,{("'])(?=[A-Za-z0-9_.-]*?(?:passw(?:or)?d|pwd|(?<![a-z])pass(?![a-z])|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|credentials?|(?<![a-z])auth(?![a-z])|(?<![a-z])dsn(?![a-z])))[A-Za-z0-9_.-]+["']?\s*[=:]\s*["']?)([^\s&;,"'})]+)/gi
 // An HTTP auth scheme with its credential, e.g. a logged `Authorization: Bearer …`.
 const AUTH_SCHEME_RE = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/g
 // Self-identifying token formats that can ride in an innocuous-looking value.
+const JWT_START = 'eyJ'
 const KNOWN_TOKEN_RE =
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk_(?:live|test)_[A-Za-z0-9]{10,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bglpat-[A-Za-z0-9_-]{16,}|\bAIza[0-9A-Za-z_-]{30,}|\bneat_pat_[A-Za-z0-9_-]{16,}/g
+  /\b(?:eyJ|AKIA[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk_(?:live|test)_[A-Za-z0-9]{10,}|xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|neat_pat_[A-Za-z0-9_-]{16,})/g
+
+function redactKnownTokens(text: string): string {
+  const run = /[A-Za-z0-9_-]*/y
+  const rest = /\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/y
+  // Up to here the run of characters is known to hold no JWT's first part.
+  let noJwtUntil = 0
+  let out = ''
+  let last = 0
+  const token = new RegExp(KNOWN_TOKEN_RE)
+  for (let m = token.exec(text); m; m = token.exec(text)) {
+    let end = token.lastIndex
+    if (m[0] === JWT_START) {
+      if (m.index < noJwtUntil) continue
+      run.lastIndex = end
+      run.test(text)
+      const dot = run.lastIndex
+      rest.lastIndex = dot
+      if (dot - end < 8 || !rest.test(text)) {
+        noJwtUntil = dot
+        continue
+      }
+      end = rest.lastIndex
+      token.lastIndex = end
+    }
+    out += text.slice(last, m.index) + REDACTED
+    last = end
+  }
+  return last === 0 ? text : out + text.slice(last)
+}
 
 // Credentials a command line carries in its own flags (#1487), for a shell string
 // (`sh -c "curl -u admin:pw …"`) and a log line alike:
@@ -92,7 +133,7 @@ const AUTH_HEADER_RE = /\b((?:proxy-)?authorization|x-api-key|x-auth-token|api-k
 // - a secret-named flag and the value after it, space-separated:
 //   `--password hunter2`, `--api-key abc`, `--token xyz`.
 const SECRET_FLAG_VALUE_RE =
-  /((?:^|[\s"'])--?[A-Za-z0-9_.-]*?(?:passw(?:or)?d|pwd|secret|token|api[_-]?key|(?<![a-z])pass(?![a-z]))[A-Za-z0-9_.-]*)(\s+)(?!-)(["']?)([^\s"']+)/gi
+  /((?:^|[\s"'])--?(?=[A-Za-z0-9_.-]*?(?:passw(?:or)?d|pwd|secret|token|api[_-]?key|(?<![a-z])pass(?![a-z])))[A-Za-z0-9_.-]+)(\s+)(?!-)(["']?)([^\s"']+)/gi
 // - the client tools whose short password flags are their own: mysql's
 //   attached `-p<pw>`, mongo/mongosh `-p <pw>`, redis-cli `-a <pw>`. Read only
 //   when the tool is named in the same text, so `mkdir -p dir` stays as it is.
@@ -116,7 +157,7 @@ function redactCommandCredentials(text: string): string {
 
 /** Run every value-shape redaction gate over free text (a value, an arg, a log). */
 export function redactText(text: string): string {
-  return redactCommandCredentials(text)
+  const out = redactCommandCredentials(text)
     .replace(PRIVATE_KEY_BLOCK_RE, REDACTED)
     .replace(PRIVATE_KEY_TAIL_RE, REDACTED)
     .replace(URL_USERINFO_RE, (_m, scheme: string, userinfo: string) => {
@@ -125,7 +166,7 @@ export function redactText(text: string): string {
     })
     .replace(SECRET_PAIR_RE, (_m, key: string) => `${key}${REDACTED}`)
     .replace(AUTH_SCHEME_RE, (_m, scheme: string) => `${scheme} ${REDACTED}`)
-    .replace(KNOWN_TOKEN_RE, REDACTED)
+  return redactKnownTokens(out)
 }
 
 /**
@@ -268,7 +309,7 @@ export function capProcessLog(
   maxLines: number = DEFAULT_MAX_LOG_LINES,
   maxBytes: number = DEFAULT_MAX_LOG_BYTES,
 ): string {
-  const trimmed = text.replace(/\s+$/, '')
+  const trimmed = text.trimEnd()
   if (trimmed.length === 0) return ''
   const lines = trimmed.split('\n')
   const tail = lines.length > maxLines ? lines.slice(lines.length - maxLines) : lines

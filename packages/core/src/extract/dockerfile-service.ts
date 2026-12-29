@@ -111,7 +111,7 @@ const NGINX_IMAGE = /^(?:[\w.-]+\/)*(?:nginx|openresty)(?:-[\w.-]+)?(?::[\w.-]+)
 
 async function isNginxFrontend(dir: string): Promise<boolean> {
   const dockerfile = await fs.readFile(path.join(dir, 'Dockerfile'), 'utf8').catch(() => '')
-  const froms = [...dockerfile.matchAll(/^\s*FROM\s+(?:--\S+\s+)*(\S+)/gim)].map((m) => m[1]!)
+  const froms = [...dockerfile.matchAll(/^[^\S\r\n\u2028\u2029]*FROM\s+(?:--\S+\s+)*(\S+)/gim)].map((m) => m[1]!)
   const image = froms[froms.length - 1]
   if (!image || !NGINX_IMAGE.test(image)) return false
   if (await exists(path.join(dir, 'nginx.conf'))) return true
