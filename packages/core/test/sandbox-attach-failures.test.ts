@@ -8,7 +8,7 @@ import { LAYER_FAILED, RECEIVER_FAILED, runReconOracles } from '../src/sandbox/r
 
 // The two parts the sandbox starts beside a Node app fail in their own words (neat#2448): one shared
 // sentence ("the containers beside the app could not be started") hid which it was. Both are NEAT's
-// side. A layer build that failed on a network fetch is retried once; any other failure stands.
+// side. A layer build that fails is retried once; a timeout stands (neat#2606).
 
 const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 5, ...over })
 const dirs: string[] = []
@@ -27,15 +27,16 @@ describe('buildImageRetryingFetch', () => {
     return { exec, calls }
   }
 
-  it('builds once more when the first build failed fetching from the registry', async () => {
-    const d = scripted([ok({ code: 1, stderr: 'npm error request to https://registry.npmjs.org/@neat.is%2fotel-node failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org' }), ok()])
+  it('builds once more when a quiet build fails without naming the network error', async () => {
+    // Docker --quiet prints only the failing instruction and its exit code, not npm's ENOTFOUND line.
+    const d = scripted([ok({ code: 1, stderr: 'ERROR: process "/bin/sh -c npm install --no-audit --no-fund @neat.is/otel-node" did not complete successfully: exit code: 1' }), ok()])
     const r = await buildImageRetryingFetch(d.exec, opts)
     expect(r).toMatchObject({ code: 0, retried: true })
     expect(d.calls.filter((c) => c[0] === 'build')).toHaveLength(2)
   })
 
-  it('never retries any other failure, a timeout, or a success', async () => {
-    for (const first of [ok({ code: 1, stderr: 'npm error code E404' }), ok({ code: null, timedOut: true, stderr: 'ETIMEDOUT' }), ok()]) {
+  it('never retries a timeout or a success', async () => {
+    for (const first of [ok({ code: null, timedOut: true, stderr: 'ETIMEDOUT' }), ok()]) {
       const d = scripted([first, ok()])
       const r = await buildImageRetryingFetch(d.exec, opts)
       expect(r.retried).toBe(false)
@@ -44,7 +45,7 @@ describe('buildImageRetryingFetch', () => {
   })
 
   it('reports the second failure when the retry fails too', async () => {
-    const d = scripted([ok({ code: 1, stderr: 'EAI_AGAIN' }), ok({ code: 1, stderr: 'npm error code E500' })])
+    const d = scripted([ok({ code: 1, stderr: 'ERROR: failed to solve: process "/bin/sh -c npm install" did not complete successfully: exit code: 1' }), ok({ code: 1, stderr: 'npm error code E500' })])
     expect(await buildImageRetryingFetch(d.exec, opts)).toMatchObject({ code: 1, retried: true, stderr: 'npm error code E500' })
   })
 })
@@ -89,15 +90,17 @@ describe("a Node app's side, when what the sandbox starts beside it fails", () =
   })
 
   it('says the tracing layer could not be built, on NEAT\'s side', async () => {
-    const d = docker({ layer: [ok({ code: 1, stderr: 'npm error code E403' })] })
+    const quietFail = ok({ code: 1, stderr: 'ERROR: process "/bin/sh -c npm install --no-audit --no-fund @neat.is/otel-node" did not complete successfully: exit code: 1' })
+    const d = docker({ layer: [quietFail, quietFail] })
     const r = await run(d.exec)
     expect(r['recon-errors']).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
     expect(r['recon-errors'].detail).toContain(LAYER_FAILED)
-    expect(d.layerBuilds).toHaveLength(1)
+    expect(d.layerBuilds).toHaveLength(2)
   })
 
-  it('builds the layer once more after a network failure, and goes on when that build works', async () => {
-    const d = docker({ layer: [ok({ code: 1, stderr: 'getaddrinfo ENOTFOUND registry.npmjs.org' }), ok()] })
+  it('builds the layer once more after a quiet failure, and goes on when that build works', async () => {
+    // A quiet build does not print npm's error; the retry cannot depend on reading it.
+    const d = docker({ layer: [ok({ code: 1, stderr: 'ERROR: process "/bin/sh -c npm install --no-audit --no-fund @neat.is/otel-node" did not complete successfully: exit code: 1' }), ok()] })
     const r = await run(d.exec)
     // The failed build and its retry; the run then gets past the layer (the scripted app goes no further).
     expect(d.layerBuilds).toHaveLength(2)
