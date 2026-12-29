@@ -33,6 +33,8 @@ interface Below {
   connects?: (route: string) => boolean
   /** Where the connection was made, when it isn't the name the call used. */
   connectedTo?: string
+  /** The app then calls the same address again: it succeeds, or fails with this HTTP status. */
+  thenAnswers?: 'ok' | number
 }
 interface Options {
   /** The file every error names. Absent, an error is known by its service only. */
@@ -65,7 +67,7 @@ function spans(side: Side, start: number, opts: Options): string {
     }
     if (!failed || !opts.below) return [server]
     // As the instrumentations send it: the call's reason in its status, and each raw connection as a span below it.
-    const { system, says, port, connects, connectedTo } = opts.below
+    const { system, says, port, connects, connectedTo, thenAnswers } = opts.below
     const to = opts.host === null ? [] : [text('net.peer.name', 'other.internal'), { key: 'net.peer.port', value: { intValue: port?.(route) ?? 5432 } }]
     const call = {
       traceId, spanId: '00000000000000b2', parentSpanId: server.spanId, name: 'call', kind: 3, ...at,
@@ -74,8 +76,8 @@ function spans(side: Side, start: number, opts: Options): string {
     }
     const connection = { traceId, spanId: '00000000000000c3', parentSpanId: call.spanId, name: 'tcp.connect', kind: 1, ...at, status: { code: connects?.(route) ? 0 : 2 }, attributes: [text('net.transport', 'ip_tcp'), ...to] }
     const byIp = { ...connection, spanId: '00000000000000d4', status: { code: 0 }, attributes: [text('net.peer.name', connectedTo ?? ''), ...to.slice(1)] }
-    if (connects) return [server, call, connection, ...(connectedTo ? [byIp] : [])]
-    return [server, call]
+    const again = { ...call, spanId: '00000000000000e5', status: { code: thenAnswers === 'ok' ? 0 : 2 }, attributes: [...to, ...(typeof thenAnswers === 'number' ? [{ key: 'http.response.status_code', value: { intValue: thenAnswers } }] : [])] }
+    return [server, call, ...(connects ? [connection] : []), ...(connectedTo ? [byIp] : []), ...(thenAnswers ? [again] : [])]
   })
   return `${JSON.stringify({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: 'web' } }] }, scopeSpans: [{ spans: out }] }] })}\n`
 }
@@ -278,6 +280,8 @@ describe('a new error that is a failure to reach what base failed to reach', () 
     ['an address base never tried', { ...REFUSED, port: (route) => (route === '/old' ? 5432 : 5433) }],
     ['a failure that names no address', { system: 'http', says: 'connection refused' }],
     ['a query that failed on a database that answers', { system: 'postgresql', says: BAD_QUERY, connects: () => true }],
+    ['a refusal, then a call that succeeded, with no connection traced', { system: 'http', says: 'connect ECONNREFUSED', thenAnswers: 'ok' }],
+    ['a refusal, then an HTTP 500, with no connection traced', { system: 'http', says: 'connect ECONNREFUSED', thenAnswers: 500 }],
     ['a database base reached and head did not', { ...REFUSED, connects: (route) => route === '/old' }],
   ])('still fails: %s', async (name, below) => {
     const none = name.includes('no address')
@@ -298,7 +302,7 @@ describe('a new error that is a failure to reach what base failed to reach', () 
   // What the contract says this costs: both read as not reached.
   it.each<[string, Below]>([
     ['a host refused by name and connected to by IP', { ...REFUSED, connectedTo: '10.0.0.9' }],
-    ['an answer that says "connection timeout", with no connection traced', { system: 'http', says: 'connection timeout' }],
+    ['an answer that says "connection timeout", with no status and no connection traced', { system: 'http', says: 'connection timeout' }],
   ])('is only said, though it was reached: %s', async (_name, below) => {
     const { r } = await run(sides, { ...elsewhere, below })
     expect(r.status, r.detail).toBe('pass')

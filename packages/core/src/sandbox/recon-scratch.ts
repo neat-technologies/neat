@@ -1,7 +1,7 @@
 import { isPageRoute, type ErrorEvent } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { handleSpan, readErrorEvents, type IngestContext } from '../ingest.js'
-import { incidentMessage, peerAddressFromAttrs } from '../ingest/span.js'
+import { httpResponseStatus, incidentMessage, peerAddressFromAttrs } from '../ingest/span.js'
 import { parseOtlpRequest, type OtlpTracesRequest, type ParsedSpan } from '../otel.js'
 import { RECON_ENV } from '../recon-coverage.js'
 import { canonicalizeTemplate, normalizePathTemplate } from '../identity/route.js'
@@ -107,6 +107,10 @@ function addressOf(span: ParsedSpan): string | undefined {
   return peer && `${peer}${port === undefined ? '' : `:${String(port)}`}`.toLowerCase()
 }
 
+/** A call that got an answer, whether or not the connection under it was traced: it succeeded, or has an HTTP status. */
+const answered = (span: ParsedSpan): boolean =>
+  span.kind === SPAN_KIND_CLIENT && (span.statusCode !== 2 || (httpResponseStatus(span) ?? 0) > 0)
+
 /**
  * The failed calls that never reached what they called: the span says so, or no connection to its address was
  * made in the whole run. A database call's own words are gone by here (otel-ingest.md, redaction), so for one it
@@ -117,8 +121,10 @@ function unreachedOf(spans: readonly ParsedSpan[]): Map<string, string> {
   const connected = new Set<string>()
   const refused = new Set<string>()
   for (const span of spans) {
-    const address = span.name === CONNECT_SPAN ? addressOf(span) : undefined
-    if (address) (failed(span) ? refused : connected).add(address)
+    const address = addressOf(span)
+    if (!address) continue
+    if (answered(span)) connected.add(address)
+    else if (span.name === CONNECT_SPAN) (failed(span) ? refused : connected).add(address)
   }
   const out = new Map<string, string>()
   for (const span of spans) {
