@@ -26,7 +26,7 @@ import { mergeBaseOf, resolveRevision } from './security-diff.js'
 const run = promisify(execFile)
 
 const USAGE = [
-  'usage: neat recon [--wait [--timeout <minutes>]] [--local] [--base <ref>] [--scope blast-radius|full] [--trigger <kind>] [--json]',
+  'usage: neat recon [--wait [--timeout <minutes>]] [--local] [--base <ref>] [--scope blast-radius|full] [--trigger <kind>] [--branch <name>] [--pull-request <number>] [--json]',
   '',
   '  --wait              hosted: wait for the verdict (local runs always wait)',
   '  --timeout <min>     with --wait: give up after this many minutes (default 35)',
@@ -34,6 +34,8 @@ const USAGE = [
   '  --base <ref>        hosted: the base commit for a pull-request or push run',
   '  --scope <s>         blast-radius (default) or full',
   '  --trigger <kind>    hosted: what asked for the run (default: pull-request or push in CI, else agent)',
+  '  --branch <name>     hosted: the branch that was pushed (default: read from GitHub Actions)',
+  '  --pull-request <n>  hosted: the pull request\'s number (default: read from GitHub Actions)',
   '  --json              print the run as JSON',
   '',
   'exit codes: 0 passed; 1 failed, unknown, cancelled or no verdict in time; 2 misuse or set-up;',
@@ -47,6 +49,8 @@ const USAGE = [
   '  a push workflow passes --base ${{ github.event.before }}. On a new branch\'s first push that',
   '  is all zeros, which has no base, so it exits 2.',
   '  a push to the production branch passes --scope full.',
+  '  outside GitHub Actions, a push passes --base and --branch, and a pull request passes --base and',
+  '  --pull-request. A tag build has no branch, so a push run needs --branch there too.',
   '',
 ].join('\n')
 
@@ -85,6 +89,24 @@ export function pullRequestHead(eventJson: string): string | null {
   }
 }
 
+/** A GitHub pull_request event's number, or null when the event isn't one. */
+export function pullRequestNumber(eventJson: string): number | null {
+  try {
+    const n = (JSON.parse(eventJson) as { pull_request?: { number?: unknown } })?.pull_request?.number
+    return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The branch a GitHub Actions workflow runs on, or null on a tag or a pull request. From GITHUB_REF, never
+ * GITHUB_REF_NAME: that one also holds a tag's name, or `<number>/merge`, and nothing in it tells them apart.
+ */
+export function workflowBranch(env: NodeJS.ProcessEnv): string | null {
+  return /^refs\/heads\/(.+)$/.exec(env['GITHUB_REF'] ?? '')?.[1] ?? null
+}
+
 interface Parsed {
   wait: boolean
   timeout?: number
@@ -92,6 +114,8 @@ interface Parsed {
   base?: string
   scope: ReconScope
   trigger?: string
+  branch?: string
+  pullRequest?: number
   json: boolean
 }
 
@@ -125,6 +149,14 @@ function parse(argv: string[]): Parsed | string {
       const v = value()
       if (v === null || !/^[a-z][a-z-]*$/.test(v)) return '--trigger takes a kind, such as pull-request'
       p.trigger = v
+    } else if (a === '--branch') {
+      const v = value()
+      if (!v) return '--branch takes a branch name'
+      p.branch = v
+    } else if (a === '--pull-request') {
+      const v = value()
+      if (v === null || !/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v))) return '--pull-request takes a pull request number'
+      p.pullRequest = Number(v)
     } else return `unknown argument ${a}`
   }
   if (p.timeout !== undefined && !p.wait) return '--timeout needs --wait'
@@ -216,6 +248,16 @@ async function runHosted(
   const now = deps.now ?? Date.now
   const fetchDeps = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}
 
+  const trigger = p.trigger ?? (p.pullRequest !== undefined ? 'pull-request' : defaultTrigger(env))
+  if (p.pullRequest !== undefined && trigger !== 'pull-request') {
+    err(`neat recon: --pull-request goes with a pull-request run, not ${trigger}\n`)
+    return 2
+  }
+  if (p.branch !== undefined && trigger === 'pull-request') {
+    err('neat recon: a pull-request run is named by its number (--pull-request <number>), not by --branch\n')
+    return 2
+  }
+
   // The subject: one read, shared with the daemon and the hook (recon-run.ts readSubject).
   let subject
   try {
@@ -230,21 +272,24 @@ async function runHosted(
   }
   // A pull request workflow keys its check on the pull request's head, so the run must be too:
   // never GitHub's synthetic merge commit, which actions/checkout gives by default.
+  let event = ''
+  let atPullRequestHead = false
   if (env['GITHUB_EVENT_PATH']) {
-    const event = await (deps.readFile ?? ((f: string) => fs.readFile(f, 'utf8')))(env['GITHUB_EVENT_PATH']).catch(() => '')
+    event = await (deps.readFile ?? ((f: string) => fs.readFile(f, 'utf8')))(env['GITHUB_EVENT_PATH']).catch(() => '')
     const prHead = pullRequestHead(event)
+    atPullRequestHead = prHead === subject.commit
     if (prHead && prHead !== subject.commit) {
       err('neat recon: HEAD is not the pull request head (actions/checkout gives a merge commit by default); check out with  ref: ${{ github.event.pull_request.head.sha }}\n')
       return 2
     }
   }
-  if (!subject.pushed) {
+  // A fork's head is on no branch of this repository, but GitHub's own event says it has the commit.
+  if (!subject.pushed && !atPullRequestHead) {
     err('neat recon: HEAD is not on the remote; push first, or run with --local\n')
     return 2
   }
 
   // The base commit (recon-runs.md rule 1): --base, else a GitHub pull request's base branch.
-  const trigger = p.trigger ?? defaultTrigger(env)
   let baseCommit: string | undefined
   const root = await gitRoot(cwd).catch(() => cwd)
   if (p.base) {
@@ -265,8 +310,25 @@ async function runHosted(
       return 2
     }
   }
-  if (!baseCommit && (trigger === 'pull-request' || trigger === 'push')) {
-    err(`neat recon: a ${trigger} run needs a base commit; pass --base <ref>\n`)
+  // What the run API requires of these two triggers, all of it named at once.
+  const branch = p.branch ?? (trigger === 'push' ? workflowBranch(env) ?? undefined : undefined)
+  const pullRequest = p.pullRequest ?? (trigger === 'pull-request' ? pullRequestNumber(event) ?? undefined : undefined)
+  const missing: string[] = []
+  if (!baseCommit && (trigger === 'pull-request' || trigger === 'push')) missing.push(`a ${trigger} run needs a base commit; pass --base <ref>`)
+  if (trigger === 'push' && branch === undefined) {
+    const ref = env['GITHUB_REF']
+    const why = ref?.startsWith('refs/tags/')
+      ? `this build is for the tag ${ref.slice('refs/tags/'.length)}, not a branch`
+      : ref
+        ? `this build is for ${ref}, not a branch`
+        : 'this environment does not say which (only GitHub Actions is read)'
+    missing.push(`a push run needs the branch that was pushed, and ${why}; pass --branch <name>`)
+  }
+  if (trigger === 'pull-request' && pullRequest === undefined) {
+    missing.push('a pull-request run needs the pull request\'s number, and there is no GitHub pull request event to read it from; pass --pull-request <number>')
+  }
+  if (missing.length > 0) {
+    for (const m of missing) err(`neat recon: ${m}\n`)
     return 2
   }
 
@@ -303,7 +365,7 @@ async function runHosted(
   try {
     view = await startReconRun(
       target,
-      { scope: p.scope, subject: { owner: subject.owner, name: subject.name, commit: subject.commit }, ...(baseCommit ? { baseCommit } : {}), trigger },
+      { scope: p.scope, subject: { owner: subject.owner, name: subject.name, commit: subject.commit }, ...(baseCommit ? { baseCommit } : {}), trigger, branch, pullRequest },
       fetchDeps,
     )
   } catch (e) {

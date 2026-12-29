@@ -76,6 +76,10 @@ export interface StartReconRunInput {
   baseCommit?: string
   /** Hosted: what asked for the run (recon-runs.md rule 4). Defaults to `agent`. */
   trigger?: string
+  /** Hosted: the branch that was pushed. The run API requires it with `push` and refuses it with `pull-request`. */
+  branch?: string
+  /** Hosted: the pull request's number. The run API requires it with `pull-request` and refuses it with any other. */
+  pullRequest?: number
 }
 
 /** True once a run is `completed` or `cancelled`; nothing about it changes after that. */
@@ -320,7 +324,11 @@ export async function startReconRun(target: ReconTarget, input: StartReconRunInp
       commit: s.commit,
       ...(input.baseCommit ? { baseCommit: input.baseCommit } : {}),
       scope: input.scope,
-      trigger: { kind: input.trigger ?? 'agent' },
+      trigger: {
+        kind: input.trigger ?? 'agent',
+        ...(input.branch !== undefined ? { branch: input.branch } : {}),
+        ...(input.pullRequest !== undefined ? { pullRequest: input.pullRequest } : {}),
+      },
     }),
   })
   if (r.status === 200 || r.status === 201) return viewOfHostedRun((r.body ?? {}) as HostedRun)
