@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { defaultTrigger, pullRequestHead, runReconCommand, type ReconCommandDeps } from '../src/recon-cli.js'
+import { DEFAULT_WAIT_MINUTES, SHIP_WAIT_MINUTES, defaultTrigger, pullRequestHead, runReconCommand, type ReconCommandDeps } from '../src/recon-cli.js'
 
 // `neat recon` (cli-surface.md; neat#1992). A temp git checkout gives readSubject a real clean,
 // pushed subject; the control plane is a fake fetch, and the local path a fake gate. Tests only.
@@ -244,5 +244,140 @@ describe('neat recon: local', () => {
   it('exits 1 on no verdict, and 2 when the gate says misuse', async () => {
     expect(await runReconCommand(['--local'], deps({ gate: async () => 1 }).d)).toBe(1)
     expect(await runReconCommand(['--local'], deps({ gate: async () => 2 }).d)).toBe(2)
+  })
+})
+
+// A publish or a deploy is held to the control plane's own answer, not to the run it finds
+// (cli-surface.md, "A publish or a deploy asks its own question"; neat#2587).
+describe('neat recon --wait --trigger publish or deploy', () => {
+  const override = { by: 'owner', at: '2026-12-28T10:00:00.000Z', expiresAt: '2026-12-29T10:00:00.000Z' }
+  type Answer = Record<string, unknown> | number
+  /** Answers each verdict question in turn (the last one repeats); a finished run is always a `full` pass unless told. */
+  function plane(answers: Answer[], opts: { run?: Record<string, unknown>; polls?: Record<string, unknown>[] } = {}) {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = []
+    const run = opts.run ?? { ...hostedRun('completed', 'passed'), scope: 'full' }
+    let asked = 0
+    let polled = 0
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, method: init.method ?? 'GET', ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) })
+      if (url.includes('/recon/verdict?')) {
+        const a = answers[Math.min(asked++, answers.length - 1)]!
+        return typeof a === 'number' ? new Response('{}', { status: a }) : new Response(JSON.stringify(a), { status: 200 })
+      }
+      const body = init.method === 'POST' ? run : (opts.polls?.[Math.min(polled++, opts.polls.length - 1)] ?? run)
+      return new Response(JSON.stringify(body), { status: init.method === 'POST' ? 201 : 200 })
+    }) as unknown as typeof fetch
+    return { calls, fetchImpl, starts: () => calls.filter((c) => c.method === 'POST') }
+  }
+  const ARGS = ['--wait', '--trigger', 'publish']
+  const go = async (f: { fetchImpl: typeof fetch }, args = ARGS) => {
+    const { d, out, err } = deps({ fetchImpl: f.fetchImpl })
+    return { code: await runReconCommand(args, d), out: out.join(''), err: err.join('') }
+  }
+
+  it('asks at full scope, for the kind it was given, and passes on a pass that still counts without starting a run', async () => {
+    for (const kind of ['publish', 'deploy']) {
+      const f = plane([{ verdict: 'passed', blocks: false, runId: 'run_1' }])
+      expect((await go(f, ['--wait', '--trigger', kind])).code).toBe(0)
+      const q = new URL(f.calls[0]!.url).searchParams
+      expect(Object.fromEntries(q)).toEqual({ owner: 'acme', name: 'shop', commit: head, scope: 'full', for: kind })
+      expect(f.starts()).toEqual([])
+    }
+  })
+
+  it('does not pass on a pass too old to count, though the run itself says passed', async () => {
+    const f = plane([{ verdict: 'expired', blocks: true, runId: 'run_1' }])
+    const r = await go(f)
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('too old to count for a publish')
+    // Starting joined the same finished run: nothing was waited for.
+    expect(f.calls.map((c) => c.method)).toEqual(['GET', 'POST', 'GET'])
+    const json = JSON.parse((await go(plane([{ verdict: 'expired', blocks: true, runId: 'run_1' }]), [...ARGS, '--json'])).out)
+    expect(json).toMatchObject({ blocks: true, ship: { for: 'publish', verdict: 'expired', blocks: true } })
+  })
+
+  it('waits for a re-run of an old pass that is already going, instead of asking for one again', async () => {
+    // Attempt 1 is still the newest finished one, so the question answers `expired` until attempt 2 finishes.
+    const two = (status: string, verdict?: string) => ({ ...hostedRun(status, verdict), scope: 'full', attempt: 2 })
+    const expired = { verdict: 'expired', blocks: true, runId: 'run_1', attempt: 1 }
+    const f = plane([expired, expired, { verdict: 'passed', blocks: false, runId: 'run_1', attempt: 2 }], {
+      run: two('running'), polls: [two('running'), two('completed', 'passed')],
+    })
+    const r = await go(f)
+    expect(r.code).toBe(0)
+    expect(r.out).not.toContain('too old to count')
+    const failed = plane([expired, expired, { verdict: 'failed', blocks: true, runId: 'run_1', attempt: 2 }], {
+      run: two('running'), polls: [two('running'), two('completed', 'failed')],
+    })
+    expect((await go(failed)).code).toBe(1)
+    // Without --wait it says a run is going, never that one is needed.
+    expect((await go(plane([expired], { run: two('running') }), ['--trigger', 'publish'])).code).toBe(4)
+  })
+
+  it('waits 65 minutes by default, the full suite having 60, and 35 for anything else', async () => {
+    expect([SHIP_WAIT_MINUTES, DEFAULT_WAIT_MINUTES]).toEqual([65, 35])
+    for (const [args, minutes] of [[ARGS, 65], [['--wait', '--trigger', 'agent'], 35]] as const) {
+      const f = plane([{ verdict: 'in-flight', blocks: true }], { run: { ...hostedRun('running'), scope: 'full' } })
+      let t = 0
+      const { d } = deps({ fetchImpl: f.fetchImpl, pollMs: 60_000, now: () => t, sleep: async (ms) => void (t += ms) })
+      expect(await runReconCommand([...args], d)).toBe(1)
+      expect(t).toBe(minutes * 60_000)
+    }
+  })
+
+  it('goes through under an override, says so, and never calls it a pass', async () => {
+    for (const verdict of ['failed', 'none', 'in-flight', 'expired']) {
+      const f = plane([{ verdict, blocks: false, override }])
+      const r = await go(f)
+      expect(r.code).toBe(0)
+      expect(r.out).toContain('Overridden by an owner or admin. Recon did not pass')
+      expect(f.starts()).toEqual([])
+    }
+  })
+
+  it('starts a full run when there is none, and asks again when it finishes', async () => {
+    const f = plane([{ verdict: 'none', blocks: true }, { verdict: 'in-flight', blocks: true }, { verdict: 'passed', blocks: false, runId: 'run_1' }], {
+      run: { ...hostedRun('queued'), scope: 'full' },
+      polls: [{ ...hostedRun('running'), scope: 'full' }, { ...hostedRun('completed', 'passed'), scope: 'full' }],
+    })
+    expect((await go(f)).code).toBe(0)
+    expect(f.starts().map((c) => c.body)).toEqual([{ owner: 'acme', name: 'shop', commit: head, scope: 'full', trigger: { kind: 'publish' } }])
+  })
+
+  it('takes an override made while it waits', async () => {
+    const f = plane([{ verdict: 'none', blocks: true }, { verdict: 'in-flight', blocks: true }, { verdict: 'in-flight', blocks: false, override }], {
+      run: { ...hostedRun('queued'), scope: 'full' }, polls: [{ ...hostedRun('running'), scope: 'full' }],
+    })
+    const r = await go(f)
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('Overridden by an owner or admin')
+  })
+
+  it('never passes on an answer it cannot get or read, whatever the run says', async () => {
+    const bad: Answer[] = [503, 500, {}, { verdict: 'passed' }, { verdict: 'great', blocks: false }, { verdict: 'failed', blocks: false }, { verdict: 'failed', blocks: false, override: { by: 'member', at: 'x', expiresAt: 'y' } }]
+    for (const a of bad) expect((await go(plane([a]))).code).toBe(1)
+    expect((await go(plane([401]))).code).toBe(3)
+  })
+
+  it('holds without --wait too, when the run it joins has already finished', async () => {
+    expect((await go(plane([{ verdict: 'unknown', blocks: true, runId: 'run_1' }]), ['--trigger', 'deploy'])).code).toBe(1)
+  })
+
+  it('refuses a narrower scope on the hosted path only', async () => {
+    const { d, err } = deps()
+    expect(await runReconCommand([...ARGS, '--scope', 'blast-radius'], d)).toBe(2)
+    expect(err.join('')).toContain('full suite')
+    let ran = 0
+    const local = deps({ gate: async () => (ran++, 0) })
+    expect(await runReconCommand(['--local', ...ARGS, '--scope', 'blast-radius'], local.d)).not.toBe(2)
+    expect(ran).toBe(1)
+  })
+
+  it('leaves every other trigger as it was: no question asked, and the run decides', async () => {
+    for (const trigger of ['agent', 'pull-request', 'push']) {
+      const f = plane([{ verdict: 'failed', blocks: false, override }], { run: hostedRun('completed', 'failed') })
+      expect((await go(f, ['--wait', '--trigger', trigger, '--base', 'HEAD~1'])).code).toBe(1)
+      expect(f.calls.some((c) => c.url.includes('/recon/verdict'))).toBe(false)
+    }
   })
 })
