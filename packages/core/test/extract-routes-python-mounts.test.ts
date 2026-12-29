@@ -165,6 +165,34 @@ describe('Python cross-module mount prefixes (#2270)', () => {
     expect(gap.reason).toContain("'/v2/items' (api/main.py:7)")
   })
 
+  const router = (route: string, ...lines: string[]) => ['from fastapi import APIRouter', 'router = APIRouter()', `@router.get('${route}')`, 'def h(): pass', ...lines, ''].join('\n')
+  const includes = (mod: string, ...prefixes: string[]) => [`from ${mod} import router as ${mod}_router`, ...prefixes.map((p) => `router.include_router(${mod}_router, prefix='${p}')`)]
+  const write = async (files: Record<string, string>) => {
+    for (const [f, text] of Object.entries({ 'requirements.txt': 'fastapi==0.115.0\n', ...files })) await fs.writeFile(path.join(tmp, f), text)
+    return extractFromDirectory(getGraph(), tmp)
+  }
+  const main = (mod: string, prefix: string) => `from fastapi import FastAPI\nfrom ${mod} import router\napp = FastAPI()\napp.include_router(router, prefix='${prefix}')\n`
+  const templates = () => routeIds(path.basename(tmp)).map((id) => id.slice(id.indexOf('GET ') + 4))
+
+  it.each([
+    ['two routers that include each other', { 'a.py': router('/p', ...includes('b', '/b')), 'b.py': router('/q', ...includes('a', '/a')) }, ['/x/b/q', '/x/p']],
+    ['a router that includes itself', { 'a.py': router('/p', "router.include_router(router, prefix='/again')") }, ['/x/p']],
+  ])('follows %s for one lap', async (_label, files, expected) => {
+    const result = await write({ 'main.py': main('a', '/x'), ...files })
+    expect(templates()).toEqual(expected)
+    expect(result.unresolvedRoutePrefixes).toEqual([])
+  })
+
+  it('keeps the per-file paths down a chain of routers that each include the next at two prefixes', async () => {
+    const files: Record<string, string> = { 'main.py': main('m0', '/x') }
+    const depth = 22
+    for (let i = 0; i < depth; i++) files[`m${i}.py`] = router(`/r${i}`, ...(i < depth - 1 ? includes(`m${i + 1}`, '/l', '/r') : []))
+    const result = await write(files)
+    expect(templates()).toContain('/x/r0')
+    expect(templates()).toContain('/r21')
+    expect(result.unresolvedRoutePrefixes).toHaveLength(depth - 1)
+  })
+
   // openfun/mork (MIT), trimmed: the root app includes a health router and mounts
   // a versioned FastAPI sub-app with `app.mount("/v1", v1)`; the sub-app includes
   // its own APIRouter(prefix="/tasks") / ("/users"). Starlette serves the sub-app's

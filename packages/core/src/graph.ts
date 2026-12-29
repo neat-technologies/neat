@@ -39,10 +39,6 @@ export function getGraph(project: string = DEFAULT_PROJECT): NeatGraph {
   return g
 }
 
-export function hasProject(project: string): boolean {
-  return graphs.has(project)
-}
-
 export function listProjects(): string[] {
   return [...graphs.keys()].sort()
 }

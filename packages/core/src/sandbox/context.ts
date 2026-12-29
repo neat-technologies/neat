@@ -32,6 +32,13 @@ export { leavesRepository, markWrittenFromTree } from '../copy-links.js'
 /** The copy could not be made safely. The message is fit to show in a condition's detail. */
 export class BuildContextError extends Error {}
 
+// A line of a .gitignore that wasn't read could name a file that must stay out of the image.
+function everyLineRead(chain: IgnoreChain): IgnoreChain {
+  const refused = chain.flatMap((layer) => layer.refused ?? [])[0]
+  if (refused) throw new BuildContextError(`.gitignore: ${refused.message}`)
+  return chain
+}
+
 // A path the repo names (a compose build context, a Dockerfile) is looked up here, in the build's copy, before anything
 // reads or builds it.
 // The copy holds no link that leaves it, and `leadsOutside` says which ones it had, so a path that led outside is told
@@ -150,7 +157,7 @@ export async function sayingEnvFiles<R extends { detail: string }>(run: () => Pr
  * cannot be asked what it ignores.
  */
 export async function copyBuildContext(dir: string, dest: string): Promise<BuildContextReport> {
-  const rootChain = await loadIgnoreChain(dir)
+  const rootChain = everyLineRead(await loadIgnoreChain(dir))
   const gitIgnored = await gitIgnoredPaths(dir)
   const treeRoot = treeRootOf(dir)
   const tracked = treeRoot === null ? await trackedEnvFiles(dir) : null
@@ -163,7 +170,7 @@ export async function copyBuildContext(dir: string, dest: string): Promise<Build
   async function walk(current: string, target: string, inherited: IgnoreChain): Promise<void> {
     await fs.mkdir(target, { recursive: true })
     const entries = await fs.readdir(current, { withFileTypes: true })
-    const chain = entries.some((e) => e.isFile() && e.name === '.gitignore') ? await extendIgnoreChain(inherited, current) : inherited
+    const chain = entries.some((e) => e.isFile() && e.name === '.gitignore') ? everyLineRead(await extendIgnoreChain(inherited, current)) : inherited
     for (const entry of entries) {
       const from = path.join(current, entry.name)
       const to = path.join(target, entry.name)

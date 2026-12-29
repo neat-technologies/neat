@@ -10,7 +10,5 @@ neat-out
 # demo/ stays in context so the core Dockerfile can copy demo/*/package.json
 # for the workspace install. Demo source is not needed inside the core image —
 # at runtime it's mounted via docker-compose volumes.
-.github
-docs
 README.md
 *.log

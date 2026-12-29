@@ -43,7 +43,7 @@ export interface VerdictEvidence {
   staticOnly: boolean
 }
 
-export type VerdictTier = 'red' | 'yellow' | 'green' | 'static-only' | 'unverified'
+export type VerdictTier = 'red' | 'yellow' | 'green' | 'static-only' | 'unverified' | 'unread'
 
 export const MARKER: string
 export function loadGraph(path: string): ActionGraph
@@ -83,4 +83,6 @@ export function renderVerdict(input: {
   evidenceAbsent?: string
   /** What `evidence` counts: the PR's touched set (default) or the whole project. */
   evidenceScope?: 'pr' | 'project'
+  /** Files on base or head that could not be read in full. With any, the comment names them and is never green. */
+  unreadFiles?: string[]
 }): RenderedComment & { tier: VerdictTier }
