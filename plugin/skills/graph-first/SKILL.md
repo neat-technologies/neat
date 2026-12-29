@@ -40,7 +40,10 @@ and confidence; an unseen path is not proof that it never runs.
   left in place.
 
 The server also reports instrumentation gaps and, when hosted control-plane
-access is configured, manages supported provider connections. The table below is
+access is configured, manages supported provider connections. The four connector
+tools register only once `NEAT_CP_URL` and `NEAT_API_KEY` are set (or when
+`NEAT_MCP_TOOLS` names `connectors`), so a session without them won't list them.
+The table below is
 generated from the registered tool descriptions, so its inventory follows the
 shipped server.
 
@@ -58,7 +61,7 @@ shipped server.
 | `list_nodes` | What's in this system? List the graph's services (or the nodes of another kind) with how each was found, EXTRACTED from source, OBSERVED at runtime, or both, and how many nodes of every kind the graph holds. The whole list, not a search: use it for "what services does this project have" before semantic_search or blast radius. |
 | `get_graph_diff` | What changed since a known-good point? Compare a saved snapshot with the live graph. Returns added, removed, and changed nodes and edges plus both timestamps, so architecture drift and regressions are visible beyond a file diff. |
 | `get_recent_stale_edges` | What traffic or integration went quiet? List recent OBSERVED → STALE edge transitions — the edges that stopped being seen, and when. Quiet is a signal to investigate, not proof the dependency is healthy or removed. |
-| `check_policies` | The one policy tool. With no argument, the current policy violations and a status line per policy. Before an edit, pass applicableTo to see which architectural policies govern its node; before a proposed action, pass hypotheticalAction to dry-run its policy effect; pass authored: true to read the authored policy set (policy.json) and its sources (the OpenAPI specs its rules name, and any that failed to load). Covers structure, compatibility, provenance, ownership, blast radius, OpenAPI and standing conditions. Policies inform the agent; this tool does not block changes. |
+| `check_policies` | The one policy tool. With no argument, the current policy violations and a status line per policy. Before an edit, pass applicableTo to see which architectural policies govern its node; before a proposed action, pass hypotheticalAction to dry-run its policy effect; pass authored: true to read the authored policy set (policy.json) and its sources (the OpenAPI specs its rules name or extraction discovered, and any that failed to load). Covers structure, compatibility, provenance, ownership, blast radius, OpenAPI and standing conditions. Policies inform the agent; this tool does not block changes. |
 | `get_divergences` | Where do the code and what's actually running disagree? Return ranked divergences between declared code/config and observed behavior: missing edges, version or host mismatches, compatibility violations, symbol/field mismatches, and observed failures. Each carries confidence and severity; use it for a broad audit before choosing a specific failing node. A service as node covers the files it owns. |
 | `expand` | Walk one evidence-bearing hop from a node after investigate or an incident card points to a locus. "up" finds callers/dependents and "down" finds callees/dependencies; each neighbor is classified primary-failure, symptom-only, or unrelated so you can separate cause from downstream symptoms. On a service it steps through the files the service owns, and a neighbor reached from one names that file ("from <file>"). |
 | `relate` | Are these two nodes cause and symptom? Test a suspected cause-and-symptom pair. Returns a bounded connecting path, direction, per-hop provenance, and whether error/latency signal carries end to end, judged on runtime hops only, so a service-to-file CONTAINS hop neither breaks nor makes it. It prefers a path whose runtime hops carry the failure. No path within the bound is reported as such, not as proof the nodes are unrelated. |
@@ -200,6 +203,13 @@ Read the answers this way:
 - Ask at service grain and you get file-grain answers: `expand`,
   `get_divergences` and `get_dependencies` reach through the files a service owns.
 - Blast-radius confidence says a dependent exists, not that it is healthy.
+- In a monorepo, blast radius follows an import into a sibling package when the
+  importer's manifest resolves the name to the local copy. A note that imports
+  couldn't be linked still means the radius may be larger.
+- A Django route under `include()` has its full path in its id
+  (`/up/databases`, not `/databases`) when NEAT can read the prefix. A prefix
+  from a setting or an f-string leaves the path its own file gives. Resolve a
+  route again with `ask` rather than reusing an id saved before an update.
 - A `staged, not settled` section lists edges Sniper or Recon proposed (FRONTIER),
   apart from the answer above it. They are not facts yet and never change the
   answer. Each graduates when its change merges or production traffic confirms
@@ -246,8 +256,24 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   have pushed. Over NEAT's hosted MCP, pass that full SHA as `commit` to
   `recon_run`, and the run id it answers with (or the same `commit`) to
   `recon_status`.
+- **No test ran is not a pass.** When base ran tests and the change leaves
+  none, `tests` is `unknown` (`no-tests-ran`), which blocks: if your change took
+  the tests away, put them back or tell the user. With no tests on either side
+  it is a pass marked as having nothing to check, or `no-tests-ran` when the
+  runner exits with an error. Neither proves anything about the change.
 - **Directives are the user's.** A deploy, a credential or a dependency outside
   the repo is reported for the user to fix. Pass it on; don't work around it.
+- **`app.start` decides which app starts.** When base's `.neat/qa.json` sets
+  `app.start`, every check starts that app, compose file or not, without the
+  compose services. An app that needs their database can fail the same way on
+  base and head, and `routes` and `replay` then still pass. The `routes` detail
+  counts the routes that error on both sides. A `replay` pass doesn't show it:
+  it proves only that nothing changed, not that the app worked. A step or case
+  that names a compose `service` still goes to the compose services. A step
+  that fails the same way on base reads `unknown` (`failing-on-base`), and the note
+  says the app ran without the compose file's services: name the compose
+  `service` in the step. A change to `app.start` takes effect once it merges;
+  until then a check may read `unknown` and say so.
 - **The suite is `.neat/recon.yml`.** It holds policy only: budgets, platforms,
   `flows` (`add`, `skip`, `deny`), `checks` (`block` or `warn`), test-data names
   and auto-merge classes. Boot, steps and traffic stay in `.neat/qa.json`. A
@@ -261,6 +287,22 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
 - **A skipped route isn't a passing route.** The `routes` check never calls a
   route whose path names a destructive action (`logout`, `delete`, `reset`, ...)
   or a word in base's `flows.deny`.
+- **A `routes` check that judged nothing is `unknown`, and it blocks.** The
+  reason is `nothing-judged`, and it has two causes. When every route NEAT
+  called answered 404 (one without a parameter among them), check first that
+  your change didn't move or unmount the routes: NEAT doesn't compare 404s with
+  base. If it didn't, NEAT likely started another service than the one with the
+  routes: set `app.start` in `.neat/qa.json`. When NEAT could call none of the
+  GET routes, the detail says why (a destructive name, or `routes.methods`).
+- **A route that serves every method is called with GET.** Next.js
+  `pages/api`, Django views and `app.all` handlers are `ALL` routes. NEAT calls
+  each once with GET, and a 4xx is still an answer. One the change adds never
+  fails the check.
+- **A route base never answered isn't compared.** When the change errors on a
+  route that base gave no answer at all, `routes` can't tell whether the change
+  broke it. With no other failure the check is `unknown` (`nothing-judged`) and
+  names the route: look at it. If the app stopped answering, the detail says
+  so. This is a third cause of `nothing-judged`.
 - **`ui` fails when a page that loaded on base breaks on head.** It names the
   page by route template or flow step: fix the page, not the test.
   `visual-unproven` is NEAT's gap, never the change's.

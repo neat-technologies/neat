@@ -16,7 +16,7 @@ import {
 // neat#2208: the gate says where it is, and stops at the run's deadline with a verdict.
 
 const ctx = (): GateContext => ({ baseDir: '/b', headDir: '/h', baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
-const quick = (name: string): GateConditionProvider => ({ name, required: true, run: async () => ({ name, status: 'pass', detail: 'ok' }) })
+const quick = (name: string): GateConditionProvider => ({ name, required: true, run: async () => ({ name, status: 'pass', judged: true, detail: 'ok' }) })
 
 afterEach(() => setProgressSink(null))
 

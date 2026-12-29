@@ -31,6 +31,8 @@ import { promises as fs } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import type { SecurityCard, SecurityDiff, SecurityFixAction } from '@neat.is/types'
+import { isContainerFile } from './extract/shared.js'
+import { containerFileReason } from './security/fix-plan.js'
 import { scanDiffLocal, type ScanDiffOptions } from './security-diff.js'
 
 export interface FileEdit {
@@ -118,6 +120,8 @@ export async function applyFixAction(scanPath: string, card: SecurityCard, opts:
   if (dep.ecosystem !== 'npm') {
     return { applied: false, action, reason: `ecosystem ${dep.ecosystem} is not supported yet (npm only in v0)` }
   }
+
+  if (isContainerFile(dep.manifest.file)) return { applied: false, action, reason: containerFileReason(dep, action.to) }
 
   const manifestDir = opts.manifestDir ?? path.dirname(dep.manifest.file)
   const pkgRel = path.join(manifestDir, 'package.json')
@@ -225,6 +229,6 @@ export async function applyAndReverify(
   const outcome = await applyFixAction(scanPath, card, applyOpts)
   if (!outcome.applied) return { outcome }
   const reverify = await scanDiffLocal(scanPath, { base: 'HEAD' }, scanOpts)
-  const cleared = reverify.removed.some((e) => e.advisoryId === card.advisory.id) && reverify.introduced.length === 0
+  const cleared = reverify.removed.some((e) => e.advisoryId === card.advisory.id) && reverify.introduced.length === 0 && !reverify.packagesUnknown
   return { outcome, reverify, cleared }
 }

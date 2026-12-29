@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
 import type { AddressInfo } from 'node:net'
+import { waitForDaemonReadyForTest } from '../src/orchestrator.js'
 
 // One-command-cli contract §1 / ADR-096 — the bare-run readiness gate is a
 // single-project question. The orchestrator spawns a daemon scoped to the one
@@ -88,7 +89,6 @@ describe('orchestrator readiness gate scopes to the started project (ADR-096)', 
     const daemon = await startFakeDaemon(started)
     cleanups.push(daemon.close)
 
-    const { waitForDaemonReadyForTest } = await import('../src/orchestrator.js')
     const start = Date.now()
     const result = await waitForDaemonReadyForTest(daemon.port, started, 5_000)
     const elapsed = Date.now() - start

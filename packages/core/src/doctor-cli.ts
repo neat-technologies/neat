@@ -23,6 +23,8 @@
 // work). Handlers take their cwd, environment, `fetch`, and record reader as
 // injected deps so the whole surface is testable without a live daemon.
 
+import { formatGraphSize } from './graph-size.js'
+import type { GraphSize } from '@neat.is/types'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { readDaemonRecord, type DaemonRecord } from './daemon.js'
@@ -200,7 +202,7 @@ function resolveHealthUrl(env: NodeJS.ProcessEnv, record: DaemonRecord | null): 
 interface HealthBody {
   ok?: boolean
   project?: string
-  projects?: Array<{ name?: string; nodeCount?: number; edgeCount?: number }>
+  projects?: Array<{ name?: string; nodeCount?: number; edgeCount?: number; size?: GraphSize }>
 }
 
 function summariseHealth(url: string, body: HealthBody): string {
@@ -208,7 +210,14 @@ function summariseHealth(url: string, body: HealthBody): string {
   const nodes = projects.reduce((n, p) => n + (p.nodeCount ?? 0), 0)
   const edges = projects.reduce((n, p) => n + (p.edgeCount ?? 0), 0)
   const proj = body.project ?? projects[0]?.name
-  const graph = projects.length > 0 ? ` — ${nodes} nodes / ${edges} edges` : ''
+  // The shared breakdown (#2327) when the daemon reports it; an older daemon's total otherwise.
+  const one = projects.find((p) => p.name === proj) ?? (projects.length === 1 ? projects[0] : undefined)
+  const graph =
+    projects.length === 0
+      ? ''
+      : one?.size
+        ? `: ${formatGraphSize(one.size)}; ${one.edgeCount ?? 0} edges`
+        : ` — ${nodes} nodes / ${edges} edges`
   return `up at ${url}${proj ? ` (project "${proj}"${graph})` : ''}`
 }
 

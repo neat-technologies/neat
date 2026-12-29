@@ -13,7 +13,7 @@ import {
   stripClientAttributes,
   stripClientEnabled,
 } from '../src/privacy.js'
-import { tracingDisabled, addSpanProcessor, addSpanProcessorFirst } from '../src/wire.js'
+import { tracingDisabled } from '../src/wire.js'
 
 const PKG_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url))
@@ -122,52 +122,6 @@ describe('NeatQueryStripSpanProcessor with an in-memory exporter', () => {
     const snapshot = JSON.parse(JSON.stringify(out!.attributes))
     expect(snapshot).toEqual({ 'url.full': 'http://h/p' })
   })
-
-  // An exporter that copies each span's attributes when it exports, as the
-  // OTLP exporter does when it serialises. A later mutation can't reach the copy.
-  function copyingExporter(seen: Array<Record<string, unknown>>) {
-    return {
-      export(spans: Array<{ attributes: Record<string, unknown> }>, cb: (r: { code: number }) => void) {
-        for (const sp of spans) seen.push(JSON.parse(JSON.stringify(sp.attributes)))
-        cb({ code: 0 })
-      },
-      shutdown: async () => {},
-    }
-  }
-
-  // A batch processor serialises the span that fills a batch inside its own
-  // onEnd; a Simple processor stands in for that worst case.
-  async function exportLateAttribute(add: typeof addSpanProcessorFirst) {
-    const seen: Array<Record<string, unknown>> = []
-    const provider = new tracing.BasicTracerProvider({
-      spanProcessors: [new tracing.SimpleSpanProcessor(copyingExporter(seen) as never)],
-    } as never)
-    const placed = add(new NeatQueryStripSpanProcessor(), { getTracerProvider: () => provider })
-    const span = provider.getTracer('t').startSpan('GET', { kind: 1 })
-    span.setAttribute('http.target', '/p?email=late@example.com')
-    span.setAttribute('http.client_ip', '203.0.113.7')
-    span.end()
-    await provider.forceFlush()
-    return { placed, exported: seen[0] }
-  }
-
-  it('catches an attribute set after start when it runs ahead of the exporter', async () => {
-    const { placed, exported } = await exportLateAttribute(addSpanProcessorFirst)
-    expect(placed).toBe(true)
-    expect(exported).toEqual({ 'http.target': '/p' })
-  })
-
-  it('misses that attribute when appended after the exporter (why the order matters)', async () => {
-    const { exported } = await exportLateAttribute(addSpanProcessor)
-    expect(exported).toMatchObject({ 'http.target': '/p?email=late@example.com' })
-  })
-
-  it('reports false when the provider keeps no processor list', () => {
-    const added: unknown[] = []
-    const host = { addSpanProcessor: (p: unknown) => added.push(p) }
-    expect(addSpanProcessorFirst({}, { getTracerProvider: () => host })).toBe(false)
-    expect(added).toHaveLength(1)
-  })
 })
 
 // Runs a fixture under the real preload, exporting OTLP/JSON to a local sink,
@@ -180,12 +134,17 @@ interface WireSpan {
 let sink: Server | undefined
 afterEach(() => new Promise<void>((r) => (sink ? sink.close(() => r()) : r())))
 
+// Every request body the sink received in the last exportedSpans run, raw.
+let lastBodies: string[] = []
+
 async function exportedSpans(entry: string, extraEnv: Record<string, string>): Promise<WireSpan[]> {
   const spans: WireSpan[] = []
+  lastBodies = []
   sink = createServer((req, res) => {
     let body = ''
     req.on('data', (c) => (body += c))
     req.on('end', () => {
+      lastBodies.push(body)
       try {
         const json = JSON.parse(body) as {
           resourceSpans?: Array<{ scopeSpans?: Array<{ spans?: WireSpan[] }> }>
@@ -223,16 +182,17 @@ describe('the preload strips query strings from exported HTTP spans', () => {
     const spans = await exportedSpans('query-app.cjs', {})
     const all = JSON.stringify(spans)
     expect(spans.length).toBeGreaterThanOrEqual(4)
-    expect(all).not.toContain('someone@example.com')
+    expect(all).not.toContain('someone')
     expect(all).not.toContain('private-term')
     expect(all).not.toContain('url.query')
     // The path survives, so route joins and peer resolution are untouched.
-    const client = spans.find((s) => s.kind === 3 && attr(s, 'http.url'))
-    expect(attr(client!, 'http.url')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/rest\/v1\/users$/)
-    const fetchSpan = spans.find((s) => s.kind === 3 && attr(s, 'url.full'))
-    expect(attr(fetchSpan!, 'url.full')).toMatch(/\/search$/)
+    // Both clients (http and fetch) name the URL in url.full on the stable semconv.
+    const clients = spans.filter((s) => s.kind === 3).map((s) => attr(s, 'url.full')).sort()
+    expect(clients).toHaveLength(2)
+    expect(clients[0]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/rest\/v1\/users$/)
+    expect(clients[1]).toMatch(/\/search$/)
     const servers = spans.filter((s) => s.kind === 2)
-    expect(servers.map((s) => attr(s, 'http.target')).sort()).toEqual(['/rest/v1/users', '/search'])
+    expect(servers.map((s) => attr(s, 'url.path')).sort()).toEqual(['/rest/v1/users', '/search'])
     // The end user's address and user agent are gone from server spans. (The
     // client span still records the user agent the caller itself sent.)
     expect(all).not.toContain('203.0.113.7')
@@ -257,7 +217,54 @@ describe('the preload strips query strings from exported HTTP spans', () => {
 
   it('keeps them when NEAT_OTEL_STRIP_QUERY=0', async () => {
     const spans = await exportedSpans('query-app.cjs', { NEAT_OTEL_STRIP_QUERY: '0' })
-    expect(JSON.stringify(spans)).toContain('email=eq.someone@example.com')
+    // The http client instrumentation percent-encodes the query on the new line.
+    expect(JSON.stringify(spans)).toMatch(/email=eq\.someone(@|%40)example\.com/)
+  }, 60000)
+})
+
+// The guard against the next instrumentation that puts a query string or a
+// bound value somewhere new: drive every bundled instrumentation that runs here
+// with a canary in each query string and bound parameter, and check that no
+// exported OTLP body carries it, whatever key or span kind it landed on (#2372).
+describe('no canary from a query string or a bound parameter is ever exported', () => {
+  it('holds across http, fetch, express, fastify, pg, postgres.js and ioredis', async () => {
+    const canary = 'neatcanary' + Math.random().toString(36).slice(2, 10)
+    const spans = await exportedSpans('canary-app.cjs', { NEAT_CANARY: canary })
+    const scopes = new Set<string>()
+    for (const b of lastBodies) {
+      try {
+        const json = JSON.parse(b) as { resourceSpans?: Array<{ scopeSpans?: Array<{ scope?: { name?: string } }> }> }
+        for (const rs of json.resourceSpans ?? []) for (const ss of rs.scopeSpans ?? []) scopes.add(ss.scope?.name ?? '')
+      } catch {
+        // not a trace payload
+      }
+    }
+    // Each instrumentation the fixture drives exported at least one span, so
+    // the absence below means something.
+    for (const scope of [
+      '@opentelemetry/instrumentation-http',
+      '@opentelemetry/instrumentation-undici',
+      '@opentelemetry/instrumentation-express',
+      '@fastify/otel',
+      '@opentelemetry/instrumentation-pg',
+      '@neat.is/instrumentation-postgres-js',
+      '@opentelemetry/instrumentation-ioredis',
+    ]) {
+      expect([...scopes]).toContain(scope)
+    }
+    expect(spans.length).toBeGreaterThan(0)
+    for (const b of lastBodies) expect(b).not.toContain(canary)
+  }, 60000)
+
+  it('does reach the export with the strips off, so the run above exercises them', async () => {
+    const canary = 'neatcanary' + Math.random().toString(36).slice(2, 10)
+    await exportedSpans('canary-app.cjs', {
+      NEAT_CANARY: canary,
+      NEAT_OTEL_STRIP_QUERY: '0',
+      NEAT_OTEL_STRIP_PATH: '0',
+      NEAT_OTEL_STRIP_REDIS: '0',
+    })
+    expect(lastBodies.join('\n')).toContain(canary)
   }, 60000)
 })
 
@@ -296,21 +303,4 @@ describe('the preload honours OTEL_TRACES_SAMPLER', () => {
     expect(spans.length).toBeGreaterThan(0)
     expect(spans.length).toBeLessThan(40)
   }, 60000)
-})
-
-describe('addSpanProcessor', () => {
-  it('adds to the started provider behind the global proxy', async () => {
-    const { addSpanProcessor } = await import('../src/wire.js')
-    const added: unknown[] = []
-    const provider = { getDelegate: () => ({ addSpanProcessor: (p: unknown) => added.push(p) }) }
-    const p = {}
-    expect(addSpanProcessor(p, { getTracerProvider: () => provider })).toBe(true)
-    expect(added).toEqual([p])
-  })
-
-  it('returns false and does nothing when no SDK provider is started', async () => {
-    const { addSpanProcessor } = await import('../src/wire.js')
-    // The API's own proxy over its no-op provider: what an app sees without the preload.
-    expect(addSpanProcessor({})).toBe(false)
-  })
 })

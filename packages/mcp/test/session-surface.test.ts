@@ -19,6 +19,25 @@ describe('lean session switches', () => {
     expect([...hiddenTools({ NEAT_MCP_TOOLS: '' })].sort()).toEqual([...def].sort())
   })
 
+  it('a default session shows the connector tools only once NEAT_CP_URL and NEAT_API_KEY are set (#2271)', () => {
+    const cp = { NEAT_CP_URL: 'https://cp.example', NEAT_API_KEY: 'neat_pat_x' }
+    for (const t of TOOL_GROUPS.connectors) {
+      expect(hiddenTools({}).has(t)).toBe(true)
+      expect(hiddenTools({ NEAT_CP_URL: 'https://cp.example' }).has(t)).toBe(true)
+      expect(hiddenTools({ NEAT_API_KEY: '  ' , NEAT_CP_URL: 'https://cp.example' }).has(t)).toBe(true)
+      expect(hiddenTools(cp).has(t)).toBe(false)
+      // Over HTTP too, and naming the family registers it whatever the config.
+      expect(hiddenTools(cp, { remote: true }).has(t)).toBe(false)
+      expect(hiddenTools({}, { remote: true }).has(t)).toBe(true)
+      expect(hiddenTools({ NEAT_MCP_TOOLS: 'connectors' }).has(t)).toBe(false)
+      expect(hiddenTools({ NEAT_MCP_TOOLS: 'all' }).has(t)).toBe(false)
+    }
+    // Recon stays on by default either way (the ruling: Recon is the product).
+    for (const t of TOOL_FAMILIES.recon) expect(hiddenTools({}).has(t)).toBe(false)
+    // Only the connector family moves.
+    expect(hiddenTools({}).size - hiddenTools(cp).size).toBe(TOOL_GROUPS.connectors.length)
+  })
+
   it('core exposes the read families and hides extend, connectors, and the opt-in ops and sessions', () => {
     const hidden = hiddenTools({ NEAT_MCP_TOOLS: 'core' })
     expect([...hidden].sort()).toEqual(

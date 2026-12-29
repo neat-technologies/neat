@@ -32,7 +32,10 @@
         "type": "ServiceNode",
         "name": "search",
         "language": "unknown",
-        "discoveredVia": "otel"
+        "discoveredVia": "otel",
+        "observedVia": [
+          "otel"
+        ]
       }
     },
     "edges": {
@@ -66,11 +69,11 @@
         "target": "service:orders",
         "type": "CALLS",
         "provenance": "OBSERVED",
-        "confidence": 0.378,
-        "lastObserved": "2026-11-18T11:59:04.000Z",
-        "callCount": 3,
+        "confidence": 0.322,
+        "lastObserved": "2026-11-18T11:59:02.000Z",
+        "callCount": 2,
         "signal": {
-          "spanCount": 3,
+          "spanCount": 2,
           "errorCount": 1,
           "lastObservedAgeMs": 0,
           "latencyHist": {
@@ -81,6 +84,7 @@
             "p50": 20.5,
             "p95": 30.5
           },
+          "pairCountedSince": "2026-11-18T11:59:01.000Z",
           "lastError": {
             "exceptionType": "TypeError",
             "message": "Cannot read properties of undefined (reading 'map')",
@@ -135,7 +139,8 @@
         "signal": {
           "spanCount": 1,
           "errorCount": 0,
-          "lastObservedAgeMs": 0
+          "lastObservedAgeMs": 0,
+          "pairCountedSince": "2026-11-18T11:59:05.000Z"
         },
         "observedVia": [
           "otel"
@@ -200,7 +205,8 @@
             "signal": {
               "spanCount": 1,
               "errorCount": 0,
-              "lastObservedAgeMs": 0
+              "lastObservedAgeMs": 0,
+              "pairCountedSince": "2026-11-18T11:59:05.000Z"
             },
             "grain": "service",
             "observedVia": [
@@ -230,7 +236,7 @@
           "context": {
             "errorsEmittedHere": 1,
             "errorsFromCallers": 1,
-            "callCount": 4,
+            "callCount": 3,
             "outboundVolume": 1,
             "lastObservedAgeMs": 55000,
             "latencyP95Ms": 30.5,
@@ -276,7 +282,7 @@
             "service:orders",
             "service:web"
           ],
-          "confidence": 0.4206525663407587
+          "confidence": 0.39565052053499095
         }
       ],
       "totalAffected": 3
@@ -315,11 +321,11 @@
           "target": "service:orders",
           "type": "CALLS",
           "provenance": "OBSERVED",
-          "confidence": 0.378,
-          "lastObserved": "2026-11-18T11:59:04.000Z",
-          "callCount": 3,
+          "confidence": 0.322,
+          "lastObserved": "2026-11-18T11:59:02.000Z",
+          "callCount": 2,
           "signal": {
-            "spanCount": 3,
+            "spanCount": 2,
             "errorCount": 1,
             "lastObservedAgeMs": 0,
             "latencyMs": {
@@ -337,7 +343,8 @@
               "httpStatusCode": 500
             },
             "lastErrorAt": "2026-11-18T11:59:04.000Z",
-            "okSinceError": 0
+            "okSinceError": 0,
+            "pairCountedSince": "2026-11-18T11:59:01.000Z"
           },
           "grain": "service",
           "observedVia": [
@@ -762,6 +769,9 @@
         "name": "search",
         "language": "unknown",
         "discoveredVia": "otel",
+        "observedVia": [
+          "otel"
+        ],
         "env": "production"
       }
     },
@@ -796,11 +806,11 @@
         "target": "service:orders",
         "type": "CALLS",
         "provenance": "OBSERVED",
-        "confidence": 0.378,
-        "lastObserved": "2026-11-18T11:59:04.000Z",
-        "callCount": 3,
+        "confidence": 0.322,
+        "lastObserved": "2026-11-18T11:59:02.000Z",
+        "callCount": 2,
         "signal": {
-          "spanCount": 3,
+          "spanCount": 2,
           "errorCount": 1,
           "lastObservedAgeMs": 0,
           "latencyHist": {
@@ -811,6 +821,7 @@
             "p50": 20.5,
             "p95": 30.5
           },
+          "pairCountedSince": "2026-11-18T11:59:01.000Z",
           "lastError": {
             "exceptionType": "TypeError",
             "message": "Cannot read properties of undefined (reading 'map')",
@@ -865,7 +876,8 @@
         "signal": {
           "spanCount": 1,
           "errorCount": 0,
-          "lastObservedAgeMs": 0
+          "lastObservedAgeMs": 0,
+          "pairCountedSince": "2026-11-18T11:59:05.000Z"
         },
         "observedVia": [
           "otel"
@@ -930,7 +942,8 @@
             "signal": {
               "spanCount": 1,
               "errorCount": 0,
-              "lastObservedAgeMs": 0
+              "lastObservedAgeMs": 0,
+              "pairCountedSince": "2026-11-18T11:59:05.000Z"
             },
             "grain": "service",
             "observedVia": [
@@ -960,7 +973,7 @@
           "context": {
             "errorsEmittedHere": 1,
             "errorsFromCallers": 1,
-            "callCount": 4,
+            "callCount": 3,
             "outboundVolume": 1,
             "lastObservedAgeMs": 55000,
             "latencyP95Ms": 30.5,
@@ -1006,7 +1019,7 @@
             "service:orders",
             "service:web"
           ],
-          "confidence": 0.4206525663407587
+          "confidence": 0.39565052053499095
         }
       ],
       "totalAffected": 3
@@ -1045,11 +1058,11 @@
           "target": "service:orders",
           "type": "CALLS",
           "provenance": "OBSERVED",
-          "confidence": 0.378,
-          "lastObserved": "2026-11-18T11:59:04.000Z",
-          "callCount": 3,
+          "confidence": 0.322,
+          "lastObserved": "2026-11-18T11:59:02.000Z",
+          "callCount": 2,
           "signal": {
-            "spanCount": 3,
+            "spanCount": 2,
             "errorCount": 1,
             "lastObservedAgeMs": 0,
             "latencyMs": {
@@ -1067,7 +1080,8 @@
               "httpStatusCode": 500
             },
             "lastErrorAt": "2026-11-18T11:59:04.000Z",
-            "okSinceError": 0
+            "okSinceError": 0,
+            "pairCountedSince": "2026-11-18T11:59:01.000Z"
           },
           "grain": "service",
           "observedVia": [

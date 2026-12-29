@@ -1,0 +1,135 @@
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 1.054981
+  ...
+# Subtest: top fails
+not ok 2 - top fails
+  ---
+  duration_ms: 0.260557
+  location: '/app/nt/a.test.mjs:3:1'
+  failureType: 'testCodeFailure'
+  error: 'boom the message'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    TestContext.<anonymous> (file:///app/nt/a.test.mjs:3:29)
+    Test.runInAsyncScope (node:async_hooks:206:9)
+    Test.run (node:internal/test_runner/test:796:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:526:18)
+    Test.postRun (node:internal/test_runner/test:889:19)
+    Test.run (node:internal/test_runner/test:835:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:526:7)
+  ...
+# Subtest: cart
+    # Subtest: totals
+    ok 1 - totals
+      ---
+      duration_ms: 0.217709
+      ...
+    # Subtest: rounds \# half
+    not ok 2 - rounds \# half
+      ---
+      duration_ms: 0.103419
+      location: '/app/nt/a.test.mjs:4:42'
+      failureType: 'testCodeFailure'
+      error: 'boom the message'
+      code: 'ERR_TEST_FAILURE'
+      stack: |-
+        TestContext.<anonymous> (file:///app/nt/a.test.mjs:4:72)
+        Test.runInAsyncScope (node:async_hooks:206:9)
+        Test.run (node:internal/test_runner/test:796:25)
+        Suite.processPendingSubtests (node:internal/test_runner/test:526:18)
+        Test.postRun (node:internal/test_runner/test:889:19)
+        Test.run (node:internal/test_runner/test:835:12)
+        async Promise.all (index 0)
+        async Suite.run (node:internal/test_runner/test:1135:7)
+        async Test.processPendingSubtests (node:internal/test_runner/test:526:7)
+      ...
+    # Subtest: tax
+        # Subtest: is added
+        not ok 1 - is added
+          ---
+          duration_ms: 0.222372
+          location: '/app/nt/a.test.mjs:4:120'
+          failureType: 'testCodeFailure'
+          error: 'boom the message'
+          code: 'ERR_TEST_FAILURE'
+          stack: |-
+            TestContext.<anonymous> (file:///app/nt/a.test.mjs:4:145)
+            Test.runInAsyncScope (node:async_hooks:206:9)
+            Test.run (node:internal/test_runner/test:796:25)
+            Test.start (node:internal/test_runner/test:702:17)
+            node:internal/test_runner/test:1133:71
+            node:internal/per_context/primordials:482:82
+            new Promise (<anonymous>)
+            new SafePromise (node:internal/per_context/primordials:450:29)
+            node:internal/per_context/primordials:482:9
+            Array.map (<anonymous>)
+          ...
+        1..1
+    not ok 3 - tax
+      ---
+      duration_ms: 0.345939
+      type: 'suite'
+      location: '/app/nt/a.test.mjs:4:100'
+      failureType: 'subtestsFailed'
+      error: '1 subtest failed'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    1..3
+not ok 3 - cart
+  ---
+  duration_ms: 1.010311
+  type: 'suite'
+  location: '/app/nt/a.test.mjs:4:1'
+  failureType: 'subtestsFailed'
+  error: '2 subtests failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: later
+not ok 4 - later # TODO
+  ---
+  duration_ms: 0.77048
+  location: '/app/nt/a.test.mjs:5:1'
+  failureType: 'testCodeFailure'
+  error: 'boom the message'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    TestContext.<anonymous> (file:///app/nt/a.test.mjs:5:37)
+    Test.runInAsyncScope (node:async_hooks:206:9)
+    Test.run (node:internal/test_runner/test:796:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:526:18)
+    Suite.postRun (node:internal/test_runner/test:889:19)
+    Suite.run (node:internal/test_runner/test:1150:10)
+    async Test.processPendingSubtests (node:internal/test_runner/test:526:7)
+  ...
+# file:///app/nt/b.test.mjs:1
+# throw new Error("load")
+#       ^
+# Error: load
+#     at file:///app/nt/b.test.mjs:1:7
+#     at ModuleJob.run (node:internal/modules/esm/module_job:325:25)
+#     at async ModuleLoader.import (node:internal/modules/esm/loader:606:24)
+#     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)
+# Node.js v20.20.2
+# Subtest: /app/nt/b.test.mjs
+not ok 2 - /app/nt/b.test.mjs
+  ---
+  duration_ms: 36.251442
+  location: '/app/nt/b.test.mjs:1:1'
+  failureType: 'testCodeFailure'
+  exitCode: 1
+  signal: ~
+  error: 'test failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..5
+# tests 7
+# suites 2
+# pass 2
+# fail 4
+# cancelled 0
+# skipped 0
+# todo 1
+# duration_ms 65.848526

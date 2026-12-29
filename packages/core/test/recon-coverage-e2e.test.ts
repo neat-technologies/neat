@@ -87,8 +87,10 @@ describe('recon coverage on the shop, real otel-node spans', () => {
     expect(c).toMatchObject({ value: 25, covered: 1, total: 4, uncoveredCount: 3 })
     expect(c.uncovered).toEqual([
       { id: 'CONNECTS_TO:OBSERVED@production:file:service-b:index.js->database:postgresql:localhost', type: 'CONNECTS_TO', callCount: 10, reason: 'not-exercised' },
-      { id: 'CONTAINS:OBSERVED@production:service:service-b->route:service-b:GET /query', type: 'CONTAINS', callCount: 10, reason: 'not-exercised' },
+      // Five requests reached GET /query, so its route counts 5, like the call into it.
+      // Equal weights fall back to id order.
       { id: 'CALLS:OBSERVED@production:file:service-a:index.js->service:service-b', type: 'CALLS', callCount: 5, reason: 'not-exercised' },
+      { id: 'CONTAINS:OBSERVED@production:service:service-b->route:service-b:GET /query', type: 'CONTAINS', callCount: 5, reason: 'not-exercised' },
     ])
   })
 

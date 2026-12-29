@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, onTestFinished } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse as parseDotenv } from '../src/extract/databases/dotenv.js'
@@ -15,7 +17,20 @@ const FIXTURES = path.resolve(__dirname, 'fixtures', 'db')
 
 describe('database source parsers', () => {
   it('reads DATABASE_URL out of .env', async () => {
-    const configs = await parseDotenv(path.join(FIXTURES, 'dotenv'))
+    // Written here, not committed: NEAT's sandbox leaves a repo's .env files out of the copy it tests.
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-dotenv-'))
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }))
+    await fs.writeFile(
+      path.join(dir, '.env'),
+      [
+        'DATABASE_URL=postgres://app:example@db.internal:5432/orders',
+        'REDIS_URL=redis://cache.internal:6379',
+        'MONGODB_URL=mongodb://mongo.internal:27017/events',
+        'SOME_OTHER_VAR=not-a-db',
+        '',
+      ].join('\n'),
+    )
+    const configs = await parseDotenv(dir)
     expect(configs).toHaveLength(3)
     expect(configs[0]).toMatchObject({
       engine: 'postgresql',

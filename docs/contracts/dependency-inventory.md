@@ -20,7 +20,7 @@ A service runs third-party code, so the graph has to say which code. This contra
 
 - `ecosystem` uses OSV's ecosystem names verbatim: `npm`, `PyPI`, `Go`, and later others. It's the key the advisory cache matches on (advisory-cache.md §3), so there's no translation step between the graph and the cache.
 - `version` is the **resolved** version from a lockfile, or an exact pin. A declared range (`^4.17.0`) never becomes a node; guessing a version from a range would let NEAT report a CVE for code that isn't installed.
-- An `n8nio/n8n:<x.y.z>` or `docker.n8n.io/n8nio/n8n:<x.y.z>` image tag in a Dockerfile `FROM` or a compose `image:` is an exact pin for `dep:npm:n8n@x.y.z`, with the image line as its `manifest` (ADR-293). A floating tag (`latest`, `1`, `1.2`) or a digest alone is not a pin. A lockfile that resolves `n8n` wins over an image tag. n8n community packages get a node only from a lockfile.
+- An `n8nio/n8n:<x.y.z>` or `docker.n8n.io/n8nio/n8n:<x.y.z>` image tag in a Dockerfile `FROM` or a compose `image:` is an exact pin for `dep:npm:n8n@x.y.z`, with the image line as its `manifest` (ADR-293). A floating tag (`latest`, `1`, `1.2`) or a digest alone is not a pin. A lockfile that resolves `n8n` wins over an image tag. An n8n community package gets a node only from a lockfile: `.n8n/nodes/package-lock.json` committed to the repo, or a Dockerfile `npm i pkg@x.y.z`. §3 says which service each belongs to.
 - `id` is `dep:<ecosystem>:<name>@<version>`, built by `dependencyId(ecosystem, name, version)` in `@neat.is/types/identity`. Hand-rolled ids are a violation (identity.md).
 - Provenance is EXTRACTED. The node is shared across every service in the project that resolves the same version.
 
@@ -41,17 +41,52 @@ A service directory holds the manifests of every ecosystem it runs. The extracto
 
 Within an ecosystem the extractor reads, in priority order:
 
-1. `package-lock.json` (v2 and v3), `pnpm-lock.yaml`, `yarn.lock`
+1. `npm-shrinkwrap.json` and `package-lock.json` (v1, v2 and v3), `pnpm-lock.yaml` (v5, v6 and v9), `yarn.lock`
 2. `poetry.lock`, `uv.lock`, then `requirements.txt` exact pins (`==`)
 3. `go.sum` together with `go.mod`
 
 On main, the extractor uses the nearest `go.mod` at or above the service directory (`packages/core/src/extract/dependencies/index.ts:159`).
 
+A uv workspace keeps one `uv.lock` at its root, so the nearest one at or above the service is read, and a service in a directory below it is resolved only when the lockfile lists that directory.
+
 On main, `uv.lock` is read before `poetry.lock` (`packages/core/src/extract/dependencies/index.ts:126`).
 
 For Go, `go.mod` since 1.17 is the complete build list and `go.sum` confirms it; before 1.17 the require block can omit indirect modules, so `go.sum` completes the module/version set.
 
+A workspace's services share the JavaScript lockfile above them, so a pass parses each one once and resolves every service from that copy. The copy is used again only for the same path and the same content, nothing that receives it changes it, and it goes when the pass ends. A lockfile that doesn't parse is still reported for each service that needs it.
+
 With no lockfile, only exact pins become nodes, and the service is marked `dependencyResolution: 'partial'` so a surface never presents an incomplete inventory as complete. A service whose directory holds more than one ecosystem is `partial` when any of its inventories is `partial`. On the extraction and install paths lockfiles are read and never written (init.md and sdk-install.md forbid writing them, ADR-047). The one exception is the remediation path: applying a proven fix (security-card.md §4, `security-apply.ts`) deliberately edits the manifest and regenerates the lockfile, a user-or-agent-triggered write that extraction and instrumentation never make.
+
+A directory can hold more than one JavaScript lockfile, one of them often left over from another package manager. When `packageManager` in the `package.json` beside them names one of npm, pnpm or yarn and its lockfile is there, only that one is read. Otherwise the first in that order that resolves everything the manifest declares is used, and when none does, the first that can be read.
+
+A `requirements.txt` that includes other files (`-r other.txt`) is read together with them, and theirs in turn, each once and only inside the scan root. Each file is the manifest of the packages it pins. An included file that isn't there, lies outside the scan root or is given by address can't be read, and is reported as such; an address is never shown. The first 100 files are read. Past that they are only compared with base's, and reported as one. A constraints file (`-c`) isn't read: it installs nothing itself.
+
+**Declared packages and the lockfile.** The pass also reports, per service and ecosystem, what the manifest declares and whether the lockfile that governs the service resolves it (`packageCoverage` on the extraction result). It is never on the graph; the gate compares the two sides ([`no-regression-gate.md`](./no-regression-gate.md) section 3).
+
+- **Which lockfile governs.** The one a service's packages are read from, when it sits beside the manifest or belongs to the workspace that lists the service. For a workspace member that is the lockfile at the workspace root; one inside the member is read only when the root has none, or has one without that member. A package outside the workspace isn't governed by a lockfile above it.
+- **What counts as resolved.** The lockfile has a version the declared range allows, or it lists the same range for this service. An override, resolution, alias (`npm:`) or catalog counts through what the lockfile says of it. For Yarn a `catalog:` range is the one `.yarnrc.yml` beside the lockfile gives it, and a patch is the entry for that patch, bound to the package that asks for it; with no such range or entry it isn't resolved. An optional dependency with no entry counts when the lockfile lists that it was asked for, since one for another platform may have none.
+- **An override, resolution or catalog entry the lockfile doesn't follow** is reported as unresolved. Not every form of one is compared.
+- **Every locked version counts.** A `uv.lock` or `poetry.lock` split by platform or Python version lists a package more than once, and each version is a dependency. An alias is the package it installs. A peer dependency the service declares is a dependency when the lockfile has it.
+- **An entry with no version** resolves nothing, whatever it is keyed by. Nor does one whose version isn't a version, or an npm or Berry entry whose version and resolution name different ones. A `yarn.lock` with an unresolved merge is one that can't be read, and so is a `pnpm-lock.yaml` with a key twice. A Berry `yarn.lock` and `.yarnrc.yml` are read as Yarn reads them: every value is text, so a range such as `2` or `1.10` without quotes stays as written, and of an entry given twice the last one counts. `pnpm-workspace.yaml` is read as text too, as pnpm 12 does. A `uv.lock` entry for the repository's own code (`editable`, `virtual` or `directory`) needs no version.
+- **pnpm's own packages.** A `pnpm-lock.yaml` can hold two documents, the first with only what pnpm runs itself with (`packageManagerDependencies`, `configDependencies`). The second is the project's lockfile and is the one read. The first document's packages are left out of the inventory. The limits of the shared YAML reader hold over the whole file.
+- **What is left out.** Peer dependencies, `workspace:`, `file:`, `link:`, `portal:`, path and git dependencies, and packages of the same workspace. A peer dependency the lockfile has is still in the inventory.
+- **A lockfile that can't be read** is recorded as an extraction error and reported as unread. It is never taken for an empty one.
+
+**n8n versions** (ADR-293 decision 10). An n8n export has no manifest, so its version sources are the repo's container files. They are read in this phase, on a full pass and a `scope: 'security'` pass alike.
+
+- **Whose dependency it is.** The service that owns an n8n export (static-extraction.md) runs n8n, so it gets the `DEPENDS_ON` edge, and the scan root's ServiceNode does when no service contains the export. A service with no export gets none, and a repo with no export gets no `n8n` node from its image tags.
+- **Which pin.** A pin in a file the service owns, else the repo's other pins. When that gives more than one version, each is a dependency with its own line: the repo runs them all, and choosing one would hide the other's advisories. The same goes for a community package.
+- **What is read.** Every `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` and compose file (`isComposeFileName`) the source walk reaches, test and fixture paths left out as they are for exports. In a Dockerfile, each `FROM`; in a compose file, each service's `image:`, a merged (`<<`) one included. `docker.io/n8nio/n8n` is the same image as `n8nio/n8n`. A tag with a digest beside it is a pin by its tag. A tag with a suffix (`1.2.3-debian`) or a variable (`${N8N_VERSION}`, a default value included) is not a pin, and `.env` is never read for one.
+- **Community packages.** A package is one an export names: the step type's prefix, when it is `n8n-nodes-<name>` or `@<scope>/n8n-nodes-<name>` and not `n8n-nodes-base` or under `@n8n/`. From the committed lockfile come the package and its whole tree; from a Dockerfile, the package alone. The lockfile wins. A package no export names is not inventoried.
+- **Partial.** An image tag or a Dockerfile install says nothing about what n8n or the package depends on, so the service is `dependencyResolution: 'partial'`.
+- **Version unknown.** A service that owns an export but gets no `n8n` version (no lockfile resolves it, and no container file pins it) records why on its ServiceNode, as `unknownVersions: [{ package: 'n8n', reason, side: 'repo', file?, line?, image? }]`, so no surface reads the missing version as "no n8n advisories". `reason` is one of four values:
+  - `unpinned-tag`: the image names no tag (`n8nio/n8n`, which is `latest`), `latest`, or a tag that isn't a full `x.y.z`, such as `next`, `1.2` or `1.2.3-debian`;
+  - `env-interpolated`: the tag is a variable (`${N8N_VERSION}`), with or without a default;
+  - `digest-only`: a digest with no tag;
+  - `no-image-found`: no container file names an n8n image.
+
+  One entry is recorded per unpinned image, at its file and line. `side` is `repo`: the repo doesn't pin a version. The entry is dropped when a later pass finds a pin. `GET /graph/security/reachable-cves` carries these as `unknownVersions`, one per service, and the answer says the package's advisories can't be matched there, instead of saying none were found. So does every other surface that reports a security result. `GET /graph/security/scan-diff` carries the head checkout's `unknownVersions`, and `scan_diff` names them. The GitHub Action's security comment leads with `<package> version unknown, so advisories can't be matched` instead of `no known vulnerabilities`, whenever the result carries one and nothing was found.
+- **Fixing one.** The version lives in the container file, not in `package.json`, so the remediation path never applies it: `neat security fix` lists it as not auto-fixable and names the file, the line and the version to move to.
 
 ## 4. First-party imports are edges
 
@@ -61,6 +96,8 @@ When a first-party file imports a package, extraction records an EXTRACTED `IMPO
 - `importSites`: each import of the package in the file, `{ specifier, line, bindings }`, sorted by specifier, when there is more than one. The edge is one per file and package, and `specifier` and `line` are the earliest.
 - `bindings`: the names bound locally (`{ template }`, `_`, `Template`)
 - `line`
+
+The code steps of an n8n export import the same way, from the export's file and with no snippet, when the service's lockfile resolves `n8n` (static-extraction.md, "Code nodes").
 
 Test files are excluded under the existing test-scope precision filter (static-extraction.md). The edge is what makes a finding `imported` (security-card.md §2). It also lets the symbol-grain resolver (§5) turn a call on a binding into a call into the package.
 

@@ -38,12 +38,17 @@ function resolveFromMs(since: string | undefined, maxLookbackMs: number | undefi
 export class CloudflareConnector implements ObservedConnector {
   readonly provider = 'cloudflare'
 
+  private warning: string | undefined
+
   constructor(private readonly config: CloudflareConnectorConfig) {}
 
   async poll(ctx: ConnectorContext): Promise<CloudflareObservedSignal[]> {
     const toMs = Date.now()
     const fromMs = resolveFromMs(ctx.since, this.config.maxLookbackMs)
-    const events = await queryWorkerInvocations(ctx, this.config, { fromMs, toMs })
+    this.warning = undefined
+    const events = await queryWorkerInvocations(ctx, this.config, { fromMs, toMs }, undefined, (w) => {
+      this.warning = w
+    })
 
     const signals: CloudflareObservedSignal[] = []
     for (const event of events) {
@@ -51,6 +56,10 @@ export class CloudflareConnector implements ObservedConnector {
       if (signal) signals.push(signal)
     }
     return signals
+  }
+
+  pollWarning(): string | undefined {
+    return this.warning
   }
 }
 

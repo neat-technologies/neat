@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { BlastRadiusCeilingSchema } from './gate.js'
 
 // Body of POST /pr-verdict (ADR-235): a pull request's two commits, and the
 // credentialed clone URL to fetch them with. The daemon clones on the caller's
@@ -19,6 +20,9 @@ export const PrVerdictBodySchema = z
     // Repo-relative paths the PR changes. Optional; capped by the daemon.
     changedFiles: z.array(z.string()).optional(),
     tone: z.enum(['loud', 'professional']).optional(),
+    // The project's own blast-radius ceilings, each sent only when set (ADR-325). Absent means
+    // not set: over the default then warns instead of blocking.
+    gate: z.object({ blastRadius: BlastRadiusCeilingSchema }).optional(),
   })
   .superRefine((body, ctx) => {
     let url: URL

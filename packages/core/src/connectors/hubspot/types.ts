@@ -178,6 +178,8 @@ export interface HubspotPortalRead {
   objects: HubspotObjectRead[]
   // Object types the token couldn't read (403/404), by name.
   unreadable: string[]
+  // What HubSpot refused outright (403), in plain words, for the poll's warning (connectors.md §8).
+  refused: string[]
   // Null when no workflow read scope is granted, so workflows weren't read.
   workflows: HubspotFlow[] | null
   readAt: string

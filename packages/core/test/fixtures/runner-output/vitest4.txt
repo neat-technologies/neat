@@ -1,0 +1,70 @@
+
+[1m[30m[46m RUN [49m[39m[22m [36mv4.1.12 [39m[90m/work/js/vt[39m
+
+ [31m❯[39m b.test.js [2m([22m[2m0 test[22m[2m)[22m
+ [31m❯[39m a.test.js [2m([22m[2m4 tests[22m[2m | [22m[31m3 failed[39m[2m)[22m[32m 11[2mms[22m[39m
+[31m   [31m×[31m top fails[39m[32m 4[2mms[22m[39m
+     [32m✓[39m totals[32m 0[2mms[22m[39m
+[31m     [31m×[31m rounds[39m[32m 4[2mms[22m[39m
+[31m       [31m×[31m is added[39m[32m 0[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Suites 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m b.test.js[2m [ b.test.js ][22m
+[31m[1mError[22m: load[39m
+[36m [2m❯[22m b.test.js:[2m1:7[22m[39m
+    [90m  1|[39m [35mthrow[39m [35mnew[39m [33mError[39m([32m"load"[39m)
+    [90m   |[39m       [31m^[39m
+    [90m  2|[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯[22m[39m
+
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 3 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m a.test.js[2m > [22mtop fails
+[31m[1mError[22m: boom the message[39m
+[36m [2m❯[22m a.test.js:[2m2:29[22m[39m
+    [90m  1|[39m [35mimport[39m {test[33m,[39mdescribe[33m,[39mit[33m,[39mexpect} [35mfrom[39m [32m'vitest'[39m
+    [90m  2|[39m [34mtest[39m([32m'top fails'[39m[33m,[39m()[33m=>[39m{[35mthrow[39m [35mnew[39m [33mError[39m([32m"boom the message"[39m)})
+    [90m   |[39m                             [31m^[39m
+    [90m  3|[39m describe('cart',()=>{it('totals',()=>{});it('rounds',()=>{expect(1).to…
+    [90m  4|[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m a.test.js[2m > [22mcart[2m > [22mrounds
+[31m[1mAssertionError[22m: expected 1 to be 2 // Object.is equality[39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- 2[39m
+[31m+ 1[39m
+
+[36m [2m❯[22m a.test.js:[2m3:69[22m[39m
+    [90m  1|[39m [35mimport[39m {test[33m,[39mdescribe[33m,[39mit[33m,[39mexpect} [35mfrom[39m [32m'vitest'[39m
+    [90m  2|[39m [34mtest[39m([32m'top fails'[39m[33m,[39m()[33m=>[39m{[35mthrow[39m [35mnew[39m [33mError[39m([32m"boom the message"[39m)})
+    [90m  3|[39m describe('cart',()=>{it('totals',()=>{});it('rounds',()=>{expect(1).to…
+    [90m   |[39m                                                                     [31m^[39m
+    [90m  4|[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m a.test.js[2m > [22mcart[2m > [22mtax[2m > [22mis added
+[31m[1mError[22m: boom the message[39m
+[36m [2m❯[22m a.test.js:[2m3:124[22m[39m
+    [90m  1|[39m [35mimport[39m {test[33m,[39mdescribe[33m,[39mit[33m,[39mexpect} [35mfrom[39m [32m'vitest'[39m
+    [90m  2|[39m [34mtest[39m([32m'top fails'[39m[33m,[39m()[33m=>[39m{[35mthrow[39m [35mnew[39m [33mError[39m([32m"boom the message"[39m)})
+    [90m  3|[39m describe('cart',()=>{it('totals',()=>{});it('rounds',()=>{expect(1).to…
+    [90m   |[39m                                                                                                                            [31m^[39m
+    [90m  4|[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m2 failed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[31m3 failed[39m[22m[2m | [22m[1m[32m1 passed[39m[22m[90m (4)[39m
+[2m   Start at [22m 04:11:23
+[2m   Duration [22m 201ms[2m (transform 46ms, setup 0ms, import 32ms, tests 11ms, environment 0ms)[22m
+

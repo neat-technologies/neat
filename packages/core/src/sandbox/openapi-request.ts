@@ -222,7 +222,7 @@ export function buildOpenApiRequest(spec: OpenApiSpec, op: OpenApiOperation): Op
 
   // The template under the first server prefix, each `{name}` filled. A parameter the spec
   // forgot to declare still gets the stand-in, as `routes` would give it.
-  let filled = op.template.replace(/\{([^}]+)\}/g, (_whole, name: string) => {
+  let filled = op.template.replace(/\{([^{}]+)\}/g, (_whole, name: string) => {
     const value = pathValues.get(name)
     if (value === undefined) standIn = true
     return encodeURIComponent(value ?? '1')

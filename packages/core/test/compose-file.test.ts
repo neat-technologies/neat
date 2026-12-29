@@ -75,8 +75,8 @@ describe('compose file lookup (#2016)', () => {
     }
   })
 
-  it('re-runs infra and aliases when compose.yaml changes', () => {
-    expect([...classifyChange('compose.yaml')].sort()).toEqual(['aliases', 'infra'])
+  it('re-runs infra, aliases and dependencies when compose.yaml changes', () => {
+    expect([...classifyChange('compose.yaml')].sort()).toEqual(['aliases', 'dependencies', 'infra'])
   })
 
   it('parses services once for every reader, and normalises depends_on', async () => {

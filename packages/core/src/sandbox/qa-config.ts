@@ -23,6 +23,32 @@ export {
 
 export type QaConfigResult = { ok: true; config: QaConfig } | { ok: false; reason: string }
 
+export type AppConfig = NonNullable<QaConfig['app']>
+
+/**
+ * How `dir`'s app is started. `configDir` is base's checkout: its `app.start` decides for both sides,
+ * with its whole `app` block when head's start differs (sandbox-qa.md section 4, neat#2548).
+ */
+export async function readAppConfig(dir: string, configDir = dir): Promise<{ ok: true; app: AppConfig } | { ok: false; reason: string }> {
+  const own = await readQaConfig(dir)
+  if (!own.ok) return own
+  const base = configDir === dir ? own : await readQaConfig(configDir)
+  if (!base.ok) return { ok: false, reason: `${base.reason} (base)` }
+  return { ok: true, app: (base.config.app?.start === own.config.app?.start ? own : base).config.app ?? {} }
+}
+
+/** Whether base's `.neat/qa.json` names the app to start, which wins over a compose file (sandbox-qa.md section 3). */
+export async function namesAppStart(baseDir: string): Promise<boolean> {
+  const base = await readQaConfig(baseDir)
+  return base.ok && base.config.app?.start !== undefined
+}
+
+/** Said by every check that starts the app when a change adds, changes or removes `app.start`. */
+export const APP_START_AFTER_MERGE = 'the change to app.start in .neat/qa.json takes effect after the merge'
+
+/** Whether a step or case asks for the compose services by name. */
+export const namesCompose = (item: { service?: string; profiles?: readonly string[] }): boolean => item.service !== undefined || (item.profiles?.length ?? 0) > 0
+
 /** Read the QA file from a checkout. A missing file is an empty config; a malformed one is an error. */
 export async function readQaConfig(dir: string): Promise<QaConfigResult> {
   const read = await readRepoJson(dir, QA_CONFIG_PATH, QaConfigSchema)

@@ -1,3 +1,5 @@
+import type { LockAnswer } from './coverage.js'
+
 // One resolved dependency of one service, before it becomes graph state
 // (dependency-inventory.md §1–2). Parsers produce these; index.ts turns them into
 // a DependencyNode plus the service's DEPENDS_ON edge.
@@ -9,6 +11,8 @@ export interface ResolvedDependency {
   dev: boolean
   // Direct dependency names whose subtree pulls this one in. Empty when direct.
   introducedBy: string[]
+  // The line that pins it, when the source is read by line.
+  line?: number
 }
 
 export interface ServiceInventory {
@@ -16,6 +20,8 @@ export interface ServiceInventory {
   source: string
   resolution: 'complete' | 'partial'
   dependencies: ResolvedDependency[]
+  /** What the lockfile says of each declared package, when a lockfile resolved it. */
+  answer?: LockAnswer
 }
 
 // Walks a resolved dependency tree from a service's direct dependencies and

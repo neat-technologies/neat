@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs'
-import { ErrorEventSchema, GateRunRecordSchema, incidentKindOf } from '@neat.is/types'
+import { ErrorEventSchema, GateRunRecordSchema, blastRadiusWarns, blockingConditions, incidentKindOf } from '@neat.is/types'
 import type { ExtractionPassRow, FeedItem, FeedItemType, FeedPage, FindingEventPayload } from '@neat.is/types'
 import { readExtractionPasses } from './extraction-ledger.js'
 import { loadFindingReplay } from './findings-ledger.js'
@@ -159,14 +159,15 @@ export function readGateRunTail(gateRunsPath: string, tailBytes = FEED_GATE_RUN_
     const run = GateRunRecordSchema.parse(JSON.parse(line))
     if (!run.computedAt) continue
     const v = run.verdict
-    const notPassing = v.conditions.filter((c) => c.status !== 'pass').length
+    const notPassing = blockingConditions(v).filter((c) => c.status !== 'pass').length
+    const warns = v.conditions.some((c) => blastRadiusWarns(v, c))
     const digest = createHash('sha256').update(line).digest('hex').slice(0, 12)
     const sha = run.headSha ?? run.baseSha ?? ''
     items.push({
       id: `gate-verdict:${run.computedAt}:${digest}`,
       type: 'gate-verdict',
       at: run.computedAt,
-      summary: v.passed ? 'Gate passed' : `Gate did not pass: ${notPassing} condition(s) not passing`,
+      summary: v.passed ? (warns ? 'Gate passed; blast radius over the default limit, which only warns' : 'Gate passed') : `Gate did not pass: ${notPassing} condition(s) not passing`,
       ref: sha,
     })
   }

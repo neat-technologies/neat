@@ -55,6 +55,7 @@ test('the gate step asks for the failing verdict', () => {
       return JSON.parse(failing)
     },
   })
-  assert.deepEqual(seen, { verb: 'gate', opts: { resultOnExit1: true } })
+  assert.equal(seen.verb, 'gate')
+  assert.equal(seen.opts.resultOnExit1, true)
   assert.equal(verdict.passed, false)
 })

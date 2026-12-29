@@ -76,6 +76,11 @@ describe('graph_trust', () => {
   const health = (over: Record<string, unknown>) => ({
     '/projects/default/health': { project: 'shop', nodeCount: 120, edgeCount: 240, lastUpdated: '2026-11-15T10:00:00Z', ...over },
   })
+  it('reports the shared size breakdown when the daemon gives it (#2327)', async () => {
+    const size = { yourCode: 90, dependencyCode: 25, runtime: 5, dependencyCodeReading: true }
+    const text = (await graphTrust(clientFor(health({ size, coverage: { skippedFiles: 0 } })), {})).content[0]!.text
+    expect(text).toContain('Graph for shop: your code 90 nodes · dependency code 25 (still reading) · seen at runtime 5, 240 edges')
+  })
   it('calls a clean pass trustworthy', async () => {
     const text = (await graphTrust(clientFor(health({ coverage: { skippedFiles: 0 } })), {})).content[0]!.text
     expect(text).toContain('120 nodes, 240 edges')
@@ -124,6 +129,22 @@ describe('get_edges', () => {
     expect(text).toContain('service:web: 1 outbound, 1 inbound edge')
     expect(text).toContain('→ database:pg (CONNECTS_TO, OBSERVED)')
     expect(text).toContain('← service:gw (CALLS, EXTRACTED)')
+  })
+  it('says when a route edge was joined by the request path, not the span route (#2286)', async () => {
+    const route = 'route:web:GET:/api/articles'
+    const client = clientFor({
+      [`/graph/edges/${encodeURIComponent(route)}`]: {
+        outbound: [],
+        inbound: [
+          { id: 'e3', source: 'service:web', target: route, type: 'CONTAINS', provenance: 'OBSERVED', routeUnverified: true },
+          { id: 'e4', source: 'service:web', target: route, type: 'CONTAINS', provenance: 'EXTRACTED' },
+        ],
+      },
+    })
+    const text = (await getEdges(client, { nodeId: route })).content[0]!.text
+    expect(text).toContain("← service:web (CONTAINS, OBSERVED, route unverified: joined by the request path, not the span's route)")
+    // A verified or extracted edge carries no such tag.
+    expect(text).toMatch(/← service:web \(CONTAINS, EXTRACTED\)$/m)
   })
   it('reports a node with no edges', async () => {
     const client = clientFor({ '/graph/edges/service%3Ax': { inbound: [], outbound: [] } })
