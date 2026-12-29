@@ -8,6 +8,7 @@ import { isDestructiveGet } from './destructive-get.js'
 import { startedServices } from './started-service.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
+import { onlyEveryMethod, startBase, startsOnNeither } from './routes-not-started.js'
 import { RERUN_RESERVE_MS } from './tests-rerun.js'
 
 // The gate's `routes` condition (#1777): boot the head checkout's app in the sandbox and call
@@ -94,7 +95,7 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | 'none-answered' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'starts-on-neither' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | 'none-answered' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
@@ -129,7 +130,7 @@ export interface SandboxRoutesEvidence {
   uncertain?: UncertainRoute[]
   uncertainCount?: number
   bootMs: number | null
-  // Why base could not be booted, when that is the outcome.
+  // Why base could not be booted, when it was started and wasn't.
   baseFailure?: BootFailure
   // GET templates that answered 2xx with a `text/html` media type on head: the route pages a UI
   // run may visit (recon-ui.md section 3), sorted and capped at 200. `pageTemplateCount` is
@@ -417,6 +418,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           return answers && { answers, stopped: up.stopped }
         }
 
+        const headAt = Date.now()
         const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => {
           const sentAt = Date.now()
           const up = { stopped: false }
@@ -471,7 +473,10 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         })
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure }, bootFailureReason(ran.failure))
+          const base = onlyEveryMethod([plan, routePlan(ctx.baseGraph, options.methods, options.denyWords)]) ? await startBase(ctx, ran, appOptions, stopAt, Date.now() - headAt) : null
+          for (const n of base?.notes ?? []) notes.add(n)
+          if (base?.alike) return startsOnNeither(calls.length, ran.detail, { ...none, outcome: 'starts-on-neither', baseFailure: ran.failure } satisfies SandboxRoutesEvidence)
+          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}${base ? `; ${base.why}` : ''}`, { ...none, outcome: ran.failure, ...(base?.baseFailure ? { baseFailure: base.baseFailure } : {}) }, bootFailureReason(ran.failure))
         }
         const { responses: answers, bootMs, failing = [], lost = new Set<RouteCall>(), base, again }: HeadRun = ran.value
         if (answers === null) {
