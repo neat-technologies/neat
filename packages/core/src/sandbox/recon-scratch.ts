@@ -107,10 +107,6 @@ function addressOf(span: ParsedSpan): string | undefined {
   return peer && `${peer}${port === undefined ? '' : `:${String(port)}`}`.toLowerCase()
 }
 
-/** A call that got an answer, whether or not the connection under it was traced: it succeeded, or has an HTTP status. */
-const answered = (span: ParsedSpan): boolean =>
-  span.kind === SPAN_KIND_CLIENT && (span.statusCode !== 2 || (httpResponseStatus(span) ?? 0) > 0)
-
 /**
  * The failed calls that never reached what they called: the span says so, or no connection to its address was
  * made in the whole run. A database call's own words are gone by here (otel-ingest.md, redaction), so for one it
@@ -120,12 +116,17 @@ function unreachedOf(spans: readonly ParsedSpan[]): Map<string, string> {
   const failed = (span: ParsedSpan): boolean => span.statusCode === 2
   const connected = new Set<string>()
   const refused = new Set<string>()
+  const clean = new Set<string>()
   for (const span of spans) {
     const address = addressOf(span)
     if (!address) continue
-    if (answered(span)) connected.add(address)
-    else if (span.name === CONNECT_SPAN) (failed(span) ? refused : connected).add(address)
+    if (span.name === CONNECT_SPAN) (failed(span) ? refused : connected).add(address)
+    else if (span.kind !== SPAN_KIND_CLIENT) continue
+    else if ((httpResponseStatus(span) ?? 0) > 0) connected.add(address)
+    else if (!failed(span)) clean.add(address)
   }
+  // A client can end its own span clean though nothing answered (ioredis does), so a refused connection outweighs it.
+  for (const address of clean) if (!refused.has(address)) connected.add(address)
   const out = new Map<string, string>()
   for (const span of spans) {
     if (!failed(span)) continue

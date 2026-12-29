@@ -264,6 +264,7 @@ describe('a new error that is a failure to reach what base failed to reach', () 
   it.each<[string, Below]>([
     ['a database', REFUSED],
     ['a vendor', { system: 'http', says: NO_HOST }],
+    ['a database whose client ends its connect span clean over a refused connection', { ...REFUSED, thenAnswers: 'ok' }],
   ])('is only said: %s', async (_name, below) => {
     const { r, evidence, order } = await run(sides, { ...elsewhere, below })
     expect(r.status, r.detail).toBe('pass')
