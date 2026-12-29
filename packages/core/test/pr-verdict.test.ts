@@ -382,6 +382,49 @@ describe('cloneFailureOf (neat#2486)', () => {
   })
 })
 
+describe('a change checked combined with its base (mergeSha)', () => {
+  const MERGE = 'c'.repeat(40)
+  const verdictOf = async (over: Partial<PrVerdictRequest>, parents: string[]) => {
+    const cloned: string[] = []
+    const run = createPrVerdictRunner({
+      cloneCommit: async (_u, sha, dest) => { cloned.push(sha); await write(dest, sha === BASE ? BASE_TREE : HEAD_TREE) },
+      commitParents: async () => parents,
+      tmpRoot: await tmp('neat-prv-'),
+    })
+    return { cloned, result: await run(request(over), { liveGraph: makeGraph() }).catch((e: unknown) => e) }
+  }
+
+  it('reads the merge in place of the head, and the verdict stays about the head', async () => {
+    const { cloned, result } = await verdictOf({ mergeSha: MERGE }, [BASE, HEAD])
+    expect(cloned).toEqual([BASE, MERGE])
+    expect(result).toMatchObject({ head: { sha: HEAD }, merge: { sha: MERGE } })
+  })
+
+  it('reads the head by itself without one, and says nothing of a merge', async () => {
+    const { cloned, result } = await verdictOf({}, [])
+    expect(cloned).toEqual([BASE, HEAD])
+    expect(result).not.toHaveProperty('merge')
+  })
+
+  const wrong: [string, string[]][] = [
+    ['an older head', [BASE, 'd'.repeat(40)]],
+    ['another base', ['d'.repeat(40), HEAD]],
+    ['the two the wrong way round', [HEAD, BASE]],
+    ['a plain commit', [BASE]],
+    ['a third parent', [BASE, HEAD, 'd'.repeat(40)]],
+  ]
+  for (const [what, parents] of wrong) it(`refuses a merge of ${what}`, async () => {
+    const { result } = await verdictOf({ mergeSha: MERGE }, parents)
+    expect(result).toMatchObject({ status: 422, stage: 'clone-head' })
+    expect((result as Error).message).toContain('is not the merge of')
+  })
+
+  it('takes a full sha in the body and nothing else', () => {
+    expect(parsePrVerdictRequest(request({ mergeSha: MERGE })).mergeSha).toBe(MERGE)
+    expect(() => parsePrVerdictRequest(request({ mergeSha: 'refs/pull/1/merge' }))).toThrow('invalid pr-verdict body')
+  })
+})
+
 describe("a real clone's failure reason, through defaultCloneCommit (neat#2486)", () => {
   const servers: Server[] = []
   afterEach(async () => {
