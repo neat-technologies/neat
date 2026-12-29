@@ -11,7 +11,6 @@ import {
   fillPathTemplate,
   routeCalls,
   routePlan,
-  routesApplicable,
   sandboxRoutesProvider,
   type SandboxRoutesEvidence,
 } from '../src/sandbox/routes-provider.js'
@@ -131,6 +130,72 @@ describe('the sandboxed routes provider', () => {
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/'], ['GET', '/boom']]))
     expect(r.status).toBe('pass')
     expect(r.evidence as SandboxRoutesEvidence).toMatchObject({ errored: [], alreadyErroring: 1, outcome: 'passed' })
+  })
+
+  describe('a route that errors on head and that base never answered', () => {
+    const check = async (statusFor: (p: string, side: 'base' | 'head') => number | null, paths = ['/a', '/z']) => {
+      await startable()
+      const routes = paths.map((p): [string, string] => ['GET', p])
+      return sandboxRoutesProvider({ exec: fakeDocker({ statusFor }).exec }).run(ctx(routes, routes))
+    }
+    it.each<[string, number | null]>([['a 500', 500], ['no answer either', null]])('is unknown and named, never "on base and head alike": %s', async (_name, status) => {
+      const r = await check((p, side) => (p !== '/z' ? 200 : side === 'head' ? status : null))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'not-compared', alreadyErroring: 0, notCompared: [{ pathTemplate: '/z', status, baseStatus: null }], notComparedCount: 1 } })
+      expect(r.detail).toBe("1 of 2 routes errors on head and got no answer at all on base, so NEAT can't say whether this change broke it: GET /z")
+    })
+    it('is unknown when base answered nothing at all', async () => {
+      const r = await check((p, side) => (p === '/' ? 200 : side === 'head' ? 500 : null))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { alreadyErroring: 0, notComparedCount: 2 } })
+      expect(r.detail).toContain('2 of 2 routes error on head and got no answer at all on base')
+    })
+    it('is counted apart from one that errors on both sides', async () => {
+      const r = await check((p, side) => (p === '/a' ? 500 : p === '/z' ? (side === 'head' ? 500 : null) : 200))
+      expect(r).toMatchObject({ status: 'unknown', evidence: { alreadyErroring: 1, notComparedCount: 1 } })
+      expect(r.detail).toContain('1 other errors on base and head alike')
+    })
+    it("doesn't hide another route's break", async () => {
+      const r = await check((p, side) => (side === 'head' && p !== '/' ? 500 : p === '/z' ? null : 200))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/a' }], notCompared: [{ pathTemplate: '/z' }] } })
+      expect(r.detail).toMatch(/: GET \/a; 1 of 2 routes errors on head and got no answer at all on base/)
+    })
+    it('is still a pass when head answers it', async () => {
+      expect((await check((p, side) => (p === '/z' && side === 'base' ? null : 200))).status).toBe('pass')
+    })
+  })
+
+  describe('a handler that serves every method and gives no answer', () => {
+    const check = async (statusFor: (p: string, side: 'base' | 'head') => number | null, others: Array<[string, string]> = [['GET', '/a']], fresh: Array<[string, string]> = []) => {
+      await startable()
+      const both: Array<[string, string]> = [...others, ['ALL', '/api/hook']]
+      return sandboxRoutesProvider({ exec: fakeDocker({ statusFor }).exec }).run(ctx([...both, ...fresh], both))
+    }
+    const hook = (rest: number | null) => (p: string) => (p === '/api/hook' ? null : p === '/' ? 200 : rest)
+    const NOTE = "/api/hook (serves every method; NEAT called it with GET) gave no answer on head or on base, which doesn't count: nobody declared a GET for it"
+    it('is named and not counted when neither side answers', async () => {
+      const r = await check(hook(200))
+      expect(r).toMatchObject({ status: 'pass', judged: true, detail: `called 1 route in the sandbox, none errored; ${NOTE}`, coverage: { note: NOTE }, evidence: { called: 1, unanswered: [{ pathTemplate: '/api/hook' }], unansweredCount: 1 } })
+      expect(r.evidence).not.toHaveProperty('notCompared')
+    })
+    it('is unknown when it gives a 500 on head and base never answered', async () => {
+      const r = await check((p, side) => (p === '/api/hook' && side === 'head' ? 500 : hook(200)(p)))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'not-compared', notCompared: [{ pathTemplate: '/api/hook', status: 500 }] } })
+      expect(r.evidence).not.toHaveProperty('unanswered')
+    })
+    it.each<[string, Array<[string, string]>, number | null, Array<[string, string]>]>([
+      ['it is the only route', [], 200, []],
+      ['a declared route answers nothing either', [['GET', '/a']], null, []],
+      ['the others answer only 404', [['GET', '/a'], ['GET', '/users/:id']], 404, []],
+      ['the others are records that do not exist', [['GET', '/users/:id']], 404, []],
+      ['only a new handler answers', [], 200, [['ALL', '/api/new']]],
+    ])('never makes a pass in which no route was checked: %s', async (_name, others, rest, fresh) => {
+      const r = await check(hook(rest), others, fresh)
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { unansweredCount: 1 } })
+      expect(r.detail).toContain(NOTE)
+    })
+    it("doesn't hide another route's break", async () => {
+      const r = await check((p, side) => (p === '/a' && side === 'head' ? null : hook(200)(p)))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/a' }] } })
+    })
   })
 
   it('boots base only when head has an erroring route, and asks it only those calls', async () => {
@@ -309,6 +374,11 @@ describe('the sandboxed routes provider', () => {
       expect(r.status).toBe('pass')
       expect(r.evidence).not.toHaveProperty('notChecked')
     })
+    it('stays not certain when base never answered it', async () => {
+      const r = await check((p, side) => (p === '/databases' ? (side === 'head' ? 500 : null) : 200))
+      expect(r).toMatchObject({ status: 'pass', evidence: { uncertain: [{ pathTemplate: '/databases', status: 500 }] } })
+      expect(r.evidence).not.toHaveProperty('notCompared')
+    })
     it('gives the call to a route whose path is known', () => {
       const g = graphOf([['ALL', '/databases'], ['GET', '/databases']])
       g.mergeNodeAttributes('route:svc:ALL /databases', { prefixUnresolved: true } as never)
@@ -360,10 +430,14 @@ describe('the sandboxed routes provider', () => {
     it("on both sides and taking the app down, never hides another route's break", async () => {
       await startable()
       let down = false
-      const docker = fakeDocker({ statusFor: (p, side) => (p === '/' ? ((down = false), 200) : p === '/api/hook' && (down = true), down ? null : p === '/orders' && side === 'head' ? 500 : 200) })
+      const docker = fakeDocker({ statusFor: (p, side) => (p === '/api/hook' && (down = true), down ? null : p === '/orders' && side === 'head' ? 500 : 200) })
+      // It is up again only in a fresh container.
+      const exec: Exec = (cmd, args, o) => (args.includes('--detach') && (down = false), docker.exec(cmd, args, o))
       const both: Array<[string, string]> = [['ALL', '/api/hook'], ['GET', '/orders']]
-      const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(both, both))
-      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }], alreadyErroring: 1 } })
+      const r = await sandboxRoutesProvider({ exec }).run(ctx(both, both))
+      expect(r).toMatchObject({ status: 'fail', evidence: { errored: [{ pathTemplate: '/orders' }], alreadyErroring: 0, notCompared: [{ pathTemplate: '/api/hook' }] } })
+      expect(r.evidence).not.toHaveProperty('unanswered')
+      expect(r.detail).toContain('the app stopped answering before /api/hook')
     })
     it.each<[string, Array<[string, string]>]>([['new', []], ['on both sides', [['ALL', '/api/hook']]]])("%s and taking the app down, waits for a declared route's slash redirect", async (_name, hook) => {
       await startable()
@@ -535,10 +609,10 @@ describe('turning extracted routes into calls', () => {
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /', 'GET /users/1'])
   })
 
-  it('does not apply to a graph with no route it would call', () => {
-    expect(routesApplicable(graphOf([]))).toBe(false)
-    expect(routesApplicable(graphOf([['POST', '/a']]))).toBe(false)
-    expect(routesApplicable(graphOf([['GET', '/a']]))).toBe(true)
+  it('plans no call for a graph with no route it would call', () => {
+    expect(routeCalls(graphOf([]))).toHaveLength(0)
+    expect(routeCalls(graphOf([['POST', '/a']]))).toHaveLength(0)
+    expect(routeCalls(graphOf([['GET', '/a']]))).toHaveLength(1)
   })
 })
 
@@ -653,6 +727,6 @@ describe('declared pages are left to the ui check (neat#2452)', () => {
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run({ baseDir: dir, headDir: dir, baseGraph: g, headGraph: g, changedPaths: [] } as GateContext)
     expect(docker.calls).toEqual([])
     expect(r).toMatchObject({ status: 'pass', evidence: { outcome: 'no-routes' }, detail: 'none extracted, not applicable; 1 page left to the ui check' })
-    expect(routesApplicable(g)).toBe(false)
+    expect(routeCalls(g)).toEqual([])
   })
 })

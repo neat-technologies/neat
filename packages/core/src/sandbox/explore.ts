@@ -196,7 +196,8 @@ export async function withExploreBox(dir: string, graph: NeatGraph, options: Exp
     return { image: tag, teardown: async () => { await removeBuild(x, tag, id); await dropStub() } }
   }
 
-  const ran = await withSandboxedApp(dir, { exec, limits, ...(options.installScripts !== undefined ? { installScripts: options.installScripts } : {}), beforeStart }, async (app): Promise<ExploreOutcome> => {
+  // Several sessions can be open at once, so none takes the machine's share.
+  const ran = await withSandboxedApp(dir, { exec, limits, ...(options.installScripts !== undefined ? { installScripts: options.installScripts } : {}), beforeStart, besideMb: Infinity }, async (app): Promise<ExploreOutcome> => {
     const name = `neat-explore-act-${appId}`
     const release = holdResources({ containers: [name], networks: [], images: [], labels: [], dirs: [] })
     try {

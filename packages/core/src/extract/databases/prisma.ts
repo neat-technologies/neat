@@ -6,6 +6,7 @@ import {
 } from './shared.js'
 import { locatePrismaSchema } from './prisma-schema.js'
 import { recordExtractionError } from '../errors.js'
+import { firstBlock } from '../linear-scan.js'
 
 // Prisma's schema file declares datasources of the form:
 //
@@ -35,16 +36,15 @@ export async function parse(serviceDir: string): Promise<DbConfig[]> {
   }
 
   let schemaPath = ''
-  let block: RegExpMatchArray | null = null
+  let body: string | undefined
   for (const file of schema.files) {
-    block = file.content.match(/datasource\s+\w+\s*\{([^}]*)\}/s)
-    if (block) {
+    body = firstBlock(file.content, /datasource\s+\w+\s*\{/g, '}')
+    if (body !== undefined) {
       schemaPath = file.path
       break
     }
   }
-  if (!block) return []
-  const body = block[1] ?? ''
+  if (body === undefined) return []
 
   const providerMatch = body.match(/provider\s*=\s*"([^"]+)"/)
   if (!providerMatch) return []

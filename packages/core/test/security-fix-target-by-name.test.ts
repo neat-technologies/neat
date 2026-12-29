@@ -9,7 +9,7 @@ import type { NeatGraph } from '../src/graph.js'
 import { normalizeOsv, type OsvRecord } from '../src/advisories/index.js'
 import type { FixDiff } from '../src/advisories/fixdiff.js'
 import { runSecurityCommand } from '../src/security-cli.js'
-import { baseSymbolName, changedTargets } from '../src/security/fix-diff-targets.js'
+import { baseSymbolName, changedTargetSets } from '../src/security/fix-diff-targets.js'
 
 // The fix-diff is taken over the release pair around the fix (1.12.0 -> 1.12.1
 // for underscore), and an installed 1.9.1 is laid out differently: its
@@ -138,7 +138,7 @@ describe('a fix target resolves by name when the installed version is laid out d
   })
 })
 
-describe('changedTargets', () => {
+describe('changedTargetSets', () => {
   const dep = { ecosystem: 'npm', name: 'underscore', version: '1.9.1' } as DependencyNode
   const graphWith = (ids: string[]): NeatGraph => {
     const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
@@ -146,6 +146,10 @@ describe('changedTargets', () => {
     return g
   }
   const sym = (file: string, q: string, d?: number) => dependencySymbolId('npm', 'underscore', '1.9.1', file, q, d)
+  const targets = (g: NeatGraph): string[] => {
+    const { strong, weak } = changedTargetSets(g, dep, fixDiff)
+    return [...strong, ...weak].sort()
+  }
 
   it('takes base names without the disambiguator or the object qualifier', () => {
     expect(baseSymbolName('template~0')).toBe('template')
@@ -155,11 +159,11 @@ describe('changedTargets', () => {
 
   it('prefers the exact node and falls back by name only for advisory-named symbols', () => {
     const g = graphWith([sym('underscore.js', '_.template'), sym('underscore.js', 'template'), sym('underscore.js', 'escaper~0'), sym('other.js', 'template')])
-    expect([...changedTargets(g, dep, fixDiff)].sort()).toEqual([sym('underscore.js', '_.template'), sym('underscore.js', 'template')])
+    expect(targets(g)).toEqual([sym('underscore.js', '_.template'), sym('underscore.js', 'template')])
   })
 
   it('does not fall back when the exact node exists', () => {
     const g = graphWith([sym('underscore.js', 'template', 0), sym('underscore.js', '_.template')])
-    expect([...changedTargets(g, dep, fixDiff)]).toEqual([sym('underscore.js', 'template~0')])
+    expect(targets(g)).toEqual([sym('underscore.js', 'template~0')])
   })
 })

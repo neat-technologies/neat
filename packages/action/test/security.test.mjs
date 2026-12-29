@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { once } from 'node:events'
-import { renderSecurity, securityGateFails, cardLine, SECURITY_MARKER } from '../src/security.mjs'
+import { renderGate } from '../src/gate.mjs'
+import { codeNames, renderSecurity, securityGateFails, cardLine, SECURITY_MARKER } from '../src/security.mjs'
 
 // Cards and results in the engine's own shapes (@neat.is/types security-card.ts):
 // SecurityScanResult from get_reachable_cves, SecurityDiff from scan_diff.
@@ -353,4 +354,21 @@ test('a step name cannot leave its code span, and the list is bounded', () => {
 test('a card with no workflow step reads as it did', () => {
   assert.ok(!cardLine(card()).includes('workflow'))
   assert.ok(!cardLine(card({ reachability: { workflowSteps: { steps: [], more: 0, disabled: 2 } } })).includes('workflow'))
+})
+
+test('a PR whose packages could not be told is not shown as clean, and fails only in fail mode', () => {
+  const r = renderSecurity(diff({ packagesUnknown: 'yarn.lock could not be read.' }))
+  assert.match(r.body, /not every dependency could be checked/)
+  assert.match(r.body, /yarn\.lock could not be read\./)
+  assert.doesNotMatch(r.body, /no known vulnerabilities/)
+  assert.equal(securityGateFails(r, 'report'), false)
+  assert.equal(securityGateFails(r, 'fail'), true)
+})
+
+test('package names and paths in the note are shown as code', () => {
+  const note = '@scope/name and 2 more (packages/b/package.json): the lockfile has no matching version.'
+  const want = '`@scope/name` and 2 more (`packages/b/package.json`): the lockfile has no matching version.'
+  assert.ok(renderSecurity(diff({ packagesUnknown: note })).body.includes(want))
+  assert.equal(codeNames(want), want)
+  assert.ok(renderGate({ passed: false, conditions: [{ name: 'security', status: 'unknown', detail: note }] }, 'report').body.includes(want))
 })

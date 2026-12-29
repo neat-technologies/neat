@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { leavesRepository } from '../copy-links.js'
 
 // The commands a failed test run says weren't found (sandbox-qa.md section 5, A missing command,
 // neat#2483). A note beside the fail, never a verdict: output can't prove what caused a failure.
@@ -163,6 +164,7 @@ async function pythonDependency(name: string, dir: string): Promise<boolean> {
 const exists = (file: string): Promise<boolean> => fs.lstat(file).then(() => true, () => false)
 
 async function readText(file: string): Promise<string> {
+  if (await leavesRepository(path.dirname(file), file)) return ''
   const st = await fs.lstat(file).catch(() => null)
   return st?.isFile() && st.size <= FILE_BYTES ? fs.readFile(file, 'utf8').catch(() => '') : ''
 }

@@ -452,3 +452,35 @@ describe("the tests check's testRunner and testNeeds on the verdict", () => {
     expect(r!.condition).toEqual({ name: 'tests', status: 'unknown', detail: 'x', reason: 'build-failed' })
   })
 })
+
+// A check's last question (no-regression-gate.md section 5, neat#2461).
+describe('a check’s last question', () => {
+  const said: string[] = []
+  const withLast = (last: GateConditionProvider['last']): GateConditionProvider[] => {
+    said.length = 0
+    const p = (name: string): GateConditionProvider => provider(name, true, () => (said.push(name), ok(name)))
+    return [{ ...p('tests'), last: async (...a) => (said.push('last'), last!(...a)) }, p('routes')]
+  }
+  const fail: GateProviderResult = { name: 'tests', status: 'fail', detail: 'gone' }
+  const status = async (providers: GateConditionProvider[], opts: Parameters<typeof evaluateGateProviders>[2] = {}) => (await evaluateGateProviders(providers, ctx(), opts)).evaluated.map((e) => e.condition.detail)
+
+  it('comes after every check, and is told its own answer', async () => {
+    let told = ''
+    const providers = withLast(async (_c, answer) => ((told = answer.detail), fail))
+    expect(await status(providers)).toEqual(['gone', 'ok'])
+    expect(said).toEqual(['tests', 'routes', 'last'])
+    expect(told).toBe('ok')
+  })
+  it('keeps the answer when it says nothing, throws, or has too little time', async () => {
+    expect(await status(withLast(async () => null))).toEqual(['ok', 'ok'])
+    expect(await status(withLast(async () => Promise.reject(new Error('no'))))).toEqual(['ok', 'ok'])
+    expect(await status(withLast(async () => fail), { now: () => 0, deadline: 70_000 })).toEqual(['ok', 'ok'])
+    expect(said).not.toContain('last')
+    expect(await status(withLast(async () => fail), { now: () => 0, deadline: 90_000 })).toEqual(['gone', 'ok'])
+  })
+  it('is stopped in time to clean up', async () => {
+    const slow = withLast(() => new Promise(() => {}))
+    expect(await status(slow, { deadline: Date.now() + 20_050, minStartMs: 0 })).toEqual(['ok', 'ok'])
+    expect(said).toContain('last')
+  })
+})
