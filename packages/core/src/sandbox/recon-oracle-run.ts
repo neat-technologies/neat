@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { NodeType, Provenance, serviceId, type GraphEdge, type GraphNode, type QaStep } from '@neat.is/types'
-import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
+import { withNote, type GateConditionProvider, type GateContext, type GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { isRuntimeEdgeIn } from '../runtime-env.js'
 import { NOT_INSTALLED, NOT_PLANNED, NOT_STARTED, planAttach, type Attach } from './attach.js'
@@ -17,7 +17,7 @@ import { leavesRepository } from './context.js'
 import { planQaSteps } from './flow-steps.js'
 import { namesAppStart, namesCompose, readAppConfig, readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
-import { RECON_ORACLES, reconConnectors, reconDivergences, reconErrors, reconObservedBreaks, type ConnectorSide, type StubCall } from './recon-oracles.js'
+import { RECON_ORACLES, hasNewErrors, reconConnectors, reconDivergences, reconErrors, reconObservedBreaks, settleErrors, type ConnectorSide, type StubCall } from './recon-oracles.js'
 import { routeCalls, SAFE_METHODS } from './routes-provider.js'
 import { readSink, startSink } from './sink.js'
 import { toRequest } from './steps-provider.js'
@@ -495,30 +495,39 @@ async function runAppSide(ctx: GateContext, which: 'base' | 'head', requests: Tr
 
 type OracleName = (typeof RECON_ORACLES)[number]
 
+/** Both sides' first run, kept for the second one `recon-errors` may ask for. */
+interface OracleRun {
+  results: Record<OracleName, GateProviderResult>
+  sides?: { traffic: TrafficRequest[]; stubPlan: StubPlan; base: ScratchSide; head: ScratchSide; attachment: Attachment[]; tookMs: number; note: string | null }
+}
+
 /** Both sides booted, the traffic sent, and the four oracles judged. */
 export async function runReconOracles(ctx: GateContext, options: ReconOracleOptions = {}): Promise<Record<OracleName, GateProviderResult>> {
+  return (await runOracles(ctx, options)).results
+}
+
+async function runOracles(ctx: GateContext, options: ReconOracleOptions): Promise<OracleRun> {
   const all = (r: Omit<GateProviderResult, 'name'>) =>
     Object.fromEntries(RECON_ORACLES.map((name) => [name, { ...r, name }])) as Record<OracleName, GateProviderResult>
   const traffic = await oracleTraffic(ctx, options)
-  if (!Array.isArray(traffic)) return all({ status: 'unknown', reason: 'no-runtime-plan', detail: `.neat/qa.json: ${traffic.malformed}` })
+  if (!Array.isArray(traffic)) return { results: all({ status: 'unknown', reason: 'no-runtime-plan', detail: `.neat/qa.json: ${traffic.malformed}` }) }
   // One stub plan for both sides (recon-oracles.md section 2), so the logs differ only by the change.
   const fixtures = await readStubFixtures(ctx.baseDir, ctx.headDir)
-  if (!fixtures.ok) return all({ status: 'unknown', reason: 'no-runtime-plan', detail: `.neat/stubs.json: ${fixtures.reason}` })
+  if (!fixtures.ok) return { results: all({ status: 'unknown', reason: 'no-runtime-plan', detail: `.neat/stubs.json: ${fixtures.reason}` }) }
   const booted = [...(await bootedAliases(ctx.baseDir)), ...(await bootedAliases(ctx.headDir))]
   const stubPlan = planRunStub({ baseGraph: ctx.baseGraph, headGraph: ctx.headGraph, ...(ctx.liveGraph ? { liveGraph: ctx.liveGraph } : {}), aliases: booted, fixtures: fixtures.fixtures })
-  if (!stubPlan.ok) return all({ status: 'unknown', reason: 'no-runtime-plan', detail: `.neat/stubs.json: ${stubPlan.reason}` })
+  if (!stubPlan.ok) return { results: all({ status: 'unknown', reason: 'no-runtime-plan', detail: `.neat/stubs.json: ${stubPlan.reason}` }) }
   const plan = stubPlan.plan
+  const startedAt = Date.now()
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-recon-'))
   try {
     // Base first, then head: each side its own boot, network and sink, fresh (recon-oracles.md section 2).
     const base = await runSide(ctx, 'base', traffic, plan, options, work)
-    if (!base.ok) return all(base.result)
+    if (!base.ok) return { results: all(base.result) }
     const head = await runSide(ctx, 'head', traffic, plan, options, work)
-    if (!head.ok) return all(head.result)
+    if (!head.ok) return { results: all(head.result) }
     const unattached = [...new Set([...base.attachment, ...head.attachment].flatMap((s) => (s.unattached ? [`${s.name} (${s.unattached})`] : [])))]
-    const note = unattached.length > 0 ? { note: `unattached, so its calls are missing from the run graph: ${unattached.join(', ')}` } : null
-    // Only a result with no coverage note gets this one, so it never meets an empty pass's note.
-    const withNote = (r: GateProviderResult): GateProviderResult => (note && !r.coverage ? ({ ...r, coverage: note } as GateProviderResult) : r)
+    const note = unattached.length > 0 ? `unattached, so its calls are missing from the run graph: ${unattached.join(', ')}` : null
     // What the runs called that the stub didn't answer for: said on recon-connectors, never passed over.
     const answered = new Set([...plan.hosts.map((h) => h.host), ...booted.map((a) => a.toLowerCase())])
     const unserved = [...plan.unservable, ...calledHosts(base.side.graph), ...calledHosts(head.side.graph)].filter((h) => !answered.has(h))
@@ -529,11 +538,10 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
       headServices: serviceIds(ctx.headGraph),
       hosts: { served: plan.hosts.length, unserved },
     })
-    // A service attached on one side only would read as calls that broke, or errors that are new.
-    const uneven = base.attachment.filter((b) => head.attachment.some((h) => h.name === b.name && h.part === b.part && !h.unattached !== !b.unattached)).map((s) => s.name)
+    const uneven = attachedOnOneSide(base.attachment, head.attachment)
     const spans = (name: OracleName, judge: () => GateProviderResult): GateProviderResult =>
-      withNote(uneven.length > 0 ? { name, status: 'unknown', reason: 'no-run-spans', detail: `attached on one side only, so the runs can't be compared: ${uneven.join(', ')}` } : judge())
-    return {
+      sayUnattached(uneven.length > 0 ? { name, status: 'unknown', reason: 'no-run-spans', detail: `attached on one side only, so the runs can't be compared: ${uneven.join(', ')}` } : judge(), note)
+    const results = {
       'recon-errors': spans('recon-errors', () => reconErrors(base.side, head.side)),
       'recon-divergences': spans('recon-divergences', () => reconDivergences(base.side, head.side)),
       'recon-observed-breaks': spans('recon-observed-breaks', () =>
@@ -547,8 +555,55 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
         }),
       ),
       // An unattached service's calls to a host the stub didn't serve leave no trace, so its note joins this one's.
-      'recon-connectors': note && connectors.coverage ? { ...connectors, coverage: { ...connectors.coverage, note: `${connectors.coverage.note}; ${note.note}` } } as GateProviderResult : connectors,
+      'recon-connectors': note && connectors.coverage ? ({ ...connectors, coverage: { ...connectors.coverage, note: `${connectors.coverage.note}; ${note}` } } as GateProviderResult) : connectors,
     }
+    return { results, sides: { traffic, stubPlan: plan, base: base.side, head: head.side, attachment: base.attachment, tookMs: Date.now() - startedAt, note } }
+  } finally {
+    await fs.rm(work, { recursive: true, force: true })
+  }
+}
+
+/** The services that ran attached on one side only: their calls would read as broken, or their errors as new. */
+const attachedOnOneSide = (a: Attachment[], b: Attachment[]): string[] =>
+  a.filter((x) => b.some((y) => y.name === x.name && y.part === x.part && !y.unattached !== !x.unattached)).map((s) => s.name)
+
+/** Beside a note of the result's own, joined to it; never on a pass that checked nothing. */
+function sayUnattached(r: GateProviderResult, note: string | null): GateProviderResult {
+  if (note === null || r.coverage?.empty) return r
+  return r.coverage ? withNote(r, note) : ({ ...r, coverage: { note } } as GateProviderResult)
+}
+
+/**
+ * `recon-errors`' second run (sandbox-qa.md section 5, Flakes; neat#2543), asked once every check has answered:
+ * head again, then base, each its own boot and sink. Null when the first answer stands.
+ */
+async function errorsAgain(ctx: GateContext, options: ReconOracleOptions, run: OracleRun, first: GateProviderResult, leftMs: number): Promise<GateProviderResult | null> {
+  const { sides } = run
+  if (!sides || run.results['recon-errors'].status === 'unknown' || !hasNewErrors(sides.base, sides.head)) return null
+  const failed = first.status === 'fail'
+  // An error only the route tells apart was no fail to begin with, so what stops the second run leaves it said.
+  const stopped = (r: Pick<GateProviderResult, 'reason'>, why: string): GateProviderResult | null =>
+    failed ? sayUnattached({ name: first.name, status: 'unknown', reason: r.reason, detail: `${first.detail}; ${why}`, evidence: first.evidence }, sides.note) : null
+  if (leftMs < sides.tookMs * 1.1) return stopped({ reason: 'budget' }, 'the run had no time left to raise it a second time')
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-recon-'))
+  try {
+    const head = await runSide(ctx, 'head', sides.traffic, sides.stubPlan, options, work)
+    if (!head.ok) return stopped(head.result, `a second run was not made: ${head.result.detail}`)
+    if (head.side.spans === 0 || head.side.truncated) return stopped({ reason: head.side.truncated ? 'sink-truncated' : 'no-run-spans' }, "a second run of head could not be read")
+    // An error the second run couldn't see isn't one that went away.
+    if (attachedOnOneSide(sides.attachment, head.attachment).length > 0) return stopped({ reason: 'no-run-spans' }, 'a second run of head was not traced as the first was')
+    const settle = (base: ScratchSide): GateProviderResult | null => {
+      const r = settleErrors(first, [sides.base, base], [sides.head, head.side])
+      return r && sayUnattached(r, sides.note)
+    }
+    // Nothing came again on head, so base has nothing to say.
+    const once = settle(sides.base)
+    if (once?.status !== 'fail') return once
+    const base = await runSide(ctx, 'base', sides.traffic, sides.stubPlan, options, work)
+    if (!base.ok) return stopped(base.result, `a second run of base was not made: ${base.result.detail}`)
+    if (base.side.spans === 0 || base.side.truncated) return stopped({ reason: base.side.truncated ? 'sink-truncated' : 'no-run-spans' }, 'a second run of base could not be read')
+    if (attachedOnOneSide(sides.attachment, base.attachment).length > 0) return stopped({ reason: 'no-run-spans' }, 'a second run of base was not traced as the first was')
+    return settle(base.side)
   } finally {
     await fs.rm(work, { recursive: true, force: true })
   }
@@ -559,11 +614,11 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
  * section, and in the run only when there is traffic to send (recon-oracles.md section 3).
  */
 export function reconOracleProviders(options: ReconOracleOptions = {}): GateConditionProvider[] {
-  const runs = new WeakMap<GateContext, ReturnType<typeof runReconOracles>>()
+  const runs = new WeakMap<GateContext, Promise<OracleRun>>()
   const shared = (ctx: GateContext) => {
     let r = runs.get(ctx)
     if (!r) {
-      r = runReconOracles(ctx, options)
+      r = runOracles(ctx, options)
       runs.set(ctx, r)
     }
     return r
@@ -577,6 +632,15 @@ export function reconOracleProviders(options: ReconOracleOptions = {}): GateCond
     required: true,
     section: 'sandbox' as const,
     applies,
-    run: async (ctx: GateContext) => (await shared(ctx))[name],
+    run: async (ctx: GateContext) => (await shared(ctx)).results[name],
+    ...(name === 'recon-errors'
+      ? {
+          // Nothing ran a first time, so there is nothing to run again.
+          last: async (ctx: GateContext, answer: GateProviderResult, leftMs: number) => {
+            const first = runs.get(ctx)
+            return first ? errorsAgain(ctx, options, await first, answer, leftMs) : null
+          },
+        }
+      : {}),
   }))
 }
