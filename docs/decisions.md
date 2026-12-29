@@ -8396,7 +8396,7 @@ Two mounts written as plain text are not a guess. The app serves the router at b
 ### Decision
 
 1. **A router's routes are declared once under every path that can be read,** however it is mounted there: by name, in place, in a list, at a list of paths, below another router, or from a second app.
-2. **A path that can't be read never takes away one that can.** The gap is recorded. A route with no path that can be read keeps the one from its own file and carries `prefixUnresolved`.
+2. **A path that can't be read never takes away one that can.** The gap is recorded. A route with no path that can be read keeps the one from its own file and carries `prefixUnresolved`. When the first value could be a path or a middleware (`app.use(config.prefix, router)`), the gap is recorded and the routes stay as declared, unmarked.
 3. **The path belongs to the router, not to its file.** Two routers in one file each have their own.
 4. **An app that another app mounts is served under that mount.**
 5. **There are limits,** and past one the paths already found stand and the gap is recorded: 32 paths for one router, 1,000 extra ones in a service, and 24 mounts below an app. Routers that mount each other, or themselves, are followed for one lap.
@@ -8406,7 +8406,7 @@ FastAPI and Flask are not decided here. A router reached at two prefixes there k
 ### Consequences
 
 - The declared route and the one production reports are the same node at each path the app serves.
-- Route ids change for an app with a router mounted twice, two routers in one file, a router in the app's own file, or an app inside an app. The old id is retired. One that production was seen calling stays, without its source location.
+- Route ids change for an app with a router mounted where it is required (`app.use('/orders', require('./orders'))`, #2590), a router mounted twice, two routers in one file, a router in the app's own file, or an app inside an app. The old id is retired. One that production was seen calling stays, without its source location.
 - A router mounted twice is called at both paths in the sandbox, so those runs take longer, and one bug in it can be reported once per path.
 - A path the app serves and its OpenAPI file doesn't list is now reported as undeclared, which can block a repo that has that rule on.
 - Two routers built under one name in one file can't be told apart, so mounted at two paths their routes stay as declared and the gap is recorded.
