@@ -11,7 +11,6 @@ import {
   fillPathTemplate,
   routeCalls,
   routePlan,
-  routesApplicable,
   sandboxRoutesProvider,
   type SandboxRoutesEvidence,
 } from '../src/sandbox/routes-provider.js'
@@ -610,10 +609,10 @@ describe('turning extracted routes into calls', () => {
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /', 'GET /users/1'])
   })
 
-  it('does not apply to a graph with no route it would call', () => {
-    expect(routesApplicable(graphOf([]))).toBe(false)
-    expect(routesApplicable(graphOf([['POST', '/a']]))).toBe(false)
-    expect(routesApplicable(graphOf([['GET', '/a']]))).toBe(true)
+  it('plans no call for a graph with no route it would call', () => {
+    expect(routeCalls(graphOf([]))).toHaveLength(0)
+    expect(routeCalls(graphOf([['POST', '/a']]))).toHaveLength(0)
+    expect(routeCalls(graphOf([['GET', '/a']]))).toHaveLength(1)
   })
 })
 
@@ -728,6 +727,6 @@ describe('declared pages are left to the ui check (neat#2452)', () => {
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run({ baseDir: dir, headDir: dir, baseGraph: g, headGraph: g, changedPaths: [] } as GateContext)
     expect(docker.calls).toEqual([])
     expect(r).toMatchObject({ status: 'pass', evidence: { outcome: 'no-routes' }, detail: 'none extracted, not applicable; 1 page left to the ui check' })
-    expect(routesApplicable(g)).toBe(false)
+    expect(routeCalls(g)).toEqual([])
   })
 })

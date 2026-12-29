@@ -104,13 +104,6 @@ export function drainExtractionErrors(): ExtractionError[] {
   return sink.splice(0, sink.length)
 }
 
-// Read-only count of currently-queued errors. Used by callers that want the
-// count without consuming the sink (the banner case — we want the count for
-// display and the entries for `errors.ndjson`).
-export function pendingExtractionErrors(): number {
-  return sink.length
-}
-
 // Append the drained entries to `<projectDir>/neat-out/errors.ndjson`. The
 // file is shared with OTel error events (per ADR-033); the `source: 'extract'`
 // discriminator separates them for consumers. Creates the directory if
@@ -273,10 +266,6 @@ export function drainDroppedExtracted(): DroppedExtractedEdge[] {
   return droppedSink.splice(0, droppedSink.length)
 }
 
-export function pendingDroppedExtracted(): number {
-  return droppedSink.length
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 // #1258 — files read but deliberately not parsed.
 //
@@ -307,10 +296,6 @@ export function drainSkippedFiles(): SkippedSourceFile[] {
   const out = [...skippedSink.values()]
   skippedSink.clear()
   return out
-}
-
-export function pendingSkippedFiles(): number {
-  return skippedSink.size
 }
 
 // Silent on zero — unlike the parse banner, which reports a clean run as

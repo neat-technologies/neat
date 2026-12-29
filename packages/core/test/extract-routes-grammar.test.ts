@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import Parser from 'tree-sitter'
 import JavaScript from 'tree-sitter-javascript'
 import { describe, expect, it } from 'vitest'
-import { expressMountPrefixes, nestjsRoutesFromSource, nextRoutesFromFile, serverRoutesFromSource } from '../src/extract/routes.js'
+import { expressMountPrefixes, type ExpressMounts, nestjsRoutesFromSource, nextRoutesFromFile, serverRoutesFromSource } from '../src/extract/routes.js'
 import { GRAMMAR_BY_EXT } from '../src/extract/symbols.js'
 
 // The JS-family route readers parse a file with the grammar its extension names (neat#2368). Moving `.ts` /
@@ -52,6 +52,9 @@ function routeIds(source: string, rel: string, parser: Parser): string[] {
   return ids.sort()
 }
 
+/** The one prefix every router of the file is served under. */
+const prefixOf = (m: ExpressMounts, file: string): string | undefined => m.files.get(file)?.other.prefixes[0]
+
 describe('route readers read the same routes under the grammar the extension names (neat#2368)', () => {
   const files = sourceFiles(FIXTURES)
 
@@ -84,7 +87,6 @@ describe('the Express mount pass composes the same prefixes under either grammar
         .flatMap((e) => find(path.join(dir, e.name))),
     )
   })(FIXTURES)
-  const asObject = (m: Map<string, string>) => Object.fromEntries([...m].sort(([a], [b]) => a.localeCompare(b)))
 
   it('has services to compare', () => {
     expect(services.length).toBeGreaterThan(10)
@@ -92,9 +94,9 @@ describe('the Express mount pass composes the same prefixes under either grammar
 
   it.each(services.map((d) => [path.relative(FIXTURES, d).split(path.sep).join('/'), d]))('%s', async (_rel, dir) => {
     const files = sourceFiles(dir).map((f) => ({ path: f, content: fs.readFileSync(f, 'utf8') }))
-    const before = await expressMountPrefixes(files, dir, null, () => javascript)
-    const after = await expressMountPrefixes(files, dir, null)
-    expect(asObject(after)).toEqual(asObject(before))
+    const before = (await expressMountPrefixes(files, dir, null, () => javascript)).files
+    const after = (await expressMountPrefixes(files, dir, null)).files
+    expect(after).toEqual(before)
   })
 })
 
@@ -147,8 +149,8 @@ describe('TypeScript shapes the readers take (neat#2368)', () => {
           typed ? 'const app: express.Express = express()' : 'const app = express()',
           "app.use('/api', users)",
         ])
-      expect((await expressMountPrefixes([app(false), users], dir, null)).get('users.ts')).toBe('/api')
-      expect((await expressMountPrefixes([app(true), users], dir, null)).get('users.ts')).toBe('/api')
+      expect(prefixOf(await expressMountPrefixes([app(false), users], dir, null), 'users.ts')).toBe('/api')
+      expect(prefixOf(await expressMountPrefixes([app(true), users], dir, null), 'users.ts')).toBe('/api')
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -174,7 +176,7 @@ describe('TypeScript shapes the readers take (neat#2368)', () => {
           write('app.ts', ["const express = require('express')", 'const app = express()', ...app]),
           write('r.ts', ["const express = require('express')", 'const r = express.Router()', ...router, 'module.exports = r']),
         ]
-        expect((await expressMountPrefixes(files, dir, null)).get('r.ts'), label).toBe('/api')
+        expect(prefixOf(await expressMountPrefixes(files, dir, null), 'r.ts'), label).toBe('/api')
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
@@ -215,8 +217,8 @@ describe('TypeScript shapes the readers take (neat#2368)', () => {
           write('app.ts', ["import express from 'express'", "import r from './r'", ...app]),
           write('r.ts', ["import express from 'express'", ...router]),
         ]
-        expect((await expressMountPrefixes(files, dir, null)).get('r.ts'), `${label}, TypeScript grammar`).toBe('/api')
-        expect((await expressMountPrefixes(files, dir, null, () => javascript)).get('r.ts'), `${label}, JavaScript grammar`).toBeUndefined()
+        expect(prefixOf(await expressMountPrefixes(files, dir, null), 'r.ts'), `${label}, TypeScript grammar`).toBe('/api')
+        expect(prefixOf(await expressMountPrefixes(files, dir, null, () => javascript), 'r.ts'), `${label}, JavaScript grammar`).toBeUndefined()
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
