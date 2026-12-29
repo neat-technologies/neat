@@ -26,13 +26,25 @@ interface Side {
   /** The start that can't be made. */
   refuse?: number
 }
+interface Below {
+  system: 'postgresql' | 'http'
+  says: string
+  port?: (route: string) => number
+  connects?: (route: string) => boolean
+  /** Where the connection was made, when it isn't the name the call used. */
+  connectedTo?: string
+}
 interface Options {
   /** The file every error names. Absent, an error is known by its service only. */
   file?: string
   leftMs?: number
   withheld?: boolean
+  /** The call names no address. */
+  host?: null
   /** The error is a call's below the request, which answers 200: what it says, the port it calls, and whether a connection was made. */
-  below?: { system: 'postgresql' | 'http'; says: string; port?: (route: string) => number; connects?: (route: string) => boolean }
+  below?: Below
+  /** The file the errors of one route name, in place of `file`. */
+  fileOf?: Record<string, string>
 }
 
 let traces = 1
@@ -44,7 +56,8 @@ function spans(side: Side, start: number, opts: Options): string {
     const at = { startTimeUnixNano: '1767225600000000000', endTimeUnixNano: '1767225600001000000' }
     const text = (key: string, value: string) => ({ key, value: { stringValue: value } })
     const threw = { status: { code: 2 }, events: [{ name: 'exception', timeUnixNano: at.startTimeUnixNano, attributes: [text('exception.type', 'Error'), text('exception.message', `broke at ${start}`)] }] }
-    const where = opts.file ? [text('code.file.path', `/app/${opts.file}`), text('code.function.name', 'handler')] : []
+    const file = opts.fileOf?.[route] ?? opts.file
+    const where = file ? [text('code.file.path', `/app/${file}`), text('code.function.name', 'handler')] : []
     const server = {
       traceId, spanId: '00000000000000a1', name: `GET ${route}`, kind: 2, ...at,
       attributes: [text('http.request.method', 'GET'), text('http.route', route), ...where],
@@ -52,15 +65,16 @@ function spans(side: Side, start: number, opts: Options): string {
     }
     if (!failed || !opts.below) return [server]
     // As the instrumentations send it: the call's reason in its status, and each raw connection as a span below it.
-    const { system, says, port, connects } = opts.below
-    const to = [text('net.peer.name', 'other.internal'), { key: 'net.peer.port', value: { intValue: port?.(route) ?? 5432 } }]
+    const { system, says, port, connects, connectedTo } = opts.below
+    const to = opts.host === null ? [] : [text('net.peer.name', 'other.internal'), { key: 'net.peer.port', value: { intValue: port?.(route) ?? 5432 } }]
     const call = {
       traceId, spanId: '00000000000000b2', parentSpanId: server.spanId, name: 'call', kind: 3, ...at,
       status: { code: 2, message: says },
       attributes: [system === 'http' ? text('http.request.method', 'GET') : text('db.system.name', system), ...to, ...where],
     }
     const connection = { traceId, spanId: '00000000000000c3', parentSpanId: call.spanId, name: 'tcp.connect', kind: 1, ...at, status: { code: connects?.(route) ? 0 : 2 }, attributes: [text('net.transport', 'ip_tcp'), ...to] }
-    if (connects) return [server, call, connection]
+    const byIp = { ...connection, spanId: '00000000000000d4', status: { code: 0 }, attributes: [text('net.peer.name', connectedTo ?? ''), ...to.slice(1)] }
+    if (connects) return [server, call, connection, ...(connectedTo ? [byIp] : [])]
     return [server, call]
   })
   return `${JSON.stringify({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: 'web' } }] }, scopeSpans: [{ spans: out }] }] })}\n`
@@ -73,7 +87,7 @@ async function run(sides: { base: Side; head: Side }, opts: Options = {}) {
     dirs.push(at[side])
     await fs.writeFile(path.join(at[side], 'side'), side)
     await fs.writeFile(path.join(at[side], 'package.json'), JSON.stringify({ name: 'web', scripts: { start: 'node server.js' } }))
-    if (opts.file) await fs.writeFile(path.join(at[side], opts.file), '')
+    for (const f of [opts.file, ...Object.values(opts.fileOf ?? {})]) if (f) await fs.writeFile(path.join(at[side], f), '')
   }
   const images = new Map<string, 'base' | 'head'>()
   const starts = { base: 0, head: 0 }
@@ -173,7 +187,7 @@ describe('an error on one route that base raises on another (neat#2543)', () => 
   ])('only says that head failed to reach what base failed to reach too: %s', async (_name, below) => {
     const { r, evidence, order } = await run({ base: { routes: { '/orders': 'ok', ...OLD } }, head: { routes: { '/orders': 'error', ...OLD } } }, { file: 'server.js', below })
     expect(r.status, r.detail).toBe('pass')
-    expect(r.coverage?.note).toBe('head failed to reach on GET /orders what base failed to reach elsewhere')
+    expect(r.coverage?.note).toBe('head failed to reach on GET /orders what base failed to reach too')
     expect(new Set(evidence.unreached?.map((e) => e.route))).toEqual(new Set(['GET /orders']))
     expect(order).toEqual(['base1', 'head1'])
   })
@@ -236,5 +250,58 @@ describe('an error base raises nowhere is asked again too', () => {
   it("never turns an answer withheld for its base's skips into a pass", async () => {
     const { r } = await run({ base: { routes: { '/orders': 'ok', ...OLD } }, head: { routes: { '/orders': once, ...OLD } } }, { withheld: true })
     expect(r.status).toBe('unknown')
+  })
+})
+
+// The key is new when the call comes from another file: base raised none like it (neat#2623).
+describe('a new error that is a failure to reach what base failed to reach', () => {
+  const REFUSED: Below = { system: 'postgresql', says: 'query failed', connects: () => false }
+  const elsewhere = { file: 'server.js', fileOf: { '/orders': 'orders.js' } }
+  const sides = { base: { routes: { '/orders': 'ok', ...OLD } }, head: { routes: { '/orders': 'error', ...OLD } } } as const
+
+  it.each<[string, Below]>([
+    ['a database', REFUSED],
+    ['a vendor', { system: 'http', says: NO_HOST }],
+  ])('is only said: %s', async (_name, below) => {
+    const { r, evidence, order } = await run(sides, { ...elsewhere, below })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toBe('head failed to reach on GET /orders what base failed to reach too')
+    expect(new Set(evidence.unreached?.map((e) => e.route))).toEqual(new Set(['GET /orders']))
+    expect(order).toEqual(['base1', 'head1'])
+  })
+  it("is only said on a route base doesn't have", async () => {
+    const { r } = await run({ base: { routes: OLD }, head: { routes: { ...OLD, '/orders': 'error' } } }, { ...elsewhere, below: REFUSED })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toContain('GET /orders')
+  })
+  it.each<[string, Below]>([
+    ['an address base never tried', { ...REFUSED, port: (route) => (route === '/old' ? 5432 : 5433) }],
+    ['a failure that names no address', { system: 'http', says: 'connection refused' }],
+    ['a query that failed on a database that answers', { system: 'postgresql', says: BAD_QUERY, connects: () => true }],
+    ['a database base reached and head did not', { ...REFUSED, connects: (route) => route === '/old' }],
+  ])('still fails: %s', async (name, below) => {
+    const none = name.includes('no address')
+    const { r, order } = await run(sides, { ...elsewhere, below, ...(none ? { host: null } : {}) })
+    expect(r.status, r.detail).toBe('fail')
+    expect(order).toEqual(['base1', 'head1', 'head2', 'base2'])
+  })
+  it('still fails when base never called anything', async () => {
+    const { r } = await run({ base: { routes: { '/orders': 'ok' } }, head: { routes: { '/orders': 'error' } } }, { file: 'orders.js', below: REFUSED })
+    expect(r.status, r.detail).toBe('fail')
+  })
+  it('still fails when the same error also came another way', async () => {
+    const mixed: Below = { ...REFUSED, port: (route) => (route === '/list' ? 5433 : 5432) }
+    const { r, evidence } = await run({ base: { routes: { '/orders': 'ok', '/list': 'ok', ...OLD } }, head: { routes: { '/orders': 'error', '/list': 'error', ...OLD } } }, { file: 'server.js', fileOf: { '/orders': 'orders.js', '/list': 'orders.js' }, below: mixed })
+    expect(r.status, r.detail).toBe('fail')
+    expect(evidence.newErrors).toEqual(expect.arrayContaining([expect.objectContaining({ route: 'GET /list' })]))
+  })
+  // What the contract says this costs: both read as not reached.
+  it.each<[string, Below]>([
+    ['a host refused by name and connected to by IP', { ...REFUSED, connectedTo: '10.0.0.9' }],
+    ['an answer that says "connection timeout", with no connection traced', { system: 'http', says: 'connection timeout' }],
+  ])('is only said, though it was reached: %s', async (_name, below) => {
+    const { r } = await run(sides, { ...elsewhere, below })
+    expect(r.status, r.detail).toBe('pass')
+    expect(r.coverage?.note).toContain('what base failed to reach too')
   })
 })
