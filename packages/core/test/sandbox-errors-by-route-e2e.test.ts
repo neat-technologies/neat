@@ -29,7 +29,8 @@ const app = (orders: string, tail = ''): string =>
     tail,
   ].join('\n')
 
-// `/legacy` asks a database the sandbox doesn't have, and copes.
+// `/archive` and `/legacy` ask a database the sandbox doesn't have, and cope. Two of them, since a driver's first
+// connection names another place in the code than its later ones, and that place is part of an error's key.
 const store = (orders: string): string =>
   [
     "const express = require('express')",
@@ -38,6 +39,7 @@ const store = (orders: string): string =>
     'const app = express()',
     "const rows = () => pool.query('select 1').then((r) => r.rows, () => [])",
     `app.get('/orders', async (req, res) => { ${orders} })`,
+    "app.get('/archive', async (req, res) => res.json(await rows()))",
     "app.get('/legacy', async (req, res) => res.json(await rows()))",
     "app.listen(3000, '0.0.0.0')",
   ].join('\n')
