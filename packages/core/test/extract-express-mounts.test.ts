@@ -198,6 +198,15 @@ describe('an Express router mounted at more than one path', () => {
     expect(gaps).toEqual(['r.js:1 router: more than one router is named router'])
   })
 
+  it('follows a limited number of mounts below an app, and says so', async () => {
+    const files: Record<string, string> = { 'server.js': app("app.use('/api', require('./r0'))") }
+    for (let i = 0; i < 30; i++) files[`r${i}.js`] = router(`/own${i}`, ...(i < 29 ? [`router.use('/d', require('./r${i + 1}'))`] : []))
+    const { routes, gaps } = await extract(files)
+    expect(routes).toContain(`GET /api${'/d'.repeat(23)}/own23`)
+    expect(routes.filter((r) => r.endsWith('?')).sort()).toEqual([24, 25, 26, 27, 28, 29].map((i) => `GET /own${i}?`))
+    expect(gaps).toEqual(['r24.js:1 r24.js: mounted deeper than NEAT follows'])
+  })
+
   it('stops at a limit and says so', async () => {
     const many = Array.from({ length: 40 }, (_, i) => `app.use('/p${i}', require('./users'))`)
     const { routes, gaps } = await extract({ 'server.js': app(...many), ...users })

@@ -2490,6 +2490,8 @@ export function expressPlaceOf(mounts: ExpressMounts, file: string, receiver?: s
 // stand and a gap says there are more (django-mounts.ts holds the same two numbers).
 const MAX_MOUNT_PREFIXES = 32
 const MAX_EXTRA_MOUNT_PREFIXES = 1000
+// How many mounts below an app a path is still composed.
+const MAX_MOUNT_DEPTH = 24
 
 // The named arguments of a call, comments skipped.
 function namedArgs(argsNode: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode[] {
@@ -2509,7 +2511,9 @@ function moduleRef(raw: Parser.SyntaxNode | null | undefined): { specifier: stri
   const node = tsValue(raw)
   if (!node) return null
   if (node.type === 'member_expression') {
-    const whole = moduleRef(node.childForFieldName('object'))
+    // One property at most: `require('./x').a.b` names no export.
+    const object = tsValue(node.childForFieldName('object'))
+    const whole = object?.type === 'member_expression' ? null : moduleRef(object)
     const prop = node.childForFieldName('property')?.text
     return whole && prop && (whole.sel === 'default' || whole.sel === 'namespace') ? { specifier: whole.specifier, sel: prop } : null
   }
@@ -2929,23 +2933,28 @@ export async function expressMountPrefixes(
   // Resolve a mounted identifier to (file, routerVars-key) — a local router var,
   // or a cross-file import's selected export. null when it names no router we can
   // reach, which leaves the leaf un-prefixed.
-  const resolveTarget = (name: string, file: string, seen = new Set<string>()): { file: string; name: string } | null => {
-    const info = fileInfo.get(file)
-    if (!info || seen.has(`${file}|${name}`)) return null
-    seen.add(`${file}|${name}`)
-    if (info.routerVars.has(name)) return { file, name }
-    let imp = info.importedRouters.get(name)
-    if (!imp && name.includes('.')) {
-      // `routes.users`, on a module bound whole.
-      const dot = name.indexOf('.')
-      const whole = info.importedRouters.get(name.slice(0, dot))
-      if (whole?.sel === 'default') imp = { file: whole.file, sel: name.slice(dot + 1) }
+  const resolveTarget = (from: string, fromFile: string): { file: string; name: string } | null => {
+    let [name, file] = [from, fromFile]
+    for (const seen = new Set<string>(); !seen.has(`${file}|${name}`); ) {
+      seen.add(`${file}|${name}`)
+      const info = fileInfo.get(file)
+      if (!info) return null
+      if (info.routerVars.has(name)) return { file, name }
+      let imp = info.importedRouters.get(name)
+      if (!imp && name.includes('.')) {
+        // `routes.users`, on a module bound whole.
+        const dot = name.indexOf('.')
+        const whole = info.importedRouters.get(name.slice(0, dot))
+        if (whole?.sel === 'default') imp = { file: whole.file, sel: name.slice(dot + 1) }
+      }
+      const target = imp && fileInfo.get(imp.file)
+      if (!imp || !target) return null
+      const key = imp.sel === 'default' ? target.exportDefaultName : target.exportNamed.get(imp.sel)
+      if (!key) return null
+      // An index file exports what it imported itself, so the name is followed on from there.
+      ;[name, file] = [key, imp.file]
     }
-    const target = imp && fileInfo.get(imp.file)
-    if (!imp || !target) return null
-    const key = imp.sel === 'default' ? target.exportDefaultName : target.exportNamed.get(imp.sel)
-    // An index file exports what it imported itself, so the name is followed on from there.
-    return key ? resolveTarget(key, imp.file, seen) : null
+    return null
   }
 
   // Certainly a middleware: a function defined here, `express.json()`, or a package called by name
@@ -2962,33 +2971,25 @@ export async function expressMountPrefixes(
   const reached = new Map<string, Set<string>>() // router → every prefix it is mounted at
   const gaps = new Set<string>() // routers under a mount that couldn't be read
   let extra = 0
+  const noted = new Set<string>()
   const note = (gap: UnresolvedRoutePrefix): void => {
-    if (!out.unresolved.some((u) => u.file === gap.file && u.line === gap.line && u.reason === gap.reason)) out.unresolved.push(gap)
+    const key = JSON.stringify([gap.file, gap.line, gap.reason])
+    if (!noted.has(key)) out.unresolved.push(gap)
+    noted.add(key)
   }
 
-  // `above` is the routers this walk came through: one that mounts itself, or two that mount
-  // each other, are followed for one lap. `gap` is the unread mount above, when there is one:
-  // nothing below it has a known path.
-  const collect = (file: string, name: string, prefix: string, gap: UnresolvedRoutePrefix | null, above: ReadonlySet<string>): void => {
-    const id = idOf(file, name)
-    const info = fileInfo.get(file)
-    const rv = info?.routerVars.get(name)
-    if (!info || !rv || above.has(id)) return
-    if (!gap) {
-      const at = reached.get(id) ?? new Set<string>()
-      if (at.has(prefix)) return
-      if (at.size >= MAX_MOUNT_PREFIXES || (at.size > 0 && extra >= MAX_EXTRA_MOUNT_PREFIXES)) gap = { file, line: 1, expression: file, reason: 'mounted at more paths than NEAT follows' }
-      else {
-        if (at.size > 0) extra++
-        reached.set(id, at.add(prefix))
-      }
-    }
-    if (gap) {
-      if (gaps.has(id)) return
-      gaps.add(id)
-      if (rv.declares) note(gap)
-    }
-    const through = new Set(above).add(id)
+  type At = { file: string; name: string }
+  // What one router mounts: `known` for each path it can be read under, `lost` for one that can't be.
+  // `gap` is the unread mount above, when there is one: nothing below it has a known path.
+  const mountsOf = (
+    { file, name }: At,
+    prefix: string,
+    gap: UnresolvedRoutePrefix | null,
+    known: (at: At, prefix: string) => void,
+    lose: (at: At, gap: UnresolvedRoutePrefix) => void,
+  ): void => {
+    const info = fileInfo.get(file)!
+    const rv = info.routerVars.get(name)!
     for (const m of rv.mounts) {
       const at = { file, line: m.line, expression: m.expression }
       const first = typeof m.unread === 'object' ? m.unread : null
@@ -3003,8 +3004,8 @@ export async function expressMountPrefixes(
         // `app.use(x, router)`: x may be a path or a middleware, so the router is left as its file declares it.
         if (unsure && target !== lead) note({ ...at, reason: 'the first value may be a path or a middleware' })
         else {
-          if (!gap) for (const p of prefixes) collect(t.file, t.name, prefix + p, null, through)
-          if (lost) collect(t.file, t.name, '', lost, through)
+          if (!gap) for (const p of prefixes) known(t, prefix + p)
+          if (lost) lose(t, lost)
         }
       }
       for (const called of m.built) {
@@ -3018,10 +3019,41 @@ export async function expressMountPrefixes(
         }
       }
     }
-    if (rv.aliasOf) {
-      const t = resolveTarget(rv.aliasOf, file)
-      if (t) collect(t.file, t.name, prefix, gap, through)
+    const t = rv.aliasOf ? resolveTarget(rv.aliasOf, file) : null
+    if (t) gap ? lose(t, gap) : known(t, prefix)
+  }
+
+  // Everything below a mount that couldn't be read, however deep, visited once.
+  const lose = (from: At, why: UnresolvedRoutePrefix, above: ReadonlySet<string>): void => {
+    const left: Array<[At, UnresolvedRoutePrefix]> = [[from, why]]
+    for (let next = left.pop(); next; next = left.pop()) {
+      const [at, gap] = next
+      const id = idOf(at.file, at.name)
+      if (above.has(id) || gaps.has(id)) continue
+      gaps.add(id)
+      if (fileInfo.get(at.file)!.routerVars.get(at.name)!.declares) note(gap)
+      mountsOf(at, '', gap, () => {}, (t, g) => left.push([t, g]))
     }
+  }
+
+  // `above` is the routers this walk came through: one that mounts itself, or two that mount
+  // each other, are followed for one lap.
+  const collect = (at: At, prefix: string, above: ReadonlySet<string>): void => {
+    const id = idOf(at.file, at.name)
+    if (above.has(id)) return
+    const under = reached.get(id) ?? new Set<string>()
+    if (under.has(prefix)) return
+    const past =
+      above.size > MAX_MOUNT_DEPTH
+        ? 'mounted deeper than NEAT follows'
+        : under.size >= MAX_MOUNT_PREFIXES || (under.size > 0 && extra >= MAX_EXTRA_MOUNT_PREFIXES)
+          ? 'mounted at more paths than NEAT follows'
+          : null
+    if (past) return lose(at, { file: at.file, line: 1, expression: at.file, reason: past }, above)
+    if (under.size > 0) extra++
+    reached.set(id, under.add(prefix))
+    const through = new Set(above).add(id)
+    mountsOf(at, prefix, null, (t, p) => collect(t, p, through), (t, gap) => lose(t, gap, through))
   }
 
   // Root the walk at each express() app. What the app mounts is what the server
@@ -3041,8 +3073,8 @@ export async function expressMountPrefixes(
     }
   }
   const isReached = (id: string): boolean => reached.has(id) || gaps.has(id)
-  for (const app of apps) if (!mounted.has(idOf(app.file, app.name))) collect(app.file, app.name, '', null, new Set())
-  for (const app of apps) if (!isReached(idOf(app.file, app.name))) collect(app.file, app.name, '', null, new Set())
+  for (const app of apps) if (!mounted.has(idOf(app.file, app.name))) collect(app, '', new Set())
+  for (const app of apps) if (!isReached(idOf(app.file, app.name))) collect(app, '', new Set())
 
   for (const [file, info] of fileInfo) {
     const routers = new Map<string, ExpressPlace>()
