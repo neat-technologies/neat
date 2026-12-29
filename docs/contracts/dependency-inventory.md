@@ -41,11 +41,13 @@ A service directory holds the manifests of every ecosystem it runs. The extracto
 
 Within an ecosystem the extractor reads, in priority order:
 
-1. `package-lock.json` (v2 and v3), `pnpm-lock.yaml`, `yarn.lock`
+1. `npm-shrinkwrap.json` and `package-lock.json` (v1, v2 and v3), `pnpm-lock.yaml` (v5, v6 and v9), `yarn.lock`
 2. `poetry.lock`, `uv.lock`, then `requirements.txt` exact pins (`==`)
 3. `go.sum` together with `go.mod`
 
 On main, the extractor uses the nearest `go.mod` at or above the service directory (`packages/core/src/extract/dependencies/index.ts:159`).
+
+A uv workspace keeps one `uv.lock` at its root, so the nearest one at or above the service is read, and a service in a directory below it is resolved only when the lockfile lists that directory.
 
 On main, `uv.lock` is read before `poetry.lock` (`packages/core/src/extract/dependencies/index.ts:126`).
 
@@ -54,6 +56,21 @@ For Go, `go.mod` since 1.17 is the complete build list and `go.sum` confirms it;
 A workspace's services share the JavaScript lockfile above them, so a pass parses each one once and resolves every service from that copy. The copy is used again only for the same path and the same content, nothing that receives it changes it, and it goes when the pass ends. A lockfile that doesn't parse is still reported for each service that needs it.
 
 With no lockfile, only exact pins become nodes, and the service is marked `dependencyResolution: 'partial'` so a surface never presents an incomplete inventory as complete. A service whose directory holds more than one ecosystem is `partial` when any of its inventories is `partial`. On the extraction and install paths lockfiles are read and never written (init.md and sdk-install.md forbid writing them, ADR-047). The one exception is the remediation path: applying a proven fix (security-card.md §4, `security-apply.ts`) deliberately edits the manifest and regenerates the lockfile, a user-or-agent-triggered write that extraction and instrumentation never make.
+
+A directory can hold more than one JavaScript lockfile, one of them often left over from another package manager. When `packageManager` in the `package.json` beside them names one of npm, pnpm or yarn and its lockfile is there, only that one is read. Otherwise the first in that order that resolves everything the manifest declares is used, and when none does, the first that can be read.
+
+A `requirements.txt` that includes other files (`-r other.txt`) is read together with them, and theirs in turn, each once and only inside the scan root. Each file is the manifest of the packages it pins. An included file that isn't there, lies outside the scan root or is given by address can't be read, and is reported as such; an address is never shown. The first 100 files are read. Past that they are only compared with base's, and reported as one. A constraints file (`-c`) isn't read: it installs nothing itself.
+
+**Declared packages and the lockfile.** The pass also reports, per service and ecosystem, what the manifest declares and whether the lockfile that governs the service resolves it (`packageCoverage` on the extraction result). It is never on the graph; the gate compares the two sides ([`no-regression-gate.md`](./no-regression-gate.md) section 3).
+
+- **Which lockfile governs.** The one a service's packages are read from, when it sits beside the manifest or belongs to the workspace that lists the service. For a workspace member that is the lockfile at the workspace root; one inside the member is read only when the root has none, or has one without that member. A package outside the workspace isn't governed by a lockfile above it.
+- **What counts as resolved.** The lockfile has a version the declared range allows, or it lists the same range for this service. An override, resolution, alias (`npm:`) or catalog counts through what the lockfile says of it. For Yarn a `catalog:` range is the one `.yarnrc.yml` beside the lockfile gives it, and a patch is the entry for that patch, bound to the package that asks for it; with no such range or entry it isn't resolved. An optional dependency with no entry counts when the lockfile lists that it was asked for, since one for another platform may have none.
+- **An override, resolution or catalog entry the lockfile doesn't follow** is reported as unresolved. Not every form of one is compared.
+- **Every locked version counts.** A `uv.lock` or `poetry.lock` split by platform or Python version lists a package more than once, and each version is a dependency. An alias is the package it installs. A peer dependency the service declares is a dependency when the lockfile has it.
+- **An entry with no version** resolves nothing, whatever it is keyed by. Nor does one whose version isn't a version, or an npm or Berry entry whose version and resolution name different ones. A `yarn.lock` with an unresolved merge is one that can't be read, and so is a `pnpm-lock.yaml` with a key twice. A Berry `yarn.lock` and `.yarnrc.yml` are read as Yarn reads them: every value is text, so a range such as `2` or `1.10` without quotes stays as written, and of an entry given twice the last one counts. `pnpm-workspace.yaml` is read as text too, as pnpm 12 does. A `uv.lock` entry for the repository's own code (`editable`, `virtual` or `directory`) needs no version.
+- **pnpm's own packages.** A `pnpm-lock.yaml` can hold two documents, the first with only what pnpm runs itself with (`packageManagerDependencies`, `configDependencies`). The second is the project's lockfile and is the one read. The first document's packages are left out of the inventory. The limits of the shared YAML reader hold over the whole file.
+- **What is left out.** Peer dependencies, `workspace:`, `file:`, `link:`, `portal:`, path and git dependencies, and packages of the same workspace. A peer dependency the lockfile has is still in the inventory.
+- **A lockfile that can't be read** is recorded as an extraction error and reported as unread. It is never taken for an empty one.
 
 **n8n versions** (ADR-293 decision 10). An n8n export has no manifest, so its version sources are the repo's container files. They are read in this phase, on a full pass and a `scope: 'security'` pass alike.
 

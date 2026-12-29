@@ -106,7 +106,7 @@ function parseDockerfileLabels(content: string): string[] {
     const m = lineRegex.exec(raw)
     if (!m) continue
     const rest = m[1]!
-    const pairRegex = /([\w.-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s]+))/g
+    const pairRegex = /(?<![\w.-])([\w.-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s]+))/g
     let pair: RegExpExecArray | null
     while ((pair = pairRegex.exec(rest)) !== null) {
       const key = pair[1]!.toLowerCase()

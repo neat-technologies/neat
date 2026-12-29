@@ -343,7 +343,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 async function exposedPort(dockerfile: string): Promise<number | null> {
   const text = await fs.readFile(dockerfile, 'utf8').catch(() => '')
-  const match = text.match(/^\s*EXPOSE\s+(\d{1,5})/im)
+  const match = text.match(/^[^\S\r\n\u2028\u2029]*EXPOSE\s+(\d{1,5})/im)
   return match ? Number(match[1]) : null
 }
 
