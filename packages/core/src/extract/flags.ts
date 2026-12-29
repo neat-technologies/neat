@@ -17,6 +17,7 @@ import { ensureFileNode, isMinifiedSource, toPosix, walkSourceFiles } from './ca
 import { configMapFlagsFromYaml } from './flags-configmap.js'
 import { recordExtractionError } from './errors.js'
 import { declared as markDeclared } from './declare.js'
+import { lineAt } from './linear-scan.js'
 
 // Flag grain, EXTRACTED side (ADR-242). Two reads:
 //
@@ -137,9 +138,7 @@ function literalKeyLines(src: string, keys: ReadonlySet<string>): Map<string, nu
   while ((m = STRING_LITERAL_RE.exec(masked)) !== null) {
     const value = m[2]!
     if (!keys.has(value) || out.has(value)) continue
-    let line = 1
-    for (let i = 0; i < m.index; i++) if (masked.charCodeAt(i) === 10) line++
-    out.set(value, line)
+    out.set(value, lineAt(masked, m.index))
   }
   return out
 }

@@ -3,6 +3,7 @@ import { NodeType } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import type { DiscoveredService } from './shared.js'
 import { findFirst, readIfExists } from './databases/shared.js'
+import { closedSpans } from './linear-scan.js'
 
 // firestore.rules guard-set producer (ADR-169). A **standalone** extract phase —
 // not a `calls/` producer — that reads each service's checked-in `firestore.rules`
@@ -127,14 +128,12 @@ function collectionKeyFromName(name: string): string {
 // names a real allowlist in its first clause.
 function fieldsFromCondition(cond: string): string[] {
   const out: string[] = []
-  const callRe = /(!\s*)?\b(?:hasAll|hasOnly|hasAny)\s*\(\s*\[([^\]]*)\]\s*\)/g
-  let m: RegExpExecArray | null
-  while ((m = callRe.exec(cond)) !== null) {
+  const call = /(!\s*)?\b(?:hasAll|hasOnly|hasAny)\s*\(\s*\[/g
+  for (const { open: m, body: inner } of closedSpans(cond, call, ']', /\]\s*\)/y)) {
     // The `!` can sit anywhere left of the receiver chain (`!request.resource...hasAny`),
     // so the capture above only catches it when adjacent. Walk back over the receiver
     // to find a negation that applies to this call.
     if (m[1] !== undefined || isNegatedAt(cond, m.index)) continue
-    const inner = m[2]!
     const litRe = /'([^']*)'|"([^"]*)"/g
     let lm: RegExpExecArray | null
     while ((lm = litRe.exec(inner)) !== null) {
@@ -192,7 +191,9 @@ export function parseFirestoreRules(content: string): Map<string, string[]> {
   // (a `service {` / `function …() {` block), and a `}` closer. The wildcard
   // `{userId}` inside a match path is matched as part of the path, so it is not
   // mistaken for the block-opening brace.
-  const tokenRe = /match\s+((?:\/(?:\{[^}]*\}|[^\s/{}]+))+)\s*\{|allow\b([^;{}]*);|(\{)|(\})/g
+  const tokenRe = /match\s+((?:\/(?:\{[^{}]*\}|[^\s/{}]+))+)\s*\{|(allow\b)|(\{)|(\})/g
+  const statementEnd = /[;{}]/g
+  let stop = -1
 
   interface Frame {
     depth: number
@@ -220,7 +221,14 @@ export function parseFirestoreRules(content: string): Map<string, string[]> {
     }
     if (m[2] !== undefined) {
       // `allow <methods> [: if <cond>] ;`
-      const body = m[2]
+      const from = tokenRe.lastIndex
+      if (stop < from) {
+        statementEnd.lastIndex = from
+        stop = statementEnd.exec(src)?.index ?? src.length
+      }
+      if (src[stop] !== ';') continue
+      const body = src.slice(from, stop)
+      tokenRe.lastIndex = stop + 1
       const colon = body.indexOf(':')
       const methodsPart = colon === -1 ? body : body.slice(0, colon)
       const methods = methodsPart

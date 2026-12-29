@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import semver from 'semver'
 import { readIfExists } from './shared.js'
+import { closedSpans, firstBlock, replaceSpans } from '../linear-scan.js'
 
 // Where a service's Prisma schema lives, found the way the Prisma CLI finds it
 // (https://www.prisma.io/docs/orm/prisma-schema/overview/location), reading
@@ -47,7 +48,7 @@ const SKIP_DIRS = new Set(['node_modules', 'migrations', '.git'])
 export type PrismaConfigSchema = { path: string } | { computed: true } | { absent: true }
 
 function stripComments(content: string): string {
-  return content.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\'"`])\/\/.*$/gm, '$1')
+  return replaceSpans(content, closedSpans(content, /\/\*/g, '*/')).replace(/(^|[^:\\'"`])\/\/.*$/gm, '$1')
 }
 
 // Index of the `{` that opens the exported config object: the argument of
@@ -227,9 +228,9 @@ export async function resolvePrismaSchema(serviceDir: string): Promise<PrismaSch
 export function schemaEnablesTracingPreview(files: readonly PrismaSchemaFile[]): boolean {
   for (const f of files) {
     const text = f.content.replace(/\/\/.*$/gm, '')
-    for (const block of text.matchAll(/generator\s+\w+\s*\{([^}]*)\}/g)) {
-      const pf = block[1]!.match(/previewFeatures\s*=\s*\[([^\]]*)\]/)
-      if (pf && /["']tracing["']/.test(pf[1]!)) return true
+    for (const { body } of closedSpans(text, /generator\s+\w+\s*\{/g, '}')) {
+      const features = firstBlock(body, /previewFeatures\s*=\s*\[/g, ']')
+      if (features && /["']tracing["']/.test(features)) return true
     }
   }
   return false

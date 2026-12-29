@@ -26,7 +26,7 @@ import { snippet, type ExternalEndpoint, type SourceFile } from './shared.js'
 // same honest-sentinel discipline calls/supabase.ts uses for `process.env`-driven URLs.
 // Resolving an env-var name or its .env value to the concrete host is a follow-on.
 
-const SOCKET_IMPORT_RE = /(?:^|\n)\s*(?:import\s+socket\b|from\s+socket\s+import\b)/
+const SOCKET_IMPORT_RE = /(?:^|\n)[^\S\n]*(?:import\s+socket\b|from\s+socket\s+import\b)/
 
 const PARSE_CHUNK = 16384
 

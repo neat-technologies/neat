@@ -267,6 +267,8 @@ export const SecurityDiffSchema = z.object({
   context: z.object({ introduced: z.array(SecurityDiffEntrySchema), removed: z.array(SecurityDiffEntrySchema) }),
   // How much of the two checkouts the diff covered (coverage.ts), both sides together.
   coverage: ScanCoverageSchema.optional(),
+  // What head uses isn't known by the gate's rule (no-regression-gate.md section 3), so no finding says nothing of it.
+  packagesUnknown: z.string().min(1).max(200).optional(),
   // Versions the head checkout doesn't pin: their advisories can't be matched on
   // either side (dependency-inventory.md §3).
   unknownVersions: z.array(UnknownVersionSchema.extend({ service: z.string() })).optional(),

@@ -258,6 +258,12 @@ describe('scan_diff', () => {
     expect(text).toContain("Version unknown, so advisories for it can't be matched: n8n in n8n: its image tag is a variable (docker-compose.yml:7).")
   })
 
+  it('says first when it could not tell which packages head uses', async () => {
+    const { client } = clientFor({ '/graph/security/scan-diff?base=main': diff({ packagesUnknown: 'yarn.lock could not be read.' }) })
+    const text = (await scanDiff(client, { base: 'main' })).content[0]!.text
+    expect(text.startsWith('Not everything could be checked: yarn.lock could not be read.')).toBe(true)
+  })
+
   it('leads with what the change introduced, then lists each bucket with versions on both sides', async () => {
     const { client, paths } = clientFor({
       '/graph/security/scan-diff?base=main': diff({ removed: [e(at('4.17.15'), null)], stillPresent: [e(at('4.17.15'), at('4.17.20'))] }),
