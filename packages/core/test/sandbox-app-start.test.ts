@@ -84,7 +84,7 @@ function docker(script: Script = {}) {
       return ok()
     }
     if (args[0] === 'image') return ok({ stdout: args.join(' ').includes('Config.User') ? 'node\n' : 'null|null\n' })
-    if (args[0] === 'inspect') return ok({ stdout: args.join(' ').includes('OOMKilled') ? 'true false\n' : exited.has(args.at(-1)!) ? 'false 1\n' : 'true 0\n' })
+    if (args[0] === 'inspect') return ok({ stdout: !args.join(' ').includes('ExitCode') && args.join(' ').includes('OOMKilled') ? 'true false\n' : exited.has(args.at(-1)!) ? 'false 1 false\n' : 'true 0 false\n' })
     if (args[0] === 'cp') {
       const [from, to] = args.slice(-2) as [string, string]
       const at = kind.get(after('cp').split(':')[0]!) ?? ''

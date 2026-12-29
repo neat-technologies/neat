@@ -50,7 +50,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
     section: 'sandbox',
     async run(ctx) {
       const plan = await planRoutes(ctx, options)
-      const ran = plan.calls.length === 0 ? null : await runRoutes(ctx, plan, { exec, limits, installScripts: options.installScripts, deadline: options.deadline })
+      const ran = plan.calls.length === 0 ? null : await runRoutes(ctx, plan, { ...options, exec, limits })
       const compared = compareRoutes(plan, ran)
       return explainRoutes(plan, compared, decideRoutes(plan, compared), ran?.notes ?? [])
     },

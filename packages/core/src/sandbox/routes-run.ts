@@ -1,7 +1,8 @@
 import type { GateContext } from '../gate-providers.js'
 import { withSandboxedApp, type AppOptions, type AppRequest, type AppResponse, type AppStatus, type BootedApp, type BootFailure } from './app.js'
 import type { Exec, SandboxLimits } from './docker.js'
-import { isError, silentEvery, type RouteCall, type RoutesPlan } from './routes-plan.js'
+import { onlyEveryMethod, startBase, type BaseStart } from './routes-not-started.js'
+import { isError, routePlan, silentEvery, type RouteCall, type RoutesPlan } from './routes-plan.js'
 import { RERUN_RESERVE_MS } from './tests-rerun.js'
 
 // The first step of `routes`: head's app gets every call, base's gets those that errored, and head's gets
@@ -19,13 +20,16 @@ export interface HeadRun {
   again?: { late: 'not-started' | 'cut-short' } | { refused: { failure: BootFailure; detail: string } } | { statuses: AppStatus[] | null }
 }
 
-/** Both sides' answers, or why head's app never ran, with what the boots had to say. */
-export type RoutesRun = { notes: string[] } & ({ ok: true; value: HeadRun } | { ok: false; failure: BootFailure; detail: string })
+/** Both sides' answers, or why head's app never ran and what base's did when it was started for that, with what the boots had to say. */
+export type RoutesRun = { notes: string[] } & ({ ok: true; value: HeadRun } | { ok: false; failure: BootFailure; detail: string; base: BaseStart | null })
 
 export interface RoutesRunOptions {
   exec: Exec
   limits: SandboxLimits
   installScripts?: boolean
+  // As the plan was made with, to know base's routes the same way.
+  methods?: readonly string[]
+  denyWords?: readonly string[]
   deadline?: number
 }
 
@@ -124,6 +128,7 @@ export async function runRoutes(ctx: GateContext, plan: RoutesPlan, options: Rou
     return answers && { answers, stopped: up.stopped }
   }
 
+  const headAt = Date.now()
   const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app): Promise<HeadRun> => {
     const sentAt = Date.now()
     const up = { stopped: false }
@@ -159,5 +164,8 @@ export async function runRoutes(ctx: GateContext, plan: RoutesPlan, options: Rou
     return { ...seen, again: refused ? { refused } : { statuses } }
   })
   notes.push(...ran.notes)
-  return ran.ok ? { ok: true, value: ran.value, notes } : { ok: false, failure: ran.failure, detail: ran.detail, notes }
+  if (ran.ok) return { ok: true, value: ran.value, notes }
+  const base = onlyEveryMethod([plan, routePlan(ctx.baseGraph, options.methods, options.denyWords)]) ? await startBase(ctx, ran, appOptions, stopAt, Date.now() - headAt) : null
+  notes.push(...(base?.notes ?? []))
+  return { ok: false, failure: ran.failure, detail: ran.detail, base, notes }
 }

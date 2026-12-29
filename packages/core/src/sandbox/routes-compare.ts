@@ -1,4 +1,5 @@
 import type { AppResponse, AppStatus, BootFailure } from './app.js'
+import type { BaseStart } from './routes-not-started.js'
 import { isError, silentEvery, type ErroredRoute, type RouteCall, type RoutesPlan } from './routes-plan.js'
 import type { HeadRun, RoutesRun } from './routes-run.js'
 
@@ -57,7 +58,8 @@ export interface RoutesCompared {
 
 export type RoutesComparison =
   | { kind: 'nothing-called' }
-  | { kind: 'not-booted'; failure: BootFailure; detail: string }
+  /** `base` is null when base's app wasn't started to compare. */
+  | { kind: 'not-booted'; failure: BootFailure; detail: string; base: BaseStart | null }
   | { kind: 'calls-failed'; bootMs: number }
   | RoutesCompared
 
@@ -80,7 +82,7 @@ function compareErrors(onHead: readonly Answered[], onBase: (call: RouteCall) =>
 
 export function compareRoutes(plan: RoutesPlan, ran: RoutesRun | null): RoutesComparison {
   if (ran === null) return { kind: 'nothing-called' }
-  if (!ran.ok) return { kind: 'not-booted', failure: ran.failure, detail: ran.detail }
+  if (!ran.ok) return { kind: 'not-booted', failure: ran.failure, detail: ran.detail, base: ran.base }
   const { responses: answers, bootMs, failing = [], lost = new Set<RouteCall>(), base, again } = ran.value
   if (answers === null) return { kind: 'calls-failed', bootMs }
   const { calls, isNew } = plan

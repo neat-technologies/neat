@@ -90,7 +90,10 @@ function countsOf(plan: RoutesPlan, c: RoutesCompared, d: RoutesDecision): Omit<
 
 /** The evidence, by how far the check got. */
 function evidenceOf(plan: RoutesPlan, c: RoutesComparison, d: RoutesDecision): SandboxRoutesEvidence {
-  if (c.kind !== 'answered') return { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: c.kind === 'calls-failed' ? c.bootMs : null, ...skipsOf(plan), outcome: d.outcome }
+  if (c.kind !== 'answered') {
+    const baseFailure = c.kind !== 'not-booted' || c.base === null ? undefined : c.base.alike ? c.failure : c.base.baseFailure
+    return { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: c.kind === 'calls-failed' ? c.bootMs : null, ...skipsOf(plan), outcome: d.outcome, ...(baseFailure ? { baseFailure } : {}) }
+  }
   const counts = countsOf(plan, c, d)
   if (c.base?.kind !== 'compared') return { ...counts, errored: [], alreadyErroring: 0, outcome: d.outcome, ...(c.base?.kind === 'not-booted' ? { baseFailure: c.base.failure } : {}) }
   const { first, errored, notCompared, unconfirmed, alreadyErroring, again } = c.base
@@ -154,9 +157,16 @@ function errorsDetail(e: ErrorsCompared, d: RoutesDecision, total: number): stri
   }
 }
 
+/** The coverage note, and the start of the detail, when the app starts on neither side. */
+const NEITHER = "NEAT called nothing: the app can't be started in the sandbox, with this change or without it"
+
 function detailOf(plan: RoutesPlan, c: RoutesComparison, d: RoutesDecision): string {
   if (c.kind === 'nothing-called') return uncalledDetail(plan, d)
-  if (c.kind === 'not-booted') return `the app could not be booted in the sandbox: ${c.detail}`
+  if (c.kind === 'not-booted') {
+    if (!c.base?.alike) return `the app could not be booted in the sandbox: ${c.detail}${c.base ? `; ${c.base.why}` : ''}`
+    const n = plan.calls.length
+    return `${NEITHER}, and stops in the same way (${c.detail}). ${n === 1 ? 'The one route it would call serves' : `All ${n} routes it would call serve`} every method, and nobody declared a GET`
+  }
   if (c.kind === 'calls-failed') return 'the app booted, but the route calls could not be made'
   if (c.base?.kind === 'compared') return errorsDetail(c.base, d, c.asked.length)
   const { declared, onHead, uncounted } = c
@@ -228,7 +238,7 @@ export function explainRoutes(plan: RoutesPlan, c: RoutesComparison, d: RoutesDe
   const evidence = evidenceOf(plan, c, d)
   const out: GateProviderResult =
     d.status === 'empty'
-      ? emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence })
+      ? emptyPass('routes', why, { note: d.why === 'starts-on-neither' ? NEITHER : why, empty: 'nothing-to-check' }, { evidence })
       : { name: 'routes', ...providerStatus(d.status), detail: why, evidence, ...(d.reason ? { reason: d.reason } : {}) }
   // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
   // couldn't (a Dockerfile built without stage labels).

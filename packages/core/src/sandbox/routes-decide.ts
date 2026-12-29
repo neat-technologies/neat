@@ -8,7 +8,7 @@ import type { RoutesPlan, SandboxRoutesEvidence } from './routes-plan.js'
 // alone. `why` is which case it was, for routes-explain.ts to put into words.
 
 export type RoutesWhy =
-  | 'none-callable' | 'no-routes' | 'not-booted' | 'calls-failed'
+  | 'none-callable' | 'no-routes' | 'starts-on-neither' | 'not-booted' | 'calls-failed'
   | 'none-answered' | 'none-judgeable' | 'all-not-found' | 'only-new' | 'none-errored'
   | 'base-not-booted' | 'base-calls-failed' | 'not-compared' | 'alike'
   | 'no-time' | 'restart-failed' | 'second-calls-failed' | 'quarantined' | 'failed'
@@ -30,6 +30,7 @@ export function decideRoutes(plan: RoutesPlan, c: RoutesComparison): RoutesDecis
     // "not applicable" status yet, so this is a pass that says so in its detail.
     return { why: 'no-routes', status: 'empty', outcome: 'no-routes' }
   }
+  if (c.kind === 'not-booted' && c.base?.alike) return { why: 'starts-on-neither', status: 'empty', outcome: 'starts-on-neither' }
   if (c.kind === 'not-booted') return unknown('not-booted', c.failure, bootFailureReason(c.failure))
   // The driver is NEAT's: calls that couldn't be made are its side (neat#2238).
   if (c.kind === 'calls-failed') return unknown('calls-failed', 'calls-failed', 'sandbox-unavailable')

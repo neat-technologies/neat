@@ -65,7 +65,7 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | 'none-answered' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'starts-on-neither' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | 'none-answered' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
@@ -100,7 +100,7 @@ export interface SandboxRoutesEvidence {
   uncertain?: UncertainRoute[]
   uncertainCount?: number
   bootMs: number | null
-  // Why base could not be booted, when that is the outcome.
+  // Why base could not be booted, when it was started and wasn't.
   baseFailure?: BootFailure
   // GET templates that answered 2xx with a `text/html` media type on head: the route pages a UI
   // run may visit (recon-ui.md section 3), sorted and capped at 200. `pageTemplateCount` is
