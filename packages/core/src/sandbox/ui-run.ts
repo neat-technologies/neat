@@ -29,6 +29,7 @@ import { parseUiDriverOutput, uiDriverPath } from './ui-driver.js'
 import { planUiPages } from './ui-pages.js'
 import { isDestructiveGet } from './destructive-get.js'
 import { servesPage } from './page-answer.js'
+import { RERUN_RESERVE_MS } from './tests-rerun.js'
 import { planUiPlatforms } from './ui-platforms.js'
 import { pageKey, uiConditions, type UiUnavailable } from './ui-verdict.js'
 
@@ -221,6 +222,11 @@ interface SideRun {
   declared?: { pages: DeclaredPage[]; outcomes: Map<string, PageOutcome> }
 }
 
+/** Whether something broke on head that only base can say was broken before. */
+function needsBase(head: SideRun): boolean {
+  return (head.broken?.length ?? 0) > 0 || ('runs' in head.side && head.side.runs.some((r) => r.pages.some((p) => p.outcome === 'broke')))
+}
+
 /** The pages for one side, from its route answers and the selected accepted flow steps. */
 /**
  * The selected accepted flows' steps, read the way the `steps` check reads them: base's QA file
@@ -373,7 +379,7 @@ async function openDeclared(app: BootedApp, ctx: GateContext, options: UiRunOpti
   return { pages, outcomes }
 }
 
-async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, flowSteps: QaStep[], pagesFrom?: SideRun): Promise<SideRun> {
+async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, flowSteps: QaStep[], pagesFrom?: SideRun, stopAt?: number): Promise<SideRun> {
   const exec = options.exec ?? spawnExec
   const limits = options.limits ?? DEFAULT_LIMITS
   const shotsDir = await privateShotsDir()
@@ -392,7 +398,7 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
       return { side: { runs: electronRuns }, shotsDir, planned: electronPlanned, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
     }
   }
-  const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }, async (app): Promise<SideRun> => {
+  const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir, ...(stopAt === undefined ? {} : { stopAt }) }, async (app): Promise<SideRun> => {
     // Base visits head's pages, so the two sides compare like for like.
     const planned: Partial<Record<UiPlatform, number>> = { ...electronPlanned }
     const pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>> = { ...(pagesFrom?.pagesByPlatform ?? {}) }
@@ -410,7 +416,8 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
     } else if ((pagesFrom.broken ?? []).length > 0) {
       // Base: which of head's broken templates base serves as a page, from the call this boot makes.
       const answers = await routeAnswers(app, ctx, options)
-      const htmlOnBase = new Set((answers ?? []).filter((r) => servesPage(r)).map((r) => r.template))
+      if (answers === null) return { side: { detail: 'the app booted, but its pages could not be listed' }, shotsDir, planned, pagesByPlatform }
+      const htmlOnBase = new Set(answers.filter((r) => servesPage(r)).map((r) => r.template))
       brokeOnHeadOnly = pagesFrom.broken!.filter((b) => htmlOnBase.has(b.template))
       for (const platform of plan.platforms) {
         if (platform === 'electron') continue
@@ -548,7 +555,20 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
   try {
     head = await runSide(ctx.headDir, ctx, options, plan, driver, flowSteps.steps)
     if ('runs' in head.side) {
+      const baseAt = Date.now()
       base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head)
+      if (!('runs' in base.side) && needsBase(head)) {
+        // One bad start of base's app mustn't block a change that broke nothing.
+        const first = base.side
+        const stopAt = (gateDeadlineFromEnv() ?? Infinity) - RERUN_RESERVE_MS
+        if (stopAt - Date.now() < (Date.now() - baseAt) * 1.1) {
+          base.side = { ...first, detail: `${first.detail}; the run had no time left to start base again` }
+        } else {
+          if (base.shotsDir) await removeShotsDir(base.shotsDir)
+          base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head, stopAt)
+          if (!('runs' in base.side)) base.side = { ...base.side, detail: `${base.side.detail}, in two tries` }
+        }
+      }
       // Pages base served and head broke: head counts them broke without visiting (recon-ui.md section 3).
       const only = base.brokeOnHeadOnly ?? []
       if (only.length > 0 && 'runs' in head.side) {
@@ -577,6 +597,7 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
     planned: head.planned,
     head: head.side,
     ...(base ? { base: base.side } : {}),
+    brokenOnHead: head.broken?.length ?? 0,
     ...(comparisons ? { comparisons } : base && 'runs' in base.side ? { comparisons: [] } : {}),
     checks: options.checks,
     runEngines: runEngineKeys(plan.platforms, options.scope ?? 'full'),
