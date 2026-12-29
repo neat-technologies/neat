@@ -147,6 +147,16 @@ export const EdgeSignalSchema = z.object({
   // failed, not just how many times. Additive optional growth (ADR-031); absent
   // on a clean edge, on a legacy edge, and on a connector edge with no detail.
   lastError: EdgeErrorExemplarSchema.optional(),
+  // Incident mitigation (ADR-317, incident-mitigation.md section 2): the span time
+  // of the edge's latest failure, and the healthy observations with a later span
+  // time. A failure that moves `lastErrorAt` resets `okSinceError`. Absent until
+  // the edge first fails.
+  lastErrorAt: z.string().optional(),
+  okSinceError: z.number().int().nonnegative().optional(),
+  // One count per cross-service call (otel-ingest.md, neat#2408): the span time from which
+  // this service edge's counts follow that rule. Absent on an edge that predates it, or that
+  // isn't a cross-service service edge. Counts before it are not reliable volumes.
+  pairCountedSince: z.string().optional(),
 })
 export type EdgeSignal = z.infer<typeof EdgeSignalSchema>
 
@@ -302,6 +312,11 @@ export const GraphEdgeSchema = z.object({
   // failing alike. At most ROUTE_STATUS_CODES_LIMIT distinct codes; any further one
   // is counted under `other`. The runtime side of the `spec-violated` divergence.
   statusCodes: z.record(z.string().regex(/^(?:\d{3}|other)$/), z.number().int().nonnegative()).optional(),
+  // On an OBSERVED service ──CONTAINS──▶ route edge (otel-ingest.md, #2271): true when
+  // the latest serving span named a route template that could not produce its own
+  // request path, so its traffic was placed on this route by the path instead. A
+  // later span whose template produces its path clears it. Absent otherwise.
+  routeUnverified: z.boolean().optional(),
   // The environment runtime evidence came from (ADR-280 decision 2): present on an
   // OBSERVED, INFERRED or STALE edge whose environment is named, absent when it is
   // `unknown`. The edge id carries the same value.

@@ -34,7 +34,7 @@ Ruled by Deniz on #1698: the layered model, live runtime, memory-only retention,
 - **Contents:** in slice one, the live graph's runtime subset, derived by provenance when a view is composed:
   - OBSERVED, INFERRED, STALE and FRONTIER edges and their endpoint nodes
   - nodes with `discoveredVia: 'otel'`
-  - runtime attributes on static nodes: a ServiceNode's `env`, `observedImage`, `observedReadyReplicas` and `discoveredVia: 'merged'`, and an InfraNode's non-EXTRACTED column provenances
+  - runtime attributes on static nodes: a ServiceNode's `env`, `observedImage`, `observedReadyReplicas`, `observedVia` (#2084) and `discoveredVia: 'merged'`, and an InfraNode's non-EXTRACTED column provenances
 - **Writes:** ingest, connectors and the staleness loop write to the live graph only. **Nothing writes to a static layer or a view after it is built.**
 
 ## 4. Static layers

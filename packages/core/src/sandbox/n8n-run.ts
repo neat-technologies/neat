@@ -233,6 +233,20 @@ export async function runN8nWorkflows(ctx: GateContext, options: N8nRunOptions =
     }
     judged.push({ key: b.w.key, name: b.w.name, base: base.runs.get(b.w.key) ?? null, head: head.runs.get(h.w.key) ?? null, covered, packs, ...nodeNamesOf(b.nodes, h.nodes) })
   }
+  // A workflow the change adds: judged on head alone (sandbox-qa.md section 5, neat#2211).
+  const baseKeys = new Set(baseExports.map((e) => e.w.key))
+  for (const h of headExports) {
+    if (baseKeys.has(h.w.key)) continue
+    const covered = new Set<string>()
+    const packs = new Map<string, PackUse[]>()
+    for (const n of h.nodes) {
+      const onHead = nodeCoverage(n, headIndex.get(h.w.key)?.get(n.name), answers)
+      if (!onHead.covered) continue
+      covered.add(n.name)
+      if (onHead.packs) packs.set(n.name, onHead.packs)
+    }
+    judged.push({ key: h.w.key, name: h.w.name, base: null, head: head.runs.get(h.w.key) ?? null, covered, packs, isNew: true, ...nodeNamesOf([], h.nodes) })
+  }
   return judgeN8nWorkflows(judged)
 }
 

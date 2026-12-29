@@ -5,7 +5,6 @@ import {
   N8N_EVIDENCE_WORKFLOWS_LIMIT,
   NodeType,
   parseFrontierId,
-  type GateCondition,
   type GraphEdge,
   type N8nNodeEvidence,
   type N8nNotJudgedWhy,
@@ -342,6 +341,8 @@ export interface WorkflowJudged {
   nodeCount: number
   /** Every node's name, base's and head's, so evidence lists a node that ran on neither side too. */
   nodeNames?: readonly string[]
+  /** In head only: new in this change, judged on head alone with no base to compare (neat#2211). */
+  isNew?: boolean
 }
 
 /** The `n8n-workflows` condition from each workflow's base and head runs (sandbox-qa.md section 5). */
@@ -352,6 +353,11 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
   const judged: N8nWorkflowEvidence[] = []
   let nodesCovered = 0
   let nodesTotal = 0
+  // Covered nodes that ran on base and were compared with head: the check's evidence. With none,
+  // nothing was judged, and that is never a pass (sandbox-qa.md section 5).
+  let compared = 0
+  // New workflows that ran clean on head: passed on head alone, said so in the detail.
+  const added: string[] = []
   for (const w of workflows) {
     const label = `${w.name} (${w.key})`
     nodesTotal += w.nodeCount
@@ -361,6 +367,35 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
     let regressed = false
     const record = (): void => {
       judged.push(workflowEvidence(w, regressed ? 'regressed' : why ? 'not-judged' : 'held', regressed ? undefined : why, nodeOutcome))
+    }
+    if (w.isNew) {
+      // A workflow the change adds has no base: head's own run is the evidence (ruled by the
+      // orchestrator, 2026-12-16). A covered node that errors on head fails it; a clean run of
+      // covered nodes is a pass, said to be new.
+      if (w.head?.status === 'not-startable') {
+        const by = w.head.startedBy
+        unknowns.push(by === 'caller' ? `${label}: new, started by another workflow, run through its caller` : `${label}: new, started by a webhook or an app trigger, judged by a webhook case`)
+        why = by === 'caller' ? 'started-by-caller' : 'not-startable'
+      } else if (!w.head || w.head.status === 'not-started') {
+        unknowns.push(`${label}: new, could not start`)
+        why = 'not-started'
+      } else {
+        nodesCovered += w.covered.size
+        if (w.head.status === 'error' && w.head.erroredAt !== undefined && w.covered.has(w.head.erroredAt)) {
+          failures.push(`${label}: new in this change, errored on head at ${w.head.erroredAt}`)
+          nodeOutcome.set(w.head.erroredAt, 'regressed')
+          regressed = true
+        } else if (w.head.status === 'error') {
+          unknowns.push(`${label}: new, errored on head at a node the stub can't serve`)
+          why = 'errored-uncovered'
+        } else {
+          const ran = Object.entries(w.head.nodes).filter(([node, h]) => h.ran && w.covered.has(node)).length
+          compared += ran
+          if (ran > 0) added.push(label)
+        }
+      }
+      record()
+      continue
     }
     if (w.base?.status === 'not-startable' || w.head?.status === 'not-startable') {
       const by = w.head?.startedBy ?? w.base?.startedBy
@@ -398,6 +433,7 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
         }
         continue
       }
+      compared++
       if (!h?.ran) failures.push(`${label}: ${node} ran on base and not on head`)
       else if (h.items !== b.items) failures.push(`${label}: ${node} gave ${b.items} items on base and ${h.items} on head`)
       else continue
@@ -406,15 +442,29 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
     }
     record()
   }
-  const coverage: GateCondition['coverage'] = { note: coverageNote(workflows), covered: nodesCovered, total: nodesTotal }
+  const coverage = { note: coverageNote(workflows), covered: nodesCovered, total: nodesTotal }
   const evidence = boundN8nEvidence(judged)
   const tail = (xs: string[]) => `${xs.slice(0, 5).join('; ')}${xs.length > 5 ? '; ...' : ''}`
   if (failures.length > 0) {
     return { name, status: 'fail', detail: `${failures.length} regression${failures.length === 1 ? '' : 's'}: ${tail(failures)}${unknowns.length > 0 ? ` (${unknowns.length} not judged)` : ''}`, coverage, evidence }
   }
   const ran = workflows.filter((w) => w.base && w.head && !['not-started', 'not-startable'].includes(w.base.status) && !['not-started', 'not-startable'].includes(w.head.status)).length
-  const detail = `${ran} of ${workflows.length} workflows compared, no covered node regressed${unknowns.length > 0 ? `; ${unknowns.length} not judged: ${tail(unknowns)}` : ''}`
-  return { name, status: 'pass', detail, coverage, evidence }
+  if (compared === 0) {
+    // Nothing the stub covers ran, on base or on a new workflow's head: no evidence, never a pass.
+    // The repo's side: a fixture for a host (.neat/stubs.json) or a startable workflow would give some.
+    const why = unknowns.length > 0 ? `: ${tail(unknowns)}` : ''
+    return {
+      name,
+      status: 'unknown',
+      reason: 'nothing-judged',
+      detail: `no covered workflow node ran, so nothing was judged (${ran} of ${workflows.length} workflows ran)${why}`,
+      coverage: { ...coverage, note: `${coverage.note}; none ran, so nothing was judged` },
+      evidence,
+    }
+  }
+  const news = added.length > 0 ? `; ${added.length} new in this change, no base to compare: ${tail(added)}` : ''
+  const detail = `${ran} of ${workflows.length} workflows compared, no covered node regressed${news}${unknowns.length > 0 ? `; ${unknowns.length} not judged: ${tail(unknowns)}` : ''}`
+  return { name, status: 'pass', judged: true, detail, coverage, evidence }
 }
 
 /**

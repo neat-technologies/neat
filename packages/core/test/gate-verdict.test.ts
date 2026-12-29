@@ -240,10 +240,11 @@ describe('buildGateVerdict (ADR-277)', () => {
     })
   })
 
-  it('blast radius over the ceiling fails', () => {
-    const v = buildGateVerdict(input({ affectedFiles: 999 }))
+  it('blast radius over a ceiling the repo set fails', () => {
+    const v = buildGateVerdict(input({ affectedFiles: 999, gate: { tests: 'pass', blastRadius: { maxFiles: 50, maxServices: 10 } } }))
     expect(v.conditions.find((c) => c.name === 'blast-radius')!.status).toBe('fail')
     expect(v.passed).toBe(false)
+    expect(v.advisory).toBeUndefined()
   })
 
   it('an observed break is a finding but never affects passed', () => {
@@ -260,5 +261,100 @@ describe('buildGateVerdict (ADR-277)', () => {
     const b = buildGateVerdict(input({ introducedDivergences: [configMismatch('service:a')] })).findings[0]!
     expect(a.findingId).toBe(b.findingId)
     expect(a.findingId).toMatch(/^[0-9a-f]{64}$/)
+  })
+})
+
+describe('the built-in conditions say why they are unknown (ADR-315)', () => {
+  const reasonOf = (v: ReturnType<typeof buildGateVerdict>, name: string) => v.conditions.find((c) => c.name === name)
+  it('blast-radius: changed files not in the graph is graph-uncovered, NEAT side', () => {
+    expect(reasonOf(buildGateVerdict(input({ uncoveredPaths: ['src/new.ts'] })), 'blast-radius')).toMatchObject({ status: 'unknown', reason: 'graph-uncovered' })
+  })
+  it('tests: no outcome given is tests-not-run, NEAT side; an outcome carries no reason', () => {
+    expect(reasonOf(buildGateVerdict(input({ gate: {} })), 'tests')).toMatchObject({ status: 'unknown', reason: 'tests-not-run' })
+    expect(reasonOf(buildGateVerdict(input()), 'tests')?.reason).toBeUndefined()
+  })
+  it('security: advisories disabled is the repo side, a lookup that failed is NEAT side', () => {
+    expect(reasonOf(buildGateVerdict(input({ securityDiff: sdiff({ asOf: null, advisories: 'disabled' } as never) })), 'security')).toMatchObject({ status: 'unknown', reason: 'advisories-off' })
+    expect(reasonOf(buildGateVerdict(input({ securityDiff: null })), 'security')).toMatchObject({ status: 'unknown', reason: 'advisories-unavailable' })
+  })
+  it('every unknown built-in condition carries a reason with a side', async () => {
+    const { GATE_UNKNOWN_REASON_SIDE } = await import('@neat.is/types')
+    const v = buildGateVerdict(input({ uncoveredPaths: ['x.ts'], gate: {}, securityDiff: null }))
+    for (const c of v.conditions.filter((c) => c.status === 'unknown')) {
+      expect(c.reason, c.name).toBeDefined()
+      expect(GATE_UNKNOWN_REASON_SIDE[c.reason!], c.name).toBeDefined()
+    }
+  })
+})
+
+// ADR-325 (Deniz, 2026-12-24): over the default limit only warns unless the repo set its own.
+describe('blast radius over the default limit warns, and a limit the repo sets blocks (ADR-325)', () => {
+  const blast = (v: ReturnType<typeof buildGateVerdict>) => v.conditions.find((c) => c.name === 'blast-radius')!
+  const tests = { tests: 'pass' as const }
+
+  it('over the default with nothing set passes, keeps its fail and its count, and is listed in advisory', () => {
+    const v = buildGateVerdict(input({ affectedFiles: 41, dependentFiles: 22, affectedServices: 4 }))
+    expect(blast(v)).toMatchObject({ status: 'fail', detail: '63 file(s) (41 changed, 22 depend on them), 4 service(s) (ceiling 50/10)' })
+    expect(v.advisory).toEqual(['blast-radius'])
+    expect(v.passed).toBe(true)
+  })
+
+  it('the same change with a limit set fails, and is not advisory', () => {
+    const v = buildGateVerdict(input({ affectedFiles: 41, dependentFiles: 22, affectedServices: 4, gate: { ...tests, blastRadius: { maxFiles: 50 } } }))
+    expect(blast(v).status).toBe('fail')
+    expect(v.advisory).toBeUndefined()
+    expect(v.passed).toBe(false)
+  })
+
+  it('setting only one limit blocks on that one alone', () => {
+    // Only files set; over the default service count warns.
+    const servicesOver = buildGateVerdict(input({ affectedFiles: 3, affectedServices: 12, gate: { ...tests, blastRadius: { maxFiles: 50 } } }))
+    expect(blast(servicesOver)).toMatchObject({ status: 'fail', detail: '3 file(s), 12 service(s) (ceiling 50/10)' })
+    expect(servicesOver.advisory).toEqual(['blast-radius'])
+    expect(servicesOver.passed).toBe(true)
+    // Only services set; over it blocks, whatever files do.
+    const setOver = buildGateVerdict(input({ affectedFiles: 3, affectedServices: 3, gate: { ...tests, blastRadius: { maxServices: 2 } } }))
+    expect(blast(setOver)).toMatchObject({ status: 'fail', detail: '3 file(s), 3 service(s) (ceiling 50/2)' })
+    expect(setOver.passed).toBe(false)
+    expect(setOver.advisory).toBeUndefined()
+    // Over both, one of them set: the set one decides, so it blocks.
+    const both = buildGateVerdict(input({ affectedFiles: 99, affectedServices: 99, gate: { ...tests, blastRadius: { maxFiles: 50 } } }))
+    expect(both.passed).toBe(false)
+  })
+
+  it('graph-uncovered still blocks with nothing set', () => {
+    const v = buildGateVerdict(input({ uncoveredPaths: ['src/new.ts'] }))
+    expect(blast(v)).toMatchObject({ status: 'unknown', reason: 'graph-uncovered' })
+    expect(v.advisory).toBeUndefined()
+    expect(v.passed).toBe(false)
+  })
+
+  it('another condition failing still fails the verdict beside an advisory blast radius', () => {
+    const v = buildGateVerdict(input({ affectedFiles: 999, introducedDivergences: [configMismatch('service:a')] }))
+    expect(v.advisory).toEqual(['blast-radius'])
+    expect(v.conditions.find((c) => c.name === 'no-new-divergence')!.status).toBe('fail')
+    expect(v.passed).toBe(false)
+  })
+
+  it('both limits set: never advisory, even when it passes', () => {
+    const v = buildGateVerdict(input({ gate: { ...tests, blastRadius: { maxFiles: 50, maxServices: 10 } } }))
+    expect(v.passed).toBe(true)
+    expect(v.advisory).toBeUndefined()
+  })
+
+  it('a provider that replaces blast-radius always counts', () => {
+    const v = buildGateVerdict(
+      input({ extra: [{ condition: { name: 'blast-radius', status: 'fail', detail: 'provider' }, required: false }] }),
+    )
+    expect(v.advisory).toBeUndefined()
+    expect(v.passed).toBe(false)
+  })
+
+  it('a non-required provider condition is listed beside it', () => {
+    const v = buildGateVerdict(
+      input({ affectedFiles: 999, extra: [{ condition: { name: 'recon-agent', status: 'fail', detail: 'x' }, required: false }] }),
+    )
+    expect(v.advisory).toEqual(['blast-radius', 'recon-agent'])
+    expect(v.passed).toBe(true)
   })
 })

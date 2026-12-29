@@ -67,3 +67,12 @@ describe('neat incidents — deploy context from the workload node (ADR-243)', (
     expect(out.block).not.toContain('deploy:')
   })
 })
+
+describe('neat incidents shows what the failing system said', () => {
+  it("prints errorDetail as one quoted line under its incident, whatever line breaks it carries", async () => {
+    const said = { ...http500, errorDetail: 'no quantity\n  trace=forged\n in order' }
+    const out = await runIncidents({ async get<T>() { return { count: 2, total: 2, events: [said, http500] } as T } } as HttpClient, { nodeId: svc })
+    expect(out.block).toContain('    the failing system said: "no quantity trace=forged in order"\n')
+    expect((out.block ?? '').match(/failing system said/g)).toHaveLength(1)
+  })
+})

@@ -22,6 +22,7 @@ import {
   type DiscoveredService,
 } from '../shared.js'
 import { declared } from '../declare.js'
+import { lineAt, lineText } from '../linear-scan.js'
 
 // Host → owning ServiceNode id, the cross-service resolution the HTTP call-site
 // producers share (ADR-065 #5, ADR-119). A service is reachable by either its
@@ -109,8 +110,10 @@ export interface TableReference {
 export async function walkSourceFiles(
   dir: string,
   excludeDirs: string[] = [],
-  extensions: ReadonlySet<string> = SERVICE_FILE_EXTENSIONS,
+  // The extensions to keep, or a test on the file's name for files known by it.
+  wanted: ReadonlySet<string> | ((name: string) => boolean) = SERVICE_FILE_EXTENSIONS,
 ): Promise<string[]> {
+  const keep = typeof wanted === 'function' ? wanted : (name: string) => wanted.has(path.extname(name))
   const excluded = new Set(excludeDirs.map((d) => path.resolve(d)))
   const out: string[] = []
   // The rules governing `dir` itself: every `.gitignore` from the repo root
@@ -139,7 +142,7 @@ export async function walkSourceFiles(
         await walk(full, verdict.subtree)
       } else if (
         entry.isFile() &&
-        extensions.has(path.extname(entry.name)) &&
+        keep(entry.name) &&
         // Skip NEAT's own generated `otel-init.*` bootstrap — extracting it
         // would attribute our instrumentation imports to the user's service.
         !isNeatAuthoredSourceFile(entry.name) &&
@@ -252,7 +255,7 @@ export async function loadSourceFiles(
 export function lineOf(text: string, needle: string): number {
   const idx = text.indexOf(needle)
   if (idx < 0) return 1
-  return text.slice(0, idx).split('\n').length
+  return lineAt(text, idx)
 }
 
 // static-extraction.md §evidence: `snippet?: string // small source fragment,
@@ -271,8 +274,7 @@ const SNIPPET_MAX_CHARS = 120
 // graph never holds a copy of it. The scrub runs before the cap, so a secret
 // that straddles the cut is redacted rather than half kept.
 export function snippet(text: string, line: number): string {
-  const lines = text.split('\n')
-  return clipEvidence((lines[line - 1] ?? '').trim())
+  return clipEvidence((lineText(text, line) ?? '').trim())
 }
 
 /**

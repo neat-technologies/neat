@@ -18,7 +18,7 @@ import type {
   RouteNode,
   ServiceNode,
 } from '@neat.is/types'
-import { EdgeType, NodeType, Provenance, serviceId } from '@neat.is/types'
+import { EdgeType, NodeType, Provenance, isPageRoute, serviceId } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { normalizePathTemplate } from './identity/route.js'
 import { routeMatchesTemplate } from './ingest/route.js'
@@ -37,6 +37,12 @@ export interface SpecCoverage {
   spec: OpenApiSpec
   service?: string
   checks: readonly OpenApiCheck[]
+  /**
+   * The bound repo whose rule names the spec, on a hosted project's merged set. Coverage
+   * of different repos is judged apart, so a spec path only ever means a file in its own
+   * repo (policy-evaluation.md, "A hosted project's policy set"). Absent locally.
+   */
+  repo?: string
 }
 
 /** A finding with the named spec it came from and the service it is about. */
@@ -90,7 +96,7 @@ export function specOwner(graph: NeatGraph, file: string): string | undefined {
   return best?.name
 }
 
-function routesByService(graph: NeatGraph): Map<string, Array<{ id: string; node: RouteNode }>> {
+export function routesByService(graph: NeatGraph): Map<string, Array<{ id: string; node: RouteNode }>> {
   const out = new Map<string, Array<{ id: string; node: RouteNode }>>()
   graph.forEachNode((id, attrs) => {
     const n = attrs as GraphNode
@@ -134,7 +140,42 @@ function observedStatusCodes(observed: readonly GraphEdge[]): Map<string, number
   return out
 }
 
-function operationMatches(op: OpenApiOperation, service: string, route: RouteNode): boolean {
+/** A route of a covered service, with what the checks read off it: its OBSERVED `CONTAINS` edges and whether extraction declared it. */
+export interface ServiceRoute {
+  id: string
+  node: RouteNode
+  observed: GraphEdge[]
+  extracted: boolean
+}
+
+/** The RouteNodes of one service, sorted by id. `routes` is routesByService's map, when the caller already has it. */
+export function serviceRoutesOf(
+  graph: NeatGraph,
+  service: string,
+  routes: Map<string, Array<{ id: string; node: RouteNode }>> = routesByService(graph),
+): ServiceRoute[] {
+  const svcId = serviceId(service)
+  return (routes.get(service) ?? []).map((r) => {
+    const contains = containsEdges(graph, svcId, r.id)
+    return {
+      ...r,
+      observed: contains.filter((e) => e.provenance === Provenance.OBSERVED),
+      extracted: isExtractedRoute(r.node, contains),
+    }
+  })
+}
+
+/**
+ * Whether `spec-undeclared` judges a route: it is EXTRACTED, or OBSERVED now. One that is
+ * neither (an observed-first route gone STALE) is not judged.
+ */
+export function isJudgedRoute(r: ServiceRoute): boolean {
+  // A declared page answers a browser: no OpenAPI operation describes it (divergence-query.md §5k).
+  return !isPageRoute(r.node) && (r.observed.length > 0 || r.extracted)
+}
+
+/** Whether an operation matches a route of `service` (decision 2): the function every OpenAPI check, the gate's included, matches by. */
+export function operationMatches(op: OpenApiOperation, service: string, route: RouteNode): boolean {
   return op.templates.some((t) => routeMatchesTemplate(route, service, op.method, normalizePathTemplate(t)))
 }
 
@@ -160,36 +201,35 @@ function operationField(op: OpenApiOperation): { method: string; template: strin
  * is about. Coverage whose service can't be resolved (no rule service, no owning
  * ServiceNode) gives nothing. A spec named by several rules for one service is
  * checked once, for the union of their checks; whether a route is declared is
- * judged against every spec covering its service.
+ * judged against every spec covering its service, of the same repo when the
+ * coverage names one.
  */
 export function specFindings(graph: NeatGraph, coverage: readonly SpecCoverage[]): SpecFinding[] {
-  const byService = new Map<string, Map<string, { spec: OpenApiSpec; checks: Set<OpenApiCheck> }>>()
+  // One group per service, and per repo when the coverage names one: a repo's specs never
+  // decide whether a route is declared against another repo's.
+  type Group = { service: string; specs: Map<string, { spec: OpenApiSpec; checks: Set<OpenApiCheck> }> }
+  const groups = new Map<string, Group>()
   for (const c of coverage) {
     const service = c.service ?? specOwner(graph, c.spec.file)
     if (service === undefined) continue
-    const specs = byService.get(service) ?? new Map<string, { spec: OpenApiSpec; checks: Set<OpenApiCheck> }>()
-    const entry = specs.get(c.spec.file) ?? { spec: c.spec, checks: new Set<OpenApiCheck>() }
+    const key = c.repo === undefined ? service : `${service}\0${c.repo}`
+    const group = groups.get(key) ?? { service, specs: new Map() }
+    const entry = group.specs.get(c.spec.file) ?? { spec: c.spec, checks: new Set<OpenApiCheck>() }
     for (const check of c.checks) entry.checks.add(check)
-    specs.set(c.spec.file, entry)
-    byService.set(service, specs)
+    group.specs.set(c.spec.file, entry)
+    groups.set(key, group)
   }
-  if (byService.size === 0) return []
+  if (groups.size === 0) return []
 
   const routes = routesByService(graph)
   const out: SpecFinding[] = []
-  for (const service of [...byService.keys()].sort()) {
+  for (const key of [...groups.keys()].sort()) {
+    const { service, specs } = groups.get(key)!
     const svcId = serviceId(service)
-    const covers = [...byService.get(service)!.values()].sort((a, b) => a.spec.file.localeCompare(b.spec.file))
-    const serviceRoutes = (routes.get(service) ?? []).map((r) => {
-      const contains = containsEdges(graph, svcId, r.id)
-      return {
-        ...r,
-        observed: contains.filter((e) => e.provenance === Provenance.OBSERVED),
-        extracted: isExtractedRoute(r.node, contains),
-      }
-    })
+    const covers = [...specs.values()].sort((a, b) => a.spec.file.localeCompare(b.spec.file))
+    const serviceRoutes = serviceRoutesOf(graph, service, routes)
     const allOps = covers.flatMap((c) => c.spec.operations.map((op) => ({ op, cover: c })))
-    const reached = serviceRoutes.some((r) => r.extracted)
+    const reached = serviceRoutes.some((r) => r.extracted && !isPageRoute(r.node))
 
     // spec-unimplemented: an operation no RouteNode, EXTRACTED or OBSERVED, matches.
     for (const cover of covers) {
@@ -222,9 +262,8 @@ export function specFindings(graph: NeatGraph, coverage: readonly SpecCoverage[]
     if (undeclaredCover) {
       for (const r of serviceRoutes) {
         if (allOps.some(({ op }) => operationMatches(op, service, r.node))) continue
+        if (!isJudgedRoute(r)) continue
         const observed = r.observed.length > 0
-        // Neither declared nor served now (an observed-first route gone STALE): not judged.
-        if (!observed && !r.extracted) continue
         const spec = undeclaredCover.spec
         out.push({
           spec: spec.file,

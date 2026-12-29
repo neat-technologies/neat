@@ -37,7 +37,8 @@ describe('n8n-workflows evidence', () => {
       { key: 'hook', name: 'Webhook flow', base: run('not-startable', {}, { startedBy: 'trigger' }), head: run('not-startable', {}, { startedBy: 'trigger' }), covered: new Set(), nodeCount: 1, nodeNames: ['Webhook'] },
       { key: 'err', name: 'Vendor', base: run('success', { A: ok, B: ok }), head: run('error', { A: ok, B: ok }, { erroredAt: 'B' }), covered: new Set(['A']), nodeCount: 2 },
     ])
-    expect(r.status).toBe('pass')
+    // Nothing covered ran, so nothing was judged: unknown with its reason, never a pass (neat#2211).
+    expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
     const ev = N8nWorkflowsEvidenceSchema.parse(r.evidence)
     expect(ev.workflows.map((w) => [w.key, w.outcome, w.why, w.erroredAt])).toEqual([
       ['err', 'not-judged', 'errored-uncovered', 'B'],

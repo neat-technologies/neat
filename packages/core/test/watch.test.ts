@@ -87,6 +87,12 @@ describe('classifyChange', () => {
       'configs',
       'databases',
     ])
+    // A multi-file schema's parts and prisma.config.ts locate the schema too (#2271).
+    expect([...classifyChange(`prisma${sep}schema${sep}user.prisma`)].sort()).toEqual([
+      'configs',
+      'databases',
+    ])
+    expect([...classifyChange(`prisma.config.ts`)]).toEqual(expect.arrayContaining(['configs', 'databases']))
     // knexfile.ts also looks like JS source — its imports/calls/symbols/routes
     // rerun is a no-op for the file but cheap, so we accept the overlap.
     expect([...classifyChange(`knexfile.ts`)].sort()).toEqual([
@@ -102,14 +108,16 @@ describe('classifyChange', () => {
     expect([...classifyChange(`ormconfig.json`)].sort()).toEqual(['configs', 'databases'])
   })
 
-  it('routes Dockerfile / compose / Terraform to infra + aliases', () => {
-    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'infra'])
+  it('routes Dockerfile / compose / Terraform to infra + aliases, a container file to dependencies too', () => {
+    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'dependencies', 'infra'])
     expect([...classifyChange('docker-compose.yml')].sort()).toEqual([
       'aliases',
+      'dependencies',
       'infra',
     ])
     expect([...classifyChange('docker-compose.prod.yaml')].sort()).toEqual([
       'aliases',
+      'dependencies',
       'infra',
     ])
     expect([...classifyChange(`infra${sep}main.tf`)].sort()).toEqual(['aliases', 'infra'])
@@ -130,8 +138,8 @@ describe('classifyChange', () => {
   })
 
   it('case-insensitive for Dockerfile and friends', () => {
-    expect([...classifyChange('dockerfile')].sort()).toEqual(['aliases', 'infra'])
-    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'infra'])
+    expect([...classifyChange('dockerfile')].sort()).toEqual(['aliases', 'dependencies', 'infra'])
+    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'dependencies', 'infra'])
   })
 
   it('re-enumerates files so a source edit rebuilds its FileNode', () => {
@@ -140,6 +148,34 @@ describe('classifyChange', () => {
     // is left orphaned from its service.
     expect(classifyChange(`src${sep}index.ts`).has('files')).toBe(true)
     expect(classifyChange(`app${sep}main.py`).has('files')).toBe(true)
+  })
+
+  // Policy sources (ADR-297 decision 6, policy-schema.md `neat watch`).
+  it('maps the root policy.json to the policies phase alone', () => {
+    expect([...classifyChange('policy.json')]).toEqual(['policies'])
+    // Another directory's policy.json is not the project's: it stays an ordinary JSON file.
+    expect(classifyChange(`svc${sep}policy.json`).has('policies')).toBe(false)
+  })
+
+  it('adds openapi to a spec, by name or because discovery holds it, keeping the phases that read the file', () => {
+    // configs records a YAML file's existence, so it still runs when a spec changes or goes.
+    expect([...classifyChange(`api${sep}openapi.yaml`)].sort()).toEqual(['configs', 'databases', 'openapi'])
+    expect([...classifyChange('OpenAPI.json')].sort()).toEqual(['flags', 'n8n', 'openapi'])
+    expect([...classifyChange(`k8s${sep}openapi.yml`)].sort()).toEqual(['aliases', 'configs', 'databases', 'infra', 'openapi'])
+    const held = new Set(['specs/billing.yaml', 'specs/orders.spec'])
+    expect([...classifyChange(`specs${sep}billing.yaml`, held)].sort()).toEqual(['configs', 'databases', 'openapi'])
+    expect([...classifyChange(`specs${sep}billing.yaml`)].sort()).toEqual(['configs', 'databases', 'openapi'])
+    // A file discovery holds gets openapi even where its name alone wouldn't.
+    expect([...classifyChange(`specs${sep}orders.spec`, held)]).toEqual(['openapi'])
+    expect(classifyChange(`specs${sep}orders.spec`).has('openapi')).toBe(false)
+  })
+
+  it('adds openapi to any other YAML or JSON discovery reads, and to nothing it skips', () => {
+    expect([...classifyChange(`config${sep}settings.yaml`)].sort()).toEqual(['configs', 'databases', 'openapi'])
+    expect(classifyChange(`data${sep}flags.json`).has('openapi')).toBe(true)
+    for (const f of ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'tsconfig.json', 'compose.yaml', 'docker-compose.yml', 'ormconfig.json', `src${sep}index.ts`]) {
+      expect(classifyChange(f).has('openapi'), f).toBe(false)
+    }
   })
 })
 

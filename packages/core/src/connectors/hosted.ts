@@ -21,6 +21,8 @@ import type { NeatGraph } from '../graph.js'
 import type { FirebaseServiceMap } from './firebase/resolve.js'
 import { startConnectorPollLoop } from './index.js'
 import { decodePlanetscaleTargetRef } from './planetscale/target-ref.js'
+import { PACKAGE_SHAPE } from './google-play/types.js'
+import { decodePosthogProjectRef } from './posthog/types.js'
 import { cpuHold } from '../cpu-hold.js'
 import type { HostedConnectorStatusEntry } from '@neat.is/types'
 import { forgetConnectorStatus, getConnectorStatus, recordConnectorPoll, recordConnectorSkip, sanitizePollError } from './status.js'
@@ -41,6 +43,13 @@ interface DeliveredCredential {
 
 interface DaemonConnectionSummary {
   provider: string
+  /** Which connection this is (neat-infra connections rule 16); absent from a control plane that lists one per provider. */
+  connectionId?: string
+  /** The project environment it is bound to, and that environment's runtime label and branch (connectors.md §3c). */
+  environment?: string
+  runtimeEnv?: string
+  branch?: string
+  settings?: { pollIntervalSec?: number; writes?: boolean }
   subject?: string
   status?: string
   scopes?: string[]
@@ -115,6 +124,20 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
       // workflows when no optional workflow read scope (`workflows.all.read`, or the older
       // `automation`) is granted (ADR-295 decision 11).
       return { token: cred.accessToken, ...(cred.scopes ? { scopes: cred.scopes } : {}) }
+    case 'stripe':
+      // The pasted restricted key (rk_test_ or rk_live_), sent only as Bearer to api.stripe.com.
+      return { apiKey: cred.accessToken }
+    case 'posthog':
+      // The pasted personal API key (`query:read`), sent only as Bearer to the bound PostHog host.
+      return { apiKey: cred.accessToken }
+    case 'app-store-connect':
+      // A token the control plane minted from the sealed API key for this delivery (20 minutes at most); the .p8
+      // itself never reaches the daemon.
+      return { accessToken: cred.accessToken }
+    case 'google-play':
+      // An access token the control plane minted from the sealed service account key for this delivery; the key
+      // itself never reaches the daemon.
+      return { accessToken: cred.accessToken }
     case 'neon':
       // The CP doesn't deliver a Neon API token here: at the picker step it provisions a least-privilege
       // `neat_observer` role on the picked project and delivers that role's connection string (neat-infra
@@ -197,8 +220,31 @@ function hostedOptions(
       // Firebase leaves that resource type to it rather than counting each request twice.
       return { inferServices: true, excludeCloudRun: true, ...(firebaseServiceMap ?? {}) }
     }
+    case 'eas':
+      // `projectRef` is the picked Expo app's id (its EAS projectId), verbatim. The Expo app's service is read from
+      // the graph (the one configured by eas.json, else app.json), so none is passed.
+      return summary.projectRef ? { appId: summary.projectRef } : null
+    case 'posthog': {
+      // `projectRef` is `<region>:<projectId>`, the region being PostHog Cloud's EU or US host (posthog/types.ts).
+      // Exceptions land on the file their stack names; this daemon's service is only the fallback.
+      const target = summary.projectRef ? decodePosthogProjectRef(summary.projectRef) : null
+      if (!target) return null
+      return { ...target, serviceName }
+    }
+    case 'app-store-connect':
+      // `projectRef` is the picked app's App Store Connect id. The app's service is the one whose extracted iOS
+      // bundle id matches the app's; this daemon's service is only the fallback.
+      return summary.projectRef && /^\d{1,20}$/.test(summary.projectRef) ? { appId: summary.projectRef, serviceName } : null
+    case 'google-play':
+      // `projectRef` is the picked app's package name. The app's service is the one whose extracted Android package
+      // matches; this daemon's service is only the fallback.
+      return summary.projectRef && PACKAGE_SHAPE.test(summary.projectRef) ? { packageName: summary.projectRef, serviceName } : null
     // Same no-setup rule as Firebase: infer the owning service from the graph; an unknown one stays coarse.
     // NEAT_CLOUD_RUN_SERVICE_MAP / NEAT_GCP_LB_BACKEND_SERVICE_MAP are optional overrides whose entries win.
+    case 'stripe':
+      // One key is one account, so there is nothing to pick. The calling service is read from the graph (the
+      // one serving the webhook route); this daemon's service is the fallback.
+      return { serviceName }
     case 'hubspot':
       // `projectRef` is the portal (hub id) the grant was bound to at the callback (neat-infra#356).
       return summary.projectRef ? { portalId: summary.projectRef } : null
@@ -352,7 +398,7 @@ async function provisionHostedPushProvider(
   const provider = summary.provider
   // Every outcome is recorded for GET /connectors (connectors.md §8.2) as well as reported to the caller: a
   // drain that couldn't be checked is a skip, a failed check or provision an error tick, a confirmed one ok.
-  const id = hostedStatusId(provider)
+  const id = hostedStatusId(provider, summary.connectionId)
   const onSkip = (p: string, reason: string): void => {
     recordConnectorSkip(id, reason)
     input.onSkip?.(p, reason)
@@ -372,10 +418,7 @@ async function provisionHostedPushProvider(
   }
   let cred: DeliveredCredential
   try {
-    cred = await cpGet<DeliveredCredential>(
-      `/internal/projects/${deps.projectId}/connections/${provider}/credential`,
-      deps,
-    )
+    cred = await cpGet<DeliveredCredential>(credentialPath(deps, provider, summary.connectionId), deps)
   } catch (err) {
     onSkip(provider, `credential delivery failed — ${(err as Error).message}`)
     return
@@ -427,19 +470,23 @@ const HOSTED_CONNECTORS_FOR: Record<string, readonly string[]> = {
 export function createHostedCredentialSource(
   provider: string,
   deps: HostedConnectorDeps,
+  connectionId?: string,
 ): () => Promise<Record<string, unknown>> {
   let cached: { record: Record<string, unknown>; expiresAtMs: number } | null = null
   return async () => {
     if (cached && cached.expiresAtMs - CREDENTIAL_REFRESH_SKEW_MS > Date.now()) return cached.record
-    const cred = await cpGet<DeliveredCredential>(
-      `/internal/projects/${deps.projectId}/connections/${provider}/credential`,
-      deps,
-    )
+    const cred = await cpGet<DeliveredCredential>(credentialPath(deps, provider, connectionId), deps)
     const record = credentialRecord(provider, cred)
     const parsed = cred.expiresAt ? Date.parse(cred.expiresAt) : Number.NaN
     cached = { record, expiresAtMs: Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY }
     return record
   }
+}
+
+/** The credential route for a connection: named when the control plane gave it an id (connectors.md §3c). */
+function credentialPath(deps: HostedConnectorDeps, provider: string, connectionId?: string): string {
+  const base = `/internal/projects/${deps.projectId}/connections/${provider}/credential`
+  return connectionId ? `${base}?connection=${encodeURIComponent(connectionId)}` : base
 }
 
 export interface StartHostedConnectorsInput {
@@ -479,6 +526,8 @@ interface RunningConnection {
   stop: () => void
   /** The connectors this connection drives, polling or not: what GET /connectors lists (§8.2). */
   entries: HostedEntry[]
+  /** The connection as the control plane listed it: its provider and settings, for `hostedConnectionWrites`. */
+  summary?: DaemonConnectionSummary
 }
 
 /** One connector a brokered connection drives, as GET /connectors lists it (connectors.md §8.2). */
@@ -486,11 +535,28 @@ interface HostedEntry {
   provider: string
   connector: string
   kind: 'pull' | 'push'
+  connectionId?: string
+  environment?: string
 }
 
-/** The tracker id a hosted connector records under. */
-function hostedStatusId(connector: string): string {
-  return `hosted:${connector}`
+/** The tracker id a hosted connector records under: per connection when the control plane names it (§3c). */
+function hostedStatusId(connector: string, connectionId?: string): string {
+  return connectionId ? `hosted:${connector}:${connectionId}` : `hosted:${connector}`
+}
+
+/** The running-set key: the connection, else the provider for a control plane that lists one per provider. */
+function connectionKey(c: DaemonConnectionSummary): string {
+  return c.connectionId ?? c.provider
+}
+
+/**
+ * Whether a hosted connection lets a write reach the gate (connectors.md §3c): its `writes` setting, off unless set.
+ * The connection is the named one, or the provider's only running one; none running is off.
+ */
+export function hostedConnectionWrites(project: string, provider: string, connectionId?: string): boolean {
+  const running = [...(runningByProject.get(project)?.values() ?? [])].filter((rc) => rc.summary?.provider === provider)
+  const rc = connectionId !== undefined ? running.find((r) => r.summary?.connectionId === connectionId) : running.length === 1 ? running[0] : undefined
+  return rc?.summary?.settings?.writes === true
 }
 
 /** Each project's running connections, keyed by project then provider: the set GET /connectors lists. */
@@ -499,7 +565,7 @@ const runningByProject = new Map<string, Map<string, RunningConnection>>()
 /** Stop a connection's loops and forget its recorded status, so a restart reads `idle` again (§8.2). */
 function stopConnection(rc: RunningConnection): void {
   rc.stop()
-  for (const e of rc.entries) forgetConnectorStatus(hostedStatusId(e.connector))
+  for (const e of rc.entries) forgetConnectorStatus(hostedStatusId(e.connector, e.connectionId))
 }
 
 /**
@@ -513,14 +579,14 @@ export function listHostedConnectorStatus(project: string, now: number = Date.no
   const out: HostedConnectorStatusEntry[] = []
   for (const rc of running.values()) {
     for (const e of rc.entries) {
-      const id = hostedStatusId(e.connector)
+      const id = hostedStatusId(e.connector, e.connectionId)
       out.push({
         ...e,
         status: e.kind === 'push' ? getConnectorStatus(id, now, Number.POSITIVE_INFINITY) : getConnectorStatus(id, now),
       })
     }
   }
-  return out.sort((a, b) => a.provider.localeCompare(b.provider) || a.connector.localeCompare(b.connector))
+  return out.sort((a, b) => a.provider.localeCompare(b.provider) || a.connector.localeCompare(b.connector) || (a.connectionId ?? '').localeCompare(b.connectionId ?? ''))
 }
 
 /**
@@ -530,7 +596,9 @@ export function listHostedConnectorStatus(project: string, now: number = Date.no
  * part of the signature.
  */
 function connectionSignature(c: DaemonConnectionSummary): string {
-  return `${c.projectRef ?? ''}|${c.needsProjectSelection ? 1 : 0}`
+  // The environment and its runtime label stamp evidence, and the settings set the cadence: a change to any
+  // restarts the connection (connectors.md §3c).
+  return `${c.projectRef ?? ''}|${c.needsProjectSelection ? 1 : 0}|${c.environment ?? ''}|${c.runtimeEnv ?? ''}|${JSON.stringify(c.settings ?? {})}`
 }
 
 /**
@@ -550,20 +618,29 @@ function startConnectionLoops(
   const entries: HostedEntry[] = []
   // A connector that won't poll is recorded as a skip with its reason, so GET /connectors says why (§8.2).
   const onSkip = (name: string, reason: string): void => {
-    recordConnectorSkip(hostedStatusId(name), reason)
+    recordConnectorSkip(hostedStatusId(name, c.connectionId), reason)
     input.onSkip?.(name, reason)
   }
   // One credential source per connection, shared by every connector it drives, so a fan-out of three
   // connectors is one control-plane fetch per token lifetime, not three.
-  const credentialSource = createHostedCredentialSource(c.provider, deps)
+  const credentialSource = createHostedCredentialSource(c.provider, deps, c.connectionId)
+  const interval = c.settings?.pollIntervalSec
   for (const name of HOSTED_CONNECTORS_FOR[c.provider] ?? [c.provider]) {
-    entries.push({ provider: c.provider, connector: name, kind: 'pull' })
+    entries.push({
+      provider: c.provider,
+      connector: name,
+      kind: 'pull',
+      ...(c.connectionId ? { connectionId: c.connectionId } : {}),
+      ...(c.environment ? { environment: c.environment } : {}),
+    })
     const dispatch = PROVIDER_DISPATCH[name]
     if (!dispatch) {
       onSkip(name, 'no pull connector for this provider')
       continue
     }
-    if (c.needsProjectSelection || !c.projectRef) {
+    // A provider with a picker waits for a project. One without (Stripe: one key is one account) has no ref to
+    // wait for; every option mapping that needs a ref refuses a missing one itself (below).
+    if (c.needsProjectSelection) {
       onSkip(name, 'no project selected yet — not pullable')
       continue
     }
@@ -572,7 +649,7 @@ function startConnectionLoops(
       ...(input.gcpLbBackendServiceMap ? { gcpLb: input.gcpLbBackendServiceMap } : {}),
     })
     if (!options) {
-      onSkip(name, 'no hosted option mapping for this provider')
+      onSkip(name, c.projectRef ? 'no hosted option mapping for this provider' : 'no project selected yet: not pullable')
       continue
     }
     let built
@@ -585,11 +662,13 @@ function startConnectionLoops(
     stops.push(
       startLoop(
         built.connector,
-        { projectDir, project, credentials: {}, ...(errorsPath ? { errorsPath } : {}) },
+        // The connection's runtime label stamps its evidence, so staging never fuses into production (§3c).
+        { projectDir, project, credentials: {}, ...(errorsPath ? { errorsPath } : {}), ...(c.runtimeEnv ? { env: c.runtimeEnv } : {}) },
         graph,
         built.resolveTarget,
         {
-          connectorId: hostedStatusId(name),
+          connectorId: hostedStatusId(name, c.connectionId),
+          ...(typeof interval === 'number' && interval >= 60 ? { intervalMs: interval * 1000 } : {}),
           // The credential is fetched by the CONNECTION's provider (`gcp`), not the connector's name.
           refreshCredentials: credentialSource,
         },
@@ -629,11 +708,12 @@ async function runHostedConnectorsPass(
   const lookupPush = input.pushDispatch ?? getPushProviderDispatch
   const seen = new Set<string>()
   for (const c of connections) {
-    // Keyed by provider: the CP models one grant per provider (INFRA-ADR-010), and the credential route is
-    // per-provider too. A duplicate provider in the list is degenerate — the last one seen wins.
-    seen.add(c.provider)
+    // Keyed by connection (§3c): a provider may hold one per environment. A control plane that lists no ids is
+    // one per provider, so the provider is the key there, as before.
+    const key = connectionKey(c)
+    seen.add(key)
     const signature = connectionSignature(c)
-    const existing = running.get(c.provider)
+    const existing = running.get(key)
     if (existing && existing.signature === signature) continue
     if (existing) stopConnection(existing) // signature changed (e.g. project re-picked): restart against the new one
     // A push provider provisions a drain instead of being polled — the same dispatch `neat connector add`
@@ -642,17 +722,22 @@ async function runHostedConnectorsPass(
     // nothing and leaves the provider's API alone (#1217).
     const push = lookupPush(c.provider)
     if (push) {
-      forgetConnectorStatus(hostedStatusId(c.provider))
+      forgetConnectorStatus(hostedStatusId(c.provider, c.connectionId))
       await provisionHostedPushProvider(c, push, input)
-      running.set(c.provider, { signature, stop: () => {}, entries: [{ provider: c.provider, connector: c.provider, kind: 'push' }] })
+      running.set(key, {
+        signature,
+        stop: () => {},
+        summary: c,
+        entries: [{ provider: c.provider, connector: c.provider, kind: 'push', ...(c.connectionId ? { connectionId: c.connectionId } : {}), ...(c.environment ? { environment: c.environment } : {}) }],
+      })
       continue
     }
-    running.set(c.provider, { signature, ...startConnectionLoops(c, input, startLoop) })
+    running.set(key, { signature, summary: c, ...startConnectionLoops(c, input, startLoop) })
   }
-  for (const [provider, rc] of running) {
-    if (seen.has(provider)) continue
+  for (const [key, rc] of running) {
+    if (seen.has(key)) continue
     stopConnection(rc) // gone from the control plane: stop its loops and drop its status
-    running.delete(provider)
+    running.delete(key)
   }
 }
 

@@ -55,9 +55,29 @@ function serviceName(graph: NeatGraph, service: string): string {
   return service
 }
 
+// Versions a service runs that the repo doesn't pin (dependency-inventory.md §3): their
+// advisories can't be matched, so an answer carries them instead of reading "none".
+export function unknownVersionsOf(graph: NeatGraph, service: string | undefined): NonNullable<SecurityScanResult['unknownVersions']> {
+  const out: NonNullable<SecurityScanResult['unknownVersions']> = []
+  graph.forEachNode((_id, attrs) => {
+    const node = attrs as ServiceNode
+    if (node.type !== NodeType.ServiceNode || !node.unknownVersions?.length) return
+    if (service && node.id !== service && node.name !== service) return
+    for (const u of node.unknownVersions) out.push({ ...u, service: node.name })
+  })
+  return out
+}
+
 async function scan(graph: NeatGraph, inventory: InventoryItem[], opts: ScanOptions): Promise<SecurityScanResult> {
   const loaded = await loadAdvisorySnapshot(inventory, { ...opts, fixDiffFor: (i) => isImportedDependency(graph, i.dependencyId) })
-  const base = { advisories: loaded.source, stale: loaded.stale, errors: loaded.errors, inventory: inventory.length }
+  const unknownVersions = unknownVersionsOf(graph, opts.service)
+  const base = {
+    advisories: loaded.source,
+    stale: loaded.stale,
+    errors: loaded.errors,
+    inventory: inventory.length,
+    ...(unknownVersions.length > 0 ? { unknownVersions } : {}),
+  }
   if (!loaded.snapshot) return { ...base, asOf: null, findings: [], context: [] }
   const snapshot = loaded.snapshot
   const matches = matchAdvisories(inventory, snapshot)

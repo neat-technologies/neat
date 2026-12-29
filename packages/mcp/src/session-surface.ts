@@ -43,11 +43,13 @@ export const TOOL_FAMILIES = {
     'expand',
     'relate',
     'semantic_search',
+    'list_nodes',
     'get_graph_diff',
     'get_recent_stale_edges',
     'get_divergences',
   ],
-  policy: ['check_policies', 'policy_read'],
+  // One policy tool (ADR-297 decision 8): check_policies also reads the authored set.
+  policy: ['check_policies'],
   security: ['get_reachable_cves', 'is_reachable', 'scan_diff', 'security_fix_plan'],
   // The stored neat gate run (ADR-282): whether the last gate passed, and why not; and
   // the conditions an agent states its change keeps true (ADR-281 target 4).
@@ -84,6 +86,19 @@ const DEFAULT_FAMILIES: readonly Family[] = [
   'connectors',
 ]
 
+// The hosted connector tools read NEAT_CP_URL and NEAT_API_KEY; without both, each
+// one only answers that connectors aren't configured. A default session leaves the
+// family out until it can act, and naming it still registers it (#2271,
+// mcp-tools.md "Lean session"). Read once at startup, so the list stays identical
+// across a session's turns.
+export function connectorsConfigured(env: Env): boolean {
+  return Boolean(env.NEAT_CP_URL?.trim() && env.NEAT_API_KEY?.trim())
+}
+
+function defaultFamilies(env: Env): readonly Family[] {
+  return connectorsConfigured(env) ? DEFAULT_FAMILIES : DEFAULT_FAMILIES.filter((f) => f !== 'connectors')
+}
+
 // `core` keeps its meaning: the graph-read families, without the operative extend
 // group and the hosted connector group.
 const CORE_FAMILIES: readonly Family[] = ['investigation', 'navigation', 'policy', 'security', 'gate', 'recon']
@@ -95,16 +110,16 @@ type Env = Record<string, string | undefined>
 // a comma-list of family names exposes exactly those. A value that names no real
 // family falls back to the default set rather than hiding everything, so a typo
 // never blanks the tools.
-function selectedFamilies(raw: string | undefined): readonly Family[] {
+function selectedFamilies(raw: string | undefined, env: Env): readonly Family[] {
   const value = raw?.trim()
-  if (!value) return DEFAULT_FAMILIES
+  if (!value) return defaultFamilies(env)
   if (value === 'all') return Object.keys(TOOL_FAMILIES) as Family[]
   if (value === 'core') return CORE_FAMILIES
   const named = value
     .split(',')
     .map((s) => s.trim())
     .filter((s): s is Family => s in TOOL_FAMILIES)
-  return named.length > 0 ? named : DEFAULT_FAMILIES
+  return named.length > 0 ? named : defaultFamilies(env)
 }
 
 /**
@@ -118,8 +133,8 @@ export function hiddenTools(env: Env = process.env, opts: { remote?: boolean } =
   // the extend tools, which write the project's files, are off unless named.
   const families =
     opts.remote && !env.NEAT_MCP_TOOLS?.trim()
-      ? DEFAULT_FAMILIES.filter((f) => f !== 'extend')
-      : selectedFamilies(env.NEAT_MCP_TOOLS)
+      ? defaultFamilies(env).filter((f) => f !== 'extend')
+      : selectedFamilies(env.NEAT_MCP_TOOLS, env)
   const shown = new Set<MCPToolName>()
   for (const family of families) {
     for (const tool of TOOL_FAMILIES[family]) shown.add(tool)

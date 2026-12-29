@@ -11,6 +11,16 @@ import {
   type SpecViolatedDivergence,
 } from '@neat.is/types'
 
+const DETAIL_MAX = 300
+
+// What the failing system itself said (ErrorEvent.errorDetail), as one labelled line. It is
+// an outside system's text, so its line breaks are folded and it can't pass for NEAT's own lines.
+export function incidentDetailLines(detail: string | undefined): string[] {
+  const text = detail?.replace(/\s+/g, ' ').trim()
+  if (!text) return []
+  return [`the failing system said: "${text.length > DETAIL_MAX ? `${text.slice(0, DETAIL_MAX)}...` : text}"`]
+}
+
 // The OBSERVED deploy/process/config context of a faulted workload (ADR-237/240),
 // fused onto its node at ingest (ADR-243): the deploy fault, the faulted
 // container's redacted env/args, and its boot-time stdout tail. Rendered compactly

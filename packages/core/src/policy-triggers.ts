@@ -6,7 +6,12 @@
  * the post-extract, post-stale-transition and post-ingest triggers, and appends
  * each violation not already recorded to the slot's `policy-violations.ndjson`
  * (the ledger dedups by id). It watches `policy.json` by mtime and reloads and
- * re-evaluates on a change.
+ * re-evaluates on a change. It also watches each spec the `openapi` rules name
+ * and each spec extraction discovered under the project root (spec-sources.ts,
+ * ADR-297 decision 6): a discovered spec that changes is re-read into that state,
+ * and only a change to policy.json or a named spec re-evaluates anything. A hosted
+ * slot supplies its sources instead, the merged policies of its bound repos
+ * (#2230), and reloads the loop itself when they change; it watches no file.
  *
  * Span-driven evaluation is coalesced: a span asks for an evaluation within the
  * window, and a burst of spans runs one. Extraction and the stale tick evaluate
@@ -22,22 +27,47 @@ import type { Policy } from '@neat.is/types'
 import { PolicyFileSchema } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { mutationCount } from './ref-registry.js'
-import { evaluateAllPolicies, loadPolicySpecs, PolicyViolationsLog } from './policy.js'
+import { loadPolicySpecs, PolicyViolationsLog } from './policy.js'
 import { normalizeSpecPath, type OpenApiSpec } from './openapi.js'
+import { evaluatePolicySet, type MergedPolicySet, type PolicyUnit } from './policy-union.js'
+import { discoveredSpecsUnder, discoveredSpecsVersion, refreshDiscoveredSpec } from './spec-sources.js'
 
 export const DEFAULT_POLICY_SPAN_WINDOW_MS = 1000
 export const DEFAULT_POLICY_FILE_POLL_MS = 2000
 
 export type PolicySourceState =
   // `specs`: the OpenAPI specs the `openapi` rules name, parsed (ADR-297), when any do.
-  | { status: 'loaded'; policies: Policy[]; specs?: ReadonlyMap<string, OpenApiSpec> }
+  // `units`: a hosted project's merged set, evaluated repo by repo (policy-union.ts).
+  | { status: 'loaded'; policies: Policy[]; specs?: ReadonlyMap<string, OpenApiSpec>; units?: readonly PolicyUnit[] }
   | { status: 'invalid'; error: string }
+
+/**
+ * Policy sources that don't come from a file: a hosted project's bound repos (#2230).
+ * `fingerprint` moves whenever `state` does; `errors` are reported and leave the rest of
+ * the policies in force, as a spec that fails to load does.
+ */
+export interface SuppliedPolicySources {
+  state: PolicySourceState
+  fingerprint: string
+  errors: readonly string[]
+}
+
+/** A hosted project's merged set, as the loop takes it. */
+export function suppliedFromMerged(set: MergedPolicySet): SuppliedPolicySources {
+  if (!set.ok) return { state: { status: 'invalid', error: `${set.error}: ${set.details}` }, fingerprint: set.hash, errors: [] }
+  return { state: { status: 'loaded', policies: set.policies, units: set.units }, fingerprint: set.hash, errors: [...set.specErrors, ...set.specSkipped] }
+}
 
 export interface PolicyTriggersInput {
   project: string
   graph: NeatGraph
   /** The project's `policy.json`. A missing file is no policies, not an error. */
-  policyPath: string
+  policyPath?: string
+  /**
+   * Sources that don't come from a file, read on every load in place of `policyPath`.
+   * Nothing is watched: whoever holds them calls `reload` when they change.
+   */
+  sources?: () => SuppliedPolicySources
   /** The slot's `policy-violations.ndjson`. */
   violationsPath: string
   /** How long a span-driven request waits for others to join it. */
@@ -120,8 +150,28 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
     if (!stopped) input.onError?.(err instanceof Error ? err : new Error(String(err)))
   }
 
+  // Adopt what a load read: the same fingerprint (or the same absence) leaves the
+  // policies in force as they are.
+  const adopt = (next: PolicySourceState, print: string, errors: readonly string[]): void => {
+    if (loadedOnce && print === fingerprint && state.status === next.status) return
+    loadedOnce = true
+    fingerprint = print
+    state = next
+    generation++
+    input.onLoaded?.(state)
+    if (state.status === 'invalid') fail(new Error(state.error))
+    for (const m of errors) fail(new Error(m))
+  }
+
   const load = async (): Promise<void> => {
-    const read = await readPolicySource(input.policyPath)
+    if (input.sources) {
+      const supplied = input.sources()
+      if (!stopped) adopt(supplied.state, supplied.fingerprint, supplied.errors)
+      return
+    }
+    if (!input.policyPath) return
+    const policyPath = input.policyPath
+    const read = await readPolicySource(policyPath)
     if (stopped) return
     let next = read.state
     // The OpenAPI specs the policies name, read from beside policy.json (ADR-297).
@@ -130,35 +180,27 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
     const specErrors: string[] = []
     let specPart = ''
     if (next.status === 'loaded' && next.policies.some((p) => p.rule.type === 'openapi')) {
-      const named = await loadPolicySpecs(next.policies, path.dirname(input.policyPath))
+      const named = await loadPolicySpecs(next.policies, path.dirname(policyPath))
       if (stopped) return
       next = { ...next, specs: named.specs }
       for (const e of [...named.errors, ...named.skipped]) specErrors.push(e.message)
       for (const file of [...named.specs.keys()].sort()) specPart += `\0${file}\0${JSON.stringify(named.specs.get(file))}`
       specPart += `\0${JSON.stringify(specErrors)}`
     }
-    if (next.status === 'loaded') watchSpecs(next.policies)
-    // The same bytes and the same specs (or the same absence) leave the policies in
-    // force as they are.
-    const print = `${read.raw ?? '\0absent'}${specPart}`
-    if (loadedOnce && print === fingerprint && state.status === next.status) return
-    loadedOnce = true
-    fingerprint = print
-    state = next
-    generation++
-    input.onLoaded?.(state)
-    if (state.status === 'invalid') fail(new Error(state.error))
-    for (const m of specErrors) fail(new Error(m))
+    if (next.status === 'loaded') watchNamedSpecs(next.policies)
+    adopt(next, `${read.raw ?? '\0absent'}${specPart}`, specErrors)
   }
 
   const evaluate = async (): Promise<void> => {
+    // An extraction pass since the last evaluation may have discovered specs.
+    syncSpecWatches()
     // A file that does not parse holds no policy in force: nothing is evaluated
     // until it parses again, as the read path reports the error rather than an
     // empty set (policy-schema.md, Validation).
     if (state.status !== 'loaded' || state.policies.length === 0) return
     const key = `${mutationCount(graph)}:${generation}`
     if (key === lastEvaluated) return
-    const violations = evaluateAllPolicies(graph, state.policies, { now, ...(state.specs ? { specs: state.specs } : {}) })
+    const violations = evaluatePolicySet(graph, state, { now })
     let appended = 0
     for (const v of violations) {
       if (stopped) return
@@ -223,26 +265,54 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
     void reload()
   }
   // The spec files the `openapi` rules name are watched like policy.json, so a spec
-  // edited, added or restored reloads the policies. A file a spec reaches through a
-  // $ref is re-read on each reload but not watched itself.
-  const specWatches = new Set<string>()
-  function watchSpecs(policies: readonly Policy[]): void {
-    if (pollMs <= 0 || stopped) return
-    const root = path.dirname(input.policyPath)
-    const want = new Set(policies.flatMap((p) => (p.rule.type === 'openapi' ? [path.resolve(root, normalizeSpecPath(p.rule.spec))] : [])))
-    for (const f of specWatches) {
+  // edited, added or restored reloads the policies. So is every spec extraction
+  // discovered under the project root (ADR-297 decision 6): a change to one is
+  // re-read into the discovered set first, and the reload that follows leaves
+  // the policies in force alone unless a rule names it. Specs discovered under
+  // another root (a hosted clone, removed after its pass) are not watched, and a
+  // hosted slot, which has no policy.json of its own, watches none. A file a spec
+  // reaches through a $ref is re-read on each reload but not watched itself.
+  const root = input.policyPath && !input.sources ? path.dirname(input.policyPath) : null
+  let namedSpecs = new Set<string>()
+  let watchedVersion = -1
+  const specWatches = new Map<string, (curr: Stats, prev: Stats) => void>()
+  function watchNamedSpecs(policies: readonly Policy[]): void {
+    if (root === null) return
+    namedSpecs = new Set(policies.flatMap((p) => (p.rule.type === 'openapi' ? [path.resolve(root, normalizeSpecPath(p.rule.spec))] : [])))
+    watchedVersion = -1
+    syncSpecWatches()
+  }
+  function syncSpecWatches(): void {
+    if (pollMs <= 0 || stopped || root === null) return
+    const version = discoveredSpecsVersion(graph)
+    if (version === watchedVersion) return
+    watchedVersion = version
+    const discovered = new Set(discoveredSpecsUnder(graph, root).map((d) => path.resolve(root, d.file)))
+    const want = new Set([...namedSpecs, ...discovered])
+    for (const [f, listener] of specWatches) {
       if (want.has(f)) continue
-      unwatchFile(f, onStat)
+      unwatchFile(f, listener)
       specWatches.delete(f)
     }
     for (const f of want) {
       if (specWatches.has(f)) continue
-      watchFile(f, { interval: pollMs, persistent: false }, onStat).unref?.()
-      specWatches.add(f)
+      const listener = (curr: Stats, prev: Stats): void => {
+        if (curr.mtimeMs === prev.mtimeMs && curr.size === prev.size && curr.ino === prev.ino) return
+        void (async () => {
+          try {
+            await refreshDiscoveredSpec(graph, root, path.relative(root, f))
+          } catch (err) {
+            fail(err)
+          }
+          await reload()
+        })()
+      }
+      watchFile(f, { interval: pollMs, persistent: false }, listener).unref?.()
+      specWatches.set(f, listener)
     }
   }
   await reload()
-  if (pollMs > 0 && !stopped) {
+  if (pollMs > 0 && !stopped && input.policyPath && !input.sources) {
     // By mtime, so a file that does not exist yet is picked up when it appears.
     const watcher = watchFile(input.policyPath, { interval: pollMs, persistent: false }, onStat)
     watcher.unref?.()
@@ -263,11 +333,11 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
     stop: () => {
       stopped = true
       cancel()
-      if (watching) {
+      if (watching && input.policyPath) {
         unwatchFile(input.policyPath, onStat)
         watching = false
       }
-      for (const f of specWatches) unwatchFile(f, onStat)
+      for (const [f, listener] of specWatches) unwatchFile(f, listener)
       specWatches.clear()
     },
   }

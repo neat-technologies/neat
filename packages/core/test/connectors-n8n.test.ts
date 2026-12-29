@@ -17,6 +17,7 @@ import { getGraph, resetGraph, type NeatGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { runConnectorPoll, type ConnectorContext } from '../src/connectors/index.js'
 import { readErrorEvents } from '../src/ingest.js'
+import { mapExecutionsToSignals } from '../src/connectors/n8n/map.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
 import {
   createN8nConnector,
@@ -27,7 +28,7 @@ import {
   type N8nExecution,
 } from '../src/connectors/n8n/index.js'
 import { startConnectorPollLoop as realStartLoop } from '../src/connectors/index.js'
-import { getProviderDispatch } from '../src/connectors/registry.js'
+import { PROVIDER_DISPATCH } from '../src/connectors/registry.js'
 import { startHostedConnectors } from '../src/connectors/hosted.js'
 import type { startConnectorPollLoop } from '../src/connectors/index.js'
 
@@ -211,6 +212,9 @@ describe('n8n Cloud connector: executions fuse onto the extracted workflow (ADR-
     expect(stepIncident?.service).toBe(SERVICE)
     expect(stepIncident?.errorMessage).toContain('n8n step "Lookup CRM" failed')
     expect(stepIncident?.attributes?.['n8n.error.httpCode']).toBe('401')
+    // The API's answer sits beside n8n's message, scrubbed; the message already has the 401.
+    expect(stepIncident?.errorDetail).toBe('Caller [phone] sent [REDACTED] in the body')
+    expect(stepIncident?.errorMessage).not.toContain('in the body')
     const crash = incidents.find((i) => i.id === 'n8n:execution:1006')
     expect(crash?.affectedNode).toBe(WF)
     // Execution 1002 failed at a step, so it gets no second, workflow-level incident.
@@ -272,7 +276,7 @@ describe('n8n scrub (ADR-295 section 12)', () => {
 
 describe('n8n dispatch entry', () => {
   it('validates a key against the workflows list and refuses a bad one without echoing it', async () => {
-    const dispatch = getProviderDispatch('n8n')!
+    const dispatch = PROVIDER_DISPATCH.n8n!
     expect(await dispatch.validate({ credentials: { apiKey: API_KEY }, options: { baseUrl } })).toEqual({ ok: true })
     const bad = await dispatch.validate({ credentials: { apiKey: 'wrong-key-0002' }, options: { baseUrl } })
     expect(bad.ok).toBe(false)
@@ -460,10 +464,12 @@ describe('n8n poll window: each execution is counted once (ADR-299 decision 2)',
       runConnectorPoll(connector, { projectDir: KIT, credentials: { apiKey: API_KEY }, since, until }, graph, resolve)
     await at('2026-12-01T12:00:00.000Z', '2026-12-01T12:01:00.000Z')
     expect(connector.lastReport).toMatchObject({ pending: N8N_MAX_PENDING, lost: 3 })
+    expect(connector.pollWarning()).toBe('some executions not read: 3 it was following can no longer be followed')
     await at('2026-12-01T12:01:00.000Z', '2026-12-01T12:02:00.000Z')
     expect(connector.lastReport).toMatchObject({ pending: N8N_MAX_PENDING, lost: 0 })
     await at('2026-12-01T12:02:00.000Z', '2026-12-01T12:03:00.000Z')
     expect(connector.lastReport?.lost).toBe(0)
+    expect(connector.pollWarning()).toBeUndefined()
     expect(warnings.filter((w) => w.includes('lost'))).toHaveLength(1)
   })
 
@@ -481,6 +487,7 @@ describe('n8n poll window: each execution is counted once (ADR-299 decision 2)',
       createN8nResolveTarget(graph),
     )
     expect(connector.lastReport).toMatchObject({ pagesRead: 1, truncated: true })
+    expect(connector.pollWarning()).toBe('older executions not read: the poll stopped at its page limit')
     expect(warnings.join('\n')).toContain('page cap')
     expect(warnings.join('\n')).not.toContain(API_KEY)
   })
@@ -500,5 +507,34 @@ describe('n8n poll window: each execution is counted once (ADR-299 decision 2)',
     expect(seen.length).toBeGreaterThanOrEqual(2)
     expect(seen[0]!.until).toBeDefined()
     expect(seen[1]!.since).toBe(seen[0]!.until)
+  })
+})
+
+describe("an incident's errorDetail: what the API said when n8n's message doesn't", () => {
+  const GENERIC = 'The service was not able to process your request'
+  const failWith = (error: Record<string, unknown>) =>
+    mapExecutionsToSignals([{ id: '7', workflowId: 'w', status: 'error', startedAt: '2026-12-01T10:00:00.000Z', stoppedAt: '2026-12-01T10:00:01.000Z', data: { resultData: { runData: { Save: [{ executionStatus: 'error', error }] } } } }], () => 'svc')
+      .find((s) => s.incident)!.incident!
+
+  it('gives the status and the answer, scrubbed, and leaves the message alone', () => {
+    const got = failWith({ message: GENERIC, description: 'no quantity in order from jo@customer.example', httpCode: '500' })
+    expect(got.errorDetail).toBe('HTTP 500: no quantity in order from [email]')
+    expect(got.errorMessage).toBe(`n8n step "Save" failed: ${GENERIC}`)
+  })
+
+  it('gives whichever of the two there is, and only a real HTTP status', () => {
+    expect(failWith({ message: GENERIC, httpCode: 404 }).errorDetail).toBe('HTTP 404')
+    expect(failWith({ message: GENERIC, description: 'gone', httpCode: 'ECONNREFUSED' }).errorDetail).toBe('gone')
+  })
+
+  it('is absent when it adds nothing to the message', () => {
+    expect(failWith({ message: GENERIC })).not.toHaveProperty('errorDetail')
+    expect(failWith({ message: '500 no quantity', description: 'no quantity', httpCode: '500' })).not.toHaveProperty('errorDetail')
+    expect(failWith({ message: GENERIC, description: '  ', httpCode: null })).not.toHaveProperty('errorDetail')
+  })
+
+  it('is on a failed execution with no failed step too', () => {
+    const [signal] = mapExecutionsToSignals([{ id: '8', workflowId: 'w', status: 'crashed', data: { resultData: { error: { message: GENERIC, description: 'out of memory' } } } }], () => 'svc')
+    expect(signal?.incident?.errorDetail).toBe('out of memory')
   })
 })

@@ -292,6 +292,18 @@ export interface ServerTarget extends ResolvedBaseUrl {
 }
 
 /**
+ * The directory whose project this server serves (ADR-321): the agent's project
+ * directory when the client names it, else the process's cwd. Claude Code sets
+ * `CLAUDE_PROJECT_DIR` in every MCP server it spawns, whatever cwd it starts the
+ * process in, so a server registered once in the user's config still serves the
+ * session's own project.
+ */
+export function projectDirOf(env: NodeJS.ProcessEnv = process.env): string {
+  const dir = env.CLAUDE_PROJECT_DIR
+  return dir && dir.length > 0 ? dir : process.cwd()
+}
+
+/**
  * What this MCP server talks to, resolved once at start the way the CLI resolves
  * (core project-resolve.ts, ADR-273): an env pin or NEAT_PROFILE, NEAT_PROJECT,
  * the nearest .neat/project.json above the cwd, a legacy registration, else
@@ -302,7 +314,7 @@ export interface ServerTarget extends ResolvedBaseUrl {
  */
 export function resolveServerTarget(
   env: NodeJS.ProcessEnv = process.env,
-  cwd: string = process.cwd(),
+  cwd: string = projectDirOf(env),
 ): ServerTarget {
   const t = env.NEAT_AUTH_TOKEN
   const envToken = t && t.length > 0 ? t : undefined
@@ -332,6 +344,29 @@ export function resolveServerTarget(
     // A resolved-but-unreachable project (daemon down, or hosted + not logged in)
     // carries its own §6 line; only a truly unresolved target falls back to the
     // `(none)` line. So neat://status and every tool error still name the project.
-    return { url: DEFAULT_BASE_URL, source: 'unresolved', line: err.line ?? UNRESOLVED_LINE, notices: [], error: err.message }
+    // No project at all: name the running ones and how to aim at one (ADR-321).
+    const error = err.line ? err.message : unresolvedProjectHint(err.message)
+    return { url: DEFAULT_BASE_URL, source: 'unresolved', line: err.line ?? UNRESOLVED_LINE, notices: [], error }
   }
+}
+
+// How an agent reaches the right project (ADR-321): the MCP server serves the project
+// its session starts in, so the fix is where the session starts, or naming the project.
+// Never a pinned address, which would send every repo to one daemon.
+export const PROJECT_FIX =
+  'Fix: start the agent session from the project\'s directory (the MCP server serves the project it starts in), ' +
+  'or set NEAT_PROJECT=<name> in mcpServers.neat.env to name one'
+
+/**
+ * The error for a server that resolved no project (ADR-321, ADR-273 rule 5): the
+ * resolver's reason, the projects whose daemons are running, and how to aim at one.
+ * Never a silent route to some running daemon.
+ */
+export function unresolvedProjectHint(reason: string): string {
+  const live = liveDaemons()
+  const running =
+    live.length > 0
+      ? ` Running: ${live.map((d) => d.record.project).join(', ')}.`
+      : ' No NEAT daemon is running; start one with `npx neat.is` in the project directory.'
+  return `${reason.split('\n')[0]}${running} ${PROJECT_FIX}, then restart the agent session.`
 }

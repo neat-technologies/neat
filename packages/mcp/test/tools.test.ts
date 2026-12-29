@@ -1175,6 +1175,176 @@ describe('checkPolicies — soft guardrail (applicableTo, ADR-108)', () => {
   })
 })
 
+// One policy tool (ADR-297 decision 8, policy-tools.md): authored: true reads the authored
+// policy set and its sources from GET /policies, in place of the old policy_read.
+describe('checkPolicies with authored (the authored set and its sources)', () => {
+  const owners = { id: 'svc-owner', name: 'services declare an owner', severity: 'critical', onViolation: 'block', rule: { type: 'ownership', nodeType: 'ServiceNode', field: 'owner' } }
+  const usersApi = { id: 'users-api', name: 'users implements its spec', severity: 'error', rule: { type: 'openapi', spec: 'services/users/openapi.yaml' } }
+  const billingApi = { id: 'billing-api', name: 'billing implements its spec', severity: 'warning', rule: { type: 'openapi', spec: 'billing.yaml' } }
+  const noSources = { specs: [], errors: [], skipped: [] }
+
+  it('lists each authored policy from GET /policies and points violations and node rules elsewhere', async () => {
+    const { client, capture } = clientFor({ '/policies': { version: 1, policies: [owners], sources: noSources } })
+    const res = await checkPolicies(client, { authored: true })
+    expect(res.isError).toBeFalsy()
+    const text = res.content[0].text
+    expect(text).toContain('1 authored policy (policy.json)')
+    expect(text).toContain('[critical/block] svc-owner (ownership): services declare an owner')
+    expect(text).toContain('check_policies with no argument')
+    expect(text).toContain('applicableTo')
+    expect(text).not.toContain('Sources:')
+    expect(capture.paths).toEqual(['/policies'])
+  })
+
+  it('lists the sources: each named spec with its owner, operation count and the rules naming it', async () => {
+    const { client } = clientFor({
+      '/policies': {
+        version: 1,
+        policies: [owners, usersApi],
+        sources: { specs: [{ file: 'services/users/openapi.yaml', service: 'users', policies: ['users-api'], loaded: true, operations: 2 }], errors: [], skipped: [{ file: 'services/users/openapi.yaml', message: 'remote $ref skipped' }] },
+      },
+    })
+    const text = (await checkPolicies(client, { authored: true })).content[0].text
+    expect(text).toContain('2 authored policies (policy.json).')
+    expect(text).toContain('users-api (openapi spec services/users/openapi.yaml)')
+    expect(text).toContain('Sources:\n  • services/users/openapi.yaml, owned by users: loaded, 2 operations; named by users-api')
+    expect(text).toContain('Skipped parts:\n  • services/users/openapi.yaml: remote $ref skipped')
+    expect(text).not.toContain('failed to load')
+  })
+
+  it('names a spec that failed to load as an error, never leaves it out', async () => {
+    const { client } = clientFor({
+      '/policies': {
+        version: 1,
+        policies: [usersApi],
+        sources: { specs: [{ file: 'services/users/openapi.yaml', policies: ['users-api'], loaded: false }], errors: [{ file: 'services/users/openapi.yaml', message: 'services/users/openapi.yaml: no such file' }], skipped: [] },
+      },
+    })
+    const text = (await checkPolicies(client, { authored: true })).content[0].text
+    expect(text).toContain('1 OpenAPI spec a policy names failed to load')
+    expect(text).toContain('services/users/openapi.yaml: FAILED TO LOAD; named by users-api')
+    expect(text).toContain('Load errors:\n  • services/users/openapi.yaml: services/users/openapi.yaml: no such file')
+  })
+
+  it('lists a discovered spec no rule names as not evaluated, and does not count it as a failed policy spec', async () => {
+    const { client } = clientFor({
+      '/policies': {
+        version: 1,
+        policies: [usersApi],
+        sources: {
+          specs: [
+            { file: 'services/users/openapi.yaml', service: 'users', policies: ['users-api'], loaded: true, operations: 2 },
+            { file: 'services/users/admin.yaml', service: 'users', policies: [], loaded: true, operations: 1 },
+            { file: 'legacy/api.yaml', policies: [], loaded: false },
+          ],
+          errors: [{ file: 'legacy/api.yaml', message: 'legacy/api.yaml: swagger 2.0 is not read; only OpenAPI 3.0 and 3.1 are read' }],
+          skipped: [],
+        },
+      },
+    })
+    const text = (await checkPolicies(client, { authored: true })).content[0].text
+    expect(text).toContain('1 authored policy (policy.json).')
+    expect(text).toContain('2 discovered OpenAPI specs no rule names are listed and not evaluated')
+    expect(text).not.toContain('failed to load, so')
+    expect(text).toContain('  • services/users/admin.yaml, owned by users: loaded, 1 operation; discovered, named by no rule, so not evaluated')
+    expect(text).toContain('  • legacy/api.yaml: FAILED TO LOAD; discovered, named by no rule, so not evaluated')
+    expect(text).toContain('Load errors:\n  • legacy/api.yaml: legacy/api.yaml: swagger 2.0 is not read')
+    expect(text).not.toContain('named by \n')
+    expect(text).not.toMatch(/named by ;|named by $/m)
+  })
+
+  it('lists the discovered specs when no policy is authored, and leaves them out of a one-policy read', async () => {
+    const { client } = clientFor({
+      '/policies': {
+        version: 1,
+        policies: [],
+        sources: { specs: [{ file: 'openapi.yaml', policies: [], loaded: true, operations: 3 }], errors: [], skipped: [] },
+      },
+    })
+    const text = (await checkPolicies(client, { authored: true })).content[0].text
+    expect(text).toContain('No policies are authored for this project')
+    expect(text).toContain('1 discovered OpenAPI spec no rule names is listed and not evaluated')
+    expect(text).toContain('Sources:\n  • openapi.yaml: loaded, 3 operations; discovered, named by no rule, so not evaluated')
+    const one = (await checkPolicies(client, { authored: true, scope: { policyId: 'users-api' } })).content[0].text
+    expect(one).toContain('No authored policy has the id users-api')
+    expect(one).not.toContain('openapi.yaml')
+  })
+
+  it('reports a policy file the daemon cannot parse as an error, never as an empty set', async () => {
+    const client: HttpClient = {
+      async get<T>(): Promise<T> {
+        throw new HttpError(400, 'policy.json failed to parse')
+      },
+    }
+    const res = await checkPolicies(client, { authored: true })
+    expect(res.isError).toBe(true)
+    expect(res.content[0].text).toContain("No policy was read, because the policy file can't be read: policy.json failed to parse")
+    expect(res.content[0].text).not.toContain('No policies are authored')
+  })
+
+  it('says when no policies are authored', async () => {
+    const { client } = clientFor({ '/policies': { version: 1, policies: [], sources: noSources } })
+    expect((await checkPolicies(client, { authored: true })).content[0].text).toContain('No policies are authored')
+  })
+
+  it('narrows to one policy, and only its sources, with scope { policyId }', async () => {
+    const { client } = clientFor({
+      '/policies': {
+        version: 1,
+        policies: [owners, usersApi, billingApi],
+        sources: {
+          specs: [
+            { file: 'services/users/openapi.yaml', service: 'users', policies: ['users-api'], loaded: true, operations: 1 },
+            { file: 'billing.yaml', policies: ['billing-api'], loaded: false },
+          ],
+          errors: [{ file: 'billing.yaml', message: 'billing.yaml: no such file' }],
+          skipped: [],
+        },
+      },
+    })
+    const text = (await checkPolicies(client, { authored: true, scope: { policyId: 'users-api' } })).content[0].text
+    expect(text).toContain('1 authored policy')
+    expect(text).toContain('users-api')
+    expect(text).toContain('loaded, 1 operation;')
+    expect(text).not.toContain('billing')
+    expect(text).not.toContain('svc-owner')
+    const missing = (await checkPolicies(client, { authored: true, scope: { policyId: 'nope' } })).content[0].text
+    expect(missing).toContain('No authored policy has the id nope')
+  })
+
+  it('reads an older daemon that serves the file without its sources', async () => {
+    const { client } = clientFor({ '/policies': { version: 1, policies: [owners] } })
+    const res = await checkPolicies(client, { authored: true })
+    expect(res.isError).toBeFalsy()
+    expect(res.content[0].text).toContain('svc-owner')
+  })
+
+  it('takes precedence over the violation read and the dry-run, and yields to applicableTo', async () => {
+    const { client, capture } = postClientFor(
+      {
+        '/projects/alpha/policies': { version: 1, policies: [owners], sources: noSources },
+        [`/projects/alpha/policies/applicable?node=${encodeURIComponent('service:x')}`]: { node: 'service:x', applicable: [] },
+      },
+      {},
+    )
+    const authored = await checkPolicies(client, {
+      project: 'alpha',
+      authored: true,
+      hypotheticalAction: { kind: 'promote-frontier', frontierId: 'frontier:x:1' },
+    })
+    expect(authored.content[0].text).toContain('svc-owner')
+    expect(capture.calls).toEqual([])
+    const applicable = await checkPolicies(client, { project: 'alpha', authored: true, applicableTo: 'service:x' })
+    expect(applicable.content[0].text).toContain('No policies apply to service:x')
+  })
+
+  it('surfaces a transport error as isError', async () => {
+    const res = await checkPolicies(errorClient(new Error('connect ECONNREFUSED')), { authored: true })
+    expect(res.isError).toBe(true)
+    expect(res.content[0].text).toContain('ECONNREFUSED')
+  })
+})
+
 describe('neatListUninstrumented', () => {
   it('lists libraries needing instrumentation with their registry package', async () => {
     const { client, getCapture } = postClientFor(
@@ -2029,7 +2199,9 @@ describe('getIncidentCard', () => {
       },
     })
     const text = (await getIncidentCard(client, { nodeId: 'service:cart' })).content[0].text
-    expect(text).toContain(`service:cart: ${reason}`)
+    // Said plainly, not as the card's reason string (#2271).
+    expect(text).toContain('no failure recorded for service:cart yet; what follows is what the graph says about it')
+    expect(text).not.toContain(reason)
     expect(text).toContain('root cause: database:cart-db')
     expect(text).not.toMatch(/\bnull\b/)
     // It claims only its chain's provenance, never an observed incident.
@@ -2059,6 +2231,21 @@ describe('deploy context from the workload node (ADR-243)', () => {
     const text = (await getIncidentHistory(client, { nodeId: svc })).content[0].text
     expect(text).toContain('deploy: crash-loop CrashLoopBackOff restarts=6')
     expect(text).toContain('NEO4J_PRODUCT_DATABASE_ENDPOINT=master-neo4j-productdb:7979')
+  })
+
+  it('get_incident_history and get_incident_card quote what the failing system said, on one line', async () => {
+    const errorDetail = 'HTTP 500: no quantity\nin order'
+    const { client } = clientFor({
+      [`/incidents/${svc}?limit=20`]: { count: 1, total: 1, events: [{ ...crash, errorDetail }] },
+      [`/graph/node/${svc}`]: { node: { id: svc, type: 'ServiceNode', name: 'recommendation' } },
+      [`/graph/incident-card/${svc}`]: {
+        kind: 'incident', id: crash.id, at: crash.timestamp, incidentKind: 'connector', service: 'recommendation',
+        affectedNode: svc, message: crash.errorMessage, detail: errorDetail, locus: null, rootCause: null, headline: 'h',
+      },
+    })
+    const line = 'the failing system said: "HTTP 500: no quantity in order"'
+    expect((await getIncidentHistory(client, { nodeId: svc })).content[0].text).toContain(line)
+    expect((await getIncidentCard(client, { nodeId: svc })).content[0].text).toContain(line)
   })
 
   it('get_incident_card renders the card deployContext it used to drop', async () => {

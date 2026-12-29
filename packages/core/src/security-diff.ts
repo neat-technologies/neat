@@ -7,11 +7,14 @@ import { NodeType } from '@neat.is/types'
 import { inventoryFromGraph, loadAdvisorySnapshot, matchAdvisories } from './advisories/index.js'
 import type { InventoryItem } from './advisories/index.js'
 import { extractFromDirectory } from './extract.js'
+import { requireEveryPattern } from './extract/errors.js'
+import { dependencyFileLimit, gapNote, isDependencyFile, packageGaps } from './extract/dependencies/coverage.js'
 import { makeGraph, type NeatGraph } from './graph.js'
 import { buildSecurityCards, isImportedDependency, rankSecurityCards, reconcileSecurityCards } from './security-card.js'
-import { loadMatchedCode, type LoadDependencyCode } from './security-scan.js'
+import { loadMatchedCode, unknownVersionsOf, type LoadDependencyCode } from './security-scan.js'
 import { loadMatchedDependencyCode } from './dependency-code-loop.js'
 import { setCheckoutSubdir } from './extract/scan-guard.js'
+import { forgetTree, linkStaysInside, markWrittenFromTree, removeLinksLeaving } from './copy-links.js'
 
 // scan_diff (security-card.md §6): the known vulnerabilities a change introduced,
 // removed and left in place. It is the check behind "the fix removed the CVE and
@@ -52,9 +55,10 @@ function ordered(entries: SecurityDiffEntry[], side: Side): SecurityDiffEntry[] 
  * of a package in one service, the most exposed card stands for it.
  *
  * - `introduced`: a finding after (`imported` or above) that wasn't one before,
- *   including a package that was only in the lockfile and is now imported.
+ *   including a package that was only in the lockfile and is now imported, or whose
+ *   affected n8n node a workflow step now uses.
  * - `removed`: a finding before that isn't one after, whether the package went,
- *   moved to an unaffected version, or is no longer imported.
+ *   moved to an unaffected version, or is no longer imported or used.
  * - `stillPresent`: a finding on both sides.
  * - `context`: matches that are only in the lockfile, appearing or going.
  */
@@ -132,6 +136,11 @@ export async function scanDiffGraphs(
     errors: loaded.errors,
     base: { ref: refs.base, inventory: invB.length },
     head: { ref: refs.head, inventory: invA.length },
+    // What the head doesn't pin can't be matched, so the diff says so (dependency-inventory.md §3).
+    ...((): { unknownVersions?: ReturnType<typeof unknownVersionsOf> } => {
+      const u = unknownVersionsOf(after, opts.service)
+      return u.length > 0 ? { unknownVersions: u } : {}
+    })(),
   }
   if (!loaded.snapshot) {
     return { ...head, asOf: null, introduced: [], removed: [], stillPresent: [], context: { introduced: [], removed: [] } }
@@ -149,6 +158,7 @@ export async function scanDiffGraphs(
   return { ...head, asOf: snapshot.asOf, ...diffSecurityCards(await cardsOf(before, invB), await cardsOf(after, invA)) }
 }
 
+// A large workspace's lockfile goes past that, so those have a limit of their own.
 const MAX_BLOB_BYTES = 2 * 1024 * 1024
 
 // Where a checkout's git data is. A linked worktree (`git worktree add`) has a
@@ -205,6 +215,11 @@ export async function mergeBaseOf(repoRoot: string, a: string, b: string): Promi
   return bases[0] ?? null
 }
 
+/** Whether `head` contains the commit `base`. False when this repository can't tell, as in a shallow clone. */
+export async function holdsCommit(repoRoot: string, head: string, base: string): Promise<boolean> {
+  return (await mergeBaseOf(repoRoot, base, head).catch(() => null)) === base
+}
+
 async function resolveIn(repo: Repo, rev: string): Promise<string> {
   const m = /^(.*?)((?:~\d*|\^)*)$/.exec(rev.trim())!
   const name = m[1]!
@@ -224,10 +239,78 @@ async function resolveIn(repo: Repo, rev: string): Promise<string> {
 
 /**
  * Write the tree of `ref` under `subdir` of the repository at `repoRoot` into
- * `outDir`, from the local object store (no network). Blobs over 2MB are left
- * out; extraction doesn't read them.
+ * `outDir`, from the local object store (no network). Blobs over 2MB (8 or 64MB
+ * for a lockfile or a manifest) are left out and reported. A symbolic link stays a link,
+ * unfollowed, and one that leads out isn't made. With `full` (a sandboxed gate run, whose
+ * tests and build read the checkout as git has it, sandbox-qa.md section 1),
+ * every blob is written whatever its size (neat#2375).
  */
-export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string): Promise<void> {
+/** The most a `full` copy may hold: generous for a real repository, bounded for the worker's disk. */
+export const FULL_COPY_MAX_BYTES = 2 * 1024 * 1024 * 1024
+
+/** A `full` copy that would pass FULL_COPY_MAX_BYTES. Nothing is used from a copy that threw it. */
+export class CopyTooLargeError extends Error {
+  constructor(readonly limitBytes: number) {
+    super(`the checkout is over ${Math.round(limitBytes / (1024 * 1024))} MB, more than the sandbox copies`)
+  }
+}
+
+/** What a `full` copy left out: symbolic links whose target is absolute or resolves outside the copy. */
+export interface MaterializeReport {
+  linksLeftOut: string[]
+  /** Those links and the blobs over the size limit, by path, with their object ids. */
+  leftOut: Map<string, string>
+}
+
+// Make `dir` (inside `root`) with no component a symbolic link, so nothing is written through one.
+async function mkdirNoLinks(root: string, dir: string, made: Set<string>): Promise<void> {
+  if (made.has(dir)) return
+  const rel = path.relative(root, dir)
+  let at = root
+  for (const part of rel === '' ? [] : rel.split(path.sep)) {
+    at = path.join(at, part)
+    if (made.has(at)) continue
+    // The walk writes in parallel, so another writer may make the same directory first: whoever
+    // made it, what stands there is checked after the attempt, never assumed.
+    await fs.mkdir(at).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== 'EEXIST') throw e
+    })
+    const st = await fs.lstat(at)
+    if (st.isSymbolicLink()) throw new Error(`refusing to write through a link at ${path.relative(root, at)}`)
+    if (!st.isDirectory()) throw new Error(`${path.relative(root, at)} is not a directory`)
+    made.add(at)
+  }
+}
+
+// The object id of the left-out file the link at `rel` leads to, through other links, or undefined.
+async function leftOutBehind(outDir: string, rel: string, targets: ReadonlyMap<string, string>, leftOut: ReadonlyMap<string, string>): Promise<string | undefined> {
+  const root = await fs.realpath(outDir)
+  let at = rel
+  for (let hops = 0; hops < 40; hops++) {
+    const target = targets.get(at)
+    if (target === undefined) return leftOut.get(at)
+    const from = await fs.realpath(path.join(root, path.dirname(at))).catch(() => null)
+    const dir = from === null ? null : await fs.realpath(`${from}/${path.dirname(target)}`).catch(() => null)
+    if (dir === null) return undefined
+    at = path.relative(root, path.join(dir, path.basename(target))).split(path.sep).join('/')
+  }
+  return undefined
+}
+
+export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string, opts: { full?: boolean; maxBytes?: number } = {}): Promise<MaterializeReport> {
+  const report: MaterializeReport = { linksLeftOut: [], leftOut: new Map() }
+  const maxBytes = opts.maxBytes ?? FULL_COPY_MAX_BYTES
+  let total = 0
+  const made = new Set<string>()
+  const links: string[] = []
+  const targets = new Map<string, string>()
+  const ids = new Map<string, string>()
+  // Two names that differ only in case are one file on some disks. Extraction's copy has the first, and says so.
+  const taken = (rel: string) => (e: NodeJS.ErrnoException): void => {
+    if (opts.full || e.code !== 'EEXIST') throw e
+    report.leftOut.set(rel, ids.get(rel)!)
+  }
+  await fs.mkdir(outDir, { recursive: true })
   setCheckoutSubdir(subdir)
   const repo = await openRepo(repoRoot)
   const oid = await resolveIn(repo, ref)
@@ -243,13 +326,44 @@ export async function materializeRef(repoRoot: string, ref: string, subdir: stri
       if ((await entry.type()) !== 'blob') return true
       if (prefix && !filepath.startsWith(prefix)) return null
       const content = await entry.content()
-      if (!content || content.byteLength > MAX_BLOB_BYTES) return null
-      const dest = path.join(outDir, ...filepath.slice(prefix.length).split('/'))
-      await fs.mkdir(path.dirname(dest), { recursive: true })
-      await fs.writeFile(dest, content)
+      if (!content) return null
+      const rel = filepath.slice(prefix.length)
+      const dest = path.join(outDir, ...rel.split('/'))
+      ids.set(rel, await entry.oid())
+      if (!opts.full && content.byteLength > (isDependencyFile(rel) ? dependencyFileLimit(rel) : MAX_BLOB_BYTES)) {
+        report.leftOut.set(rel, ids.get(rel)!)
+        return null
+      }
+      total += content.byteLength
+      if (opts.full && total > maxBytes) throw new CopyTooLargeError(maxBytes)
+      await mkdirNoLinks(outDir, path.dirname(dest), made)
+      const mode = await entry.mode()
+      if (mode === 0o120000) {
+        const target = Buffer.from(content).toString('utf8')
+        // A link that leaves the copy is never made: host-side reads of the copy can't be led out of it.
+        if (linkStaysInside(rel, target)) {
+          await fs.symlink(target, dest).then(() => {
+            links.push(rel)
+            targets.set(rel, target)
+          }, taken(rel))
+        } else report.linksLeftOut.push(rel)
+        return null
+      }
+      // wx: never write over, or through, anything already there.
+      await fs.writeFile(dest, content, { flag: 'wx', mode: mode === 0o100755 ? 0o755 : 0o644 }).catch(taken(rel))
       return null
     },
   })
+  report.linksLeftOut.push(...(await removeLinksLeaving(outDir, links)))
+  for (const rel of report.linksLeftOut) report.leftOut.set(rel, ids.get(rel)!)
+  // A link to a file that was left out has nothing to read either, so it is left out as that file is.
+  if (report.leftOut.size > 0) {
+    for (const rel of links) {
+      const id = await leftOutBehind(outDir, rel, targets, report.leftOut)
+      if (id !== undefined) report.leftOut.set(rel, id)
+    }
+  }
+  return report
 }
 
 /**
@@ -270,23 +384,30 @@ export async function scanDiffLocal(
   const name = path.basename(path.resolve(scanPath))
   try {
     const baseDir = path.join(tmp, 'base', name)
-    await materializeRef(repoRoot, refs.base, subdir, baseDir)
+    const copy = async (ref: string, dir: string): Promise<void> => {
+      const r = await materializeRef(repoRoot, ref, subdir, dir)
+      markWrittenFromTree(dir, r.linksLeftOut, r.leftOut)
+    }
+    await copy(refs.base, baseDir)
     let headDir = path.resolve(scanPath)
     if (refs.head) {
       headDir = path.join(tmp, 'head', name)
-      await materializeRef(repoRoot, refs.head, subdir, headDir)
+      await copy(refs.head, headDir)
     }
     const before = makeGraph()
     const after = makeGraph()
-    await extractFromDirectory(before, baseDir, { announce: false, scope: 'security' })
-    await extractFromDirectory(after, headDir, { announce: false, scope: 'security' })
+    const baseRead = requireEveryPattern(await extractFromDirectory(before, baseDir, { announce: false, scope: 'security' }))
+    const headRead = requireEveryPattern(await extractFromDirectory(after, headDir, { announce: false, scope: 'security' }))
     // Each side reads dependency code from its own tree. A side materialized from
     // git carries no installed packages, so its cards say the package isn't
     // installed rather than borrowing another tree's copy.
     const dirOf = new Map([[before, baseDir], [after, headDir]])
     const loadDependencyCode: LoadDependencyCode = (g, ids, callees) => loadMatchedDependencyCode(g, dirOf.get(g)!, ids, opts.env, callees)
-    return await scanDiffGraphs(before, after, { base: refs.base, head: refs.head ?? 'working tree' }, { loadDependencyCode, ...opts })
+    const diff = await scanDiffGraphs(before, after, { base: refs.base, head: refs.head ?? 'working tree' }, { loadDependencyCode, ...opts })
+    const packagesUnknown = gapNote(packageGaps(baseRead, headRead))
+    return packagesUnknown ? { ...diff, packagesUnknown } : diff
   } finally {
+    forgetTree(tmp)
     await fs.rm(tmp, { recursive: true, force: true })
   }
 }

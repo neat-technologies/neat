@@ -19,7 +19,7 @@ import {
   fetchErroredBuilds,
 } from './client.js'
 import { buildEventTime, mapBuildsToSignals } from './map.js'
-import { createEasResolveTarget } from './resolve.js'
+import { createEasResolveTarget, inferExpoService } from './resolve.js'
 import { readEasCredentials, type EasBuild, type EasConnectorConfig } from './types.js'
 
 export * from './client.js'
@@ -61,6 +61,8 @@ export class EasConnector implements ObservedConnector {
     // URLs so poll() never needs a real account. Production leaves it undefined
     // and the connector uses the global fetch (through the junction for the API).
     private readonly fetchImpl?: typeof fetch,
+    // The Expo app's service from the graph, for a connection that names none (hosted).
+    private readonly inferService?: () => string | undefined,
   ) {}
 
   async poll(ctx: ConnectorContext): Promise<ObservedSignal[]> {
@@ -68,7 +70,7 @@ export class EasConnector implements ObservedConnector {
     // The mapped NEAT service, or the app id when unmapped (stays coarse, and a
     // native-phase incident then drops honestly since there's no extracted
     // service to land on — connector-config.md §7.1).
-    const serviceName = this.config.serviceName ?? this.config.appId
+    const serviceName = this.config.serviceName ?? this.inferService?.() ?? this.config.appId
     const maxLookbackMs = this.config.maxLookbackMs ?? DEFAULT_MAX_LOOKBACK_MS
     const sinceIso = boundedSinceIso(ctx.since, new Date(), maxLookbackMs)
 
@@ -98,7 +100,7 @@ export function createEasConnector(
   fetchImpl?: typeof fetch,
 ): { connector: ObservedConnector; resolveTarget: ResolveConnectorTarget } {
   return {
-    connector: new EasConnector(config, fetchImpl),
+    connector: new EasConnector(config, fetchImpl, () => inferExpoService(graph)),
     resolveTarget: createEasResolveTarget(graph),
   }
 }

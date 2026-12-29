@@ -8,11 +8,15 @@ import {
   type PolicyStatusResponse,
   type PolicyStatusRow,
   type PolicyViolation,
+  type PoliciesResponse,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import path from 'node:path'
-import { evaluateAllPolicies, loadPolicySpecs, resolveOnViolation } from './policy.js'
-import type { OpenApiSpec } from './openapi.js'
+import { loadPolicySpecs, resolveOnViolation } from './policy.js'
+import { evaluatePolicySet, type MergedPolicySet, type PolicySet } from './policy-union.js'
+import { normalizeSpecPath, type OpenApiSpecError } from './openapi.js'
+import { specOwner } from './spec-divergences.js'
+import { discoveredSpecSets, discoveredSpecsUnder, type DiscoveredSpec } from './spec-sources.js'
 import { mutationCount } from './ref-registry.js'
 
 // Policy reads answer with the violations the live graph has now (policy-evaluation.md,
@@ -20,10 +24,31 @@ import { mutationCount } from './ref-registry.js'
 // under bare `neat` nothing writes. The answer is cached on the graph's mutation count and
 // a hash of the policy file, so a read between changes costs one comparison.
 
-/** The loaded policy sources: the parsed `policy.json`, or why it couldn't be read. */
+/**
+ * The loaded policy sources: the parsed `policy.json`, or why it couldn't be read. On a
+ * hosted project, the merged set of the bound repos (policy-union.ts): `units` is how it
+ * evaluates, `declared` each repo's own policies, `origins` the repos behind each id.
+ */
 export type PolicySources =
-  | { ok: true; policies: Policy[]; hash: string; specs?: ReadonlyMap<string, OpenApiSpec> }
+  | ({
+      ok: true
+      hash: string
+      declared?: Array<{ repo: string; policies: Policy[] }>
+      origins?: Record<string, string[]>
+    } & PolicySet)
   | { ok: false; error: string; details: string }
+
+/**
+ * A hosted project's merged set as a policy read takes it. A spec that failed to load is
+ * an error on the read, as it is for a local policy.json (policy-schema.md, Validation).
+ */
+export function mergedPolicySources(set: MergedPolicySet): PolicySources {
+  if (!set.ok) return { ok: false, error: set.error, details: set.details }
+  if (set.specErrors.length > 0) {
+    return { ok: false, error: 'an OpenAPI spec a policy names failed to load', details: set.specErrors.join('; ') }
+  }
+  return { ok: true, policies: set.policies, units: set.units, hash: set.hash, declared: set.declared, origins: set.origins }
+}
 
 /**
  * Read and parse `policy.json`. No path, or no file, is an empty set of policies. A file
@@ -31,12 +56,34 @@ export type PolicySources =
  * one, never as "no violations".
  */
 export async function readPolicySources(policyPath: string | null | undefined): Promise<PolicySources> {
-  if (!policyPath) return { ok: true, policies: [], hash: '' }
+  const file = await readPolicyJson(policyPath)
+  if (!file.ok) return file
+  const { policies, raw } = file
+  // No path, or no file: no policies, and the empty hash.
+  if (!policyPath || raw === '') return { ok: true, policies, hash: '' }
+  const hash = createHash('sha256').update(raw)
+  if (!policies.some((p) => p.rule.type === 'openapi')) return { ok: true, policies, hash: hash.digest('hex') }
+  // The OpenAPI specs the `openapi` rules name (ADR-297). One that can't be read is an
+  // error on this read, never an empty set of violations (policy-schema.md, Validation).
+  // The parsed specs join the hash, so editing a spec moves the cache.
+  const named = await loadPolicySpecs(policies, path.dirname(policyPath))
+  if (named.errors.length > 0) {
+    return { ok: false, error: 'an OpenAPI spec a policy names failed to load', details: named.errors.map((e) => e.message).join('; ') }
+  }
+  for (const file of [...named.specs.keys()].sort()) hash.update(`\0${file}\0${JSON.stringify(named.specs.get(file))}`)
+  return { ok: true, policies, hash: hash.digest('hex'), specs: named.specs }
+}
+
+/** `policy.json` parsed, with its text; no path or no file is no policies and empty text. */
+async function readPolicyJson(
+  policyPath: string | null | undefined,
+): Promise<{ ok: true; policies: Policy[]; raw: string } | { ok: false; error: string; details: string }> {
+  if (!policyPath) return { ok: true, policies: [], raw: '' }
   let raw: string
   try {
     raw = await fs.readFile(policyPath, 'utf8')
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, policies: [], hash: '' }
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, policies: [], raw: '' }
     return { ok: false, error: 'policy.json could not be read', details: (err as Error).message }
   }
   let json: unknown
@@ -49,18 +96,140 @@ export async function readPolicySources(policyPath: string | null | undefined): 
   if (!parsed.success) {
     return { ok: false, error: 'policy.json failed to parse', details: parsed.error.message }
   }
-  const policies = parsed.data.policies
-  const hash = createHash('sha256').update(raw)
-  if (!policies.some((p) => p.rule.type === 'openapi')) return { ok: true, policies, hash: hash.digest('hex') }
-  // The OpenAPI specs the `openapi` rules name (ADR-297). One that can't be read is an
-  // error on this read, never an empty set of violations (policy-schema.md, Validation).
-  // The parsed specs join the hash, so editing a spec moves the cache.
-  const named = await loadPolicySpecs(policies, path.dirname(policyPath))
-  if (named.errors.length > 0) {
-    return { ok: false, error: 'an OpenAPI spec a policy names failed to load', details: named.errors.map((e) => e.message).join('; ') }
+  return { ok: true, policies: parsed.data.policies, raw }
+}
+
+/** `GET /policies`: a hosted project adds `repos`, each bound repo's policies as declared. */
+export type AuthoredPolicies = PoliciesResponse & { repos?: Array<{ repo: string; policies: Policy[] }> }
+
+/**
+ * The authored policy set and its sources, as `GET /policies` serves them (policy-tools.md,
+ * ADR-297 decision 8): the parsed `policy.json`, then each OpenAPI spec, named by an
+ * `openapi` rule or discovered under the project root, with its owner, the rules naming
+ * it, whether it loaded and its operation count, and the load errors and skipped parts.
+ * The named specs come first, read as the policies naming them read them; then the
+ * discovered ones no rule names, from the set extraction kept, with `policies: []`.
+ * Listing one evaluates nothing (policy-schema.md, only named specs count). A spec that
+ * fails to load is listed with its error, since this is the read that names the sources;
+ * a `policy.json` that fails to parse is an error, never an empty set. On a hosted project
+ * (`hosted`, the slot's merged set) it answers from the bound repos instead, as
+ * `hostedAuthoredPolicies` says, and a set in error is that error.
+ */
+export async function readAuthoredPolicies(
+  policyPath: string | null | undefined,
+  graph: NeatGraph,
+  hosted?: () => MergedPolicySet,
+): Promise<{ ok: true; body: AuthoredPolicies } | { ok: false; error: string; details: string }> {
+  if (hosted) {
+    const set = hosted()
+    if (!set.ok) return { ok: false, error: set.error, details: set.details }
+    return { ok: true, body: hostedAuthoredPolicies(set, graph) }
   }
-  for (const file of [...named.specs.keys()].sort()) hash.update(`\0${file}\0${JSON.stringify(named.specs.get(file))}`)
-  return { ok: true, policies, hash: hash.digest('hex'), specs: named.specs }
+  const file = await readPolicyJson(policyPath)
+  if (!file.ok) return file
+  const { policies } = file
+  const sources: PoliciesResponse['sources'] = { specs: [], errors: [], skipped: [] }
+  if (!policyPath) return { ok: true, body: { version: 1, policies, sources } }
+  const root = path.dirname(policyPath)
+  const namedBy = namedSpecs(policies)
+  if (namedBy.size > 0) {
+    const named = await loadPolicySpecs(policies, root)
+    for (const [spec, ids] of namedBy) {
+      const loaded = named.specs.get(spec)
+      const service = specOwner(graph, spec)
+      sources.specs.push({
+        file: spec,
+        ...(service !== undefined ? { service } : {}),
+        policies: ids,
+        loaded: loaded !== undefined,
+        ...(loaded ? { operations: loaded.operations.length } : {}),
+      })
+    }
+    sources.errors.push(...named.errors)
+    sources.skipped.push(...named.skipped)
+  }
+  addDiscovered(sources, discoveredSpecsUnder(graph, root), new Set(namedBy.keys()), {
+    fileAs: (file) => file,
+    scrub: (message) => message,
+    service: true,
+  })
+  return { ok: true, body: { version: 1, policies, sources } }
+}
+
+/**
+ * A hosted project's `GET /policies` (policy-tools.md, "A hosted project's sources, one
+ * merged list"): the merged policies, each repo's own, and one `sources` list. The merge
+ * lists each repo's named specs; after them come each repo's discovered specs that no rule
+ * of its own names, from the set its latest repo-sync pass kept under its source, every
+ * file as `owner/name:path` and with no `service`, like the named ones. The clone is gone,
+ * so nothing here names its directory.
+ */
+export function hostedAuthoredPolicies(
+  set: Extract<MergedPolicySet, { ok: true }>,
+  graph: NeatGraph,
+): AuthoredPolicies {
+  const sources: PoliciesResponse['sources'] = {
+    specs: [...set.sources.specs],
+    errors: [...set.sources.errors],
+    skipped: [...set.sources.skipped],
+  }
+  const sets = discoveredSpecSets(graph)
+  for (const { repo, policies } of set.declared) {
+    const found = sets.filter((s) => s.source === repo)
+    const named = new Set(namedSpecs(policies).keys())
+    for (const s of found) {
+      addDiscovered(sources, s.specs, named, {
+        fileAs: (file) => `${repo}:${file}`,
+        scrub: (message) => message.split(s.root).join('.'),
+        service: false,
+      })
+    }
+  }
+  return { version: 1, policies: set.policies, sources, repos: set.declared }
+}
+
+/** The specs a set of policies' `openapi` rules name, normalised, each with the ids naming it, in first-named order. */
+function namedSpecs(policies: readonly Policy[]): Map<string, string[]> {
+  const namedBy = new Map<string, string[]>()
+  for (const p of policies) {
+    if (p.rule.type !== 'openapi') continue
+    const spec = normalizeSpecPath(p.rule.spec)
+    namedBy.set(spec, [...(namedBy.get(spec) ?? []), p.id])
+  }
+  return namedBy
+}
+
+/**
+ * Append the discovered specs no rule names, once each and by path, with `policies: []`.
+ * A read that stopped puts its errors in `errors`; a read spec's skipped parts go in
+ * `skipped`. A named spec is already listed, as its rules read it, so it is left out here.
+ * `service` is false on a hosted project, whose sources name no owner (policy-tools.md).
+ */
+function addDiscovered(
+  sources: PoliciesResponse['sources'],
+  discovered: readonly DiscoveredSpec[],
+  named: ReadonlySet<string>,
+  opts: { fileAs: (file: string) => string; scrub: (message: string) => string; service: boolean },
+): void {
+  const { fileAs, scrub } = opts
+  const seen = new Set<string>()
+  const unnamed = discovered
+    .filter((d) => !named.has(normalizeSpecPath(d.file)))
+    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
+  const as = (e: OpenApiSpecError): { file: string; message: string } => ({ file: fileAs(e.file), message: scrub(e.message) })
+  for (const d of unnamed) {
+    if (seen.has(d.file)) continue
+    seen.add(d.file)
+    sources.specs.push({
+      file: fileAs(d.file),
+      ...(opts.service && d.service !== undefined ? { service: d.service } : {}),
+      policies: [],
+      loaded: d.spec !== null,
+      ...(d.spec ? { operations: d.spec.operations.length } : {}),
+    })
+    if (d.spec) sources.skipped.push(...d.errors.map(as))
+    else sources.errors.push(...d.errors.map(as))
+  }
 }
 
 export interface CurrentViolations {
@@ -77,13 +246,13 @@ const cache = new WeakMap<NeatGraph, { mutation: number; hash: string; result: C
  */
 export function currentPolicyViolations(
   graph: NeatGraph,
-  sources: { policies: Policy[]; hash: string; specs?: ReadonlyMap<string, OpenApiSpec> },
+  sources: PolicySet & { hash: string },
   now: () => number = Date.now,
 ): CurrentViolations {
   const mutation = mutationCount(graph)
   const hit = cache.get(graph)
   if (hit && hit.mutation === mutation && hit.hash === sources.hash) return hit.result
-  const violations = evaluateAllPolicies(graph, sources.policies, { now, ...(sources.specs ? { specs: sources.specs } : {}) }, 'all').sort((a, b) =>
+  const violations = evaluatePolicySet(graph, sources, { now }, 'all').sort((a, b) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   )
   const result = { violations, evaluatedAt: new Date(now()).toISOString() }
@@ -113,11 +282,15 @@ export function proofFor(run: GateRunRecord | null, policyId: string): PolicyPro
   return evidence.status === 'proven' ? 'proven' : 'unproven'
 }
 
-/** One status row per policy (policy-tools.md, `GET /policies/status`). */
+/**
+ * One status row per policy (policy-tools.md, `GET /policies/status`). `origins`, on a
+ * hosted project, names the repos that declare each policy, for the row's `source`.
+ */
 export function policyStatus(
   current: CurrentViolations,
   policies: Policy[],
   latestRun: GateRunRecord | null,
+  origins?: Record<string, string[]>,
 ): PolicyStatusResponse {
   const counts = new Map<string, number>()
   for (const v of current.violations) counts.set(v.policyId, (counts.get(v.policyId) ?? 0) + 1)
@@ -129,7 +302,7 @@ export function policyStatus(
       name: p.name,
       ruleType: p.rule.type,
       onViolation: resolveOnViolation(p),
-      source: 'policy.json',
+      source: origins?.[p.id]?.map((repo) => `${repo}:policy.json`).join(', ') || 'policy.json',
       status: violations > 0 ? 'fail' : 'pass',
       violations,
       evaluatedAt: current.evaluatedAt,

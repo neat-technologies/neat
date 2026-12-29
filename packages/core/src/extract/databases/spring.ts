@@ -1,7 +1,9 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parseAllDocuments } from 'yaml'
+import { recordExtractionError } from '../errors.js'
+import { parseAllYamlDocuments, TextLimitError } from '../../safe-parse.js'
 import { parseConnectionString, resolveEnvVar, type DbConfig } from './shared.js'
+import { closedSpans } from '../linear-scan.js'
 
 // Spring Boot datasources — the connection axis of Java, the sibling of
 // csharp.ts here and of calls/jpa.ts (the table axis). A Spring service names
@@ -51,7 +53,7 @@ function isProfileDocument(doc: unknown): boolean {
 
 function urlsFromYaml(text: string): string[] {
   const out: string[] = []
-  for (const d of parseAllDocuments(text)) {
+  for (const d of parseAllYamlDocuments(text)) {
     if (d.errors.length > 0) continue
     const doc = d.toJS() as unknown
     if (isProfileDocument(doc)) continue
@@ -79,15 +81,14 @@ function urlsFromProperties(text: string): string[] {
 async function resolvePlaceholders(serviceDir: string, value: string): Promise<string | null> {
   let out = ''
   let last = 0
-  const re = /\$\{([^}:]+)(?::([^}]*))?\}/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(value)) !== null) {
-    out += value.slice(last, m.index)
-    const fromEnv = await resolveEnvVar(serviceDir, m[1]!)
-    const resolved = fromEnv ?? m[2]
+  for (const { body, start, end } of closedSpans(value, /\$\{(?=[^}:])/g, '}')) {
+    out += value.slice(last, start)
+    const colon = body.indexOf(':')
+    const fromEnv = await resolveEnvVar(serviceDir, colon === -1 ? body : body.slice(0, colon))
+    const resolved = fromEnv ?? (colon === -1 ? undefined : body.slice(colon + 1))
     if (resolved === undefined) return null
     out += resolved
-    last = m.index + m[0].length
+    last = end
   }
   return out + value.slice(last)
 }
@@ -109,7 +110,8 @@ export async function parse(serviceDir: string): Promise<DbConfig[]> {
           if (!parsed || !parsed.host) continue
           out.push({ ...parsed, sourceFile: file, hostSource: 'config' })
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof TextLimitError) recordExtractionError('databases', file, err)
         continue
       }
     }

@@ -380,8 +380,14 @@ export async function executeConnectorWrite(input: ExecuteConnectorWriteInput): 
 
 /** Propose and, when the gate passes, execute. A refused write is recorded too. */
 export async function runGatedConnectorWrite(
-  input: Omit<ExecuteConnectorWriteInput, 'pass'> & { gate: ConnectorWriteGate },
+  input: Omit<ExecuteConnectorWriteInput, 'pass'> & {
+    gate: ConnectorWriteGate
+    // The connection's writes setting (connectors.md §3c, neat-infra connections rule 16). `false` refuses before
+    // the gate runs or any request is made. Absent: the local profile, which has no connection settings.
+    writes?: boolean
+  },
 ): Promise<ConnectorWriteResult> {
+  if (input.writes === false) return finish(input.recorder, input.request, 'refused', null, "writes are off for this connection: an owner or admin can turn them on in the connection's settings")
   const proposed = await proposeConnectorWrite(input.request, input.gate)
   if (!proposed.pass || !proposed.request) return finish(input.recorder, input.request, 'refused', proposed.verdict, proposed.reason)
   // Exactly the change the gate judged, whatever happened to the caller's object since.

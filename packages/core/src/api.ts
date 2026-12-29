@@ -1,3 +1,4 @@
+import { graphSize } from './graph-size.js'
 import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
 import { envView } from './env-view.js'
 import { evidenceLine } from './evidence-line.js'
@@ -43,7 +44,8 @@ import { NotAGitCheckoutError, readSubject } from './recon-subject.js'
 import { mineFlows, proposeFlows, readSessionSteps } from './recon-flows.js'
 import { refusedSessions } from './ingest/session-sequence.js'
 import type { DivergenceType, GateRunRecord } from '@neat.is/types'
-import { ConditionsCheckRequestSchema, EdgeType, GateRunRecordSchema, SubmittedSessionSchema, isAgentSessionNodeId } from '@neat.is/types'
+import { ExternalQaTooLargeError, parseExternalQaRun, placeExternalChecks, readExternalQaRuns, storeExternalQaRun, viewExternalQaRuns } from './recon-external.js'
+import { ConditionsCheckRequestSchema, EXTERNAL_QA_RUN_MAX_BYTES, EdgeType, type ExternalQaPostAnswer, type ExternalQaRunRow, type ExternalQaRunsAnswer, GateRunRecordSchema, SubmittedSessionSchema, isAgentSessionNodeId } from '@neat.is/types'
 import { checkConditions, dirInProject } from './formal/conditions-check.js'
 import {
   applyExtension,
@@ -66,14 +68,11 @@ import {
   queryLogEntries,
 } from './logs-store.js'
 import {
-  evaluateAllPolicies,
   loadPolicyFile,
   loadPolicySources,
   PolicyViolationsLog,
   selectApplicablePolicies,
-  type PolicySources,
 } from './policy.js'
-import type { OpenApiSpec } from './openapi.js'
 import { specCoverage, type SpecCoverage } from './spec-divergences.js'
 import type { NeatGraph } from './graph.js'
 import { DEFAULT_PROJECT } from './graph.js'
@@ -85,7 +84,8 @@ import { readExtractionHealth, extractionHealthPathFor } from './extract/errors.
 import { readErrorEventById, readErrorEvents, readStaleEvents } from './ingest.js'
 import { buildFeed, parseFeedQuery } from './feed.js'
 import { GATE_RUN_MAX_BYTES, GateRunTooLargeError, appendGateRun, readLatestGateRun } from './gate-runs.js'
-import { currentPolicyViolations, policyStatus, readPolicySources } from './policy-status.js'
+import { currentPolicyViolations, mergedPolicySources, policyStatus, readAuthoredPolicies, readPolicySources, type PolicySources } from './policy-status.js'
+import { evaluatePolicySet, policySetSpecCoverage, policyVariants, type MergedPolicySet } from './policy-union.js'
 import {
   expandNode,
   getBlastRadius,
@@ -126,6 +126,8 @@ import {
   PrVerdictError,
   type PrVerdictRunner,
 } from './pr-verdict.js'
+import type { SpanMeter } from './span-meter.js'
+import { incidentEpisodes } from './incident-episodes.js'
 import { readProjectConnectors, redactCredentialRef } from './connectors-config.js'
 import { isReachable, scanProjectCves } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
@@ -134,6 +136,7 @@ import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './co
 import { listHostedConnectorStatus } from './connectors/hosted.js'
 import { runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
+import { otlpLimits } from './otlp-limits.js'
 import { buildRegistration } from './connectors/registry.js'
 
 // Incident-list bounding (#1083). The incident store is unbounded, so both
@@ -243,6 +246,9 @@ export interface BuildApiOptions {
   // The gate-runs ledger behind POST /gate/runs and GET /gate/verdict (ADR-282).
   // Absent leaves both unavailable for the legacy single project.
   gateRunsPath?: string
+  // The ledger of QA runs made outside NEAT (recon-external-runs.md). Absent leaves
+  // both of its routes unavailable for the legacy single project.
+  externalQaRunsPath?: string
   searchIndex?: SearchIndex
 
   // ADR-073 §3 — bearer token required on `/api/*` and `/events`. Undefined
@@ -287,9 +293,16 @@ export interface BuildApiOptions {
   // the `repo-sync` route answers 404. Called per request, so a slot that comes
   // up after the listener binds is still found.
   repoSync?: (project: string) => (() => RepoSyncRequestResult) | undefined
+  // #2230: a hosted project's policy set, the merged policies of its bound repos,
+  // when the project has one. Undefined for a local project, whose policies are
+  // its policy.json. Called per request, like repoSync.
+  hostedPolicies?: (project: string) => (() => MergedPolicySet) | undefined
   // ADR-235 — test seam for the PR-verdict runner (`POST /pr-verdict`). Absent,
   // the route uses the real one: isomorphic-git clones and the real extractor.
   prVerdict?: PrVerdictRunner
+  // The span meter (ADR-316) behind GET /usage/spans. The daemon passes its one meter;
+  // absent, the route answers 503.
+  spanMeter?: SpanMeter
   // The local Recon runner behind POST /recon/runs (rest-api.md, the Recon run routes). One per
   // daemon, shared by both mounts, so its one-run-per-project limit holds across them.
   reconRunner?: LocalReconRunner
@@ -458,6 +471,7 @@ function buildLegacyRegistry(opts: BuildApiOptions): Projects {
       ...(opts.findingsPath !== undefined ? { findingsPath: opts.findingsPath } : {}),
       ...(opts.extractionsPath !== undefined ? { extractionsPath: opts.extractionsPath } : {}),
       ...(opts.gateRunsPath !== undefined ? { gateRunsPath: opts.gateRunsPath } : {}),
+      ...(opts.externalQaRunsPath !== undefined ? { externalQaRunsPath: opts.externalQaRunsPath } : {}),
     },
     searchIndex: opts.searchIndex,
   })
@@ -577,6 +591,9 @@ function withRef<T extends object>(
   }
 }
 
+// The policies a node is matched against, or why they can't be read (#2291).
+type ApplicablePolicySource = { ok: true; policies: Policy[] } | { ok: false; error: string; details: string }
+
 interface RouteContext {
   registry: Projects
   // The retained static layers, and how a new one is built (ADR-278).
@@ -604,6 +621,17 @@ interface RouteContext {
   // policy.json lives at the project root (per ADR-042 §File location), not
   // under neat-out/. Routes that read it map a project context to the path.
   policyFilePathFor: (ctx: ProjectContext) => string | undefined
+  hostedPolicies?: BuildApiOptions['hostedPolicies']
+  // The project's policy sources, as the policy routes read them: a hosted
+  // project's merged set (#2230), else its policy.json.
+  policySourcesFor: (ctx: ProjectContext) => Promise<PolicySources>
+  // The policies the applicable-policy reads (GET /policies/applicable, the incident
+  // card) match a node against: every variant of a hosted project's merged set, else its
+  // policy.json. No spec is read (#2291).
+  applicablePoliciesFor: (ctx: ProjectContext) => Promise<ApplicablePolicySource>
+  // The OpenAPI coverage GET /graph/divergences takes: a hosted project's merged set, each
+  // repo's rules against its own specs, else its policy.json. Degrades to none (#2291).
+  specCoverageFor: (ctx: ProjectContext) => Promise<SpecCoverage[]>
   // Issue #340 — flips per-project routes from 404 to 503 while a slot is
   // still extracting.
   bootstrap?: BuildApiOptions['bootstrap']
@@ -616,6 +644,7 @@ interface RouteContext {
   // ADR-235 — computes a PR verdict. One runner for the whole daemon, shared by
   // both mounts, so its one-at-a-time limit holds across them.
   prVerdict: PrVerdictRunner
+  spanMeter?: SpanMeter
   reconRunner: LocalReconRunner
   reconExplore: ReconExploreSessions
   // ADR-302: set on a durable hosted tenant only.
@@ -787,6 +816,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         uptime: Math.floor(uptimeMs / 1000),
         nodeCount: proj.graph.order,
         edgeCount: proj.graph.size,
+        // The shared breakdown (#2327): the same parts every surface reports.
+        size: graphSize(proj.graph, { project: proj.name }),
         lastUpdated: new Date().toISOString(),
         ...(coverage ? { coverage } : {}),
         // #1678: incidents the sink refused, held for retry, and those lost.
@@ -1040,18 +1071,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     const epath = errorsPathFor(proj)
     const incidents = epath ? await readErrorEvents(epath) : []
     // The OpenAPI specs `openapi` rules name (ADR-297, §5k), read here like the
-    // incidents. A policy.json or spec that fails to load leaves its specs out;
-    // the policy routes report the error.
-    let specs: SpecCoverage[] = []
-    const policyPath = ctx.policyFilePathFor(proj)
-    if (policyPath) {
-      try {
-        const sources = await loadPolicySources(policyPath)
-        specs = specCoverage(sources.policies, sources.specs)
-      } catch {
-        specs = []
-      }
-    }
+    // incidents; a hosted project's are its bound repos' (#2291). A policy.json or
+    // spec that fails to load leaves its specs out; the policy routes report the error.
+    const specs = await ctx.specCoverageFor(proj)
     return withRef(read, computeDivergences(read.graph, {
       ...(typeFilter ? { type: typeFilter } : {}),
       ...(minConfidence !== undefined ? { minConfidence } : {}),
@@ -1095,6 +1117,28 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     const sliced = events.slice(0, safeLimit)
     const omitted = total - sliced.length
     return { count: sliced.length, total, events: sliced, ...(omitted > 0 ? { omitted } : {}) }
+  })
+
+  // The span meter (ADR-316, otel-ingest.md §Span meter): OBSERVED spans this
+  // daemon ingested for the project per UTC day, per boot. Counts only.
+  scope.get<{ Params: { project?: string } }>('/usage/spans', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    if (!ctx.spanMeter) return reply.code(503).send({ error: 'span meter unavailable' })
+    return ctx.spanMeter.read(proj.name)
+  })
+
+  // Incident episodes and their mitigation state (ADR-317, incident-mitigation.md):
+  // mitigated from evidence on the failing edges, never from a merge. Pure.
+  scope.get<{ Params: { project?: string }; Querystring: { limit?: string } }>('/incidents/episodes', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    const epath = errorsPathFor(proj)
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+      return reply.code(400).send({ error: 'limit must be a positive whole number' })
+    }
+    return incidentEpisodes(proj.graph, epath ? await readErrorEvents(epath) : [], limit !== undefined ? { limit } : {})
   })
 
   // The incident lead (ADR-264): where to start when something is failing. One
@@ -1241,7 +1285,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
           proj.graph,
           reg.resolveTarget,
         )
-        recordConnectorPoll(id, { outcome: 'ok', at, signalsLastPoll: result.signalCount })
+        // A partial read's warning (connectors.md §8), as the background loop records it.
+        const warning = reg.connector.pollWarning?.()
+        recordConnectorPoll(id, { outcome: 'ok', at, signalsLastPoll: result.signalCount, ...(warning ? { warning } : {}) })
         return { id, outcome: 'ok', signalsLastPoll: result.signalCount, status: getConnectorStatus(id) }
       } catch (err) {
         const error = sanitizePollError(err)
@@ -1458,17 +1504,11 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))[0]
       // No recorded incident: the same card, composed from the graph (ADR-244).
     }
-    // Applicable policies ride into the card as context (soft guardrail, ADR-108).
-    // A malformed policy file degrades to no policies rather than failing the card.
-    const policyPath = ctx.policyFilePathFor(proj)
-    let policies: Policy[] = []
-    if (policyPath) {
-      try {
-        policies = await loadPolicyFile(policyPath)
-      } catch {
-        policies = []
-      }
-    }
+    // Applicable policies ride into the card as context (soft guardrail, ADR-108); a
+    // hosted project's are its bound repos' (#2291). Policies that can't be read degrade
+    // to none rather than failing the card (policy-evaluation.md).
+    const applicableRead = await ctx.applicablePoliciesFor(proj)
+    const policies = applicableRead.ok ? applicableRead.policies : []
     // What changed since healthy (ADR-270): against the latest baseline written
     // before this node's failure began, ranked by distance to it. Absent with no
     // ledger, no onset, or no baseline before the onset.
@@ -1477,11 +1517,21 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (epath && onset) {
       changes = await changesSinceHealthy(read.graph, path.dirname(epath), { at: onset, from: nodeId })
     }
+    // Failing checks posted by a QA runner outside NEAT (recon-external-runs.md §5). A
+    // public-read daemon leaves them off, and a ledger that can't be read doesn't fail the card.
+    let externalRuns: ExternalQaRunRow[] = []
+    if (!ctx.publicRead && proj.paths.externalQaRunsPath) {
+      try {
+        externalRuns = (await readExternalQaRuns(proj.paths.externalQaRunsPath)).rows
+      } catch (err) {
+        console.warn(`neat: external QA runs for project "${proj.name}" could not be read for the incident card: ${(err as Error).message}`)
+      }
+    }
     return withRef(
       read,
       errorEvent
-        ? buildIncidentCard(read.graph, errorEvent, incidents, policies, changes)
-        : composeNodeCard(read.graph, nodeId, incidents, policies, changes),
+        ? buildIncidentCard(read.graph, errorEvent, incidents, policies, changes, externalRuns)
+        : composeNodeCard(read.graph, nodeId, incidents, policies, changes, externalRuns),
     )
   })
 
@@ -1627,6 +1677,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     return askGraph(proj.graph, question, {
       ...(proj.searchIndex ? { searchIndex: proj.searchIndex } : {}),
       incidents,
+      project: proj.name,
     })
   })
 
@@ -1921,7 +1972,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       const request = parsePrVerdictRequest(req.body)
       const epath = errorsPathFor(proj)
       const incidents = epath ? await readErrorEvents(epath) : []
-      const verdict = await ctx.prVerdict(request, { liveGraph: proj.graph, incidents, productionEnv: await readProductionEnv(proj.scanPath) })
+      // The project's own blast-radius ceilings, when the control plane sends them (ADR-325).
+      const gate = request.gate ? { blastRadius: request.gate.blastRadius } : undefined
+      const verdict = await ctx.prVerdict(request, { liveGraph: proj.graph, incidents, productionEnv: await readProductionEnv(proj.scanPath), ...(gate ? { gate } : {}) })
       return { project: proj.name, ...verdict }
     } catch (err) {
       if (!(err instanceof PrVerdictError)) throw err
@@ -1931,6 +1984,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         project: proj.name,
         ...(err.stage ? { stage: err.stage } : {}),
         ...(err.details !== undefined ? { details: err.details } : {}),
+        // Why a clone failed, beside the unchanged text, so a caller can retry without matching words (neat#2486).
+        ...(err.cloneFailure ? { cloneFailure: err.cloneFailure } : {}),
       })
     }
   })
@@ -1957,6 +2012,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       edgesAdded: result.edgesAdded,
       nodeCount: proj.graph.order,
       edgeCount: proj.graph.size,
+      // Files nested past the reading limit (safe-parse.ts), so missing from the graph. Absent when none.
+      ...(result.refusedFiles.length > 0 ? { refusedFiles: result.refusedFiles } : {}),
     }
   })
 
@@ -2057,6 +2114,63 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     } catch (err) {
       if (err instanceof NotAGitCheckoutError) return reply.code(409).send({ error: 'the scan path is not inside a git checkout with a commit', project: proj.name })
       throw err
+    }
+  })
+
+  // QA runs made outside NEAT and posted to it (recon-external-runs.md, neat#2336). The post
+  // checks and scrubs the run and appends it to its ledger; it never writes the graph and never
+  // opens a link. On a durable hosted tenant it answers only once the sidecar has committed the
+  // ledger, the same run posted again included, so a retry after a 503 is safe.
+  scope.post<{ Params: { project?: string }; Body: unknown }>(
+    '/recon/external-runs',
+    { bodyLimit: EXTERNAL_QA_RUN_MAX_BYTES },
+    async (req, reply) => {
+      if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+      const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+      if (!proj) return reply
+      const ledger = proj.paths.externalQaRunsPath
+      if (!ledger) return reply.code(503).send({ error: 'external QA runs unavailable', project: proj.name })
+      const parsed = parseExternalQaRun(req.body)
+      if ('refused' in parsed) return reply.code(400).send({ error: parsed.refused, project: proj.name })
+      let outcome: Awaited<ReturnType<typeof storeExternalQaRun>>
+      try {
+        outcome = await storeExternalQaRun(ledger, parsed.run)
+      } catch (err) {
+        if (err instanceof ExternalQaTooLargeError) return reply.code(413).send({ error: 'the QA run is too large', project: proj.name })
+        console.warn(`neat: external QA run for project "${proj.name}" not stored: ${(err as Error).message}`)
+        return reply.code(503).send({ error: 'the QA run could not be stored; send it again', project: proj.name })
+      }
+      if (outcome === 'conflict') {
+        return reply.code(409).send({ error: 'this run id is already stored with different content; a stored run never changes, so post it under a new run id', project: proj.name })
+      }
+      if (!(await committed(ctx, proj, reply))) return reply
+      const placed = placeExternalChecks(proj.graph, parsed.run.checks).filter((p) => p.node !== null).length
+      const answer: ExternalQaPostAnswer = {
+        stored: outcome === 'stored',
+        project: proj.name,
+        runId: parsed.run.runId,
+        placed,
+        unplaced: parsed.run.checks.length - placed,
+      }
+      return reply.code(outcome === 'stored' ? 201 : 200).send(answer)
+    },
+  )
+
+  scope.get<{ Params: { project?: string }; Querystring: { limit?: string } }>('/recon/external-runs', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const limit = req.query.limit === undefined ? 20 : Number(req.query.limit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) return reply.code(400).send({ error: 'limit must be a whole number from 1 to 50' })
+    const ledger = proj.paths.externalQaRunsPath
+    if (!ledger) return reply.code(503).send({ error: 'external QA runs unavailable', project: proj.name })
+    try {
+      const { rows, unreadable } = await readExternalQaRuns(ledger)
+      const runs = viewExternalQaRuns(proj.graph, rows, limit)
+      const answer: ExternalQaRunsAnswer = { project: proj.name, count: runs.length, total: rows.length, runs, ...(unreadable > 0 ? { unreadable } : {}) }
+      return reply.send(answer)
+    } catch {
+      return reply.code(503).send({ error: 'external QA runs unavailable', project: proj.name })
     }
   })
 
@@ -2200,27 +2314,22 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   })
 
   // Policy surface (ADR-045 / contract #18). /policies returns the parsed
-  // policy.json; /policies/violations is what the live graph violates now, with the
+  // policy.json and the policy sources beside it (ADR-297 decision 8);
+  // /policies/violations is what the live graph violates now, with the
   // persistent log at ?history=1 (ADR-297); /policies/status is one row per policy;
   // /policies/check is dry-run evaluation. All dual-mounted via registerRoutes.
   scope.get<{ Params: { project?: string } }>('/policies', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const policyPath = ctx.policyFilePathFor(proj)
-    if (!policyPath) {
-      // No policy file configured for this project — return the empty file
-      // shape so consumers don't have to special-case "no policies yet."
-      return { version: 1, policies: [] }
-    }
-    try {
-      const policies = await loadPolicyFile(policyPath)
-      return { version: 1, policies }
-    } catch (err) {
-      return reply.code(400).send({
-        error: 'policy.json failed to parse',
-        details: (err as Error).message,
-      })
-    }
+    // A hosted project's set is its bound repos' policies, merged, with each repo's own, and
+    // each repo's named and discovered specs in one list (#2230, #2290). Locally, no policy
+    // file is no policies, so consumers don't special-case "no policies yet", and the specs
+    // extraction discovered are listed either way. A spec that fails to load is listed in
+    // sources.errors; a policy.json that fails to parse, or a bound repo's, is a 400, never
+    // an empty set (policy-tools.md).
+    const read = await readAuthoredPolicies(ctx.policyFilePathFor(proj), proj.graph, ctx.hostedPolicies?.(proj.name))
+    if (!read.ok) return reply.code(400).send({ error: read.error, details: read.details })
+    return read.body
   })
 
   scope.get<{
@@ -2235,7 +2344,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       // The ledger is the history of what was ever raised, never the current state.
       violations = await new PolicyViolationsLog(proj.paths.policyViolationsPath).readAll()
     } else {
-      const sources = await readPolicySources(ctx.policyFilePathFor(proj))
+      const sources = await ctx.policySourcesFor(proj)
       if (!sources.ok) return reply.code(400).send({ error: sources.error, details: sources.details })
       const current = currentPolicyViolations(proj.graph, sources)
       violations = current.violations
@@ -2262,7 +2371,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   scope.get<{ Params: { project?: string } }>('/policies/status', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const sources = await readPolicySources(ctx.policyFilePathFor(proj))
+    const sources = await ctx.policySourcesFor(proj)
     if (!sources.ok) return reply.code(400).send({ error: sources.error, details: sources.details })
     let latest: GateRunRecord | null = null
     try {
@@ -2271,7 +2380,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       // A ledger that can't be read leaves the proof column out; the evaluation still stands.
       latest = null
     }
-    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest)
+    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest, sources.origins)
   })
 
   // Soft guardrail read path (ADR-108 / policies-soft-guardrail.md). Returns
@@ -2289,19 +2398,11 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (!nodeId) {
       return reply.code(400).send({ error: 'missing required query param "node"' })
     }
-    const policyPath = ctx.policyFilePathFor(proj)
-    let policies: Policy[] = []
-    if (policyPath) {
-      try {
-        policies = await loadPolicyFile(policyPath)
-      } catch (err) {
-        return reply.code(400).send({
-          error: 'policy.json failed to parse',
-          details: (err as Error).message,
-        })
-      }
-    }
-    const applicable = selectApplicablePolicies(proj.graph, policies, nodeId)
+    // A hosted project's policies are its bound repos' (#2291); a set in error is a 400
+    // naming the repo, as on the other policy routes.
+    const read = await ctx.applicablePoliciesFor(proj)
+    if (!read.ok) return reply.code(400).send({ error: read.error, details: read.details })
+    const applicable = selectApplicablePolicies(proj.graph, read.policies, nodeId)
     return { node: nodeId, applicable }
   })
 
@@ -2324,42 +2425,23 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
 
-    const policyPath = ctx.policyFilePathFor(proj)
-    let policies: Policy[] = []
-    let specs: Map<string, OpenApiSpec> | undefined
-    if (policyPath) {
-      let sources: PolicySources
-      try {
-        sources = await loadPolicySources(policyPath)
-      } catch (err) {
-        return reply.code(400).send({
-          error: 'policy.json failed to parse',
-          details: (err as Error).message,
-        })
-      }
-      // A named spec that can't be read is an error on this read, never an empty
-      // set of violations (policy-schema.md, Validation).
-      if (sources.errors.length > 0) {
-        return reply.code(400).send({
-          error: 'an OpenAPI spec a policy names failed to load',
-          details: sources.errors.map((e) => e.message).join('; '),
-        })
-      }
-      policies = sources.policies
-      specs = sources.specs
-    }
+    // A named spec that can't be read is an error on this read, never an empty
+    // set of violations (policy-schema.md, Validation). A hosted project reads its
+    // bound repos' merged set (#2230).
+    const sources = await ctx.policySourcesFor(proj)
+    if (!sources.ok) return reply.code(400).send({ error: sources.error, details: sources.details })
 
     // No hypothetical → return current violations against the graph the
     // request reads: the live graph, or the ref's view.
     // With a hypothetical → simulate the action against a deep-copy graph
     // (avoids mutation authority concerns), evaluate, return the delta.
-    const evalCtx = { now: () => Date.now(), ...(specs ? { specs } : {}) }
+    const evalCtx = { now: () => Date.now() }
     // One set of policies, checked for one environment (ADR-280 decision 7): the
     // project's production environment, else the only one present.
     // Resolved once with the read: `?env=`, else the default (env-dimension.md §7).
     const scope = { env: read.env as string }
     if (!parsed.data.hypotheticalAction) {
-      const violations = evaluateAllPolicies(read.graph, policies, evalCtx, scope)
+      const violations = evaluatePolicySet(read.graph, sources, evalCtx, scope)
       const blocking = violations.filter((v) => v.onViolation === 'block')
       return withRef(read, { allowed: blocking.length === 0, violations })
     }
@@ -2368,7 +2450,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     // current graph. Full hypothetical simulation (e.g. "what if I added
     // this OBSERVED edge?") is the v0.2.4-δ scope; #117 ships the surface,
     // #118 fills in the action shapes' simulation logic.
-    const violations = evaluateAllPolicies(read.graph, policies, evalCtx, scope)
+    const violations = evaluatePolicySet(read.graph, sources, evalCtx, scope)
     const blocking = violations.filter((v) => v.onViolation === 'block')
     return withRef(read, {
       allowed: blocking.length === 0,
@@ -2785,6 +2867,39 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     if (!proj.scanPath) return undefined
     return `${proj.scanPath}/policy.json`
   }
+  const policySourcesFor = async (proj: ProjectContext): Promise<PolicySources> => {
+    const hosted = opts.hostedPolicies?.(proj.name)
+    return hosted ? mergedPolicySources(hosted()) : readPolicySources(policyFilePathFor(proj))
+  }
+  const applicablePoliciesFor = async (proj: ProjectContext): Promise<ApplicablePolicySource> => {
+    const hosted = opts.hostedPolicies?.(proj.name)
+    if (hosted) {
+      const set = hosted()
+      return set.ok ? { ok: true, policies: policyVariants(set) } : { ok: false, error: set.error, details: set.details }
+    }
+    const policyPath = policyFilePathFor(proj)
+    if (!policyPath) return { ok: true, policies: [] }
+    try {
+      return { ok: true, policies: await loadPolicyFile(policyPath) }
+    } catch (err) {
+      return { ok: false, error: 'policy.json failed to parse', details: (err as Error).message }
+    }
+  }
+  const specCoverageFor = async (proj: ProjectContext): Promise<SpecCoverage[]> => {
+    const hosted = opts.hostedPolicies?.(proj.name)
+    if (hosted) {
+      const set = hosted()
+      return set.ok ? policySetSpecCoverage(set) : []
+    }
+    const policyPath = policyFilePathFor(proj)
+    if (!policyPath) return []
+    try {
+      const sources = await loadPolicySources(policyPath)
+      return specCoverage(sources.policies, sources.specs)
+    } catch {
+      return []
+    }
+  }
 
   // The API's own layer registry goes when the listener does. One a caller
   // passed in is the caller's to clear.
@@ -2808,10 +2923,15 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     errorsPathFor,
     staleEventsPathFor,
     policyFilePathFor,
+    policySourcesFor,
+    applicablePoliciesFor,
+    specCoverageFor,
+    hostedPolicies: opts.hostedPolicies,
     bootstrap: opts.bootstrap,
     singleProject: opts.singleProject?.name,
     repoSync: opts.repoSync,
     prVerdict: opts.prVerdict ?? createPrVerdictRunner(),
+    ...(opts.spanMeter ? { spanMeter: opts.spanMeter } : {}),
     reconRunner: opts.reconRunner ?? new LocalReconRunner(),
     reconExplore,
     ...(graphCommit ? { graphCommit } : {}),
@@ -2842,6 +2962,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
         name,
         nodeCount: proj?.graph.order ?? 0,
         edgeCount: proj?.graph.size ?? 0,
+        ...(proj ? { size: graphSize(proj.graph, { project: name }) } : {}),
         ...(tracked ? { status: tracked.status, elapsedMs: tracked.elapsedMs } : {}),
       }
     })
@@ -2856,6 +2977,8 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
       projects,
       // #1678: summed over every project this daemon hosts.
       incidentSink: incidentRetry.health(),
+      // Text cut, events dropped and spans refused at the OTLP parse (otel-ingest.md).
+      otlpLimits: otlpLimits.health(),
     }
   })
 

@@ -122,6 +122,21 @@ async function removeEverything(): Promise<void> {
   }
 }
 
+/**
+ * Stop every sandbox object now, without a signal (neat#2208): the gate calls it when it stopped a
+ * check at the run's deadline and still has a verdict to print. Docker clients in flight are
+ * killed, held objects are removed, and no new client starts after this.
+ */
+export async function stopSandbox(): Promise<void> {
+  if (stopping) return
+  stopping = true
+  try {
+    await removeEverything()
+  } finally {
+    if (installed) uninstall()
+  }
+}
+
 function onSignal(signal: NodeJS.Signals): void {
   // A second signal while the cleanup runs changes nothing: a terminal sends SIGINT to the
   // whole process group, and a supervisor may pass the same signal on again.

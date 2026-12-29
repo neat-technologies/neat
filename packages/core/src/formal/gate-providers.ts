@@ -1,10 +1,13 @@
 import fsSync, { promises as fs } from 'node:fs'
 import path from 'node:path'
 import git from 'isomorphic-git'
-import type { GateStatus, Policy, PolicyViolation } from '@neat.is/types'
-import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import type { Policy, PolicyViolation } from '@neat.is/types'
+import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderBody } from '../gate-providers.js'
+import { leavesRepository, notReadText } from '../copy-links.js'
 import type { NeatGraph } from '../graph.js'
-import { evaluateAllPolicies, loadPolicyFile } from '../policy.js'
+import { normalizeSpecPath } from '../openapi.js'
+import { evaluateAllPolicies, loadPolicySources, loadPolicySpecs, type PolicySources } from '../policy.js'
+import type { GateSpecs, SandboxHolds } from './openapi-encode.js'
 import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedConditions, type ProofResult, type ProveOptions, type StatedCondition } from './proofs.js'
 
 // The gate's proof conditions (ADR-281), plugged in through the provider seam (#1776).
@@ -12,18 +15,19 @@ import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedCondi
 // unproven is `unknown`. A required unknown fails the verdict, so an unproven claim
 // fails closed. Evidence lands in the stored run's `proofs` section.
 
-function statusOf(r: ProofResult): GateStatus {
-  return r.status === 'proven' ? 'pass' : r.status === 'refuted' ? 'fail' : 'unknown'
+// A proven claim judged something: the provider says which pass it is (gate-providers.ts).
+function statusOf(r: ProofResult): ReturnType<typeof providerStatus> {
+  return providerStatus(r.status === 'proven' ? 'judged' : r.status === 'refuted' ? 'fail' : 'unknown')
 }
 
-function toCondition(r: ProofResult): Omit<GateProviderResult, 'name'> {
+function toCondition(r: ProofResult): GateProviderBody {
   // The detail is posted on public pull requests: node ids and counts, never source.
   // A missing toolchain says so, so it reads apart from a claim Lean rejected.
   // The prover never ran: unknown with a NEAT-side reason (no-regression-gate.md section 5).
   if (r.leanUnavailable !== undefined) {
     return { status: 'unknown', reason: 'prover-unavailable', detail: `Lean toolchain unavailable: ${r.leanUnavailable}`, evidence: r }
   }
-  return { status: statusOf(r), detail: r.claim, evidence: r }
+  return { ...statusOf(r), detail: r.claim, evidence: r }
 }
 
 /**
@@ -51,6 +55,8 @@ export interface FormalProviderOptions {
   agentProofsFile?: string
   /** How the proofs run (the Lean runner, timeouts). Tests pass a runner here. */
   prove?: ProveOptions
+  /** What the run's sandbox holds for `proven-policies`: with --sandbox, the `openapi` check when it is in the run. */
+  sandbox?: SandboxHolds
 }
 
 /**
@@ -74,20 +80,56 @@ export function holdHeuristically(base: NeatGraph, head: NeatGraph, policies: Po
 }
 
 /**
+ * The specs head's `openapi` rules name, read from each checkout (formal-proofs.md section 7):
+ * head's from `headDir`, which `sources` already read, and base's from `baseDir`, at the same
+ * paths. A named file base doesn't have at all is listed in `baseAbsent`, so base is held to
+ * head's copy; one base has and can't read stays unread, so the rule fails closed at `block`.
+ */
+export async function readGateSpecs(baseDir: string, sources: PolicySources): Promise<GateSpecs> {
+  const base = await loadPolicySpecs(sources.policies, baseDir)
+  const named = new Set(sources.policies.flatMap((p) => (p.rule.type === 'openapi' ? [normalizeSpecPath(p.rule.spec)] : [])))
+  const baseAbsent: string[] = []
+  for (const file of named) {
+    if (base.specs.has(file)) continue
+    if (await leavesRepository(baseDir, path.resolve(baseDir, file))) continue
+    if (await isAbsent(path.resolve(baseDir, file))) baseAbsent.push(file)
+  }
+  return { head: sources, base, baseAbsent: baseAbsent.sort() }
+}
+
+async function isAbsent(p: string): Promise<boolean> {
+  try {
+    await fs.lstat(p)
+    return false
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+}
+
+/**
  * `proven-policies`: the change creates no new violation of the head's policy.json. Every
  * policy counts, whatever its action (formal-proofs.md section 7). The encoded ones are
  * proven over NEAT's graph; a `block` policy of a grace-period type is held by the
  * TypeScript evaluator and fails the condition on a new violation, marked as heuristic;
- * a `block` policy nothing holds leaves it unknown.
+ * an `openapi` rule's `violated` the run's sandbox holds (`sandbox`) is left to that sandbox
+ * condition; a `block` policy nothing holds leaves it unknown.
  */
-export function policyProofProvider(prove: ProveOptions = {}): GateConditionProvider {
+export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHolds = {}): GateConditionProvider {
   return {
     name: 'proven-policies',
     required: true,
     section: 'proofs',
     async run(ctx) {
-      const policies = await loadPolicyFile(path.join(ctx.headDir, 'policy.json'))
-      const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies }, prove)
+      if (await leavesRepository(ctx.headDir, path.join(ctx.headDir, 'policy.json'))) return { name: 'proven-policies', status: 'unknown', reason: 'sandbox-unavailable', detail: notReadText('policy.json') }
+      const sources = await loadPolicySources(path.join(ctx.headDir, 'policy.json'))
+      const policies = sources.policies
+      const specs = policies.some((p) => p.rule.type === 'openapi') ? await readGateSpecs(ctx.baseDir, sources) : undefined
+      const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies, sandbox, ...(specs ? { specs } : {}) }, prove)
+      // Proven over nothing: no policy encoded and none held heuristically, so the proof checked
+      // nothing (an empty policy.json, or rules held by another check). Flagged, never a plain pass.
+      if (r.status === 'proven' && r.encoded.length === 0 && r.heuristic.length === 0) {
+        return emptyPass('proven-policies', r.claim, { note: 'policies proven', covered: 0, total: 0, empty: 'nothing-to-check' }, { evidence: r })
+      }
       const condition = toCondition(r)
       if (r.heuristic.length === 0) return { name: 'proven-policies', ...condition }
       const hold = holdHeuristically(ctx.baseGraph, ctx.headGraph, policies)
@@ -128,13 +170,15 @@ export async function gitRootOf(dir: string): Promise<string> {
 
 async function defaultHeadConditions(headDir: string): Promise<HeadConditions | null> {
   const file = path.join(await gitRootOf(headDir), CONDITIONS_FILE)
-  return (await isFile(file)) ? { file } : null
+  return (await isFile(file)) || (await leavesRepository(headDir, file)) ? { file } : null
 }
 
 /** Where a set of stated conditions came from, named in a detail the agent reads. */
 interface ConditionSource {
   label: string
   file: string
+  /** The repo's own file: not read when it leads outside. `--conditions` names any file. */
+  ofRepo?: true
   /** Appended to an empty-list error: how to stop stating nothing. */
   emptyHint?: string
 }
@@ -144,6 +188,7 @@ type Loaded = { ok: true; conditions: StatedCondition[] } | { ok: false; detail:
 // A detail names the source, the index and the field, never the file's contents: it is
 // posted on public pull requests.
 async function loadConditions(src: ConditionSource): Promise<Loaded> {
+  if (src.ofRepo && (await leavesRepository(path.dirname(path.dirname(src.file)), src.file))) return { ok: false, detail: notReadText(src.label) }
   let text: string
   try {
     text = await fs.readFile(src.file, 'utf8')
@@ -203,7 +248,7 @@ export function statedConditionsProvider(
     async run(ctx) {
       const unknown = (detail: string) => ({ name: 'stated-conditions', status: 'unknown' as const, detail })
       const list: ConditionSource[] = []
-      if (sources.head) list.push({ label: '.neat/conditions.json', file: sources.head.file, emptyHint: ', or delete the file' })
+      if (sources.head) list.push({ label: '.neat/conditions.json', file: sources.head.file, ofRepo: true, emptyHint: ', or delete the file' })
       if (sources.conditionsFile) list.push({ label: '--conditions', file: sources.conditionsFile })
       if (list.length === 0) return unknown('no conditions were stated')
 
@@ -255,7 +300,9 @@ export function statedConditionsProvider(
  */
 export async function formalGateProviders(opts: FormalProviderOptions): Promise<GateConditionProvider[]> {
   const providers: GateConditionProvider[] = []
-  if (await isFile(path.join(opts.headDir, 'policy.json'))) providers.push(policyProofProvider(opts.prove))
+  // One that leads outside is not read, and never taken for a repo with no policy.
+  const policyFile = path.join(opts.headDir, 'policy.json')
+  if ((await isFile(policyFile)) || (await leavesRepository(opts.headDir, policyFile))) providers.push(policyProofProvider(opts.prove, opts.sandbox))
   const head = opts.headConditions === undefined ? await defaultHeadConditions(opts.headDir) : opts.headConditions
   if (head || opts.conditionsFile) {
     providers.push(

@@ -10,7 +10,8 @@ import { extractFromDirectory } from '../src/extract.js'
 import { gradeCase } from '../src/sandbox/cases-grade.js'
 import { judgeWorkflowCase } from '../src/sandbox/n8n-cases.js'
 import { judgeN8nWorkflows, n8nStubHosts, nodeCoverage, n8nWorkflows, stepHostsInGraph, type StubAnswers, type WorkflowRun } from '../src/sandbox/n8n-plan.js'
-import { readExports } from '../src/sandbox/n8n-run.js'
+import type { Exec } from '../src/sandbox/docker.js'
+import { readExports, runN8nWorkflows } from '../src/sandbox/n8n-run.js'
 import { VENDOR_PACKS } from '../src/sandbox/packs/index.js'
 import { planStub, type StubPlan } from '../src/sandbox/stub-plan.js'
 import { createStub, type StubLogRow } from '../src/sandbox/stub-server.js'
@@ -201,5 +202,32 @@ describe('a workflow with a Google Sheets node', () => {
     // A call the repo has no fixture for still gets the pack's answer.
     await send('sheets.googleapis.com', 'PUT', APPEND_CALLS[3][1])
     expect((stub.log() as StubLogRow[]).at(-1)).toMatchObject({ template: '/v4/spreadsheets/{spreadsheetId}/values/{range}', pack: 'google-sheets@1' })
+  })
+
+  it('judges a workflow the change adds on head alone, naming the packs it rests on', async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-packs-n8n-base-'))
+    const node = [{ executionStatus: 'success', data: { main: [[{ json: {} }]] } }]
+    const output = JSON.stringify({ status: 'success', data: { resultData: { runData: { Start: node, 'Append row': node } } } }, null, 2)
+    // Docker, answering every call: what is copied out is the stub's CA, or n8n's own output.
+    const exec: Exec = async (_cmd, args) => {
+      const [verb, from, to] = args
+      if (verb === 'cp' && from!.endsWith('/neat-out/.')) {
+        await fs.mkdir(to!, { recursive: true })
+        await fs.writeFile(path.join(to!, `${workflow.id}.code`), '0')
+        await fs.writeFile(path.join(to!, `${workflow.id}.out`), output)
+      } else if (verb === 'cp' && !from!.startsWith('/')) {
+        await fs.writeFile(to!, 'ca')
+      }
+      return { code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 0 }
+    }
+    try {
+      const r = await runN8nWorkflows({ baseDir, headDir: dir, baseGraph: getGraph('packs-base'), headGraph: graph, changedPaths: ['workflows/append.json'] }, { exec })
+      expect(r).toMatchObject({ status: 'pass', coverage: { covered: 2, total: 2 } })
+      expect(r.detail).toContain('1 new in this change, no base to compare: Append signups')
+      expect(r.coverage!.note).toContain("covered by NEAT's Google Sheets pack v1")
+      expect(r.evidence!.workflows[0]!.nodes.find((n) => n.name === 'Append row')).toMatchObject({ covered: true, packs: ['google-sheets@1', 'google@1'] })
+    } finally {
+      await fs.rm(baseDir, { recursive: true, force: true })
+    }
   })
 })

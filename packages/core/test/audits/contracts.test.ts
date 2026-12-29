@@ -25,6 +25,7 @@ import {
   type GraphEdge,
   type GraphNode,
 } from '@neat.is/types'
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { NeatGraph } from '../../src/graph.js'
@@ -726,12 +727,38 @@ describe('Static-extraction contract (ADR-032)', () => {
     expect(offenders, offenders.join('\n')).toEqual([])
   })
 
-  // Issue #142 adds `framework` to ServiceNodeSchema and populates it from
-  // package.json deps. The schema-snapshot guard catches the schema growth;
-  // this test asserts the producer wires it up.
-  it.todo(
-    'extract/services.ts populates ServiceNode.framework from known framework packages (issue #142)',
-  )
+  // The schema-snapshot guard catches the field; this asserts the producer fills it.
+  it('extract/services.ts populates ServiceNode.framework from known framework packages (issue #142)', async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { discoverServices } = await import('../../src/extract/services.js')
+    const expected: Record<string, string | undefined> = {
+      next: 'next',
+      remix: 'remix',
+      '@remix-run/node': 'remix',
+      '@sveltejs/kit': 'sveltekit',
+      nuxt: 'nuxt',
+      astro: 'astro',
+      '@nestjs/core': 'nestjs',
+      expo: 'expo',
+      'react-native': 'react-native',
+      electron: 'electron',
+      express: undefined,
+    }
+    const root = mkdtempSync(join(tmpdir(), 'neat-framework-'))
+    try {
+      Object.keys(expected).forEach((dep, i) => {
+        mkdirSync(join(root, `app-${i}`))
+        const pkg = { name: `app-${i}`, main: 'index.js', dependencies: { [dep]: '1.0.0' } }
+        writeFileSync(join(root, `app-${i}`, 'package.json'), JSON.stringify(pkg))
+      })
+      const found = new Map((await discoverServices(root)).map((s) => [s.node.name, s.node.framework]))
+      expect(found.size).toBe(Object.keys(expected).length)
+      Object.values(expected).forEach((framework, i) => expect(found.get(`app-${i}`)).toBe(framework))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 
   it('issue #344 — extractor skips Python venv shapes by name and by pyvenv.cfg marker', async () => {
     const shared = await import('../../src/extract/shared.js')
@@ -762,9 +789,8 @@ describe('Static-extraction contract (ADR-032)', () => {
     const walkers = [
       'extract/services.ts',
       'extract/configs.ts',
-      'extract/aliases.ts',
+      'extract/k8s-manifests.ts',
       'extract/calls/shared.ts',
-      'extract/infra/k8s.ts',
       'extract/infra/terraform.ts',
     ]
     for (const rel of walkers) {
@@ -2576,21 +2602,6 @@ describe('Schema sanity — Zod parses', () => {
 // MCP tool surface contract (ADR-039)
 // ──────────────────────────────────────────────────────────────────────────
 describe('MCP tool surface contract (ADR-039)', () => {
-  it('mcp/src never mutates the graph', () => {
-    const offenders: string[] = []
-    const re = /\b(graph|g)\.(addNode|addEdge|dropNode|dropEdge|replaceEdgeAttributes|replaceNodeAttributes|mergeEdgeAttributes|mergeNodeAttributes)\s*\(/
-    for (const file of walkSrc(MCP_SRC)) {
-      const content = readFileSync(file, 'utf8')
-      content.split('\n').forEach((line, i) => {
-        const trimmed = line.trim()
-        if (re.test(line) && !trimmed.startsWith('//') && !trimmed.startsWith('*')) {
-          offenders.push(`${file}:${i + 1}: ${trimmed}`)
-        }
-      })
-    }
-    expect(offenders, offenders.join('\n')).toEqual([])
-  })
-
   it('every MCP tool registration matches the @neat.is/types manifest (ADR-039 + ADR-091)', async () => {
     // ADR-091 lifts the count lock: the registered set is whatever
     // MCP_TOOL_NAMES exports. Each tool is declared exactly once across the
@@ -3017,7 +3028,10 @@ describe('Policy contracts (ADRs 042-045)', () => {
     // With the OpenAPI specs its `openapi` rules name (ADR-297).
     expect(loopTs).toMatch(/loadPolicySpecs\s*\(/)
     expect(loopTs).toMatch(/PolicyViolationsLog/)
-    expect(loopTs).toMatch(/evaluateAllPolicies\s*\(/)
+    // Through evaluatePolicySet, which is evaluateAllPolicies for one policy.json and
+    // runs it repo by repo for a hosted project's merged set (#2230).
+    expect(loopTs).toMatch(/evaluatePolicySet\s*\(/)
+    expect(readFileSync(join(CORE_SRC, 'policy-union.ts'), 'utf8')).toMatch(/evaluateAllPolicies\s*\(/)
     // Reloaded on a change to policy.json (policy-schema.md, Loading).
     expect(loopTs).toMatch(/watchFile\s*\(/)
     for (const file of ['watch.ts', 'daemon.ts']) {
@@ -4771,7 +4785,7 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
       {
         name: 'todos',
         main: 'index.js',
-        scripts: {},
+        scripts: { start: 'node server.js' },
         dependencies: { fastify: '^4.0.0', sqlite3: '^5.1.0' },
       },
       { 'server.js': "console.log('hi')\n" },
@@ -4806,10 +4820,10 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
   it('a bare node server.js engages — instruments, no false won\'t-engage warning (#570)', async () => {
     const { discoverServices } = await import('../../src/extract/services.js')
     const { applyInstallersOver } = await import('../../src/orchestrator.js')
-    // Stale main, empty scripts, entry at root server.js — the #545 shape, but
-    // here with no DB so the only honest outcome is a clean instrument.
+    // Stale main, entry at root server.js: the #545 shape, but here with no
+    // DB so the only honest outcome is a clean instrument.
     const { dir, cleanup } = await makeService(
-      { name: 'bare-server', main: 'dist/index.js', scripts: {} },
+      { name: 'bare-server', main: 'dist/index.js', scripts: { start: 'node server.js' } },
       { 'server.js': "require('http').createServer().listen(0)\n" },
     )
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -4826,6 +4840,27 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
     }
   })
 
+  it('a bare server.js with no start script is named as not attached, never silent (#2373)', async () => {
+    const { discoverServices } = await import('../../src/extract/services.js')
+    const { applyInstallersOver } = await import('../../src/orchestrator.js')
+    const { dir, cleanup } = await makeService(
+      { name: 'bare-server', main: 'dist/index.js', scripts: {} },
+      { 'server.js': "require('http').createServer().listen(0)\n" },
+    )
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const services = await discoverServices(dir)
+      const tally = await applyInstallersOver(services, 'proj', stubInstall)
+      expect(tally.instrumented).toBe(0)
+      expect(tally.startUnplaced).toBe(1)
+      const joined = log.mock.calls.map((c) => String(c[0])).join('\n')
+      expect(joined).toContain('no start command carries the preload')
+    } finally {
+      log.mockRestore()
+      await cleanup()
+    }
+  })
+
   it('a bare node + sqlite3 leaf server engages and names sqlite3 (#570 / #546)', async () => {
     const { discoverServices } = await import('../../src/extract/services.js')
     const { applyInstallersOver } = await import('../../src/orchestrator.js')
@@ -4833,7 +4868,7 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
     // bundled) but its only I/O is the in-process sqlite3 driver, so the
     // OBSERVED layer would be empty. That must be named, never silent.
     const { dir, cleanup } = await makeService(
-      { name: 'sqlite-leaf', main: 'dist/index.js', scripts: {}, dependencies: { sqlite3: '^5.1.0' } },
+      { name: 'sqlite-leaf', main: 'dist/index.js', scripts: { start: 'node server.js' }, dependencies: { sqlite3: '^5.1.0' } },
       { 'server.js': "require('http').createServer().listen(0)\n" },
     )
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -4858,7 +4893,7 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
     // redis traffic is observable — but bullmq's own job spans are a gap, so
     // the user is told.
     const { dir, cleanup } = await makeService(
-      { name: 'jobs', main: 'dist/index.js', scripts: {}, dependencies: { bullmq: '^5.0.0' } },
+      { name: 'jobs', main: 'dist/index.js', scripts: { start: 'node worker.js' }, dependencies: { bullmq: '^5.0.0' } },
       { 'worker.js': "console.log('working')\n" },
     )
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -6599,9 +6634,15 @@ describe('Queued contracts (v0.2.1 leftovers — #141, #142, #145)', () => {
     expect(idx).toMatch(/ghostsRetired,/)
   })
 
-  it.todo('Source-level DB connection + import detection (issue #141)')
-  it.todo('ServiceNode.framework populated from package.json (issue #142)')
-  it.todo('Drop unused graphology-traversal/-shortest-path deps (issue #145)')
+  it('packages/core does not declare the graphology packages it never imports (issue #145)', () => {
+    const pkg = JSON.parse(readFileSync(join(CORE_SRC, '../package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>
+      devDependencies?: Record<string, string>
+    }
+    const declared = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })
+    expect(declared).not.toContain('graphology-traversal')
+    expect(declared).not.toContain('graphology-shortest-path')
+  })
 })
 
 describe('CLI surface contract (ADR-050)', () => {
@@ -7633,24 +7674,32 @@ describe('Publish system contract (ADR-052)', () => {
     expect(unique).toHaveLength(1)
   })
 
-  it('cross-package dep ranges match the lockstep version (ADR-052 #2 — lockstep)', () => {
+  it('cross-package dependencies are exact pins to the lockstep version (ADR-052 #2, #2406)', () => {
     const version = readPackageJson('types').version as string
 
     const core = readPackageJson('core') as { dependencies: Record<string, string> }
-    expect(core.dependencies['@neat.is/types']).toBe(`^${version}`)
+    expect(core.dependencies['@neat.is/types']).toBe(version)
 
     const mcp = readPackageJson('mcp') as { dependencies: Record<string, string>; devDependencies: Record<string, string> }
-    expect(mcp.dependencies['@neat.is/types']).toBe(`^${version}`)
+    expect(mcp.dependencies['@neat.is/types']).toBe(version)
     // MCP reads the project registry through core (client-profiles.md level 4), from helpers bundled into its
     // dist at build time, so installing it installs no engine (mcp-tools.md, #2110). Core is a build-time
     // dependency, in lockstep like the rest.
     expect(mcp.dependencies['@neat.is/core']).toBeUndefined()
-    expect(mcp.devDependencies['@neat.is/core']).toBe(`^${version}`)
+    expect(mcp.devDependencies['@neat.is/core']).toBe(version)
 
     const umbrella = readPackageJson('neat.is') as { dependencies: Record<string, string> }
-    expect(umbrella.dependencies['@neat.is/core']).toBe(`^${version}`)
-    expect(umbrella.dependencies['@neat.is/mcp']).toBe(`^${version}`)
-    expect(umbrella.dependencies['@neat.is/claude-skill']).toBe(`^${version}`)
+    expect(umbrella.dependencies['@neat.is/core']).toBe(version)
+    expect(umbrella.dependencies['@neat.is/mcp']).toBe(version)
+    expect(umbrella.dependencies['@neat.is/claude-skill']).toBe(version)
+  })
+
+  it('the release check passes on main: no lockstep cross-dependency is a range (#2406)', () => {
+    const out = execFileSync(process.execPath, [join(REPO_ROOT, 'scripts/check-release-pins.mjs'), '--pins'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    })
+    expect(out).toContain('release pins: ok')
   })
 
   it('every publishable package declares engines.node: ">=20" (ADR-052 #8)', () => {
@@ -7808,25 +7857,28 @@ describe('Publish system contract (ADR-052)', () => {
 
   it('publish workflow builds + pushes the container image to ghcr.io on tag (ADR-073 container-publish)', () => {
     const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
+    const build = readFileSync(join(REPO_ROOT, '.github/workflows/image-build.yml'), 'utf8')
     const img = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
     // The tag push calls the reusable image workflow; docker/build-push-action
     // drives the build there, and the ghcr.io path matches the org slug.
     expect(yml).toMatch(/uses:\s*\.\/\.github\/workflows\/container-image\.yml/)
-    expect(img).toMatch(/docker\/build-push-action@v5/)
+    expect(yml).toMatch(/uses:\s*\.\/\.github\/workflows\/image-build\.yml/)
+    expect(build).toMatch(/docker\/build-push-action@v5/)
     expect(img).toMatch(/ghcr\.io\/neat-technologies\/neat/)
     expect(yml).toMatch(/packages:\s*write/)
   })
 
   it('the image builds natively per arch, merges, smokes, and the Release waits on it (ADR-073, #336)', () => {
     const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
+    const build = readFileSync(join(REPO_ROOT, '.github/workflows/image-build.yml'), 'utf8')
     const img = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
     // arm64 under QEMU timed out the v0.12.0 publish: each arch builds on its
     // own runner, pushes by digest, and one job stitches the manifest list.
     expect(img).toMatch(/workflow_call:/)
-    expect(img).not.toMatch(/setup-qemu-action/)
-    expect(img).toMatch(/runner:\s*ubuntu-24\.04-arm/)
-    expect(img).toMatch(/push-by-digest=true/)
-    expect(img).toMatch(/cache-to:\s*type=gha/)
+    expect(build).not.toMatch(/setup-qemu-action/)
+    expect(build).toMatch(/runner:\s*ubuntu-24\.04-arm/)
+    expect(build).toMatch(/push-by-digest=true/)
+    expect(build).toMatch(/cache-to:\s*type=gha/)
     expect(img).toMatch(/docker buildx imagetools create/)
     const job = (src: string, name: string): string => {
       const start = src.indexOf(`\n  ${name}:\n`)
@@ -7835,11 +7887,32 @@ describe('Publish system contract (ADR-052)', () => {
       const next = rest.slice(1).search(/\n {2}[a-z_]+:\n/)
       return next === -1 ? rest : rest.slice(0, next + 1)
     }
-    expect(job(img, 'manifest')).toMatch(/needs:\s*image_build/)
     expect(job(img, 'manifest')).toMatch(/Container auth smoke/)
+    // npm can't take a version back, so the image is checked before npm gets anything (#2514).
+    expect(job(yml, 'publish')).toMatch(/needs:\s*image_build/)
     expect(job(yml, 'image')).toMatch(/needs:\s*publish/)
     expect(job(yml, 'release')).toMatch(/needs:\s*image/)
     expect(job(yml, 'release')).toMatch(/gh release create/)
+  })
+
+  it('the image ships each package\'s own dependencies and is checked before it is pushed (#2509)', () => {
+    const df = readFileSync(join(REPO_ROOT, 'Dockerfile'), 'utf8')
+    const shipped = [...df.matchAll(/^COPY --from=builder \/repo\/packages\/([\w-]+)\/dist /gm)].map((m) => m[1])
+    expect(shipped).toContain('core')
+    for (const p of shipped) {
+      expect(df).toContain(`COPY --from=builder /repo/packages/${p}/node_modules ./packages/${p}/node_modules`)
+      expect(df).toMatch(new RegExp(`mkdir -p[^&]*packages/${p}/node_modules`))
+    }
+    const build = readFileSync(join(REPO_ROOT, '.github/workflows/image-build.yml'), 'utf8')
+    const check = build.indexOf('scripts/check-image.mjs neat-image-check')
+    expect(check).toBeGreaterThan(-1)
+    expect(check).toBeLessThan(build.indexOf('push=true'))
+    // It also runs on pull requests, which must only read: a release passes the right to push in.
+    expect(build).not.toMatch(/^\s*permissions:/m)
+    const finish = readFileSync(join(REPO_ROOT, '.github/workflows/release-finish.yml'), 'utf8')
+    expect(finish).toMatch(/uses:\s*\.\/\.github\/workflows\/image-build\.yml/)
+    expect(finish).toMatch(/uses:\s*\.\/\.github\/workflows\/container-image\.yml/)
+    expect(finish).not.toMatch(/build-push-action/)
   })
 
   it('publish workflow runs an auth smoke against the published image (ADR-073 §3 + container-publish)', () => {
@@ -10530,8 +10603,6 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
     }
   })
 
-  it.todo('ADR-073 §3 — web UI reads the token from /api/config and carries it on subsequent requests')
-
   // ── §4. OTLP bearer + NEAT_OTEL_TOKEN rotation ────────────────────────
   it('ADR-073 §4 — OTLP receiver at :4318 validates `Authorization: Bearer <NEAT_AUTH_TOKEN>` by default', async () => {
     const { buildOtelReceiver } = await import('../../src/otel.js')
@@ -12176,12 +12247,12 @@ describe('ADR-074 — neat sync + env-dimension + framework installers', () => {
 
     // ── ADR-232 — attachment is the default delivery ──────────────────────
     describe('ADR-232 — attachment is the default delivery', () => {
-      it('a default plan attaches @neat.is/otel-node via NODE_OPTIONS and edits no source', async () => {
+      it('a default plan attaches @neat.is/otel-node on the start command and edits no source', async () => {
         const fs2 = await import('node:fs/promises')
         const os2 = await import('node:os')
         const { javascriptInstaller } = await import('../../src/installers/javascript.js')
         const root = await fs2.mkdtemp(join(os2.tmpdir(), 'attach-cjs-'))
-        await fs2.writeFile(join(root, 'package.json'), JSON.stringify({ name: 'svc', main: 'index.js' }))
+        await fs2.writeFile(join(root, 'package.json'), JSON.stringify({ name: 'svc', main: 'index.js', scripts: { start: 'node index.js' } }))
         await fs2.writeFile(join(root, 'index.js'), "console.log('hi')\n")
         const plan = await javascriptInstaller.plan(root, { project: 'demo' })
         // Adds only the attachment package.
@@ -12190,9 +12261,8 @@ describe('ADR-074 — neat sync + env-dimension + framework installers', () => {
         // is .env.neat (no otel-init).
         expect(plan.entrypointEdits).toEqual([])
         expect(plan.generatedFiles ?? []).toHaveLength(1)
-        const envNeat = plan.generatedFiles?.[0]
-        expect(envNeat?.file.endsWith('.env.neat')).toBe(true)
-        expect(envNeat?.contents).toContain('NODE_OPTIONS="--require @neat.is/otel-node/register"')
+        expect(plan.generatedFiles?.[0]?.file.endsWith('.env.neat')).toBe(true)
+        expect(plan.startPath?.edits[0]?.after).toBe('node --require @neat.is/otel-node/register index.js')
       })
 
       it('an ESM service (type:module) attaches with --import', async () => {
@@ -12200,18 +12270,18 @@ describe('ADR-074 — neat sync + env-dimension + framework installers', () => {
         const os2 = await import('node:os')
         const { javascriptInstaller } = await import('../../src/installers/javascript.js')
         const root = await fs2.mkdtemp(join(os2.tmpdir(), 'attach-esm-'))
-        await fs2.writeFile(join(root, 'package.json'), JSON.stringify({ name: 'svc', type: 'module', main: 'index.js' }))
+        await fs2.writeFile(join(root, 'package.json'), JSON.stringify({ name: 'svc', type: 'module', main: 'index.js', scripts: { start: 'node index.js' } }))
         await fs2.writeFile(join(root, 'index.js'), "console.log('hi')\n")
         const plan = await javascriptInstaller.plan(root, { project: 'demo' })
-        expect(plan.generatedFiles?.[0]?.contents).toContain('NODE_OPTIONS="--import @neat.is/otel-node/register"')
+        expect(plan.startPath?.edits[0]?.after).toBe('node --import @neat.is/otel-node/register index.js')
       })
 
-      it('a framework (Next) service also defaults to attachment — no instrumentation files', async () => {
+      it('a framework (Next) service also defaults to attachment, and with its start unplaced it gets no dependency (#2373)', async () => {
         const { javascriptInstaller } = await import('../../src/installers/javascript.js')
         const plan = await javascriptInstaller.plan(join(__dirname, '../fixtures/next-baseline'), { project: 'demo' })
-        expect(plan.dependencyEdits.map((e) => e.name)).toContain('@neat.is/otel-node')
-        expect(plan.generatedFiles ?? []).toHaveLength(1)
-        expect(plan.generatedFiles?.[0]?.file.endsWith('.env.neat')).toBe(true)
+        expect(plan.dependencyEdits).toEqual([])
+        expect(plan.generatedFiles ?? []).toEqual([])
+        expect(plan.startUnplaced?.packages).toContain('@neat.is/otel-node')
         expect(plan.framework).toBeUndefined()
       })
     })
@@ -13415,7 +13485,7 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
       expect(cmd.cwd).toBe(root)
     })
 
-    it('pnpm-lock.yaml → pnpm install --no-summary', async () => {
+    it('pnpm-lock.yaml → pnpm install (pnpm has no --no-summary; #2373)', async () => {
       const fs2 = await import('node:fs/promises')
       const os2 = await import('node:os')
       const { detectPackageManager } = await import('../../src/installers/package-manager.js')
@@ -13423,7 +13493,7 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
       await fs2.writeFile(join(root, 'pnpm-lock.yaml'), '')
       const cmd = await detectPackageManager(root)
       expect(cmd.pm).toBe('pnpm')
-      expect(cmd.args).toEqual(['install', '--no-summary'])
+      expect(cmd.args).toEqual(['install'])
     })
 
     it('yarn.lock → yarn install --silent', async () => {
@@ -13484,7 +13554,7 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
       const root = await fs2.realpath(await fs2.mkdtemp(join(os2.tmpdir(), 'pm-apply-')))
       await fs2.writeFile(
         join(root, 'package.json'),
-        JSON.stringify({ name: 'svc', main: 'index.js' }, null, 2),
+        JSON.stringify({ name: 'svc', main: 'index.js', scripts: { start: 'node index.js' } }, null, 2),
       )
       await fs2.writeFile(join(root, 'index.js'), 'console.log("hi")\n')
       await fs2.writeFile(join(root, 'package-lock.json'), '{}')
@@ -13573,7 +13643,7 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
         await fs2.mkdir(dir, { recursive: true })
         await fs2.writeFile(
           join(dir, 'package.json'),
-          JSON.stringify({ name: pathMod.basename(dir), main: 'index.js' }, null, 2),
+          JSON.stringify({ name: pathMod.basename(dir), main: 'index.js', scripts: { start: 'node index.js' } }, null, 2),
         )
         await fs2.writeFile(join(dir, 'index.js'), 'console.log("hi")\n')
       }

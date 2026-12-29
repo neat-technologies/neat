@@ -2,6 +2,7 @@ import { isIP } from 'node:net'
 import type {
   FrontierNode,
   InfraNode,
+  ObservedVia,
   ServiceNode,
 } from '@neat.is/types'
 import {
@@ -13,6 +14,7 @@ import {
 import type { NeatGraph } from '../graph.js'
 import type { ParsedSpan } from '../otel.js'
 import { type CallSite } from './call-site.js'
+import { addRuntimePlane } from './edges.js'
 
 // Service, infra and frontier nodes, peer-host resolution, and the parent-span
 // cache that backs the cross-service fallback (ADR-033, ADR-068).
@@ -232,13 +234,18 @@ export function ensureServiceNode(
   graph: NeatGraph,
   serviceName: string,
   env: string,
+  // The plane asking (#2084): span ingest passes nothing, a connector poll `connector:<provider>`.
+  via: ObservedVia = 'otel',
 ): string {
   // Fuse an observed span onto the service the static extractor already minted
   // (#880), rather than forking a twin that never joins the extracted graph —
   // without it `observed-dependencies` reports "no traffic" on the extracted
   // node while the traffic sits on the twin, and every divergence doubles.
   const resolved = resolveFusedServiceId(graph, serviceName, env)
-  if (graph.hasNode(resolved)) return resolved
+  if (graph.hasNode(resolved)) {
+    addRuntimePlane(graph, resolved, via)
+    return resolved
+  }
   // Nothing matched — `resolved` is the raw serviceId, so this is a genuinely
   // new OTel-only service. Mint it (the env-tagged or differently-cased spans
   // that DID match an extracted node already returned above).
@@ -248,6 +255,7 @@ export function ensureServiceNode(
     name: serviceName,
     language: 'unknown',
     discoveredVia: 'otel',
+    observedVia: [via],
     ...(env !== 'unknown' ? { env } : {}),
   }
   graph.addNode(resolved, node)

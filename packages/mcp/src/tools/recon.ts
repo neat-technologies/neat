@@ -24,7 +24,7 @@ import {
   type N8nWorkflowsEvidence,
   type ReconCaseRefusalReason,
 } from '@neat.is/types'
-import { GATE_UNKNOWN_REASON_SIDE, ReconScopeSchema, type FlowProposal, type ReconExploreEndAnswer, type ReconExploreHttpResult, type ReconExploreSessionView, type ReconExploreStartAnswer, type ReconDirective, type ReconRunView, type ReconSubject, type ReconSuiteReadAnswer } from '@neat.is/types'
+import { GATE_UNKNOWN_REASON_SIDE, gateCoverageEmptyText, ReconScopeSchema, type FlowProposal, type ReconExploreEndAnswer, type ReconExploreHttpResult, type ReconExploreSessionView, type ReconExploreStartAnswer, type ReconDirective, type ReconRunView, type ReconSubject, type ReconSuiteReadAnswer } from '@neat.is/types'
 import {
   HttpError as CoreHttpError,
   ReconSetupError,
@@ -124,9 +124,15 @@ export function renderRun(v: ReconRunView, headline?: string): ToolResponse {
   for (const c of notPassing) {
     lines.push(`  • ${c.status === 'unknown' ? 'not run' : c.status}  ${c.name}${c.source === 'agent' ? ' (advisory)' : ''}${c.reason ? `: ${c.reason}${GATE_UNKNOWN_REASON_SIDE[c.reason] === 'neat' ? " (NEAT's side)" : " (the repo's side)"}` : ''}`)
   }
-  const passing = v.conditions.length - notPassing.length
+  // A pass that checked nothing is named, never counted as passed (neat-infra#757).
+  const empty = v.conditions.filter((c) => c.status === 'pass' && c.empty)
+  for (const c of empty) {
+    const words = gateCoverageEmptyText(c.name, c.empty!)
+    lines.push(`  • nothing to check  ${c.name}${c.source === 'agent' ? ' (advisory)' : ''}${words === 'nothing to check' ? '' : `: ${words}`}`)
+  }
+  const passing = v.conditions.length - notPassing.length - empty.length
   if (passing > 0) lines.push(`  ${passing} condition(s) passed.`)
-  if (v.blockers?.length) lines.push(`  Hosted Recon isn't available: ${v.blockers.join('; ')}.`)
+  if (v.blockers?.length) lines.push(`  Hosted Recon can't take a run right now: ${v.blockers.join('; ')}.`)
   if (v.directives.length > 0) {
     lines.push('', "For the user to fix on the repo's side (Recon can't fix these):")
     for (const d of v.directives) lines.push(`  • ${directiveLine(d)}`)
@@ -167,6 +173,15 @@ export async function reconRun(client: HttpClient, deps: ReconToolDeps, input: R
     if (input.remote && !input.commit) {
       return formatErrorResponse("This NEAT is reached over HTTP, so it can't see your working tree: pass commit, a full SHA you have pushed. Nothing was started.")
     }
+    // A host that knows the project's repository (the control plane's /mcp) names it, so no checkout is read.
+    if (deps.repo && input.commit) {
+      const v = await startReconRun(
+        target,
+        { scope, subject: { owner: deps.repo.owner, name: deps.repo.name, commit: input.commit } },
+        { ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) },
+      )
+      return renderRun(v, v.runId ? 'Started a hosted Recon run.' : undefined)
+    }
     let subject: ReconSubject
     try {
       subject = await client.get<ReconSubject>(projectPath(input.project, '/recon/subject'))
@@ -191,10 +206,35 @@ export async function reconRun(client: HttpClient, deps: ReconToolDeps, input: R
 
 // ── recon_status ─────────────────────────────────────────────────────────────────
 
-export async function reconStatus(deps: ReconToolDeps, input: { runId?: string; project?: string }): Promise<ToolResponse> {
-  const target = targetFor(deps, input.project)
+export interface ReconStatusInput {
+  runId?: string
+  commit?: string
+  project?: string
+  remote?: boolean
+}
+
+/**
+ * Hosted, which run a read without a run id means when the key can't list runs (a project key): the run for
+ * `commit` on the host-named repository, else for this checkout's HEAD. Best effort: without either, core says
+ * what to pass.
+ */
+async function hostedSubject(client: HttpClient, deps: ReconToolDeps, input: ReconStatusInput): Promise<Pick<ReconSubject, 'owner' | 'name' | 'commit'> | undefined> {
+  if (deps.repo && input.commit) return { owner: deps.repo.owner, name: deps.repo.name, commit: input.commit }
+  if (input.remote) return undefined
   try {
-    const v = await readReconRun(target, input.runId, { ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
+    const s = await client.get<ReconSubject>(projectPath(input.project, '/recon/subject'))
+    return s.owner && s.name ? { owner: s.owner, name: s.name, commit: input.commit ?? s.commit } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function reconStatus(client: HttpClient, deps: ReconToolDeps, input: ReconStatusInput): Promise<ToolResponse> {
+  const target = targetFor(deps, input.project)
+  if (input.commit !== undefined && !FULL_SHA.test(input.commit)) return formatErrorResponse('commit must be a full 40-character lowercase SHA.')
+  try {
+    const subject = target.kind === 'hosted' && !input.runId ? await hostedSubject(client, deps, input) : undefined
+    const v = await readReconRun(target, input.runId, { ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }, subject ? { subject } : {})
     if (!v) {
       return formatEmptyResponse(
         input.runId
@@ -613,7 +653,8 @@ function casesBlock(c: GateCondition | undefined, raw: unknown): string[] {
   const order = { fail: 0, unknown: 1, pass: 2 } as const
   const cases = [...parsed.data.cases].sort((a, b) => order[a.status] - order[b.status])
   for (const k of cases.slice(0, CASES_SHOWN)) {
-    lines.push(`  • ${k.status === 'unknown' ? 'not run' : k.status}  ${k.name}${targetText(k.target)}${sideOf(k.reason)}${k.status === 'pass' ? '' : `: ${k.detail}`}`)
+    lines.push(`  • ${k.status === 'unknown' ? 'not run' : k.status}  ${k.name}${targetText(k.target)}${sideOf(k.reason)}${k.status === 'pass' && !k.faults ? '' : `: ${k.detail}`}`)
+    if (k.faults) lines.push(`      faults: ${k.faults.map((f) => `${f.fault} on ${f.host} ${f.served ? 'served' : 'never served'}`).join(', ')}`)
   }
   if (cases.length > CASES_SHOWN) lines.push(`  + ${cases.length - CASES_SHOWN} more case(s).`)
   lines.push(`  Stub hosts: ${parsed.data.hosts.served} served, ${parsed.data.hosts.unservable} it couldn't serve.`)
@@ -1002,7 +1043,7 @@ export const reconTools = [
   defineTool({
     name: 'recon_run',
     description:
-      "Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. Runs locally (neat gate --sandbox in Docker). Hosted Recon isn't available yet: on a hosted project the run reports that, never a pass. Answers at once with the run; it never waits it out.",
+      "Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. On a hosted project it runs in NEAT's sandbox through the control plane, on a commit you have pushed; otherwise locally (neat gate --sandbox in Docker). Answers at once with the run and its id; it never waits it out.",
     schema: {
       scope: ReconScopeSchema.optional().describe('blast-radius (the default) checks the flows the change reaches; full runs the whole suite, as a merge to production, a publish or a deploy does.'),
       commit: z.string().optional().describe('Hosted only: a full commit SHA you have pushed. Required when this server is reached over HTTP; otherwise the checkout\'s clean, pushed HEAD is used.'),
@@ -1016,10 +1057,12 @@ export const reconTools = [
     description:
       "Read a Recon run: its verdict and whether it blocks, why it isn't passing, each condition, and the directives, which are what the user must fix on the repo's side (a deploy, a credential, a dependency). Only `passed` is clear; in-flight, unknown, cancelled and none all block.",
     schema: {
-      runId: z.string().optional().describe('The run to read. Omit for the newest run.'),
+      runId: z.string().optional().describe('The run to read, as recon_run answered it. Omit for the newest run.'),
+      commit: z.string().optional().describe('Hosted only: read the run for this full commit SHA when you have no run id. Over HTTP a project key can\'t list runs, so pass runId or commit.'),
       project: projectField,
     },
-    build: (ctx) => async (input) => (ctx.recon ? reconStatus(ctx.recon, input) : notConfigured()),
+    build: (ctx) => async (input) =>
+      ctx.recon ? reconStatus(ctx.client, ctx.recon, { ...input, ...(ctx.remote ? { remote: true } : {}) }) : notConfigured(),
   }),
   defineTool({
     name: 'recon_suite_get',
@@ -1066,7 +1109,7 @@ export const reconTools = [
     description:
       "Propose Recon cases for .neat/qa.json: a request case (a request, the faults the stub injects, the side effects that must hold), an n8n webhook case (service: n8n, request to /webhook/<path>) or a workflow case (workflow: <key>, no request or expect). NEAT checks each (shape, no credentials or headers beyond accept and content-type, no overlapping faults, a workflow key the graph knows), names it for its content, and with apply and dir writes qa.json only if it still matches what was read. Never commits.",
     schema: {
-      cases: z.array(z.unknown()).min(1).max(20).describe('Cases in .neat/qa.json\'s case shape: { name, request?, workflow?, service?, expect?, faults?, effects? }.'),
+      cases: z.array(z.unknown()).min(1).max(20).describe('Cases in .neat/qa.json\'s case shape: { name, request?, workflow?, service?, expect?, faults?, effects?, rows? }. rows counts what the case wrote to a table of the seeded database: { table, exactly | atMost }.'),
       apply: z.boolean().optional().describe('Write the accepted cases. Without dir, or over HTTP, they are returned instead.'),
       dir: z.string().optional().describe('An absolute path inside your git working tree, where .neat/qa.json is written.'),
       project: projectField,

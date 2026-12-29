@@ -1,12 +1,15 @@
+import { MultiDirectedGraph } from 'graphology'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import type { NoRegressionGateVerdict, SecurityDiff } from '@neat.is/types'
-import { runGateCommand } from '../src/gate-cli.js'
-import { gateFromCheckouts, type GateCheckoutsDeps } from '../src/pr-verdict.js'
+import type { GateRunRecord, NoRegressionGateVerdict, SecurityDiff } from '@neat.is/types'
+import { runGateCommand, sandboxProviders } from '../src/gate-cli.js'
+import { advisoryConditionNames, gateFromCheckouts, type GateCheckoutsDeps } from '../src/pr-verdict.js'
+import type { EvaluatedCondition } from '../src/gate-providers.js'
+import { findingsAdvisoryOf } from '../src/recon-worker.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -55,8 +58,8 @@ describe('neat gate is public', () => {
 })
 
 describe('runGateCommand usage', () => {
-  it('exits 2 on a missing required flag', async () => {
-    expect(await runGateCommand(['--base', '/tmp', '--head', '/tmp', '--max-files', '10'])).toBe(2)
+  it('exits 2 when only one side is a checkout directory', async () => {
+    expect(await runGateCommand(['--base', '/tmp', '--max-files', '10'], { out: () => undefined, err: () => undefined })).toBe(2)
   })
 
   it('exits 2 on a non-integer ceiling', async () => {
@@ -236,6 +239,49 @@ describe('runGateCommand, the ref form', () => {
     expect(run.verdict.passed).toBe(true)
     // The scratch checkout is gone afterwards.
     expect(await fs.readdir(tmpRoot)).toEqual([])
+  })
+
+  it('gives a sandboxed run the whole tree on base and head alike, and makes every condition capacity past the cap (neat#2375)', async () => {
+    sh(['checkout', '-q', '-b', 'big', 'main'])
+    await fs.writeFile(path.join(repo, 'big.bin'), Buffer.alloc(3 * 1024 * 1024, 0x61))
+    sh(['add', 'big.bin'])
+    sh(['commit', '-q', '-m', 'big'])
+    sh(['checkout', '-q', '-b', 'big-head'])
+    await fs.writeFile(path.join(repo, 'c.ts'), 'export const c = 3\n')
+    sh(['add', 'c.ts'])
+    sh(['commit', '-q', '-m', 'head'])
+    try {
+      const sizes: number[] = []
+      await runGateCommand(['--json', '--sandbox', '--base', 'big', '--head', 'big-head'], {
+        cwd: repo,
+        tmpRoot,
+        out: () => undefined,
+        err: () => undefined,
+        gate: async (input) => {
+          for (const d of [input.baseDir, input.headDir]) sizes.push((await fs.stat(path.join(d, 'big.bin'))).size)
+          return greenVerdict()
+        },
+      })
+      expect(sizes).toEqual([3 * 1024 * 1024, 3 * 1024 * 1024])
+
+      const results: Array<{ status: string; reason?: string }> = []
+      await runGateCommand(['--json', '--sandbox', '--base', 'big', '--head', 'big-head'], {
+        cwd: repo,
+        tmpRoot,
+        fullCopyMaxBytes: 1024,
+        out: () => undefined,
+        err: () => undefined,
+        gate: async (input) => {
+          for (const p of input.providers ?? []) results.push(await p.run({ baseDir: input.baseDir, headDir: input.headDir } as never))
+          expect(input.providers?.filter((p) => p.last)).toEqual([])
+          return greenVerdict()
+        },
+      })
+      expect(results.length).toBeGreaterThan(0)
+      for (const r of results) expect(r).toMatchObject({ status: 'unknown', reason: 'capacity' })
+    } finally {
+      sh(['checkout', '-q', 'feature'])
+    }
   })
 
   it('records a sandbox run on the working tree with its Recon subject, as full, and the run id the daemon handed it', async () => {
@@ -441,8 +487,60 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     expect(code).toBe(0)
     // The oracles, ui and visual are always registered; each decides whether it applies
     // (recon-oracles.md section 3: only with traffic to send; recon-ui.md).
-    expect(seen).toEqual([['tests', 'routes', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'stated-conditions']])
+    // ui-replay (ADR-320) is registered too, and applies only when a side holds a recorded UI flow.
+    expect(seen).toEqual([['tests', 'routes', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'ui-replay', 'stated-conditions']])
   })
+
+  it('adds the openapi check after routes with --sandbox when a head openapi rule covers violated, required for a block rule', async () => {
+    const policy = (onViolation: string, checks?: string[]) =>
+      fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [{ id: 'spec', name: 'spec', severity: 'info', onViolation, rule: { type: 'openapi', spec: 'openapi.yaml', ...(checks ? { checks } : {}) } }] }))
+    const seen: Array<Array<{ name: string; required: boolean }>> = []
+    const gate = async (input: { providers?: Array<{ name: string; required: boolean }> }) => {
+      seen.push((input.providers ?? []).map((p) => ({ name: p.name, required: p.required })))
+      return verdict()
+    }
+    try {
+      await policy('block')
+      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate })
+      await policy('log', ['violated'])
+      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate })
+      await policy('block', ['unimplemented', 'undeclared'])
+      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate })
+      await policy('block')
+      await runGateCommand(checkout([]), { ...quiet, gate })
+    } finally {
+      await fs.rm(path.join(headDir, 'policy.json'))
+    }
+    const openapi = seen.map((list) => list.find((p) => p.name === 'openapi'))
+    expect(openapi).toEqual([{ name: 'openapi', required: true }, { name: 'openapi', required: false }, undefined, undefined])
+    const names = seen[0]!.map((p) => p.name)
+    expect(names.indexOf('openapi')).toBe(names.indexOf('routes') + 1)
+    expect(names.at(-1)).toBe('proven-policies')
+  })
+
+  // decision 5 end to end: proven-policies reads whether the run's providers include the check.
+  ;(process.env.NEAT_LEAN_ELAN_HOME ? it : it.skip)('holds a block violated rule with the openapi check in a --sandbox run, and fails it closed without --sandbox', async () => {
+    await fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [{ id: 'spec', name: 'spec', severity: 'critical', rule: { type: 'openapi', spec: 'openapi.yaml', checks: ['violated'] } }] }))
+    const results: Array<{ status: string; failClosed: string[]; sandbox: string[] }> = []
+    const gate = async (input: { providers?: Array<{ name: string; run: (ctx: never) => Promise<{ status: string; evidence?: unknown }> }> }) => {
+      const proof = input.providers!.find((p) => p.name === 'proven-policies')!
+      const { makeGraph } = await import('../src/graph.js')
+      const r = await proof.run({ baseDir, headDir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] } as never)
+      const e = r.evidence as { failClosed: string[]; sandbox: string[] }
+      results.push({ status: r.status, failClosed: e.failClosed, sandbox: e.sandbox })
+      return verdict()
+    }
+    try {
+      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate: gate as never })
+      await runGateCommand(checkout([]), { ...quiet, gate: gate as never })
+    } finally {
+      await fs.rm(path.join(headDir, 'policy.json'))
+    }
+    expect(results).toEqual([
+      { status: 'pass', failClosed: [], sandbox: ['spec (openapi: violated)'] },
+      { status: 'unknown', failClosed: ['spec (openapi: violated)'], sandbox: [] },
+    ])
+  }, 120_000)
 
   it('registers proven-policies when the head has a policy.json', async () => {
     await fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [] }))
@@ -474,5 +572,131 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     })
     expect(code).toBe(2)
     expect(err.join('')).toContain('--conditions')
+  })
+})
+
+describe("recon.yml's checks reach every sandbox condition (recon-suite.md section 3, neat#2199)", () => {
+  let root: string
+  beforeAll(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-suite-checks-')) })
+  afterAll(async () => { await fs.rm(root, { recursive: true, force: true }) })
+  const side = async (name: string, yml?: string) => {
+    const dir = path.join(root, name)
+    await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
+    if (yml) await fs.writeFile(path.join(dir, '.neat', 'recon.yml'), yml)
+    await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'a', request: { path: '/' } }], cases: [{ name: 'c', request: { path: '/' } }] }))
+    return dir
+  }
+  const required = async (base: string, head: string) =>
+    Object.fromEntries((await sandboxProviders(base, head, undefined, undefined)).map((p) => [p.name, p.required]))
+
+  it('runs the agent findings replay after every other sandbox check (recon-worker.md rule 12)', async () => {
+    const none = await side('order')
+    const names = (await sandboxProviders(none, none, undefined, { findings: [] })).map((p) => p.name)
+    expect(names.slice(-2)).toEqual(['recon-agent', 'recon-repro'])
+  })
+
+  it('runs the replay after the proof checks too, so it never takes their time', async () => {
+    const base = await side('order-base')
+    const head = await side('order-head')
+    await fs.writeFile(path.join(head, 'policy.json'), JSON.stringify({ version: 1, policies: [] }))
+    const file = path.join(head, 'pass.json')
+    await fs.writeFile(file, JSON.stringify({ findings: [] }))
+    let names: string[] = []
+    const gate = (async (input: { providers?: Array<{ name: string }> }) => {
+      names = (input.providers ?? []).map((p) => p.name)
+      throw new Error('order only')
+    }) as unknown as typeof gateFromCheckouts
+    await runGateCommand(['--base', base, '--head', head, '--sandbox', '--findings', file], { out: () => undefined, err: () => undefined, gate })
+    expect(names.slice(-3)).toEqual(['proven-policies', 'recon-agent', 'recon-repro'])
+  })
+
+  it('with no file every one of them blocks', async () => {
+    const none = await side('none')
+    expect(await required(none, none)).toMatchObject({ tests: true, routes: true, steps: true, cases: true, 'n8n-workflows': true, 'recon-errors': true })
+  })
+
+  it('a warn on base makes the named ones non-required and leaves the rest', async () => {
+    const warned = await side('warned', 'version: 1\nchecks: { routes: warn, cases: warn, recon-errors: warn }\n')
+    expect(await required(warned, warned)).toMatchObject({ tests: true, routes: false, steps: true, cases: false, 'recon-errors': false })
+  })
+
+  it('takes a relaxation only from a known base (neat#2477)', async () => {
+    const relaxed = await side('relaxed', 'version: 1\nchecks: { routes: warn, cases: warn }\nflows: { deny: [orders] }\n')
+    const plain = await side('plain-known')
+    const before = process.env.NEAT_GATE_SUITE_FROM
+    try {
+      process.env.NEAT_GATE_SUITE_FROM = 'base'
+      expect(await required(relaxed, plain)).toMatchObject({ routes: false, cases: false })
+      process.env.NEAT_GATE_SUITE_FROM = 'none'
+      expect(await required(relaxed, plain)).toMatchObject({ routes: true, cases: true })
+      // Head still can't add one, and can still tighten.
+      expect(await required(plain, relaxed)).toMatchObject({ routes: true, cases: true })
+      process.env.NEAT_GATE_SUITE_FROM = 'unexpected'
+      expect(await required(relaxed, plain)).toMatchObject({ routes: true, cases: true })
+      delete process.env.NEAT_GATE_SUITE_FROM
+      expect(await required(relaxed, plain)).toMatchObject({ routes: false, cases: false })
+    } finally {
+      if (before === undefined) delete process.env.NEAT_GATE_SUITE_FROM
+      else process.env.NEAT_GATE_SUITE_FROM = before
+    }
+  })
+
+  it('keeps what such a base tightens or leaves out, and earns no pass from it (neat#2477)', async () => {
+    const base = await side('strict-base', 'version: 1\nplatforms: [kiosk]\nflows: { deny: [archive] }\n')
+    const head = await side('strict-head')
+    const qa = JSON.stringify({ routes: { methods: ['HEAD'] }, steps: [{ name: 'a', request: { path: '/archive' } }] })
+    for (const dir of [base, head]) await fs.writeFile(path.join(dir, '.neat', 'qa.json'), qa)
+    const graph = new MultiDirectedGraph()
+    graph.addNode('r', { type: 'RouteNode', method: 'GET', pathTemplate: '/orders' })
+    const ctx = { baseDir: base, headDir: head, baseGraph: graph, headGraph: graph, changedPaths: [] } as never
+    const before = process.env.NEAT_GATE_SUITE_FROM
+    const run = async (mode: string) => {
+      process.env.NEAT_GATE_SUITE_FROM = mode
+      const by = new Map((await sandboxProviders(base, head, undefined)).map((p) => [p.name, p]))
+      const steps = await by.get('steps')!.run(ctx)
+      const routes = await by.get('routes')!.run(ctx)
+      return { ui: await by.get('ui')!.applies!(ctx), steps: steps.status, sent: (steps.evidence as { outcome: string }).outcome, routes: (routes.evidence as { outcome: string }).outcome }
+    }
+    try {
+      expect(await run('base')).toEqual({ ui: true, steps: 'pass', sent: 'all-denied', routes: 'none-callable' })
+      // The routes check plans its calls whatever such a base lists: here it stops at an app with no way to start, or without Docker.
+      expect(await run('none')).toEqual({ ui: true, steps: 'unknown', sent: 'all-denied', routes: expect.stringMatching(/^no-(start-command|docker)$/) })
+    } finally {
+      if (before === undefined) delete process.env.NEAT_GATE_SUITE_FROM
+      else process.env.NEAT_GATE_SUITE_FROM = before
+    }
+  })
+
+  it("only base's recon-repro: warn reaches a hosted callback as findingsAdvisory (recon-worker.md rule 12, neat#2475)", async () => {
+    // The real chain: the suite resolved from both checkouts, the gate's advisory list, then the worker's field.
+    const advisoryFor = async (base: string, head: string) => {
+      const providers = await sandboxProviders(base, head, undefined, { findings: [] })
+      const evaluated = providers.map((p) => ({ condition: { name: p.name, status: 'fail', detail: 'x' }, required: p.required })) as unknown as EvaluatedCondition[]
+      return findingsAdvisoryOf({ advisory: advisoryConditionNames(evaluated) } as unknown as GateRunRecord)
+    }
+    const plain = await side('repro-plain')
+    const warned = await side('repro-warn', 'version: 1\nchecks: { recon-repro: warn }\n')
+    expect(await advisoryFor(warned, warned)).toEqual({ findingsAdvisory: true })
+    // A head that adds the warn, or a base that has it while head puts it back to block, gets nothing.
+    expect(await advisoryFor(plain, warned)).toEqual({})
+    const block = await side('repro-block', 'version: 1\nchecks: { recon-repro: block }\n')
+    expect(await advisoryFor(warned, block)).toEqual({})
+    // A malformed base suite loosens nothing.
+    const bad = await side('repro-bad', 'version: 1\nchecks: { tests: warn, recon-repro: warn }\n')
+    expect(await advisoryFor(bad, bad)).toEqual({})
+    expect(await advisoryFor(plain, plain)).toEqual({})
+  })
+
+  it("a change can't warn a check for itself, and can put one back to block", async () => {
+    const none = await side('plain')
+    const warned = await side('change', 'version: 1\nchecks: { routes: warn }\n')
+    const block = await side('block', 'version: 1\nchecks: { routes: block }\n')
+    expect((await required(none, warned)).routes).toBe(true)
+    expect((await required(warned, block)).routes).toBe(true)
+  })
+
+  it("a warn on tests makes the file malformed, so nothing in it loosens the run", async () => {
+    const bad = await side('bad', 'version: 1\nchecks: { tests: warn, routes: warn }\n')
+    expect(await required(bad, bad)).toMatchObject({ tests: true, routes: true, ui: true })
   })
 })

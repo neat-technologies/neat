@@ -7,10 +7,10 @@ import {
   getIncidentLead,
   getEdges,
   connectorHealth,
-  policyRead,
 } from '../src/tools.js'
 
-// The #1694 read-only ops + policy tools over the REST surface.
+// The #1694 read-only ops tools over the REST surface. The authored policy read is
+// check_policies with authored (ADR-297), tested in tools.test.ts.
 
 function clientFor(map: Record<string, unknown>): HttpClient {
   return {
@@ -76,6 +76,11 @@ describe('graph_trust', () => {
   const health = (over: Record<string, unknown>) => ({
     '/projects/default/health': { project: 'shop', nodeCount: 120, edgeCount: 240, lastUpdated: '2026-11-15T10:00:00Z', ...over },
   })
+  it('reports the shared size breakdown when the daemon gives it (#2327)', async () => {
+    const size = { yourCode: 90, dependencyCode: 25, runtime: 5, dependencyCodeReading: true }
+    const text = (await graphTrust(clientFor(health({ size, coverage: { skippedFiles: 0 } })), {})).content[0]!.text
+    expect(text).toContain('Graph for shop: your code 90 nodes · dependency code 25 (still reading) · seen at runtime 5, 240 edges')
+  })
   it('calls a clean pass trustworthy', async () => {
     const text = (await graphTrust(clientFor(health({ coverage: { skippedFiles: 0 } })), {})).content[0]!.text
     expect(text).toContain('120 nodes, 240 edges')
@@ -125,6 +130,22 @@ describe('get_edges', () => {
     expect(text).toContain('→ database:pg (CONNECTS_TO, OBSERVED)')
     expect(text).toContain('← service:gw (CALLS, EXTRACTED)')
   })
+  it('says when a route edge was joined by the request path, not the span route (#2286)', async () => {
+    const route = 'route:web:GET:/api/articles'
+    const client = clientFor({
+      [`/graph/edges/${encodeURIComponent(route)}`]: {
+        outbound: [],
+        inbound: [
+          { id: 'e3', source: 'service:web', target: route, type: 'CONTAINS', provenance: 'OBSERVED', routeUnverified: true },
+          { id: 'e4', source: 'service:web', target: route, type: 'CONTAINS', provenance: 'EXTRACTED' },
+        ],
+      },
+    })
+    const text = (await getEdges(client, { nodeId: route })).content[0]!.text
+    expect(text).toContain("← service:web (CONTAINS, OBSERVED, route unverified: joined by the request path, not the span's route)")
+    // A verified or extracted edge carries no such tag.
+    expect(text).toMatch(/← service:web \(CONTAINS, EXTRACTED\)$/m)
+  })
   it('reports a node with no edges', async () => {
     const client = clientFor({ '/graph/edges/service%3Ax': { inbound: [], outbound: [] } })
     expect((await getEdges(client, { nodeId: 'service:x' })).content[0]!.text).toContain('has no edges')
@@ -147,25 +168,20 @@ describe('connector_health', () => {
     expect(text).toContain('railway c2: error')
     expect(text).toContain('error: Not Authorized')
   })
-  it('reports no connectors', async () => {
-    expect((await connectorHealth(clientFor({ '/connectors': { connectors: [] } }), {})).content[0]!.text).toContain('No connectors')
-  })
-})
-
-describe('policy_read', () => {
-  it('lists the authored policies and points violations/applicable at check_policies', async () => {
+  it('shows the warning of a poll that read only part of what it reads', async () => {
     const client = clientFor({
-      '/policies': {
-        version: 1,
-        policies: [{ id: 'svc-owner', name: 'services declare an owner', severity: 'critical', onViolation: 'block', rule: { type: 'ownership' } }],
+      '/connectors': {
+        connectors: [
+          { id: 'c3', provider: 'google-play', status: { state: 'healthy', lastPollAt: '2026-12-20T10:00:00Z', lastOutcome: 'ok', lastError: null, lastWarning: 'releases not read: google-play: opening an edit answered 403', signalsLastPoll: 1 } },
+        ],
       },
     })
-    const text = (await policyRead(client, {})).content[0]!.text
-    expect(text).toContain('1 authored policy')
-    expect(text).toContain('[critical/block] svc-owner (ownership): services declare an owner')
-    expect(text).toContain('check_policies')
+    const text = (await connectorHealth(client, {})).content[0]!.text
+    expect(text).toContain('google-play c3: healthy')
+    expect(text).toContain('warning: releases not read: google-play: opening an edit answered 403')
+    expect(text).not.toContain('error:')
   })
-  it('says when no policies are authored', async () => {
-    expect((await policyRead(clientFor({ '/policies': { version: 1, policies: [] } }), {})).content[0]!.text).toContain('No policies are authored')
+  it('reports no connectors', async () => {
+    expect((await connectorHealth(clientFor({ '/connectors': { connectors: [] } }), {})).content[0]!.text).toContain('No connectors')
   })
 })

@@ -18,7 +18,9 @@ vi.mock('../src/policy.js', async (importOriginal) => {
 })
 
 import { makeGraph, type NeatGraph } from '../src/graph.js'
-import { startPolicyTriggers } from '../src/policy-triggers.js'
+import { startPolicyTriggers, suppliedFromMerged } from '../src/policy-triggers.js'
+import { HostedPolicySources } from '../src/policy-union.js'
+import type { DirectoryPolicySources } from '../src/policy-sources.js'
 
 const ownerPolicy: Policy = {
   id: 'service-owner',
@@ -266,4 +268,90 @@ describe('neatd slots evaluate policies (#2177)', () => {
     // The daemon checks the file's mtime every 2s.
     await until(async () => (await readViolations(slot.paths.policyViolationsPath)).length > 0, 8000)
   }, 20_000)
+})
+
+// #2230: a hosted slot gives the loop its bound repos' merged set instead of a policy.json.
+describe('policy loop with supplied sources (a hosted project)', () => {
+  const cleanups: Array<() => Promise<void> | void> = []
+  afterEach(async () => {
+    while (cleanups.length) await cleanups.pop()!()
+    evaluations.count = 0
+  })
+
+  const loaded = (policies: Policy[]): DirectoryPolicySources => ({
+    status: 'loaded',
+    policies,
+    hash: JSON.stringify(policies),
+    specs: new Map(),
+    errors: [],
+    skipped: [],
+  })
+  const teamPolicy: Policy = { ...ownerPolicy, onViolation: 'block', rule: { type: 'ownership', nodeType: NodeType.ServiceNode, field: 'team' } }
+
+  async function setup(store: HostedPolicySources) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-policy-supplied-'))
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }))
+    // A policy.json beside the ledger, which a supplied loop must not read.
+    await fs.writeFile(path.join(dir, 'policy.json'), JSON.stringify({ version: 1, policies: [{ ...ownerPolicy, id: 'from-file' }] }))
+    const violationsPath = path.join(dir, 'neat-out', 'policy-violations.ndjson')
+    const graph = makeGraph()
+    addService(graph, 'checkout')
+    const errors: Error[] = []
+    const loop = await startPolicyTriggers({
+      project: 'p',
+      graph,
+      sources: () => suppliedFromMerged(store.merged()),
+      violationsPath,
+      pollMs: 20,
+      spanWindowMs: 50,
+      onError: (e) => errors.push(e),
+    })
+    cleanups.push(() => loop.stop())
+    return { violationsPath, graph, loop, errors }
+  }
+
+  it('evaluates every repo\'s rule under a shared id, at the stricter action', async () => {
+    const store = new HostedPolicySources()
+    store.retain(['acme/a', 'acme/b'])
+    store.set('acme/a', loaded([ownerPolicy]))
+    store.set('acme/b', loaded([teamPolicy]))
+    const { violationsPath, loop } = await setup(store)
+    expect(loop.state()).toMatchObject({ status: 'loaded' })
+    const rows = (await readViolations(violationsPath)) as Array<{ id: string; onViolation: string }>
+    expect(rows.map((r) => r.id).sort()).toEqual(['service-owner:service:checkout#acme/a', 'service-owner:service:checkout#acme/b'])
+    expect(rows.every((r) => r.onViolation === 'block')).toBe(true)
+  })
+
+  it('evaluates nothing while a bound repo is pending or its policy.json is broken, and picks up the set on reload', async () => {
+    const store = new HostedPolicySources()
+    store.retain(['acme/a', 'acme/b'])
+    store.set('acme/a', loaded([ownerPolicy]))
+    const { violationsPath, loop, errors } = await setup(store)
+    expect(loop.state().status).toBe('invalid')
+    expect(errors.map((e) => e.message).join('\n')).toMatch(/acme\/b/)
+    expect(await readViolations(violationsPath)).toEqual([])
+
+    store.set('acme/b', { status: 'invalid', error: 'policy.json failed to parse: x' })
+    await loop.reload()
+    expect(loop.state().status).toBe('invalid')
+    expect(await readViolations(violationsPath)).toEqual([])
+
+    store.set('acme/b', loaded([]))
+    await loop.reload()
+    expect(loop.state().status).toBe('loaded')
+    expect((await readViolations(violationsPath)).map((r) => r.subject.nodeId)).toEqual(['service:checkout'])
+  })
+
+  it('skips a reload whose set did not move, and never reads a policy.json', async () => {
+    const store = new HostedPolicySources()
+    store.retain(['acme/a'])
+    store.set('acme/a', loaded([ownerPolicy]))
+    const { loop, violationsPath } = await setup(store)
+    const after = evaluations.count
+    await loop.reload()
+    expect(evaluations.count).toBe(after)
+    // Past a poll interval, the file beside the ledger has still not been read.
+    await new Promise((r) => setTimeout(r, 80))
+    expect((await readViolations(violationsPath)).map((r) => r.policyId)).toEqual(['service-owner'])
+  })
 })

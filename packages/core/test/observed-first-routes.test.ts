@@ -39,10 +39,12 @@ function serverSpan(service: string, attrs: Record<string, string | number>): Ot
     ],
   }
 }
+// The request path agrees with the route the span names, as a real span's does
+// (ingest sets aside a route that can't produce its own path, otel-ingest.md).
 const gitea = (route: string | undefined, extra: Record<string, string | number> = {}) =>
   serverSpan('gitea', {
     'http.request.method': 'GET',
-    'url.path': '/api/v1/repos/neat/demo/issues',
+    'url.path': route ? route.replace(/\{[^}]+\}/g, 'neat') : '/api/v1/repos/neat/demo/issues',
     ...(route ? { 'http.route': route } : {}),
     ...extra,
   })
@@ -90,6 +92,25 @@ describe('observed-first routes (ADR-275)', () => {
     const node = getGraph().getNodeAttributes(routeId('gitea', 'GET', '/api/v1/version')) as RouteNode
     expect(node.path).toBeUndefined()
     expect(node.line).toBeUndefined()
+  })
+
+  // Fastify under @fastify/otel: its INTERNAL `request` span (route + method, no
+  // code.*) is ingested before the http SERVER span that carries the handler's
+  // call site (#2380).
+  it('takes the location from a later span when the minting span had none', async () => {
+    await ingest(gitea('/api/v1/version'))
+    await ingest(gitea('/api/v1/version', { 'code.filepath': 'routers/api/v1/api.go', 'code.lineno': 900 }))
+    const node = getGraph().getNodeAttributes(routeId('gitea', 'GET', '/api/v1/version')) as RouteNode
+    expect(node.path).toContain('api.go')
+    expect(node.line).toBe(900)
+  })
+
+  it('keeps a location it already has', async () => {
+    await ingest(gitea('/api/v1/version', { 'code.filepath': 'routers/api/v1/api.go', 'code.lineno': 900 }))
+    await ingest(gitea('/api/v1/version', { 'code.filepath': 'routers/web/web.go', 'code.lineno': 12 }))
+    const node = getGraph().getNodeAttributes(routeId('gitea', 'GET', '/api/v1/version')) as RouteNode
+    expect(node.path).toContain('api.go')
+    expect(node.line).toBe(900)
   })
 
   it('is one node however many requests hit it', async () => {

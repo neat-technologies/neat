@@ -95,6 +95,19 @@ describe('POST /connectors/:id/poll — manual trigger (#871)', () => {
     expect(status.connectors[0].status).toMatchObject({ state: 'healthy', signalsLastPoll: 5 })
   })
 
+  it("records a partial read's warning, as the background loop does", async () => {
+    process.env.CF_TOKEN = 't'
+    await writeConnectors([cf])
+    const runPoll: RunPoll = async (connector) => {
+      // A connector that read part of what it reads says so through pollWarning (connectors.md §8).
+      ;(connector as { pollWarning?: () => string }).pollWarning = () => 'releases not read: 403'
+      return { signalCount: 2 } as unknown as ConnectorPollResult
+    }
+    await build(runPoll)
+    const res = await app!.inject({ method: 'POST', url: '/connectors/cf/poll' })
+    expect(res.json().status).toMatchObject({ lastOutcome: 'ok', lastError: null, lastWarning: 'releases not read: 403' })
+  })
+
   it('502s and records an error when the poll throws', async () => {
     process.env.CF_TOKEN = 't'
     await writeConnectors([cf])

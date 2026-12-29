@@ -904,6 +904,8 @@ describe('findings ledger: a hosted daemon', () => {
       const seen: Array<{ url: string; body: { project: string; row: FindingRow }; rowsOnDisk: number; events: number }> = []
       let release: () => void = () => {}
       const gate = new Promise<void>((resolve) => { release = resolve })
+      let reached: () => void = () => {}
+      const called = new Promise<void>((resolve) => { reached = resolve })
       const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
         seen.push({
           url: String(input),
@@ -912,12 +914,13 @@ describe('findings ledger: a hosted daemon', () => {
           events: f.events.length,
         })
         expect((init?.headers as Record<string, string>).authorization).toBe(`Bearer ${'t'.repeat(32)}`)
+        reached()
         await gate
         return new Response(null, { status: 204 })
       }) as typeof fetch
       const running = evaluateFindings({ ...f.input, durable: { token: 't'.repeat(32), fetchImpl } })
-      // The commit is in flight: nothing on disk, nothing on the bus.
-      await new Promise((r) => setTimeout(r, 30))
+      // The commit is in flight: nothing on disk, nothing on the bus. Wait for the sidecar call itself, not a timer.
+      await called
       expect(seen).toHaveLength(1)
       expect(seen[0]).toMatchObject({ url: 'http://127.0.0.1:8081/finding-append', rowsOnDisk: 0, events: 0 })
       expect(readRows(f.file)).toHaveLength(0)

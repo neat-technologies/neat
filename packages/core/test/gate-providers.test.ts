@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { GateCondition, SecurityDiff } from '@neat.is/types'
+import { GateConditionSchema, type GateCondition, type SecurityDiff } from '@neat.is/types'
 import {
   GateProviderRegistry,
   gateEvidence,
@@ -11,6 +11,7 @@ import {
   runGateProviders,
   type GateConditionProvider,
   type GateContext,
+  type GateProviderResult,
 } from '../src/gate-providers.js'
 import { buildGateVerdict, gateFromCheckouts, type GateCheckoutsDeps, type GateVerdictInput } from '../src/pr-verdict.js'
 import { makeGraph } from '../src/graph.js'
@@ -38,10 +39,10 @@ const emptyExtract: GateCheckoutsDeps['extract'] = async () => ({ extractionErro
 const provider = (
   name: string,
   required: boolean,
-  run: (ctx: GateContext) => Promise<GateCondition> | GateCondition,
+  run: (ctx: GateContext) => Promise<GateProviderResult> | GateProviderResult,
 ): GateConditionProvider => ({ name, required, run: async (ctx) => run(ctx) })
 
-const ok = (name: string): GateCondition => ({ name, status: 'pass', detail: 'ok' })
+const ok = (name: string): GateProviderResult => ({ name, status: 'pass', judged: true, detail: 'ok' })
 
 const ctx = (): GateContext => ({
   baseDir: '/b',
@@ -78,7 +79,7 @@ describe('runGateProviders', () => {
     const [u, p] = await runGateProviders(
       [
         provider('routes', true, () => ({ name: 'routes', status: 'unknown', detail: 'no plan', reason: 'no-runtime-plan' })),
-        provider('steps', true, () => ({ name: 'steps', status: 'pass', detail: 'ok', coverage: { note: 'none declared, not applicable' } })),
+        provider('steps', true, () => ({ name: 'steps', status: 'pass', judged: true, detail: 'ok', coverage: { note: 'none declared, not applicable' } })),
       ],
       ctx(),
     )
@@ -92,6 +93,44 @@ describe('runGateProviders', () => {
     expect(verdict.passed).toBe(true)
     expect(verdict.conditions.find((c) => c.name === 'steps')!.coverage).toEqual({ note: 'none declared, not applicable' })
     expect(buildGateVerdict(greenInput([{ condition: u!.condition, required: true }])).passed).toBe(false)
+  })
+
+  it('files a pass that says neither empty nor judged as unknown, NEAT side, and never strips judged onto the condition (neat-infra#757)', async () => {
+    const [bare, marked] = await runGateProviders(
+      [
+        provider('bare', true, () => ({ name: 'bare', status: 'pass', detail: 'looked at nothing' }) as never),
+        provider('marked', true, () => ok('marked')),
+      ],
+      ctx(),
+    )
+    expect(bare!.condition).toEqual({ name: 'bare', status: 'unknown', reason: 'sandbox-unavailable', detail: 'the bare check passed without saying whether it judged anything' })
+    expect(marked!.condition).toEqual({ name: 'marked', status: 'pass', detail: 'ok' })
+  })
+
+  it('files a pass whose coverage.empty is outside the closed set as unknown, even beside judged', async () => {
+    for (const empty of [null, '', false, 'made-up', 0]) {
+      const [r] = await runGateProviders(
+        [provider('odd', true, () => ({ name: 'odd', status: 'pass', judged: true, detail: 'x', coverage: { note: 'n', empty } }) as never)],
+        ctx(),
+      )
+      expect(r!.condition, String(empty)).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    }
+    const [good] = await runGateProviders([provider('ok', true, () => ({ name: 'ok', status: 'pass', detail: 'x', coverage: { note: 'n', empty: 'nothing-to-check' } }))], ctx())
+    expect(good!.condition).toMatchObject({ status: 'pass', coverage: { empty: 'nothing-to-check' } })
+  })
+
+  it('keeps coverage.empty on a pass and drops it from any other status (neat-infra#757)', async () => {
+    const empty = { note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' as const }
+    const [p, u] = await runGateProviders(
+      [
+        provider('ui', true, () => ({ name: 'ui', status: 'pass', detail: 'no pages to visit', coverage: empty })),
+        provider('visual', true, () => ({ name: 'visual', status: 'unknown', detail: 'x', reason: 'visual-unproven', coverage: empty })),
+      ],
+      ctx(),
+    )
+    expect(p!.condition.coverage).toEqual(empty)
+    expect(u!.condition.coverage).toEqual({ note: 'pages visited', covered: 0, total: 0 })
+    expect(GateConditionSchema.safeParse(u!.condition).success).toBe(true)
   })
 
   it('drops a reason on a condition that is not unknown', async () => {
@@ -361,5 +400,87 @@ describe('gateFromCheckouts with providers', () => {
     } finally {
       gateProviders.unregister('registered')
     }
+  })
+})
+
+// The tests check's closed fields reach the verdict, not only the provider's result (neat#2441):
+// the real tests provider, with Docker faked, through the gate's provider loop and verdict.
+describe("the tests check's testRunner and testNeeds on the verdict", () => {
+  const ok = (over: Record<string, unknown> = {}) => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1000, ...over })
+  let dir: string
+  beforeAll(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-tests-fields-'))
+  })
+  afterAll(async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  const verdictOf = async (exec: (cmd: string, args: string[]) => Promise<ReturnType<typeof ok>>) => {
+    const { sandboxTestsProvider } = await import('../src/sandbox/tests-provider.js')
+    const { evaluated } = await evaluateGateProviders([sandboxTestsProvider({ exec: exec as never })], { ...ctx(), baseDir: dir, headDir: dir })
+    return buildGateVerdict(greenInput(evaluated)).conditions.find((c) => c.name === 'tests')!
+  }
+
+  it('carries testRunner beside no-tests-ran', async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+    await fs.mkdir(path.join(dir, 'tests'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'requirements.txt'), 'pytest\n')
+    const tests = await verdictOf(async (_c, args) => (args[0] === 'run' ? ok({ code: 5 }) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok()))
+    expect(tests).toMatchObject({ status: 'unknown', reason: 'no-tests-ran', testRunner: 'pytest' })
+  })
+
+  it('carries testNeeds beside base-unrun', async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }))
+    let builds = 0
+    let runs = 0
+    const tests = await verdictOf(async (_c, args) => {
+      if (args[0] === 'build') return ok({ code: ++builds === 2 ? 1 : 0 })
+      if (args[0] === 'run') return ++runs === 1 ? ok({ code: 1, stderr: 'Error: connect ECONNREFUSED 10.0.0.2:5432' }) : ok()
+      if (args[0] === 'inspect') return ok({ stdout: 'false\n' })
+      return ok()
+    })
+    expect(tests).toMatchObject({ status: 'unknown', reason: 'base-unrun', testNeeds: 'database' })
+    expect(tests).not.toHaveProperty('testRunner')
+  })
+
+  it('drops either field beside a reason that does not allow it', async () => {
+    const [r] = await runGateProviders(
+      [provider('tests', true, () => ({ name: 'tests', status: 'unknown', detail: 'x', reason: 'build-failed', testRunner: 'pytest', testNeeds: 'database' }) as GateCondition)],
+      ctx(),
+    )
+    expect(r!.condition).toEqual({ name: 'tests', status: 'unknown', detail: 'x', reason: 'build-failed' })
+  })
+})
+
+// A check's last question (no-regression-gate.md section 5, neat#2461).
+describe('a check’s last question', () => {
+  const said: string[] = []
+  const withLast = (last: GateConditionProvider['last']): GateConditionProvider[] => {
+    said.length = 0
+    const p = (name: string): GateConditionProvider => provider(name, true, () => (said.push(name), ok(name)))
+    return [{ ...p('tests'), last: async (...a) => (said.push('last'), last!(...a)) }, p('routes')]
+  }
+  const fail: GateProviderResult = { name: 'tests', status: 'fail', detail: 'gone' }
+  const status = async (providers: GateConditionProvider[], opts: Parameters<typeof evaluateGateProviders>[2] = {}) => (await evaluateGateProviders(providers, ctx(), opts)).evaluated.map((e) => e.condition.detail)
+
+  it('comes after every check, and is told its own answer', async () => {
+    let told = ''
+    const providers = withLast(async (_c, answer) => ((told = answer.detail), fail))
+    expect(await status(providers)).toEqual(['gone', 'ok'])
+    expect(said).toEqual(['tests', 'routes', 'last'])
+    expect(told).toBe('ok')
+  })
+  it('keeps the answer when it says nothing, throws, or has too little time', async () => {
+    expect(await status(withLast(async () => null))).toEqual(['ok', 'ok'])
+    expect(await status(withLast(async () => Promise.reject(new Error('no'))))).toEqual(['ok', 'ok'])
+    expect(await status(withLast(async () => fail), { now: () => 0, deadline: 70_000 })).toEqual(['ok', 'ok'])
+    expect(said).not.toContain('last')
+    expect(await status(withLast(async () => fail), { now: () => 0, deadline: 90_000 })).toEqual(['gone', 'ok'])
+  })
+  it('is stopped in time to clean up', async () => {
+    const slow = withLast(() => new Promise(() => {}))
+    expect(await status(slow, { deadline: Date.now() + 20_050, minStartMs: 0 })).toEqual(['ok', 'ok'])
+    expect(said).toContain('last')
   })
 })

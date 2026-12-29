@@ -1,7 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import ignore, { type Ignore } from 'ignore'
-import { minimatch } from 'minimatch'
+import type { Ignore } from 'ignore'
 import type { ServiceNode } from '@neat.is/types'
 import { NodeType, serviceId } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
@@ -11,9 +10,8 @@ import {
   isPythonVenvDir,
   readJson,
   type DiscoveredService,
-  type PackageJson,
-} from './shared.js'
-import { discoverPythonService, pythonToPackage } from './python.js'
+  type PackageJson, isTestOrFixtureDir } from './shared.js'
+import { discoverPythonService, pythonDirIsApp, pythonToPackage } from './python.js'
 import { discoverGoService } from './go.js'
 import { splitGoBinaries } from './go-binaries.js'
 import { discoverRubyService } from './ruby.js'
@@ -28,7 +26,9 @@ import {
   hasDockerfileDeclaredService,
 } from './dockerfile-service.js'
 import { computeServiceOwner, loadCodeowners } from './owners.js'
-import { recordExtractionError } from './errors.js'
+import { recordExtractionError, recordRefusedPatterns } from './errors.js'
+import { globMatcher, ignoreRules, RefusedPatternError } from './repo-globs.js'
+import { displayPath } from './scan-guard.js'
 import { declared } from './declare.js'
 
 const DEFAULT_SCAN_DEPTH = 5
@@ -68,7 +68,7 @@ function parseScanDepth(): number {
   return Number.isFinite(n) && n >= 0 ? n : DEFAULT_SCAN_DEPTH
 }
 
-function workspaceGlobs(pkg: RootPackageJson): string[] | null {
+export function workspaceGlobs(pkg: { workspaces?: string[] | { packages?: string[] } }): string[] | null {
   const ws = pkg.workspaces
   if (!ws) return null
   if (Array.isArray(ws)) return ws.length > 0 ? ws : null
@@ -109,16 +109,34 @@ async function hasCsharpManifest(dir: string): Promise<boolean> {
   return hasCsharpProject(dir)
 }
 
+// Every service marker other than a `package.json`, in discovery order.
+async function hasNonJsManifest(dir: string): Promise<boolean> {
+  return (
+    (await hasPythonManifest(dir)) ||
+    (await hasGoManifest(dir)) ||
+    (await hasRubyManifest(dir)) ||
+    (await hasPhpManifest(dir)) ||
+    (await hasCsharpManifest(dir)) ||
+    (await hasJavaManifest(dir)) ||
+    (await hasRustManifest(dir)) ||
+    (await hasCppManifest(dir))
+  )
+}
+
 async function loadGitignore(scanPath: string): Promise<Ignore | null> {
   const gitignorePath = path.join(scanPath, '.gitignore')
   if (!(await exists(gitignorePath))) return null
   const raw = await fs.readFile(gitignorePath, 'utf8')
-  return ignore().add(raw)
+  const { rules, refused } = ignoreRules(raw)
+  recordRefusedPatterns(displayPath(gitignorePath), refused)
+  return rules
 }
 
 interface WalkOptions {
   maxDepth: number
   ig: Ignore | null
+  // Resolved directories the walk neither visits nor descends into.
+  prune?: Set<string>
 }
 
 async function walkDirs(
@@ -147,6 +165,7 @@ async function walkDirs(
       // `venv`, `.tox`); this catches the long-tail ones (`env-3.11`,
       // `.direnv`, ad-hoc names).
       if (await isPythonVenvDir(child)) continue
+      if (options.prune?.has(path.resolve(child))) continue
       await visit(child)
       await recurse(child, depth + 1)
     }
@@ -154,42 +173,84 @@ async function walkDirs(
   await recurse(start, 0)
 }
 
-async function expandWorkspaceGlobs(
+// What makes part of a workspace pattern more than a name.
+const GLOB_CHARACTER = /[*?[{(]/
+
+const bangs = (pattern: string): number => /^!*/.exec(pattern)![0].length
+
+/** The folder a workspace pattern starts from: its parts before the first with a glob character. */
+export function workspacePatternStart(pattern: string): string {
+  const parts = pattern.replace(/^!+/, '').replace(/^\.?\/+/, '').split('/')
+  const first = parts.findIndex((p) => GLOB_CHARACTER.test(p))
+  return (first < 0 ? parts : parts.slice(0, first)).join('/')
+}
+
+/**
+ * The package directories a workspace list names, read as npm reads it. `!` leaves out what the rest of it matches,
+ * and a later pattern that it matches as text undoes it. A pattern that isn't read goes to `onRefused`, or is thrown
+ * when there is none.
+ */
+export async function expandWorkspaceGlobs(
   scanPath: string,
-  globs: string[],
+  globs: readonly string[],
+  onRefused?: (err: RefusedPatternError) => void,
 ): Promise<string[]> {
   const found = new Set<string>()
   const scanDepth = parseScanDepth()
+  const matcherOf = (pattern: string, options?: { dot: boolean }): ((path: string) => boolean) | null => {
+    try {
+      return globMatcher(pattern, options)
+    } catch (err) {
+      if (!onRefused || !(err instanceof RefusedPatternError)) throw err
+      onRefused(err)
+      return null
+    }
+  }
 
+  let patterns: string[] = []
+  let excluded: Array<{ text: (pattern: string) => boolean; dir: (rel: string) => boolean }> = []
   for (const raw of globs) {
-    const pattern = raw.replace(/^\.\//, '')
+    const marks = bangs(raw)
+    const pattern = raw.slice(marks).replace(/^\.?\/+/, '').replace(/\/+$/, '')
+    if (marks % 2 === 0) {
+      excluded = excluded.filter((x) => !x.text(pattern))
+      patterns.push(pattern)
+      continue
+    }
+    const text = matcherOf(pattern)
+    const dir = text && matcherOf(pattern, { dot: true })
+    if (text && dir) excluded.push({ text, dir: (rel) => dir(rel) || dir(`${rel}/`) })
+  }
+  patterns = patterns.filter((p) => !excluded.some((x) => x.text(p)))
+  const add = (dir: string): void => {
+    const rel = path.relative(scanPath, dir).split(path.sep).join('/')
+    if (!excluded.some((x) => x.dir(rel))) found.add(dir)
+  }
 
-    if (!pattern.includes('*')) {
+  for (const pattern of patterns) {
+    if (!GLOB_CHARACTER.test(pattern)) {
       const candidate = path.join(scanPath, pattern)
-      if (await exists(path.join(candidate, 'package.json'))) found.add(candidate)
+      if (await exists(path.join(candidate, 'package.json'))) add(candidate)
       continue
     }
 
-    const segments = pattern.split('/')
-    const staticSegments: string[] = []
-    for (const seg of segments) {
-      if (seg.includes('*')) break
-      staticSegments.push(seg)
-    }
-    const start = path.join(scanPath, ...staticSegments)
+    const from = workspacePatternStart(pattern)
+    const start = path.join(scanPath, from)
     if (!(await exists(start))) continue
+    const matches = matcherOf(pattern)
+    if (!matches) continue
 
-    const hasDoubleStar = pattern.includes('**')
-    const walkDepth = hasDoubleStar
-      ? scanDepth
-      : Math.max(0, segments.length - staticSegments.length - 1)
+    // A `/` inside braces counts too, so this is never too shallow for one of their alternatives.
+    const below = pattern.split('/').length - (from === '' ? 0 : from.split('/').length)
+    const walkDepth = pattern.includes('**') ? scanDepth : below - 1
 
-    await walkDirs(start, scanPath, { maxDepth: walkDepth, ig: null }, async (dir) => {
+    // With its `/` too, since `packages/b/**` names `packages/b` itself.
+    const visit = async (dir: string): Promise<void> => {
       const rel = path.relative(scanPath, dir).split(path.sep).join('/')
-      if (minimatch(rel, pattern) && (await exists(path.join(dir, 'package.json')))) {
-        found.add(dir)
-      }
-    })
+      if ((matches(rel) || matches(`${rel}/`)) && (await exists(path.join(dir, 'package.json')))) add(dir)
+    }
+    if (from !== '') await visit(start)
+    await walkDirs(start, scanPath, { maxDepth: walkDepth, ig: null }, visit)
   }
 
   return [...found]
@@ -306,10 +367,12 @@ async function discoverPyService(
 // (ADR-194), so a manifest always takes precedence and nothing double-mints.
 //
 // If the root `package.json` declares `workspaces`, those globs are
-// authoritative — we don't fall back to a free recursive walk. The root is a
-// service too when it runs itself (an entry or a `start` script, #1538). Otherwise we
+// authoritative for JS services: no other `package.json` is read. The root is a
+// service too when it runs itself (an entry or a `start` script, #1538). Either way we
 // walk recursively, depth-bounded by `NEAT_SCAN_DEPTH` (default 5), skipping
-// `IGNORED_DIRS` and anything matched by the root `.gitignore`.
+// `IGNORED_DIRS` and anything matched by the root `.gitignore`; with workspaces the
+// walk looks only for non-JS manifests and Dockerfile-declared services, outside the
+// members' own trees (#2270).
 //
 // Two manifests sharing a `name` collapse to one node per ADR-010; the
 // duplicate logs a warning naming both paths.
@@ -330,24 +393,54 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
   const wsGlobs = rootPkg ? workspaceGlobs(rootPkg) : null
 
   const candidateDirs: string[] = []
+  // Services the workspace walk found beside the JS members. They place after every
+  // member, so a member keeps a name they share.
+  const walkedDirs = new Set<string>()
+  // Python dirs the walk skipped for want of an app signal. Their files stay in an
+  // enclosing service's walk; one with no enclosing service is reported below.
+  const skippedPython: string[] = []
   if (wsGlobs) {
     // The root joins as a service only when it is itself an app; nearest-service
     // ownership (ADR-200, below) keeps its file walk out of the members.
     if (rootPkg && rootRunsItself(rootPkg)) candidateDirs.push(scanPath)
-    candidateDirs.push(...(await expandWorkspaceGlobs(scanPath, wsGlobs)))
+    // A package the list leaves out with `!` is still the repository's, so it stays a service and is checked.
+    const named = wsGlobs.filter((g) => bangs(g) % 2 === 0)
+    const members = await expandWorkspaceGlobs(scanPath, named, (err) => recordRefusedPatterns(displayPath(rootPkgPath), [err]))
+    // A glob can match a fixture app (`packages/**`, or `test/fixtures/*` itself). It is test material here too
+    // (static-extraction.md, neat#2220), and it still prunes the walk below, so nothing in it is found again.
+    candidateDirs.push(...members.filter((m) => !isTestOrFixtureDir(path.relative(scanPath, m))))
+    const walked: string[] = []
+    // The workspace globs are authoritative for JS only. A polyglot repo keeps its
+    // Python / Go / Dockerfile services beside the JS members (a `frontend` member
+    // next to a FastAPI `backend/`), so walk for every non-JS marker outside the
+    // members' own trees (#2270). A `package.json` the globs don't name stays out.
+    const ig = await loadGitignore(scanPath)
+    await walkDirs(
+      scanPath,
+      scanPath,
+      { maxDepth: parseScanDepth(), ig, prune: new Set(members.map((m) => path.resolve(m))) },
+      async (dir) => {
+        if (isTestOrFixtureDir(path.relative(scanPath, dir))) return
+        if (await exists(path.join(dir, 'package.json'))) return
+        // A JS repo keeps Python files for its tooling too (a docs/requirements.txt
+        // for mkdocs), so a Python manifest dir here needs an app signal. Python is
+        // first in the discovery chain, so one without a signal is skipped whole.
+        if (await hasPythonManifest(dir)) {
+          if (await pythonDirIsApp(dir)) walked.push(dir)
+          else skippedPython.push(dir)
+          return
+        }
+        if ((await hasNonJsManifest(dir)) || (await hasDockerfileDeclaredService(dir))) {
+          walked.push(dir)
+        }
+      },
+    )
+    walked.sort()
+    for (const dir of walked) walkedDirs.add(dir)
   } else {
     if (rootPkg && (rootPkg.name || unnamedPackageIsApp(rootPkg))) {
       candidateDirs.push(scanPath)
-    } else if (
-      (await hasPythonManifest(scanPath)) ||
-      (await hasGoManifest(scanPath)) ||
-      (await hasRubyManifest(scanPath)) ||
-      (await hasPhpManifest(scanPath)) ||
-      (await hasCsharpManifest(scanPath)) ||
-      (await hasJavaManifest(scanPath)) ||
-      (await hasRustManifest(scanPath)) ||
-      (await hasCppManifest(scanPath))
-    ) {
+    } else if (await hasNonJsManifest(scanPath)) {
       // A Python / Go / Rails / Laravel / .NET / Java / Rust / C++ project commonly keeps
       // its manifest at the repo root with the code in a subpackage and no
       // package.json anywhere. The walk only visits descendants, so without this
@@ -361,18 +454,13 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
       scanPath,
       { maxDepth: parseScanDepth(), ig },
       async (dir) => {
+        // A manifest or Dockerfile under a test or fixture directory declares an example app a test reads, not a
+        // service the repo runs (static-extraction.md, neat#2220). Read relative to the scan root, so a scan
+        // rooted inside such a directory still discovers what it holds.
+        if (isTestOrFixtureDir(path.relative(scanPath, dir))) return
         if (await exists(path.join(dir, 'package.json'))) {
           candidateDirs.push(dir)
-        } else if (
-          (await hasPythonManifest(dir)) ||
-          (await hasGoManifest(dir)) ||
-          (await hasRubyManifest(dir)) ||
-          (await hasPhpManifest(dir)) ||
-          (await hasCsharpManifest(dir)) ||
-          (await hasJavaManifest(dir)) ||
-          (await hasRustManifest(dir)) ||
-          (await hasCppManifest(dir))
-        ) {
+        } else if (await hasNonJsManifest(dir)) {
           candidateDirs.push(dir)
         } else if (await hasDockerfileDeclaredService(dir)) {
           // A manifest-less dir that a Dockerfile plus source declares a service
@@ -385,6 +473,7 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
   }
 
   candidateDirs.sort()
+  candidateDirs.push(...walkedDirs)
 
   const seen = new Map<string, string>()
   const seenDirs = new Set<string>()
@@ -392,6 +481,7 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
   // Services named after their directory are placed after every declared name is
   // in, so a sibling that declares the same name keeps it (#1557).
   const fromDir: DiscoveredService[] = []
+  const walkedServices: DiscoveredService[] = []
   for (const dir of candidateDirs) {
     const service =
       (await discoverNodeService(scanPath, dir)) ??
@@ -422,6 +512,10 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
     // is unique per candidate, so this only ever folds the C# root/src pair.
     if (seenDirs.has(service.dir)) continue
     seenDirs.add(service.dir)
+    if (walkedDirs.has(dir)) {
+      walkedServices.push(service)
+      continue
+    }
     if (service.nameFromDir) {
       fromDir.push(service)
       continue
@@ -454,30 +548,82 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
     }
   }
 
-  // A directory-named service whose basename a declared service already holds takes
-  // its repo-relative path instead (`apps/web`), which is unique per directory and
-  // still a real name, not a made-up one. The root has no path to fall back on, so a
-  // clash there keeps the declared service and skips the root with the usual warning.
-  for (const service of fromDir) {
+  // Claim a service's name, or on a clash its repo-relative path, which is unique per
+  // directory and still a real name. The root has no path to fall back on, so a clash
+  // there is skipped with the usual warning.
+  function placeByPath(service: DiscoveredService, why: string): boolean {
     let name = service.node.name
     if (seen.has(name)) {
       const rel = service.node.repoPath!.split(path.sep).join('/')
       if (!rel || seen.has(rel)) {
         console.warn(
-          `[neat] duplicate package name "${name}": keeping ${path.relative(scanPath, seen.get(name)!) || '.'}, ignoring ${rel || '.'} (no name in its package.json)`,
+          `[neat] duplicate package name "${name}": keeping ${path.relative(scanPath, seen.get(name)!) || '.'}, ignoring ${rel || '.'} ${why}`,
         )
-        continue
+        return false
       }
       name = rel
       service.node = { ...service.node, id: serviceId(name), name }
       service.pkg = { ...service.pkg, name }
     }
     seen.set(name, service.dir)
+    return true
+  }
+
+  // A walked service never yields its place, only its plain name: on a clash it takes
+  // an id qualified by its repo-relative directory, `service:api@services/api`, shown
+  // as "api (services/api/)". The qualifier depends only on where the service sits,
+  // so the id is stable across passes, and `pkg.name` carries it too, because file,
+  // symbol and route ids all hang off `pkg.name` (#2270).
+  function placeQualified(service: DiscoveredService): boolean {
+    const name = service.node.name
+    if (!seen.has(name)) {
+      seen.set(name, service.dir)
+      return true
+    }
+    const rel = service.node.repoPath!.split(path.sep).join('/')
+    const qualified = `${name}@${rel}`
+    const kept = path.relative(scanPath, seen.get(name)!).split(path.sep).join('/') || '.'
+    if (seen.has(qualified)) {
+      console.warn(
+        `[neat] duplicate package name "${name}": keeping ${kept}, ignoring ${rel} (its qualified name "${qualified}" is taken too)`,
+      )
+      return false
+    }
+    console.warn(
+      `[neat] duplicate package name "${name}": kept both, ${kept} as ${serviceId(name)} and ${rel} as ${serviceId(qualified)}`,
+    )
+    service.node = { ...service.node, id: serviceId(qualified), name: `${name} (${rel}/)` }
+    service.pkg = { ...service.pkg, name: qualified }
+    seen.set(qualified, service.dir)
+    return true
+  }
+
+  // A directory-named service whose basename a declared service already holds takes
+  // its repo-relative path instead (`apps/web`), which is unique per directory and
+  // still a real name, not a made-up one. The root has no path to fall back on, so a
+  // clash there keeps the declared service and skips the root with the usual warning.
+  for (const service of fromDir) {
+    if (placeByPath(service, '(no name in its package.json)')) out.push(service)
+  }
+  // A walked service beside JS workspace members places last, so on a clash the
+  // member keeps its id and the walked one is qualified by its directory (#2270).
+  for (const service of walkedServices) {
+    if (!placeQualified(service)) continue
     out.push(service)
+    for (const bin of await splitGoBinaries(service)) {
+      if (seen.has(bin.node.name)) {
+        console.warn(
+          `[neat] duplicate package name "${bin.node.name}": keeping ${path.relative(scanPath, seen.get(bin.node.name)!) || '.'}, ignoring the Go binary cmd/${bin.node.name}`,
+        )
+        continue
+      }
+      seen.set(bin.node.name, service.dir)
+      out.push(bin)
+    }
   }
   // Keep discovery order by directory, as before. The sort is stable, so a Go
   // module still precedes the binaries split from it.
-  if (fromDir.length) out.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0))
+  if (fromDir.length || walkedServices.length) out.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0))
 
   // Owner extraction (ADR-054). CODEOWNERS first, package.json `author`
   // fallback, undefined otherwise. Read once per discovery pass; the file
@@ -511,6 +657,19 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
     // Appended, not replaced: a Go binary split (ADR-255) has already excluded the
     // files it doesn't own.
     out[i]!.excludeDirs = [...(out[i]!.excludeDirs ?? []), ...nested]
+  }
+
+  // A skipped Python library no discovered service contains has no owner to key its
+  // FileNodes by, so its code is not extracted. Say so in extraction health rather
+  // than drop it silently (ADR-065, #2270).
+  for (const dir of skippedPython) {
+    const self = path.resolve(dir)
+    if (resolvedDirs.some((owner) => self.startsWith(owner + path.sep))) continue
+    recordExtractionError(
+      'services',
+      path.relative(scanPath, dir).split(path.sep).join('/'),
+      new Error('not extracted: no owning service'),
+    )
   }
 
   return out
