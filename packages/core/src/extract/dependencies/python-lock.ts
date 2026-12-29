@@ -171,6 +171,14 @@ export interface PoetryProject {
   'dependency-groups'?: Record<string, unknown[]>
 }
 
+// The direct dependencies to walk from. One that is both prod and dev is prod.
+function directRoots(prod: ReadonlySet<string>, dev: ReadonlySet<string>): Array<{ name: string; dev: boolean }> {
+  return [
+    ...[...prod].map((name) => ({ name, dev: false })),
+    ...[...dev].filter((n) => !prod.has(n)).map((name) => ({ name, dev: true })),
+  ]
+}
+
 export function resolvePoetryLock(lock: PoetryLock, lockPath: string, pyproject: PoetryProject, asked: readonly Declaration[] = []): ServiceInventory {
   const packages = new Map<string, LockedPackage[]>()
   for (const p of lock.package ?? []) {
@@ -188,11 +196,7 @@ export function resolvePoetryLock(lock: PoetryLock, lockPath: string, pyproject:
   for (const g of Object.values(poetry?.group ?? {})) {
     for (const n of Object.keys(g.dependencies ?? {})) dev.add(bareName(n))
   }
-  const roots = [
-    ...[...prod].map((name) => ({ name, dev: false })),
-    ...[...dev].filter((n) => !prod.has(n)).map((name) => ({ name, dev: true })),
-  ]
-  return { source: lockPath, resolution: 'complete', dependencies: walk(packages, roots).result(), answer: answerFrom(packages, asked, () => null) }
+  return { source: lockPath, resolution: 'complete', dependencies: walk(packages, directRoots(prod, dev)).result(), answer: answerFrom(packages, asked, () => null) }
 }
 
 // --- uv.lock ---------------------------------------------------------------
@@ -242,16 +246,12 @@ export function resolveUvLock(lock: UvLock, lockPath: string, member: string | n
   }
   const prod = new Set((project.dependencies ?? []).map((d) => normalizePypiName(d.name)))
   const dev = new Set(Object.values(project['dev-dependencies'] ?? {}).flat().map((d) => normalizePypiName(d.name)))
-  const roots = [
-    ...[...prod].map((name) => ({ name, dev: false })),
-    ...[...dev].filter((n) => !prod.has(n)).map((name) => ({ name, dev: true })),
-  ]
   // uv keeps its own copy of what the manifest asked for, so a changed range the lockfile doesn't know shows.
   const listed = [project.metadata?.['requires-dist'] ?? [], ...Object.values(project.metadata?.['requires-dev'] ?? {})].flat()
   const parts = (s: string): string => s.split(',').map((x) => x.trim()).filter(Boolean).sort().join(',')
   const inSync = (d: Declaration): boolean | null =>
     listed.some((l) => normalizePypiName(l.name) === d.name && parts(l.specifier ?? '') === parts(d.range)) ? true : null
-  return { source: lockPath, resolution: 'complete', dependencies: walk(packages, roots).result(), answer: answerFrom(packages, asked, inSync) }
+  return { source: lockPath, resolution: 'complete', dependencies: walk(packages, directRoots(prod, dev)).result(), answer: answerFrom(packages, asked, inSync) }
 }
 
 // --- requirements.txt ------------------------------------------------------

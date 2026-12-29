@@ -10,7 +10,7 @@ import type { GraphEdge, GraphNode } from '@neat.is/types'
 import { createRailwayConnector, type RailwayConnectorConfig } from '../src/connectors/railway/index.js'
 import { __resetRailwayAuthStyleCache } from '../src/connectors/railway/client.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
-import { getProviderDispatch } from '../src/connectors/registry.js'
+import { PROVIDER_DISPATCH } from '../src/connectors/registry.js'
 import type { NeatGraph } from '../src/graph.js'
 
 /** Why a GraphQL request body isn't a plain read, or null when it is one. */
@@ -150,7 +150,7 @@ describe('the Railway connector only reads (connectors.md section 2)', () => {
   })
 
   it('the connection check sends only a query too', async () => {
-    const result = await getProviderDispatch('railway')!.validate({
+    const result = await PROVIDER_DISPATCH.railway!.validate({
       credentials: { token: 'railway-test-token-not-real' },
       options: { environmentId: ENV, serviceId: SERVICE, apiUrl },
     })

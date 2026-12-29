@@ -1,8 +1,10 @@
-import { NodeType, Provenance, type GraphEdge, type RouteNode } from '@neat.is/types'
+import type { GraphEdge, RouteNode } from '@neat.is/types'
+import { EdgeType, NodeType, Provenance, confidenceForExtracted, extractedEdgeId, routeId } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { extractionSource } from './calls/shared.js'
+import { extractionSource, snippet, type SourceFile } from './calls/shared.js'
 import { declared, liveGraphOf } from './declare.js'
 import { retireSupersededNode } from './retire.js'
+import type { DiscoveredService } from './shared.js'
 
 // Add a statically-extracted RouteNode. A route a SERVER span already minted
 // observed-first (ADR-275) sits at the same id with no source locus; extraction
@@ -45,6 +47,51 @@ export function upsertRouteNode(graph: NeatGraph, node: RouteNode): boolean {
   // The same for a prefix that can't be read: one declaration with a full path settles it.
   if (existing.prefixUnresolved && !node.prefixUnresolved) graph.removeNodeAttribute(node.id, 'prefixUnresolved' as never)
   return false
+}
+
+type FileRoute = Pick<RouteNode, 'method' | 'pathTemplate' | 'framework'> & { line: number }
+
+/** Mint one file's extracted routes under their service: a RouteNode each, and its CONTAINS edge. */
+export function mintFileRoutes(
+  graph: NeatGraph,
+  service: DiscoveredService,
+  file: SourceFile,
+  relFile: string,
+  routes: readonly FileRoute[],
+): { nodesAdded: number; edgesAdded: number } {
+  let nodesAdded = 0
+  let edgesAdded = 0
+  for (const route of routes) {
+    const rid = routeId(service.pkg.name, route.method, route.pathTemplate)
+    const node: RouteNode = {
+      id: rid,
+      type: NodeType.RouteNode,
+      name: `${route.method} ${route.pathTemplate}`,
+      service: service.pkg.name,
+      method: route.method,
+      pathTemplate: route.pathTemplate,
+      path: relFile,
+      line: route.line,
+      framework: route.framework,
+      discoveredVia: 'static',
+    }
+    if (upsertRouteNode(graph, node)) nodesAdded++
+    const containsId = extractedEdgeId(service.node.id, rid, EdgeType.CONTAINS)
+    declared(graph, 'edge', containsId)
+    if (graph.hasEdge(containsId)) continue
+    const edge: GraphEdge = {
+      id: containsId,
+      source: service.node.id,
+      target: rid,
+      type: EdgeType.CONTAINS,
+      provenance: Provenance.EXTRACTED,
+      confidence: confidenceForExtracted('structural'),
+      evidence: { file: relFile, line: route.line, snippet: snippet(file.content, route.line) },
+    }
+    graph.addEdgeWithKey(containsId, service.node.id, rid, edge)
+    edgesAdded++
+  }
+  return { nodesAdded, edgesAdded }
 }
 
 /**
