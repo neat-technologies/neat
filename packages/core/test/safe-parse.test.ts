@@ -3,10 +3,13 @@ import { promises as fs } from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
+import { parse, parseDocument } from 'yaml'
 import { fileURLToPath } from 'node:url'
 import {
   checkYamlDepth,
+  MAX_REPEATED_NODES,
   MAX_PARSE_DEPTH,
+  repeatedNodes,
   parseAllYamlDocuments,
   parseYaml,
   parseYamlDocument,
@@ -21,6 +24,7 @@ import { coverageNote, configureScanGuard, scanCoverage } from '../src/extract/s
 
 const srcDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src')
 const DEEP = `a: ${'{a: '.repeat(MAX_PARSE_DEPTH * 5)}`
+const mergesOverLimit = 'a0: &a0 {k: 1}\n' + Array.from({ length: 40 }, (_, i) => `a${i + 1}: &a${i + 1}\n  !!merge <<: [*a${i}, *a${i}]\n`).join('')
 const DEEP_JSON = `{"openapi":"3.0.0","x":${'['.repeat(MAX_PARSE_DEPTH * 2)}${']'.repeat(MAX_PARSE_DEPTH * 2)}}`
 
 async function tsFiles(dir: string): Promise<string[]> {
@@ -119,6 +123,104 @@ describe('the shared YAML reader', () => {
     })
   }
 
+  const mergeChain = (n: number): string =>
+    'a0: &a0 {k0: 1}\n' + Array.from({ length: n }, (_, i) => `a${i + 1}: &a${i + 1}\n  !!merge <<: [*a${i}, *a${i}]\n  k${i + 1}: 1\n`).join('')
+
+  it('refuses merge keys past the limit, from every reader', () => {
+    const plain = mergeChain(40).replaceAll('!!merge ', '')
+    for (const [text, opts] of [[mergeChain(40), {}], [`%YAML 1.1\n---\n${plain}`, {}], [plain, { merge: true }], ['a: &a {<<: *a}\n', { merge: true }]] as const) {
+      const started = performance.now()
+      expect(() => parseYaml(text, opts)).toThrow(TextLimitError)
+      expect(() => parseAllYamlDocuments(text, opts)).toThrow(TextLimitError)
+      expect(() => parseYamlDocument(text, opts)).toThrow(TextLimitError)
+      expect(performance.now() - started).toBeLessThan(1000)
+    }
+  })
+
+  it('refuses maps used as keys past the limit, and counts nothing for plain keys', () => {
+    const keys = `- ${'{'.repeat(80)}a: 1${'}: 1'.repeat(79)}}\n`
+    expect(() => parseYaml(keys.repeat(400))).toThrow(TextLimitError)
+    expect(parseYaml(keys)).toEqual(parse(keys))
+    expect(repeatedNodes(parseDocument(`a: {{ .Values.x }}\n${'- 1\n'.repeat(5)}`))).toBeLessThan(10)
+    expect(repeatedNodes(parseDocument(Array.from({ length: 5000 }, (_, i) => `k${i}: [1, 2]\n`).join('')))).toBe(0)
+  })
+
+  const list = (n: number, item: (i: number) => string): string => `[${Array.from({ length: n }, (_, i) => item(i)).join(',')}]`
+
+  it('counts aliases to maps and lists', () => {
+    const text = `e: &e {}\nb: &b ${list(600, () => '*e')}\nc: ${list(600, () => '*b')}\n`
+    expect(repeatedNodes(parseDocument(text))).toBeGreaterThan(600 * 600)
+    const started = performance.now()
+    expect((parseYaml(text) as { c: unknown[][] }).c[599]).toHaveLength(600)
+    expect(performance.now() - started).toBeLessThan(2_000)
+    expect(() => parseYaml(`e: &e {}\nb: &b ${list(1100, () => '*e')}\nc: ${list(1100, () => '*b')}\n`)).toThrow(TextLimitError)
+    // Aliases inside the list they name.
+    const own = (n: number, first: string): string => `a: &a [${first}, ${list(n, () => '[]').slice(1, -1)}, ${list(n, () => '*a').slice(1, -1)}]\n`
+    expect(() => parseYaml(own(20_000, '{}'))).toThrow(TextLimitError)
+    expect(() => parseYaml(own(1000, '{}').replace('a: ', 'a: {!!merge <<: {b: 1}}\nc: '))).toThrow(TextLimitError)
+    expect(repeatedNodes(parseDocument(own(100, '{}')))).toBeLessThan(30_000)
+    expect(repeatedNodes(parseDocument(own(20_000, '1')))).toBe(0)
+    // Without merge keys an alias counts as one node.
+    const chain = 'e: &e {}\na0: &a0 [*e]\n' + Array.from({ length: 40 }, (_, i) => `a${i + 1}: &a${i + 1} [*a${i}, *a${i}]\n`).join('')
+    expect(repeatedNodes(parseDocument(chain))).toBeLessThan(1000)
+  })
+
+  it('counts keys, anchors and every document of a file', () => {
+    const merged = `&x {? [${'x'.repeat(20_000)}] : 1}`
+    const longKey = (n: number): string => `b: ${merged}\nc: &c {!!merge <<: ${list(n, () => '*x')}}\nd: {!!merge <<: ${list(n, () => '*c')}}\n`
+    expect(() => parseYaml(longKey(40))).toThrow(TextLimitError)
+    expect(repeatedNodes(parseDocument(longKey(4)))).toBeLessThan(MAX_REPEATED_NODES / 20)
+    for (const name of [() => 'a', (i: number) => i.toString(36)]) {
+      expect(() => parseYaml(`l: ${list(30_000, (i) => `&${name(i)} 1`)}\nm: ${list(5000, () => '{[]: 1}')}\n`)).toThrow(TextLimitError)
+    }
+    const doc = `x: &x {${Array.from({ length: 30 }, (_, i) => `k${i}: 1`).join(', ')}}\ny: &y {!!merge <<: ${list(30, () => '*x')}}\nz: {!!merge <<: ${list(30, () => '*y')}}\n`
+    expect(repeatedNodes(parseDocument(doc))).toBeLessThan(MAX_REPEATED_NODES)
+    expect(() => parseAllYamlDocuments(Array(50).fill(doc).join('---\n'))).toThrow(TextLimitError)
+  })
+
+  it('counts anchors where a map is merged', () => {
+    const text = (anchors: number, merge: string): string =>
+      `m: &m {[]: 1}\nl: ${list(anchors, (i) => `&n${i} 1`)}\ns: ${list(5000, () => `{${merge}: *m}`)}\n`
+    expect(() => parseYaml(text(30_000, '!!merge <<'))).toThrow(TextLimitError)
+    // Without a merge key those anchors are not counted.
+    expect(repeatedNodes(parseDocument(text(30_000, 'k')))).toBeLessThan(10)
+    const doc = parseDocument(text(100, '!!merge <<'))
+    expect(repeatedNodes(doc)).toBe(repeatedNodes(doc))
+    expect(repeatedNodes(doc)).toBeLessThan(MAX_REPEATED_NODES / 10)
+  })
+
+  it('reads an alias to the map or list around it, and refuses a map that merges itself', () => {
+    const elsewhere = 'z: {!!merge <<: {x: 1}}\n'
+    for (const text of ['a: &a {me: *a}\n', 'a: &a [*a]\n', 'a: &a {l: [*a]}\n', 'a: &a {k: &b {me: [*a]}, !!merge <<: *b}\n', 'a: &a {k: 1, l: &s [*a, *a]}\nb: {!!merge <<: *s}\n']) {
+      for (const whole of [text, text + elsewhere]) expect(parseYaml(whole)).toEqual(parse(whole))
+    }
+    // A merged list counts what its aliases name.
+    const size = (aliases: number): number => repeatedNodes(parseDocument(`a: &a {k: ${list(1000, () => '1')}, l: &s ${list(aliases, () => '*a')}}\nb: {!!merge <<: *s}\n`))
+    expect(size(200) - size(100)).toBeGreaterThan(100 * 1000)
+    // In quotes it is an ordinary key.
+    const quoted = 'a: &a {"<<": *a}\n'
+    expect(parseYaml(quoted, { merge: true })).toEqual(parse(quoted, { merge: true }))
+    for (const text of ['a: &a {!!merge <<: [*a]}\n', 'a: &a {l: &s [*a], !!merge <<: *s}\n', 'a: &a {k: {!!merge <<: *a}}\n']) {
+      expect(() => parseYaml(text)).toThrow(TextLimitError)
+    }
+  })
+
+  it('converts merge keys within the limit to what the package does', () => {
+    const texts = [
+      mergeChain(8),
+      'x: &x {a: 1, l: &l [1, 2]}\ny: &y {<<: *x, b: *l}\nz: {<<: [*y, *x], a: 2}\nx2: &x {a: 3}\nw: {<<: *x}\n',
+      `b: &b {a: 1}\n${Array.from({ length: 300 }, (_, i) => `s${i}: {<<: *b, c: ${i}}\n`).join('')}`,
+    ]
+    for (const text of texts) {
+      const opts = { merge: true }
+      expect(parseYaml(text, opts)).toEqual(parse(text, opts))
+      expect(repeatedNodes(parseDocument(text, opts))).toBeLessThan(MAX_REPEATED_NODES / 100)
+    }
+    // `<<` is an ordinary key where the document has no merge keys, so nothing is repeated.
+    expect(repeatedNodes(parseDocument('a: &a {b: 1}\nc: {<<: *a}\n'))).toBe(0)
+    expect(() => parseYaml('a: &a {<<: 1}\nb: 2\n')).not.toThrow()
+  })
+
   it('stops at the limit whatever the length', () => {
     for (const unit of ['- ', '? ', 'a: ', '{a: ', '[']) {
       const text = unit.repeat(1_000_000 / unit.length)
@@ -185,6 +287,8 @@ describe('a file nested past the limit', () => {
 
   it('on either side turns every passing graph condition into unknown, and names the file', async () => {
     const clean = await write('g/clean', app)
+    const merged = await write('g/merged', { ...app, 'k8s/deploy.yaml': mergesOverLimit })
+    expect((await extractFromDirectory(makeGraph(), merged, { announce: false })).refusedFiles).toEqual(['k8s/deploy.yaml'])
     const deep = await write('g/deep', { ...app, 'k8s/deploy.yaml': DEEP, 'openapi.json': DEEP_JSON })
     const scanDiff = async () => ({ introduced: [], resolved: [], asOf: '2026-01-01', advisories: 'enabled' }) as never
     const run = (baseDir: string, headDir: string) => gateFromCheckouts({ baseDir, headDir, gate: { tests: 'pass' }, providers: [], deps: { scanDiff } })

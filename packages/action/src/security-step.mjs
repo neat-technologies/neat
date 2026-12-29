@@ -64,7 +64,11 @@ export async function securityStep(owner, repo, prNumber, baseSha, headSha) {
     console.log('No github-token; security comment preview:\n' + rendered.body)
   }
   if (securityGateFails(rendered, SECURITY_GATE)) {
-    console.error(`neat-action: this PR introduces ${rendered.introduced} known vulnerabilit${rendered.introduced === 1 ? 'y' : 'ies'} in imported dependencies (security-gate: fail)`)
+    console.error(
+      rendered.introduced > 0
+        ? `neat-action: this PR introduces ${rendered.introduced} known vulnerabilit${rendered.introduced === 1 ? 'y' : 'ies'} in imported dependencies (security-gate: fail)`
+        : 'neat-action: NEAT could not tell which packages this PR uses, so it could not check them (security-gate: fail)',
+    )
     failSecurityGate()
   }
 }

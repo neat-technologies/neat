@@ -196,7 +196,8 @@ async function realRepo(spec: string): Promise<string> {
   return dir
 }
 
-describe('installable fix (real npm)', () => {
+const registry = process.env.GITHUB_ACTIONS === 'true' || (await fetch('https://registry.npmjs.org/lodash', { method: 'HEAD', signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false))
+describe.skipIf(!registry)('installable fix (real npm)', () => {
   it('writes a lockfile that npm ci installs at the fixed version', async () => {
     const dir = await realRepo('4.17.15')
     const r = await applyFixAction(dir, mkCard())

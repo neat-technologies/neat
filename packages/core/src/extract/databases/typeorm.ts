@@ -14,8 +14,11 @@ export async function parse(serviceDir: string): Promise<DbConfig[]> {
   const content = await readIfExists(filePath)
   if (!content) return []
 
-  const block = content.match(/new\s+DataSource\s*\(\s*\{([\s\S]*?)\}\s*\)/)
-  const body = block ? block[1]! : content
+  const from = /new\s+DataSource\s*\(\s*\{/g
+  const to = /\}\s*\)/g
+  to.lastIndex = from.test(content) ? from.lastIndex : content.length
+  const close = to.exec(content)
+  const body = close ? content.slice(from.lastIndex, close.index) : content
 
   const typeMatch = body.match(/type\s*:\s*['"`]([^'"`]+)['"`]/)
   const host = body.match(/host\s*:\s*['"`]([^'"`]+)['"`]/)?.[1]

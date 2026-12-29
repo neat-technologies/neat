@@ -18,7 +18,7 @@ import { gateSuiteFromBase, readReconSuite, resolveReconSuite, suiteDenyWords, s
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
-import { leavesRepository, linksNote } from './copy-links.js'
+import { gitRootAbove, leavesRepository, linksNote } from './copy-links.js'
 import { markWrittenFromTree } from './sandbox/context.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { gateScopeFromEnv } from './sandbox/test-scope.js'
@@ -29,7 +29,7 @@ import { stopSandbox } from './sandbox/cleanup.js'
 import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
 import { readSubject } from './recon-subject.js'
 import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
-import { CopyTooLargeError, materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
+import { CopyTooLargeError, holdsCommit, materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
 
 // `neat gate` (docs/contracts/no-regression-gate.md, cli-surface.md). One verdict and
@@ -238,6 +238,14 @@ function sayStartWaits(p: GateConditionProvider): GateConditionProvider {
       const r = await p.run(ctx)
       return r.coverage?.empty ? r : withNote(r, APP_START_AFTER_MERGE)
     },
+    ...(p.last
+      ? {
+          last: async (ctx, answer, leftMs) => {
+            const r = await p.last!(ctx, answer, leftMs)
+            return r && !r.coverage?.empty ? withNote(r, APP_START_AFTER_MERGE) : r
+          },
+        }
+      : {}),
   }
 }
 
@@ -417,7 +425,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
       const baseDir = path.resolve(cwd, base!)
       const headDir = path.resolve(cwd, head!)
       const providers = await providersFor(baseDir, headDir)
-      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers, ...(deadline !== undefined ? { deadline } : {}) }))
+      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers, headHoldsBase: () => checkoutHoldsBase(baseDir, headDir), ...(deadline !== undefined ? { deadline } : {}) }))
     } catch {
       // No provider, parser or filesystem exception may leak source. An unbuildable
       // graph is reported as unavailable (no verdict), which fails closed.
@@ -429,6 +437,13 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
     return verdict.passed ? 0 : 1
   }
   return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err, deadline })
+}
+
+/** The same question for two checkouts, asked of the repository head is in. */
+async function checkoutHoldsBase(baseDir: string, headDir: string): Promise<boolean> {
+  const [baseRoot, headRoot] = [await gitRootAbove(baseDir), await gitRootAbove(headDir)]
+  if (!baseRoot || !headRoot || baseRoot === headRoot) return false
+  return holdsCommit(headRoot, 'HEAD', await resolveRevision(baseRoot, 'HEAD'))
 }
 
 async function runRefForm(a: {
@@ -518,7 +533,7 @@ async function runRefForm(a: {
       try {
         markWrittenFromTree(dir)
         const r = await materializeRef(repoRoot, sha, subdir, dir, full)
-        markWrittenFromTree(dir, r.linksLeftOut)
+        markWrittenFromTree(dir, r.linksLeftOut, r.leftOut)
         linksLeftOut.push(...r.linksLeftOut)
       } catch (e) {
         if (!(e instanceof CopyTooLargeError)) throw e
@@ -536,7 +551,7 @@ async function runRefForm(a: {
     if (tooLarge !== null) {
       // Nothing is judged on a partial copy: every condition is unknown with capacity, the repo's size.
       const why = tooLarge
-      providers = providers.map((p) => ({ ...p, run: async () => ({ name: p.name, status: 'unknown' as const, reason: 'capacity' as const, detail: why }) }))
+      providers = providers.map((p) => ({ ...p, last: undefined, run: async () => ({ name: p.name, status: 'unknown' as const, reason: 'capacity' as const, detail: why }) }))
     } else if (linksLeftOut.length > 0) {
       // One link on both sides is one link. A check on the working tree has said it of its own copy already.
       const note = linksNote([...new Set(linksLeftOut)])!
@@ -546,6 +561,7 @@ async function runRefForm(a: {
       a.gate({
         baseDir,
         headDir,
+        headHoldsBase: () => holdsCommit(repoRoot, headSha ?? 'HEAD', baseSha),
         gate: a.gateInput,
         providers,
         onEvaluated: (e) => void (evaluated = e),

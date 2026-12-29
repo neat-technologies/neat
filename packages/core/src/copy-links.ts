@@ -114,13 +114,18 @@ export function linksNote(left: readonly string[]): string | null {
 // Directories NEAT wrote from git, where every file is tracked: a gate's copies (no `.git` in them) and a daemon's
 // clones that had such links. With each, the links that led out of it, which are not there and which NEAT names itself.
 const writtenFromTree = new Map<string, readonly string[]>()
-export function markWrittenFromTree(dir: string, linksLeftOut: readonly string[] = []): void {
+const filesLeftOut = new Map<string, ReadonlyMap<string, string>>()
+export function markWrittenFromTree(dir: string, linksLeftOut: readonly string[] = [], leftOut: ReadonlyMap<string, string> = new Map()): void {
   writtenFromTree.set(path.resolve(dir), linksLeftOut)
+  filesLeftOut.set(path.resolve(dir), leftOut)
 }
+/** Every file NEAT left out when it wrote `root`, by path, with what git calls its content. */
+export const treeFilesLeftOut = (root: string): ReadonlyMap<string, string> => filesLeftOut.get(path.resolve(root)) ?? new Map()
 /** Forget a directory about to be removed, and any below it. */
 export function forgetTree(dir: string): void {
   const root = path.resolve(dir)
   for (const d of writtenFromTree.keys()) if (isInside(root, d)) writtenFromTree.delete(d)
+  for (const d of filesLeftOut.keys()) if (isInside(root, d)) filesLeftOut.delete(d)
 }
 /** The links NEAT left out when it wrote `root`. */
 export const treeLinksLeftOut = (root: string): readonly string[] => writtenFromTree.get(path.resolve(root)) ?? []
