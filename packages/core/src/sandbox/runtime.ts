@@ -2,6 +2,7 @@ import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import semver from 'semver'
 import { parse as parseToml } from 'smol-toml'
+import { leavesRepository } from '../copy-links.js'
 import { expandWorkspaceGlobs } from '../extract/services.js'
 import { everyWorkspace, monorepoGlobs, packageManagerOf, readWorkspaces, scopedTestCommand } from './test-scope.js'
 import type { GateTestRunner } from '@neat.is/types'
@@ -76,6 +77,8 @@ const COREPACK_DIR = '/opt/neat-corepack'
 const DEFAULT_PYTHON = '3.12'
 
 async function readText(file: string): Promise<string | null> {
+  // One that leads out of the repository isn't in the build's copy either, so it is not there for the plan.
+  if (await leavesRepository(path.dirname(file), file)) return null
   try {
     return await fs.readFile(file, 'utf8')
   } catch {
@@ -257,7 +260,7 @@ export async function lockedPlaywrightVersions(dir: string): Promise<string[] | 
   if (yarn !== null) {
     for (const block of yarn.split(/\n(?=\S)/)) {
       if (!/^"?playwright-core@/.test(block)) continue
-      const v = block.match(/^\s+version:?\s+"?([^"\s]+)"?\s*$/m)
+      const v = block.match(/^[^\S\r\n\u2028\u2029]+version:?\s+"?([^"\s]+)"?\s*$/m)
       if (v) found.add(v[1]!)
     }
     return [...found]
@@ -273,7 +276,7 @@ export async function lockedPlaywrightVersions(dir: string): Promise<string[] | 
  */
 export async function findBrowsers(dir: string): Promise<BrowserSetup | null> {
   const globs = await monorepoGlobs(dir)
-  const dirs = [dir, ...(globs ? await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!'))) : [])]
+  const dirs = [dir, ...(globs ? await expandWorkspaceGlobs(dir, globs) : [])]
   for (const abs of dirs) {
     const raw = await readText(path.join(abs, 'package.json'))
     if (raw === null) continue
@@ -518,7 +521,7 @@ async function pythonTestLayout(dir: string): Promise<PythonTestLayout> {
       break
     }
     const text = await readHead(path.join(dir, f))
-    if (text !== null && (/^\s*(import pytest\b|from pytest\b)/m.test(text) || /^(async\s+)?def test_\w*\s*\(/m.test(text))) {
+    if (text !== null && (/^[^\S\r\n\u2028\u2029]*(import pytest\b|from pytest\b)/m.test(text) || /^(async\s+)?def test_\w*\s*\(/m.test(text))) {
       pytestByFiles = true
       break
     }

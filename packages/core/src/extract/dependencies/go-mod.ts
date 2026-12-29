@@ -97,7 +97,7 @@ function goReleaseSemver(v: string): string | null {
 // The first argument of a directive line, with a trailing `// comment` allowed, with or
 // without a space before it.
 function directiveArg(source: string, directive: string): string | null {
-  const re = new RegExp(`^\\s*${directive}\\s+([^\\s/]+)\\s*(?://.*)?$`, 'm')
+  const re = new RegExp(`^[^\\S\\r\\n\\u2028\\u2029]*${directive}\\s+([^\\s/]+)\\s*(?://.*)?$`, 'm')
   return re.exec(source)?.[1] ?? null
 }
 
@@ -117,8 +117,8 @@ export function goStdlibVersion(source: string): string | null {
 export const GO_STDLIB = 'stdlib'
 
 export function resolveGoMod(source: string, sourcePath: string, sum?: string | null): ServiceInventory | null {
-  const goLine = /^\s*go\s+(\S+)/m.exec(source)?.[1]
-  if (!/^\s*module\s+\S+/m.test(source)) return null
+  const goLine = /^[^\S\r\n\u2028\u2029]*go\s+(\S+)/m.exec(source)?.[1]
+  if (!/^[^\S\r\n\u2028\u2029]*module\s+\S+/m.test(source)) return null
 
   const requirements: Requirement[] = []
   for (const { code, comment } of parseDirectiveLines(source, 'require')) {
