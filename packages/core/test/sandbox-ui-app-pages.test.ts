@@ -113,8 +113,9 @@ describe('opening them', () => {
   it('gives pages up first when the run is short of time', async () => {
     expect(pageBudgetMs(undefined)).toBe(PAGE_BUDGET_MS)
     expect(pageBudgetMs(60 * 60_000, 0)).toBe(PAGE_BUDGET_MS)
-    expect(pageBudgetMs(14 * 60_000, 0)).toBe(60_000)
-    expect(pageBudgetMs(10 * 60_000, 0)).toBe(0)
+    expect(pageBudgetMs(10 * 60_000, 0)).toBe(75_000)
+    expect(pageBudgetMs(9 * 60_000, 0)).toBe(60_000)
+    expect(pageBudgetMs(5 * 60_000, 0)).toBe(0)
     const r = await run([page('/a')], () => html(), { budgetMs: () => 0 })
     expect(r).toMatchObject({ asked: [], out: { '/a': 'no-time' } })
   })

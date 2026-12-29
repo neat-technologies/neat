@@ -38,7 +38,7 @@ export type PageOutcome =
 /** The HTTP calls and the browser each get at most this long on one side. */
 export const PAGE_BUDGET_MS = 120_000
 /** Left alone for the rest of the run: pages are the first thing a short run gives up. */
-const RUN_RESERVE_MS = 10 * 60_000
+const RUN_RESERVE_MS = 5 * 60_000
 /** Requests per call to the app, so the time is looked at between a few pages and not many. */
 const REQUEST_BATCH = 5
 
