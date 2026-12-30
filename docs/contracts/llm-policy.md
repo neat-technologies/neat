@@ -15,7 +15,7 @@ ADR-332 dropped the rule that there is no LLM anywhere in the product. This cont
 
 ## 1. AI may take part in NEAT
 
-AI may take part in NEAT, including in deciding whether a change passes, and NEAT may run a model itself (ADR-332 §1). ADR-086 §1, under which NEAT held no LLM key, no longer binds.
+AI may take part in NEAT, including in deciding whether a change passes, and NEAT may run a model itself (ADR-332 §1). ADR-086 §1, under which NEAT held no LLM key, no longer binds. `ask` and the other queries that are deterministic today call no model, and ADR-332 doesn't change that: the agent that calls them is the only model.
 
 ## 2. When AI may block a pull request
 

@@ -6,7 +6,7 @@ Work on NEAT is graded against this file the same way code is graded against the
 
 ## The purpose
 
-An agent must not be able to create a regression, either in NEAT itself or in the system of anyone using NEAT. Everything below serves that one sentence. Autonomy is the first number NEAT is measured on; regressions introduced per task is the second, and it is the one that quantifies the purpose.
+An agent must not be able to create a regression, either in NEAT itself or in the system of anyone using NEAT. Everything below serves that one sentence.
 
 ## What NEAT is
 
