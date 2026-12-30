@@ -178,7 +178,7 @@ export function usage(): void {
   console.log('  welcome        Open the first-run menu: log in to a hosted NEAT, or set up')
   console.log('                 self-hosted (print an agent-setup prompt, then build the graph')
   console.log('                 for the current directory).')
-  console.log('  init <path>    One-time install: discover, extract, register, plan SDK install.')
+  console.log('  init [path]    One-time install: discover, extract, register, plan SDK install (path defaults to .).')
   console.log('                 Snapshot lands in <path>/neat-out/graph.json by default')
   console.log('                 (or <path>/neat-out/<project>.json for non-default).')
   console.log('                 Flags:')
@@ -804,7 +804,9 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         : `dry-run: would create ${path.join(opts.scanPath, '.neat', 'project.json')} and .neat/binding.json (local)`,
     )
     const reconFile = path.join(opts.scanPath, '.neat', 'recon.yml')
-    if (!(await fs.stat(reconFile).then(() => true).catch(() => false))) {
+    // A repository that keeps neat.json gets no starter (ADR-333), so the dry run doesn't announce one.
+    const keepsSettingsFile = await fs.stat(path.join(opts.scanPath, 'neat.json')).then(() => true).catch(() => false)
+    if (!keepsSettingsFile && !(await fs.stat(reconFile).then(() => true).catch(() => false))) {
       console.log(`dry-run: would create ${reconFile} (Recon's defaults, every key commented) at a repository root`)
     }
     console.log('rerun without --dry-run to register and snapshot.')
@@ -1557,12 +1559,9 @@ export async function main(): Promise<void> {
   }
 
   if (cmd === 'init') {
-    const target = positional[0]
-    if (!target) {
-      console.error('neat init: missing <path>')
-      usage()
-      process.exit(2)
-    }
+    // With no path, the current directory, as the bare `neat` run and NEAT's own printed advice
+    // (`re-run \`neat init --apply\``) assume.
+    const target = positional[0] ?? '.'
     if (apply && dryRun) {
       console.error('neat init: --apply and --dry-run are mutually exclusive')
       process.exit(2)

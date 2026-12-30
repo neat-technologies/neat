@@ -336,6 +336,7 @@ export function upsertObservedEdge(
     provenance: Provenance.OBSERVED,
     confidence: confidenceForObservedSignal(signal),
     lastObserved: ts,
+    firstObserved: ts,
     callCount: 1,
     signal,
     observedVia: [via],

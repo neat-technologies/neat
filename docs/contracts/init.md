@@ -15,7 +15,7 @@ The first of four v0.2.5 distribution-layer contracts. Sibling contracts: [`sdk-
 
 ## One-time registration
 
-`neat init <path>` is the install moment. Like `brew install` followed by `claude init`. Re-running is idempotent but the user's mental model is install-once.
+`neat init [path]` is the install moment (the path defaults to the current directory). Like `brew install` followed by `claude init`. Re-running is idempotent but the user's mental model is install-once.
 
 ## What `init` does, in order
 

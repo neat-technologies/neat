@@ -221,6 +221,9 @@
                         "connectionType": {
                           "_optional": "_string"
                         },
+                        "dataApi": {
+                          "_optional": "_boolean"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -330,6 +333,13 @@
                                 "_optional": "_string"
                               }
                             }
+                          }
+                        },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
                           }
                         },
                         "grain": {
@@ -630,6 +640,9 @@
                         "connectionType": {
                           "_optional": "_string"
                         },
+                        "dataApi": {
+                          "_optional": "_boolean"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -739,6 +752,13 @@
                                 "_optional": "_string"
                               }
                             }
+                          }
+                        },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
                           }
                         },
                         "grain": {
@@ -1075,6 +1095,9 @@
                         "connectionType": {
                           "_optional": "_string"
                         },
+                        "dataApi": {
+                          "_optional": "_boolean"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -1184,6 +1207,13 @@
                                 "_optional": "_string"
                               }
                             }
+                          }
+                        },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
                           }
                         },
                         "grain": {
@@ -1545,6 +1575,9 @@
                       "connectionType": {
                         "_optional": "_string"
                       },
+                      "dataApi": {
+                        "_optional": "_boolean"
+                      },
                       "declaredBy": {
                         "_optional": {
                           "_array": {
@@ -1654,6 +1687,13 @@
                               "_optional": "_string"
                             }
                           }
+                        }
+                      },
+                      "firstObserved": {
+                        "_optional": {
+                          "_string": [
+                            "datetime"
+                          ]
                         }
                       },
                       "grain": {
@@ -2122,6 +2162,9 @@
                         "connectionType": {
                           "_optional": "_string"
                         },
+                        "dataApi": {
+                          "_optional": "_boolean"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -2231,6 +2274,13 @@
                                 "_optional": "_string"
                               }
                             }
+                          }
+                        },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
                           }
                         },
                         "grain": {
@@ -2931,6 +2981,9 @@
                   "connectionType": {
                     "_optional": "_string"
                   },
+                  "dataApi": {
+                    "_optional": "_boolean"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -3040,6 +3093,13 @@
                           "_optional": "_string"
                         }
                       }
+                    }
+                  },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
                     }
                   },
                   "grain": {
@@ -3340,6 +3400,9 @@
                   "connectionType": {
                     "_optional": "_string"
                   },
+                  "dataApi": {
+                    "_optional": "_boolean"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -3449,6 +3512,13 @@
                           "_optional": "_string"
                         }
                       }
+                    }
+                  },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
                     }
                   },
                   "grain": {
@@ -3785,6 +3855,9 @@
                   "connectionType": {
                     "_optional": "_string"
                   },
+                  "dataApi": {
+                    "_optional": "_boolean"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -3894,6 +3967,13 @@
                           "_optional": "_string"
                         }
                       }
+                    }
+                  },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
                     }
                   },
                   "grain": {
@@ -4255,6 +4335,9 @@
                 "connectionType": {
                   "_optional": "_string"
                 },
+                "dataApi": {
+                  "_optional": "_boolean"
+                },
                 "declaredBy": {
                   "_optional": {
                     "_array": {
@@ -4364,6 +4447,13 @@
                         "_optional": "_string"
                       }
                     }
+                  }
+                },
+                "firstObserved": {
+                  "_optional": {
+                    "_string": [
+                      "datetime"
+                    ]
                   }
                 },
                 "grain": {
@@ -4832,6 +4922,9 @@
                   "connectionType": {
                     "_optional": "_string"
                   },
+                  "dataApi": {
+                    "_optional": "_boolean"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -4941,6 +5034,13 @@
                           "_optional": "_string"
                         }
                       }
+                    }
+                  },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
                     }
                   },
                   "grain": {
@@ -5614,6 +5714,9 @@
       "connectionType": {
         "_optional": "_string"
       },
+      "dataApi": {
+        "_optional": "_boolean"
+      },
       "declaredBy": {
         "_optional": {
           "_array": {
@@ -5723,6 +5826,13 @@
               "_optional": "_string"
             }
           }
+        }
+      },
+      "firstObserved": {
+        "_optional": {
+          "_string": [
+            "datetime"
+          ]
         }
       },
       "grain": {

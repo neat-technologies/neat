@@ -18,7 +18,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
 export const NEAT_OUT_LINE = 'neat-out/'
-const NEAT_HEADER = '# NEAT — machine-local snapshots and events'
+const NEAT_HEADER = '# NEAT: machine-local snapshots and events'
 
 export interface EnsureNeatOutResult {
   // 'added' when the line was appended to an existing .gitignore.

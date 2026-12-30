@@ -352,7 +352,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
       const graph = which === 'base' ? ctx.baseGraph : ctx.headGraph
       const stop = (result: GateProviderBody): SideRun => ({ ok: false, result: { name: 'cases', ...result } as GateProviderResult })
       const fixtures = await readStubFixtures(ctx.baseDir, ctx.headDir)
-      if (!fixtures.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${fixtures.reason}`, evidence: none('bad-stubs') })
+      if (!fixtures.ok) return stop({ status: 'unknown', detail: fixtures.reason, evidence: none('bad-stubs') })
 
       // The run's seeded database, from base's suite only (section 10). Absent when base asks for none.
       const seeded = await readSeededDatabase(ctx.baseDir)
@@ -380,7 +380,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           } else {
             // n8n reads base's fixtures only (section 10).
             const baseFixtures = await readStubFixtures(ctx.baseDir, ctx.baseDir)
-            if (!baseFixtures.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${baseFixtures.reason}`, evidence: none('bad-stubs') })
+            if (!baseFixtures.ok) return stop({ status: 'unknown', detail: baseFixtures.reason, evidence: none('bad-stubs') })
             const ran = await runN8nCases({
               ctx: { ...ctx, headDir: dir, headGraph: graph }, cases: n8nCases, caseHosts: caseHosts(n8nCases), fixtures: baseFixtures.fixtures, exec, limits, scratch,
               runCase: (stub, k, send, workflow, rowsIn) => runCase(exec, stub, k, send, undefined, workflow, rowsIn),
@@ -417,7 +417,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           }
           const aliases = plan.services.flatMap((s) => s.aliases)
           const stubPlan = planStub(graph, { services: serviceIds(graph), aliases, fixtures: fixtures.fixtures, extraHosts: caseHosts(appCases) })
-          if (!stubPlan.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${stubPlan.reason}`, evidence: none('bad-stubs') })
+          if (!stubPlan.ok) return stop({ status: 'unknown', detail: stubPlan.reason, evidence: none('bad-stubs') })
           const hosts = { served: stubPlan.plan.hosts.length, unservable: stubPlan.plan.unservable.length }
           const network = `neat-cases-net-${id}`
           if (!(await createInternalNetwork(exec, network))) return stop({ status: 'unknown', reason: 'sandbox-unavailable', detail: 'the run network could not be created', evidence: none('no-docker') })
@@ -472,7 +472,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
         // One app (section 3), with the stub beside it through the boot's beforeStart seam.
         // The seeded database answers under its alias, so the stub never serves that name.
         const stubPlan = planStub(graph, { services: serviceIds(graph), aliases: database ? [POSTGRES_SERVICE] : [], fixtures: fixtures.fixtures, extraHosts: caseHosts(appCases) })
-        if (!stubPlan.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${stubPlan.reason}`, evidence: none('bad-stubs') })
+        if (!stubPlan.ok) return stop({ status: 'unknown', detail: stubPlan.reason, evidence: none('bad-stubs') })
         const hosts = { served: stubPlan.plan.hosts.length, unservable: stubPlan.plan.unservable.length }
         if (database && 'unavailable' in database) return withN8n(noDatabase(appCases, database.unavailable), hosts)
         let stubName: string | null = null
