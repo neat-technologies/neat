@@ -7,7 +7,8 @@
 // opens no stdio and starts no poll.
 
 import { McpServer, type ToolCallback } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { z } from 'zod'
+import type { z } from 'zod'
+import { toolInputParser } from '@neat.is/types'
 import type { HttpClient } from './client.js'
 import type { ConnectorDeps } from './connectors.js'
 import { runWithBindingLine } from './format.js'
@@ -114,7 +115,7 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
   for (const alias of options.aliases ?? TOOL_ALIASES) {
     const target = built.get(alias.to)
     if (!target) continue
-    const targetInput = z.object(target.schema)
+    const targetInput = toolInputParser(target.schema)
     const answer: ToolCallback<z.ZodRawShape> = async (input, extra) => {
       const mapped = targetInput.safeParse(alias.args(input as Record<string, unknown>))
       if (!mapped.success) {

@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 // Single source of truth for the MCP tool surface (ADR-091).
 // Adding or renaming a tool means editing this tuple; the MCP server
 // registration and the contracts audit both derive from it, so they
@@ -93,3 +95,9 @@ export const MCP_TOOL_NAMES = [
 ] as const
 
 export type MCPToolName = (typeof MCP_TOOL_NAMES)[number]
+
+// The parser for a tool's input, from the raw shape a tool declares (neat#2630). The MCP server checks an old
+// tool name's mapped arguments with the new tool's parser, and builds it here so the schema stays in this package.
+export function toolInputParser<Shape extends z.ZodRawShape>(shape: Shape): z.ZodObject<Shape> {
+  return z.object(shape)
+}
