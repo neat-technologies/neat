@@ -1,6 +1,6 @@
 import { EdgeType, NodeType, Provenance, type DataStore, type DataStoreWhy, type FileNode, type GraphEdge, type ServiceDataCoverage, type ServiceNode, type ServiceCoverageEntry, type ServiceCoverageResult, ServiceCoverageResultSchema } from '@neat.is/types'
 import { resolve as resolveRegistry } from '@neat.is/instrumentation-registry'
-import { canonicalEngine, dataClientEngine, dataClientHosts, dataClientPaths } from './compat.js'
+import { canonicalEngine, dataClientCall, dataClientEngine, isClientDatabaseCall } from './compat.js'
 import type { NeatGraph } from './graph.js'
 import { productionSet } from './production-edges.js'
 import { countOtherEnvEdges } from './env-view.js'
@@ -148,14 +148,15 @@ function dataCoverage(
 ): Map<string, DataInput> {
   const workspaceNames = new Set(services.map((s) => s.node.name))
   const out = new Map<string, DataInput>()
-  for (const { id } of services) out.set(id, { drafts: new Map(), clients: new Map(), hosts: new Set(), dataApiHosts: new Set() })
+  for (const { id } of services) out.set(id, { drafts: new Map(), clients: new Map(), hosts: new Set(), databaseCallHosts: new Set() })
   const draft = (svc: string, storeId: string): StoreDraft => {
     const d = out.get(svc)!.drafts
     let x = d.get(storeId)
     if (!x) {
       const n = graph.getNodeAttributes(storeId) as { type?: string; name?: string; engine?: string; host?: string }
       const engine = n.engine ? canonicalEngine(n.engine) : undefined
-      const host = n.type === NodeType.DatabaseNode ? (n.host ?? n.name) : undefined
+      // Only a real host attribute: a database's name is not a host.
+      const host = n.type === NodeType.DatabaseNode && typeof n.host === 'string' && n.host.length > 0 ? n.host : undefined
       x = { store: { id: storeId, name: n.name ?? storeId, ...(engine ? { engine } : {}) }, observed: false, files: new Set(), ...(host ? { host } : {}) }
       d.set(storeId, x)
     }
@@ -182,7 +183,7 @@ function dataCoverage(
     const host = peer.host ?? peer.name
     if (typeof host !== 'string') continue
     out.get(svc)!.hosts.add(host.toLowerCase())
-    if ((e as GraphEdge & { dataApi?: boolean }).dataApi) out.get(svc)!.dataApiHosts.add(host.toLowerCase())
+    if ((e as GraphEdge & { dataApi?: boolean }).dataApi) out.get(svc)!.databaseCallHosts.add(host.toLowerCase())
   }
   // Client packages: direct dependencies, and those a workspace package of the repo brings in.
   graph.forEachEdge((_e, attrs, source, target) => {
@@ -205,24 +206,18 @@ interface DataInput {
   clients: Map<string, string | null>
   // Hosts the service's traffic called, lower-cased.
   hosts: Set<string>
-  // Of those, hosts called at a data provider's database API path (an edge with dataApi).
-  dataApiHosts: Set<string>
+  // Of those, hosts a call reached as a data client's database call (an edge marked dataApi at ingest).
+  databaseCallHosts: Set<string>
 }
 
-const underSuffix = (h: string, suffixes: readonly string[]): boolean => suffixes.some((s) => h === s || h.endsWith(`.${s}`))
-
-// Whether traffic reached a store through an HTTP data client. Only a call that identifies the store counts: to the
-// store's own host when it has one (a Neon or PlanetScale endpoint), or, with no host known, a call to the client's
-// provider at its database API path (compat.json dataClientPaths). A provider's hosts also serve its auth, storage,
-// queues and other databases, so a call to them alone never makes a store seen.
-function httpStoreReached(store: DataStore, storeHost: string | undefined, input: DataInput): boolean {
-  const via = store.via
-  if (!via) return false
-  const suffixes = dataClientHosts(via)
-  if (!suffixes) return false
-  if (storeHost) return input.hosts.has(storeHost.toLowerCase())
-  if (!dataClientPaths(via)) return false
-  return [...input.dataApiHosts].some((h) => underSuffix(h, suffixes))
+// Whether the service made a database call of this HTTP data client (compat.json dataClientCalls): to its provider's
+// hosts, at its database API path where the provider serves other products from the same hosts, and never to a
+// host of another product (QStash, Vector). Ingest already marked these; matching the host again keeps one
+// provider's call from counting for another's client.
+function madeDatabaseCall(via: string, input: DataInput): boolean {
+  const call = dataClientCall(via)
+  if (!call) return false
+  return [...input.databaseCallHosts].some((h) => isClientDatabaseCall({ ...call, paths: undefined }, h, undefined))
 }
 
 // Why an unreached store wasn't seen, from what NEAT knows of its client. \`client-not-covered\` only where the
@@ -251,28 +246,38 @@ function withWhy(input: DataInput, explain: boolean): ServiceDataCoverage {
     if (!engine && drafts.length > 0) continue
     drafts.push({ store: { id: `client:${pkg}`, name: pkg, ...(engine ? { engine } : {}), via: pkg }, observed: false, files: new Set() })
   }
-  // A store reached through an HTTP client counts only when the call identifies it (httpStoreReached). A client-only
-  // store of a driver counts as reached when traffic reached a store of its engine.
+  // A store reached through an HTTP data client counts only when a call identifies it: a call to its own host when
+  // the graph has one, or, with no host on record, a database call of its client when it is the only such store of
+  // that client. Anything else can't be told from the traffic, and NEAT says nothing about it (cannotTell). A client-
+  // only store of a driver counts as reached when traffic reached a store of its engine.
+  const cannotTell = new Set<StoreDraft>()
+  const hostless = (via: string) => drafts.filter((o) => o.store.via === via && !o.host)
   for (const d of drafts) {
     if (d.observed) continue
-    if (d.store.via && dataClientHosts(d.store.via)) {
-      d.observed = httpStoreReached(d.store, d.host, input)
+    const via = d.store.via
+    if (via && dataClientCall(via)) {
+      if (d.host) d.observed = input.hosts.has(d.host.toLowerCase())
+      else if (hostless(via).length === 1 && madeDatabaseCall(via, input)) d.observed = true
+      else cannotTell.add(d)
       continue
     }
     if (!d.store.id.startsWith('client:')) continue
     d.observed = drafts.some((o) => o.observed && !o.store.id.startsWith('client:') && (!d.store.engine || !o.store.engine || o.store.engine === d.store.engine))
   }
-  const tracedDrivers = [...input.clients.entries()].filter(([pkg, engine]) => engine !== null && (clientTraced(pkg) || dataClientHosts(pkg) !== undefined)).length
+  const tracedDrivers = [...input.clients.entries()].filter(([pkg, engine]) => engine !== null && (clientTraced(pkg) || dataClientCall(pkg) !== undefined)).length
   const declared: DataStore[] = drafts
     .map((d) => {
       const files = [...d.files].map((f) => f.replace(/^file:[^:]+:/, '')).sort()
       const store: DataStore = { ...d.store, ...(files.length > 0 ? { usedIn: { count: files.length, example: files[0] } } : {}) }
+      if (cannotTell.has(d)) return { ...store, cannotTell: true as const }
       if (!explain || d.observed) return store
       const why = whyUnreached(d.store.via, input.clients, tracedDrivers)
       return { ...store, why, ...(why === 'client-not-covered' && d.store.via ? { library: d.store.via } : {}) }
     })
     .sort((a, b) => a.id.localeCompare(b.id))
   const observed = drafts.filter((d) => d.observed).map((d) => d.store.id).sort()
-  const state = declared.length === 0 ? 'none-declared' : observed.length === declared.length ? 'seen' : observed.length === 0 ? 'unseen' : 'partly-seen'
+  const told = declared.length - cannotTell.size
+  const state =
+    declared.length === 0 ? 'none-declared' : told === 0 ? 'cannot-tell' : observed.length === told ? 'seen' : observed.length === 0 ? 'unseen' : 'partly-seen'
   return { declared, observed, state }
 }

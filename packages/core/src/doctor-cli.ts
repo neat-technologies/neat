@@ -309,9 +309,10 @@ async function checkData(deps: ResolvedDeps, url: string, project: string, token
   let watched = 0
   const now = deps.now()
   for (const svc of body.services ?? []) {
-    if (!svc.observed || !svc.data || svc.data.state === 'none-declared') continue
+    if (!svc.observed || !svc.data || svc.data.state === 'none-declared' || svc.data.state === 'cannot-tell') continue
     watched++
-    const pending = svc.data.declared.filter((d) => !svc.data!.observed.includes(d.id))
+    // A store NEAT can't tell about from the traffic gets no line at all (#2645).
+    const pending = svc.data.declared.filter((d) => !d.cannotTell && !svc.data!.observed.includes(d.id))
     for (const store of pending) {
       const name = store.engine ? `${store.name} (${store.engine})` : store.name
       if (store.why) lines.push(`${svc.name}: ${DATA_WHY[store.why]!(name, store.library)}`)

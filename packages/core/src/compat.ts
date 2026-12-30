@@ -78,10 +78,8 @@ export interface CompatMatrix {
   flagStores?: FlagStoreProvider[]
   // Client package -> data store engine (null for an ORM over another client), #2645. `_comment` is not a package.
   dataClients?: Record<string, string | null>
-  // Data clients that talk HTTP to their provider -> provider host suffixes (#2645).
-  dataClientHosts?: Record<string, string[] | string>
-  // HTTP data client -> its database API path prefixes, for a provider whose hosts serve other products too (#2645).
-  dataClientPaths?: Record<string, string[] | string>
+  // HTTP data client -> what identifies one of its database calls (#2645).
+  dataClientCalls?: Record<string, DataClientCall | string>
   engineAliases?: EngineAlias[]
   dbNamespaceRules?: DbNamespaceRule[]
 }
@@ -371,32 +369,43 @@ export function dataClientEngine(pkg: string): string | null | undefined {
   return clients[pkg] ?? null
 }
 
-/** The database API path prefixes of an HTTP data client whose provider's hosts serve other products too (#2645). */
-export function dataClientPaths(pkg: string): readonly string[] | undefined {
-  if (pkg === '_comment') return undefined
-  const paths = currentMatrix().dataClientPaths?.[pkg]
-  return Array.isArray(paths) ? paths : undefined
+/** What identifies an HTTP data client's database call (#2645). */
+export interface DataClientCall {
+  // Provider host suffixes.
+  hosts: string[]
+  // Database API path prefixes, when the provider serves other products from the same hosts.
+  paths?: string[]
+  // Host labels that are another product of the provider (Upstash QStash, Vector): never a database call.
+  excludeHosts?: string[]
 }
 
-/** Whether an HTTP call to `host` at `path` is a data provider's database API call (#2645). */
-export function isDataApiCall(host: string, path: string | undefined): boolean {
-  if (!path) return false
+/** How an HTTP data client's database calls are told apart, or undefined for one that isn't HTTP (#2645). */
+export function dataClientCall(pkg: string): DataClientCall | undefined {
+  if (pkg === '_comment') return undefined
+  const c = currentMatrix().dataClientCalls?.[pkg]
+  return c && typeof c === 'object' && Array.isArray(c.hosts) ? c : undefined
+}
+
+const hostUnder = (h: string, suffixes: readonly string[]): boolean => suffixes.some((s) => h === s || h.endsWith(`.${s}`))
+
+/** Whether a call to `host` at `path` is this client's database call. */
+export function isClientDatabaseCall(call: DataClientCall, host: string, path: string | undefined): boolean {
   const h = host.toLowerCase()
-  const matrix = currentMatrix()
-  for (const [pkg, prefixes] of Object.entries(matrix.dataClientPaths ?? {})) {
-    if (pkg === '_comment' || !Array.isArray(prefixes)) continue
-    const suffixes = matrix.dataClientHosts?.[pkg]
-    if (!Array.isArray(suffixes) || !suffixes.some((s) => h === s || h.endsWith(`.${s}`))) continue
-    if (prefixes.some((p) => path === p || path.startsWith(`${p}/`))) return true
+  if (!hostUnder(h, call.hosts)) return false
+  const first = h.split('.')[0] ?? ''
+  if ((call.excludeHosts ?? []).some((x) => first === x || first.startsWith(`${x}-`) || first.endsWith(`-${x}`) || first.includes(`-${x}-`))) return false
+  if (!call.paths) return true
+  if (!path) return false
+  return call.paths.some((p) => (p.endsWith('/') ? path.startsWith(p) : path === p || path.startsWith(`${p}/`)))
+}
+
+/** Whether an HTTP call to `host` at `path` is any known data client's database call (#2645). */
+export function isDataApiCall(host: string, path: string | undefined): boolean {
+  for (const [pkg, c] of Object.entries(currentMatrix().dataClientCalls ?? {})) {
+    if (pkg === '_comment' || !c || typeof c !== 'object') continue
+    if (isClientDatabaseCall(c, host, path)) return true
   }
   return false
-}
-
-/** The provider host suffixes an HTTP data client calls, or undefined for one that isn't HTTP (#2645). */
-export function dataClientHosts(pkg: string): readonly string[] | undefined {
-  if (pkg === '_comment') return undefined
-  const hosts = currentMatrix().dataClientHosts?.[pkg]
-  return Array.isArray(hosts) ? hosts : undefined
 }
 
 export function flagStoreProviders(): readonly FlagStoreProvider[] {

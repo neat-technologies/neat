@@ -19,14 +19,27 @@ afterEach(async () => {
 })
 
 describe('database API calls (#2645)', () => {
-  it('matches Supabase database paths only, on Supabase hosts only', () => {
-    expect(isDataApiCall('abcd.supabase.co', '/rest/v1/users')).toBe(true)
-    expect(isDataApiCall('abcd.supabase.co', '/graphql/v1')).toBe(true)
-    expect(isDataApiCall('abcd.supabase.co', '/auth/v1/token')).toBe(false)
-    expect(isDataApiCall('abcd.supabase.co', '/storage/v1/object/x')).toBe(false)
-    expect(isDataApiCall('abcd.supabase.co', '/rest/v10')).toBe(false)
-    expect(isDataApiCall('example.com', '/rest/v1/users')).toBe(false)
-    expect(isDataApiCall('abcd.supabase.co', undefined)).toBe(false)
+  // One row per provider: a database call, then the same provider's other products.
+  it.each([
+    ['Neon /sql', 'ep-cool-1.eu-central-1.aws.neon.tech', '/sql', true],
+    ['Neon websocket', 'ep-cool-1.eu-central-1.aws.neon.tech', '/v2', true],
+    ['Neon console API', 'console.neon.tech', '/api/v2/projects', false],
+    ['Supabase REST', 'abcd.supabase.co', '/rest/v1/users', true],
+    ['Supabase GraphQL', 'abcd.supabase.co', '/graphql/v1', true],
+    ['Supabase auth', 'abcd.supabase.co', '/auth/v1/token', false],
+    ['Supabase storage', 'abcd.supabase.co', '/storage/v1/object/x', false],
+    ['Supabase near-miss path', 'abcd.supabase.co', '/rest/v10', false],
+    ['PlanetScale Database', 'aws.connect.psdb.cloud', '/psdb.v1alpha1.Database/Execute', true],
+    ['PlanetScale other', 'aws.connect.psdb.cloud', '/health', false],
+    ['Turso database host', 'shop-acme.turso.io', '/v2/pipeline', true],
+    ['Upstash Redis', 'us1-happy-cat.upstash.io', '/get/k', true],
+    ['Upstash QStash', 'qstash.upstash.io', '/v2/publish/x', false],
+    ['Upstash Vector', 'my-index-us1-vector.upstash.io', '/query', false],
+    ['Vercel Blob', 'abc.public.blob.vercel-storage.com', '/x.png', false],
+    ['a path on an unknown host', 'example.com', '/rest/v1/users', false],
+    ['a path-identified provider with no path', 'abcd.supabase.co', undefined, false],
+  ])('%s', (_name, host, path, expected) => {
+    expect(isDataApiCall(host as string, path as string | undefined)).toBe(expected)
   })
 
   it('sets dataApi on the edge to the provider for a database call, and not for sign-in', async () => {

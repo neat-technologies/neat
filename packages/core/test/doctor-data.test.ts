@@ -47,6 +47,23 @@ describe('neat doctor data check (#2645)', () => {
     expect(quiet.find((c) => c.name === 'data')).toBeUndefined()
   })
 
+  it('says nothing about a store NEAT cannot tell about: no line, no warning (#2645)', async () => {
+    const neon = { id: 'client:@neondatabase/serverless', name: '@neondatabase/serverless', engine: 'postgresql', via: '@neondatabase/serverless', cannotTell: true }
+    const alone = await runDoctorChecks({
+      nodeVersion: '20.11.0', env: {}, resolve,
+      fetchImpl: fetchWith({ static: null, count: 1, total: 1, services: [entry({ declared: [neon], observed: [], state: 'cannot-tell' })] }),
+    } as never)
+    expect(alone.find((c) => c.name === 'data')).toBeUndefined()
+    const beside = await runDoctorChecks({
+      nodeVersion: '20.11.0', env: {}, resolve,
+      fetchImpl: fetchWith({ static: null, count: 1, total: 1, services: [entry({ declared: [neon, { id: 'database:mysql:db', name: 'db', engine: 'mysql' }], observed: ['database:mysql:db'], state: 'seen' })] }),
+    } as never)
+    const data = beside.find((c) => c.name === 'data')
+    expect(data).toMatchObject({ ok: true })
+    expect(data?.warning).toBeFalsy()
+    expect(JSON.stringify(data)).not.toContain('neondatabase')
+  })
+
   it('passes with "watching" while a service is too new to say why', async () => {
     const checks = await runDoctorChecks({
       nodeVersion: '20.11.0', env: {}, resolve,

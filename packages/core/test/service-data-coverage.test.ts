@@ -125,42 +125,129 @@ describe('service data coverage (#2645)', () => {
     return g
   }
 
-  // An HTTP client's provider serves other products and other databases from the same hosts, so a store is reached
-  // only by a call that identifies it: its own host, or a database API path.
-  const neonDb = (g: NeatGraph, host: string) => {
-    const id = `database:postgresql:${host}`
-    g.addNode(id, { id, type: NodeType.DatabaseNode, name: host, engine: 'postgresql', host } as unknown as GraphNode)
-    g.addEdgeWithKey(`x:${host}`, 'file:web:app/api/users/route.ts', id, {
-      id: `x:${host}`, source: 'file:web:app/api/users/route.ts', target: id, type: EdgeType.CONNECTS_TO, provenance: Provenance.EXTRACTED,
+  // #2645: a store reached through an HTTP data client counts only when a call identifies it: its own host when the
+  // graph has one, or else a database call of its client (marked dataApi at ingest) when it is the only host-less
+  // store of that client. Anything else can't be told from the traffic, and NEAT makes no claim (cannotTell).
+  const neonDb = (g: NeatGraph, name: string, host?: string) => {
+    const id = `database:postgresql:${name}`
+    g.addNode(id, { id, type: NodeType.DatabaseNode, name, engine: 'postgresql', ...(host ? { host } : {}) } as unknown as GraphNode)
+    g.addEdgeWithKey(`x:${name}`, 'file:web:app/api/users/route.ts', id, {
+      id: `x:${name}`, source: 'file:web:app/api/users/route.ts', target: id, type: EdgeType.CONNECTS_TO, provenance: Provenance.EXTRACTED,
     } as unknown as GraphEdge)
     return id
   }
   const frontier = (host: string) => ({ type: NodeType.FrontierNode, name: host, host })
+  // A call to `host`; `db` marks it a database call, as ingest does from the request path.
+  const hit = (g: NeatGraph, host: string, db: boolean) => {
+    call(g, `c:${host}`, `frontier:${host}`, frontier(host))
+    if (db) g.setEdgeAttribute(`c:${host}`, 'dataApi', true)
+  }
+  const cannotTell = (g: NeatGraph, id: string) => {
+    const d = web(g).data!
+    expect(d.observed).not.toContain(id)
+    const store = d.declared.find((s) => s.id === id)!
+    expect(store.cannotTell).toBe(true)
+    expect(store.why).toBeUndefined()
+    return d
+  }
 
-  it('a Neon HTTP app is reached only by a call to its own database host; any other neon.tech call leaves it unknown', () => {
+  it('Neon with its host on record: a call to that host is seen; any other neon.tech call is not reached', () => {
     const g = plain()
     withDep(g, '@neondatabase/serverless', '0.10.0')
-    const db = neonDb(g, 'ep-cool-1.eu-central-1.aws.neon.tech')
-    call(g, 'other', 'frontier:console.neon.tech', frontier('console.neon.tech'))
-    expect(web(g).data).toMatchObject({ state: 'unseen', declared: [{ id: db, via: '@neondatabase/serverless', why: 'unknown' }] })
-    call(g, 'own', 'frontier:ep-cool-1.eu-central-1.aws.neon.tech', frontier('ep-cool-1.eu-central-1.aws.neon.tech'))
+    const db = neonDb(g, 'shop', 'ep-cool-1.eu-central-1.aws.neon.tech')
+    hit(g, 'console.neon.tech', false)
+    expect(web(g).data).toMatchObject({ state: 'unseen', declared: [{ id: db, why: 'unknown' }] })
+    expect(web(g).data!.declared[0]!.cannotTell).toBeUndefined()
+    hit(g, 'ep-cool-1.eu-central-1.aws.neon.tech', true)
     expect(web(g).data).toMatchObject({ state: 'seen', observed: [db] })
   })
 
-  it('two Neon databases with one reached are partly-seen', () => {
+  it("a database's name is never taken as its host", () => {
     const g = plain()
     withDep(g, '@neondatabase/serverless', '0.10.0')
-    const a = neonDb(g, 'ep-one.eu-central-1.aws.neon.tech')
-    neonDb(g, 'ep-two.eu-central-1.aws.neon.tech')
-    call(g, 'one', 'frontier:ep-one.eu-central-1.aws.neon.tech', frontier('ep-one.eu-central-1.aws.neon.tech'))
-    expect(web(g).data).toMatchObject({ state: 'partly-seen', observed: [a] })
+    const db = neonDb(g, 'ep-cool-1.eu-central-1.aws.neon.tech')
+    hit(g, 'ep-cool-1.eu-central-1.aws.neon.tech', false)
+    expect(cannotTell(g, db).state).toBe('cannot-tell')
   })
 
-  it('a provider-wide host alone never makes a client-only store seen', () => {
+  it('Neon with no host on record: a /sql call is seen; without one NEAT makes no claim', () => {
     const g = plain()
     withDep(g, '@neondatabase/serverless', '0.10.0')
-    call(g, 'n', 'frontier:ep-cool-1.eu-central-1.aws.neon.tech', frontier('ep-cool-1.eu-central-1.aws.neon.tech'))
-    expect(web(g).data).toMatchObject({ state: 'unseen', declared: [{ id: 'client:@neondatabase/serverless', why: 'unknown' }] })
+    hit(g, 'console.neon.tech', false)
+    expect(cannotTell(g, 'client:@neondatabase/serverless').state).toBe('cannot-tell')
+    hit(g, 'ep-cool-1.eu-central-1.aws.neon.tech', true)
+    expect(web(g).data).toMatchObject({ state: 'seen', observed: ['client:@neondatabase/serverless'] })
+  })
+
+  it('two Neon databases: with hosts, one reached is partly-seen; without hosts NEAT cannot tell which', () => {
+    const g = plain()
+    withDep(g, '@neondatabase/serverless', '0.10.0')
+    const a = neonDb(g, 'one', 'ep-one.eu-central-1.aws.neon.tech')
+    neonDb(g, 'two', 'ep-two.eu-central-1.aws.neon.tech')
+    hit(g, 'ep-one.eu-central-1.aws.neon.tech', true)
+    expect(web(g).data).toMatchObject({ state: 'partly-seen', observed: [a] })
+    const h = plain()
+    withDep(h, '@neondatabase/serverless', '0.10.0')
+    const x = neonDb(h, 'one')
+    const y = neonDb(h, 'two')
+    hit(h, 'ep-one.eu-central-1.aws.neon.tech', true)
+    cannotTell(h, x)
+    expect(cannotTell(h, y).state).toBe('cannot-tell')
+  })
+
+  it('@vercel/postgres: a Blob upload says nothing; a Neon /sql call is seen', () => {
+    const g = plain()
+    withDep(g, '@vercel/postgres', '0.10.0')
+    hit(g, 'abc.public.blob.vercel-storage.com', false)
+    cannotTell(g, 'client:@vercel/postgres')
+    hit(g, 'ep-cool-1.eu-central-1.aws.neon.tech', true)
+    expect(web(g).data).toMatchObject({ state: 'seen', observed: ['client:@vercel/postgres'] })
+  })
+
+  it('Supabase: sign-in traffic alone says nothing; a call to its database API path is seen', () => {
+    const g = plain()
+    withDep(g, '@supabase/supabase-js', '2.47.0')
+    hit(g, 'abcd.supabase.co', false)
+    cannotTell(g, 'client:@supabase/supabase-js')
+    g.setEdgeAttribute('c:abcd.supabase.co', 'dataApi', true)
+    expect(web(g).data).toMatchObject({ state: 'seen', observed: ['client:@supabase/supabase-js'] })
+  })
+
+  it('PlanetScale: a call off the database API says nothing; a Database call is seen', () => {
+    const g = plain()
+    withDep(g, '@planetscale/database', '1.19.0')
+    hit(g, 'aws.connect.psdb.cloud', false)
+    cannotTell(g, 'client:@planetscale/database')
+    g.setEdgeAttribute('c:aws.connect.psdb.cloud', 'dataApi', true)
+    expect(web(g).data).toMatchObject({ state: 'seen', observed: ['client:@planetscale/database'] })
+  })
+
+  it('Turso: no call says nothing; a call to a database host is seen', () => {
+    const g = plain()
+    withDep(g, '@libsql/client', '0.14.0')
+    cannotTell(g, 'client:@libsql/client')
+    hit(g, 'shop-acme.turso.io', true)
+    expect(web(g).data).toMatchObject({ state: 'seen', observed: ['client:@libsql/client'] })
+  })
+
+  it('Upstash: QStash and Vector never count for Redis, even marked; a Redis host call is seen', () => {
+    const g = plain()
+    withDep(g, '@upstash/redis', '1.34.0')
+    hit(g, 'qstash.upstash.io', true)
+    hit(g, 'my-index-us1-vector.upstash.io', true)
+    cannotTell(g, 'client:@upstash/redis')
+    hit(g, 'us1-happy-cat.upstash.io', true)
+    expect(web(g).data).toMatchObject({ state: 'seen', observed: ['client:@upstash/redis'] })
+  })
+
+  it('a store NEAT cannot tell about counts in no state: beside an unreached driver store the state is unseen', () => {
+    const g = plain()
+    withDep(g, '@neondatabase/serverless', '0.10.0')
+    withDep(g, 'mysql2', '3.11.0')
+    const d = web(g).data!
+    expect(d.declared.find((s) => s.id === 'client:mysql2')!.cannotTell).toBeUndefined()
+    expect(d.declared.find((s) => s.id === 'client:@neondatabase/serverless')!.cannotTell).toBe(true)
+    expect(d.state).toBe('unseen')
   })
 
   it('postgres.js on Neon is reached through its database connection', () => {
@@ -169,26 +256,6 @@ describe('service data coverage (#2645)', () => {
     call(g, 'pgjs', 'database:postgresql:ep-cool-1.eu-central-1.aws.neon.tech', { type: NodeType.DatabaseNode, name: 'ep-cool-1.eu-central-1.aws.neon.tech', engine: 'postgresql' }, EdgeType.CONNECTS_TO)
     expect(web(g).data).toMatchObject({ state: 'seen', observed: ['database:postgresql:ep-cool-1.eu-central-1.aws.neon.tech'] })
     expect(web(g).data?.declared[0]).toMatchObject({ engine: 'postgresql', via: 'postgres' })
-  })
-
-  it('Supabase: sign-in traffic alone is not the database; a call to its database API path is', () => {
-    const g = plain()
-    withDep(g, '@supabase/supabase-js', '2.47.0')
-    call(g, 'auth', 'frontier:abcd.supabase.co', frontier('abcd.supabase.co'))
-    expect(web(g).data).toMatchObject({ state: 'unseen', declared: [{ id: 'client:@supabase/supabase-js', why: 'unknown' }] })
-    g.setEdgeAttribute('auth', 'dataApi', true)
-    expect(web(g).data).toMatchObject({ state: 'seen', observed: ['client:@supabase/supabase-js'] })
-  })
-
-  it('a Blob upload does not reach @vercel/postgres, and a QStash publish does not reach @upstash/redis', () => {
-    const g = plain()
-    withDep(g, '@vercel/postgres', '0.10.0')
-    withDep(g, '@upstash/redis', '1.34.0')
-    call(g, 'blob', 'frontier:abc.public.blob.vercel-storage.com', frontier('abc.public.blob.vercel-storage.com'))
-    call(g, 'qstash', 'frontier:qstash.upstash.io', frontier('qstash.upstash.io'))
-    const d = web(g).data!
-    expect(d.observed).toEqual([])
-    expect(d.state).toBe('unseen')
   })
 
   it('a service first seen a minute ago gets no why yet: not seen yet is not missing', () => {

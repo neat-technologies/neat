@@ -34,6 +34,9 @@ export const DataStoreSchema = z.object({
   // Set only on a store the service's traffic didn't reach while the service was observed.
   why: DataStoreWhySchema.optional(),
   library: z.string().optional(),
+  // NEAT can't tell from the traffic whether this store was used: it is reached over HTTP with no host of its own on
+  // record, and no call identified it. No claim either way, so no why, and it counts in no state (#2645).
+  cannotTell: z.literal(true).optional(),
 })
 export type DataStore = z.infer<typeof DataStoreSchema>
 
@@ -41,7 +44,8 @@ export const ServiceDataCoverageSchema = z.object({
   declared: z.array(DataStoreSchema),
   // Ids of the declared stores production traffic reached.
   observed: z.array(z.string()),
-  state: z.enum(['seen', 'partly-seen', 'unseen', 'none-declared']),
+  // Over the stores NEAT can tell about; `cannot-tell` when it can tell about none of them.
+  state: z.enum(['seen', 'partly-seen', 'unseen', 'none-declared', 'cannot-tell']),
 })
 export type ServiceDataCoverage = z.infer<typeof ServiceDataCoverageSchema>
 
