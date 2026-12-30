@@ -194,12 +194,12 @@
     "kysely": null
   },
   "dataClientCalls": {
-    "_comment": "Data clients that talk HTTP, and what identifies one of their database calls: the provider host suffixes, the database API path prefixes when the provider serves other products from the same hosts, and host labels that are other products (QStash, Vector). An edge to such a call is marked dataApi at ingest; the path is never stored (#2645).",
+    "_comment": "Data clients that talk HTTP, and what identifies one of their database calls: the provider host suffixes, the database API path prefixes when the provider serves other products from the same hosts, and host labels that are other products (QStash, Vector) or a management API (Turso api, app). excludeHosts match the first host label or one of its dash-separated parts, so qstash.upstash.io, my-index-us1-vector.upstash.io and api.turso.io are all excluded; a Turso database named like an exclusion is then left as cannot-tell, never seen. An edge to such a call is marked dataApi at ingest; the path is never stored (#2645).",
     "@neondatabase/serverless": { "hosts": ["neon.tech"], "paths": ["/sql", "/v2"] },
     "@vercel/postgres": { "hosts": ["neon.tech"], "paths": ["/sql", "/v2"] },
     "@supabase/supabase-js": { "hosts": ["supabase.co", "supabase.in"], "paths": ["/rest/v1", "/graphql/v1"] },
     "@planetscale/database": { "hosts": ["psdb.cloud"], "paths": ["/psdb.v1alpha1.Database/"] },
-    "@libsql/client": { "hosts": ["turso.io"] },
+    "@libsql/client": { "hosts": ["turso.io"], "excludeHosts": ["api", "app"] },
     "@upstash/redis": { "hosts": ["upstash.io"], "excludeHosts": ["qstash", "vector", "search", "kafka"] }
   }
 }

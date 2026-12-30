@@ -43,7 +43,7 @@ The shape is `ServiceCoverageResult` (`@neat.is/types`, `service-coverage.ts`).
 | Neon | `@neondatabase/serverless`, `@vercel/postgres` | the store's own host when the graph has one; else a `*.neon.tech` call at `/sql` or `/v2` | own host known: not reached, with a `why`; else no claim |
 | Supabase | `@supabase/supabase-js` | a `*.supabase.co` / `*.supabase.in` call at `/rest/v1` or `/graphql/v1` (auth, storage, functions, realtime are not) | no claim |
 | PlanetScale | `@planetscale/database` | the store's own host; else a `*.psdb.cloud` call at `/psdb.v1alpha1.Database/` | own host known: not reached; else no claim |
-| Turso | `@libsql/client` | the store's own host; else a call to a `*.turso.io` host (database hosts only) | own host known: not reached; else no claim |
+| Turso | `@libsql/client` | the store's own host; else a call to a `*.turso.io` host other than its management API (`api`, `app`) | own host known: not reached; else no claim |
 | Upstash | `@upstash/redis` | the store's own host; else a `*.upstash.io` call whose first label isn't QStash, Vector, Search or Kafka | own host known: not reached; else no claim |
 
 The store's host is its `DatabaseNode.host` only; its name is never read as a host. NEAT doesn't read connection strings, so most of these stores have no host, and a host-less store is seen through a database call of its client only when it is the only host-less store of that client: with two, a call can't say which. Ingest marks a database call as `dataApi` on its edge ([`otel-ingest.md`](./otel-ingest.md)). Where NEAT can't tell, it makes no claim: the store carries `cannotTell: true` and no `why`, counts in no `state` (`cannot-tell` when no store can be told about), and doctor says nothing about it.

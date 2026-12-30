@@ -32,6 +32,8 @@ describe('database API calls (#2645)', () => {
     ['PlanetScale Database', 'aws.connect.psdb.cloud', '/psdb.v1alpha1.Database/Execute', true],
     ['PlanetScale other', 'aws.connect.psdb.cloud', '/health', false],
     ['Turso database host', 'shop-acme.turso.io', '/v2/pipeline', true],
+    ['Turso management API', 'api.turso.io', '/v1/organizations/acme/databases', false],
+    ['Turso app', 'app.turso.io', '/', false],
     ['Upstash Redis', 'us1-happy-cat.upstash.io', '/get/k', true],
     ['Upstash QStash', 'qstash.upstash.io', '/v2/publish/x', false],
     ['Upstash Vector', 'my-index-us1-vector.upstash.io', '/query', false],
