@@ -53,9 +53,10 @@ export function resetGraph(project?: string): void {
   graphs.delete(project)
 }
 
-// The node plus, when it is a service, the files it owns — the set whose edges
+// The node plus, when it is a service, the files it owns and the files of other
+// workspace packages it ran (a `ran` CONTAINS, #2647) — the set whose edges
 // belong to "what this thing does at runtime" (the scope getObservedDependencies
-// walks). A service's runtime signal lands on its files (file-awareness.md §4).
+// walks). Not an ownership answer: an owner lookup skips `ran`. A service's runtime signal lands on its files (file-awareness.md §4).
 // One walk for ingest and the queries: a service and what it does at runtime.
 export function nodeScope(graph: NeatGraph, nodeId: string): string[] {
   const scope = [nodeId]

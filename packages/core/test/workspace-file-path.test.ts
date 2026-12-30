@@ -12,6 +12,7 @@ import { serviceCoverage } from '../src/service-coverage.js'
 import { getBlastRadius, getObservedDependencies, getRootCause } from '../src/traverse.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { owningService } from '../src/traffic-source.js'
+import { unlinkedWorkspaceImports } from '../src/pr-verdict.js'
 
 // #2647: an app that runs a file of another workspace package (apps/a importing packages/b/src/x.ts through a
 // workspace link) sends spans whose file is outside its own folder. They land on the package's file the extractor
@@ -213,5 +214,16 @@ describe('a span from another workspace package lands on its file (#2647)', () =
     await extractFromDirectory(g, repo)
     expect(ran()).toEqual([aId])
     expect(g.edges(aId, bFile[0]!).map((id) => (g.getEdgeAttributes(id) as GraphEdge).ran)).toContain(true)
+  })
+
+  it("a file the app only ran never stands in for the app's own imports in the PR gate's unlinked-workspace note", async () => {
+    const g = graph()
+    g.mergeNodeAttributes('service:a', { dependencies: { b: 'workspace:*' } })
+    ensureFileNode(g, 'b', 'service:b', 'src/y.ts')
+    g.addEdgeWithKey('imp', 'file:b:src/x.ts', 'file:b:src/y.ts', { id: 'imp', source: 'file:b:src/x.ts', target: 'file:b:src/y.ts', type: EdgeType.IMPORTS, provenance: 'EXTRACTED' } as unknown as GraphEdge)
+    expect(unlinkedWorkspaceImports(g, ['file:a:main.mjs'])).toEqual(['b'])
+    await ingest(g, [dbSpan('/repo/packages/b/src/x.ts')], '/repo')
+    // a ran b's file, and b's file imports b's own code; a's files still import nothing of b's.
+    expect(unlinkedWorkspaceImports(g, ['file:a:main.mjs'])).toEqual(['b'])
   })
 })
