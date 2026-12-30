@@ -122,6 +122,15 @@ function selectedFamilies(raw: string | undefined, env: Env): readonly Family[] 
   return named.length > 0 ? named : defaultFamilies(env)
 }
 
+// NEAT_MCP_TOOLS with every `legacy` token removed; undefined when nothing else is left.
+export function withoutLegacy(raw: string | undefined): string | undefined {
+  const rest = (raw ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s && s !== 'legacy')
+  return rest.length > 0 ? rest.join(',') : undefined
+}
+
 /**
  * The tools this session leaves out. NEAT_MCP_TOOLS selects the families to
  * expose (unset keeps every tool, `core` drops the extend and connector groups,
@@ -129,12 +138,15 @@ function selectedFamilies(raw: string | undefined, env: Env): readonly Family[] 
  * selected families is hidden.
  */
 export function hiddenTools(env: Env = process.env, opts: { remote?: boolean } = {}): ReadonlySet<MCPToolName> {
+  // `legacy` only lists old tool names (tool-aliases.ts, neat#2630). It never changes which tools are on, so it
+  // is taken out before anything else reads the value: `legacy` alone reads as unset, `all,legacy` as `all`.
+  const tools = withoutLegacy(env.NEAT_MCP_TOOLS)
   // Over the HTTP transport (ADR-296) the server's disk is not the caller's, so
   // the extend tools, which write the project's files, are off unless named.
   const families =
-    opts.remote && !env.NEAT_MCP_TOOLS?.trim()
+    opts.remote && !tools
       ? defaultFamilies(env).filter((f) => f !== 'extend')
-      : selectedFamilies(env.NEAT_MCP_TOOLS, env)
+      : selectedFamilies(tools, env)
   const shown = new Set<MCPToolName>()
   for (const family of families) {
     for (const tool of TOOL_FAMILIES[family]) shown.add(tool)
