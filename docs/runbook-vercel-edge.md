@@ -1,6 +1,6 @@
 # Runbook, deploy-and-observe: Vercel edge-runtime tracing (ADR-126)
 
-> **Only under `--source-edit`.** By default (attachment, ADR-335) `neat init --apply` writes a single `instrumentation.ts` that starts `@neat.is/otel-node` in the Node.js runtime only, plus a `serverExternalPackages` entry in `next.config` ([`sdk-install.md`](contracts/sdk-install.md), Framework hooks). It adds no `@vercel/otel` and no edge file, and an app that already declares `@vercel/otel` gets nothing from NEAT. The three-file shape below is what `neat init --apply --source-edit` generates. Neither path is verified on a real Vercel deployment yet.
+> **Only under `--source-edit`.** By default (attachment, ADR-335) `neat init --apply` writes a single `instrumentation.js` that starts `@neat.is/otel-node` in the Node.js runtime only, plus a `serverExternalPackages` entry in `next.config` ([`sdk-install.md`](contracts/sdk-install.md), Framework hooks). It adds no `@vercel/otel` and no edge file, and an app that already declares `@vercel/otel` gets nothing from NEAT. The three-file shape below is what `neat init --apply --source-edit` generates. Neither path is verified on a real Vercel deployment yet.
 
 Next.js apps on Vercel run two runtimes. Node-runtime routes get the standard
 `@opentelemetry/sdk-node` init (`instrumentation.node.ts`); edge-runtime routes and

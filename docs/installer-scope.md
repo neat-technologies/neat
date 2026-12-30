@@ -3,7 +3,7 @@
 `neat init --apply` installs OTel deterministically for the following runtimes and frameworks, by attachment (the default, [`sdk-install.md`](contracts/sdk-install.md)):
 
 **Node.js**: Express, Fastify, Koa, Nest, raw HTTP: the preload goes on the app's start command.  
-**Next.js 15 and later**: App and Pages Router, flat and `src/` layouts. NEAT writes a new `instrumentation.ts` (or `.js`) and adds `@neat.is/otel-node` to `serverExternalPackages` in `next.config` (ADR-335, Framework hooks). Next's server spans carry the route; a span's exact source file isn't known yet in a production build, because the app's code is bundled (#2632). Middleware and edge routes aren't traced. Vercel deployments aren't verified yet.  
+**Next.js 15 and later**: App and Pages Router, flat and `src/` layouts. NEAT writes a new `instrumentation.js` and adds `@neat.is/otel-node` to `serverExternalPackages` in `next.config` (ADR-335, Framework hooks). Next's server spans carry the route; a span's exact source file isn't known yet in a production build, because the app's code is bundled (#2632). Middleware and edge routes aren't traced. Vercel deployments aren't verified yet.  
 **Next.js 13.4 to 14**: listed as unplaced, with the two `experimental` settings to add.  
 **Python**: Flask, FastAPI, Django
 

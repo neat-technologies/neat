@@ -1513,7 +1513,7 @@ async function planNextHook(
 
   // serverExternalPackages, so Next's bundler leaves the package external.
   const configRaw = (await readFileMaybe(nextConfigPath)) ?? ''
-  const external = addServerExternal(configRaw)
+  const external = addServerExternal(configRaw, nextConfigPath)
   if (external.kind === 'unrecognised') {
     startPath.unplaced.push({
       file: nextConfigPath,
@@ -1529,8 +1529,9 @@ async function planNextHook(
 
   const nonBundled = detectNonBundledInstrumentations(pkg, await prismaClientVersionFor(serviceDir, pkg))
   if (startPath.carried.length === 0) {
-    const useTs = await isTypeScriptProject(serviceDir)
-    const hookFile = path.join(hookDir, useTs ? 'instrumentation.ts' : 'instrumentation.js')
+    // Always .js, in a TypeScript app too: TypeScript doesn't check it, so `next build` still passes while the
+    // package isn't installed yet, and the try in the hook keeps the app serving untraced.
+    const hookFile = path.join(hookDir, 'instrumentation.js')
     startPath.edits.push({
       kind: 'framework-hook',
       file: hookFile,

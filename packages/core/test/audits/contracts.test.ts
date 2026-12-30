@@ -12286,7 +12286,7 @@ describe('ADR-074 — neat sync + env-dimension + framework installers', () => {
         expect(plan.dependencyEdits.map((d) => d.name)).toEqual(['@neat.is/otel-node'])
         expect(plan.startPath?.edits.map((e) => [e.kind, e.file.split(/[\\/]/).pop()])).toEqual([
           ['next-config', 'next.config.js'],
-          ['framework-hook', 'instrumentation.ts'],
+          ['framework-hook', 'instrumentation.js'],
         ])
       })
     })

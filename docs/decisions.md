@@ -8433,7 +8433,7 @@ Measured on Next 16.5.3 (Turbopack, App Router, strict TypeScript), `next build`
 
 ### Decision
 
-1. **NEAT writes the framework's documented hook as a new file,** never a merge into an existing one, listed in the plan with `(none)` as before, idempotent, removed by deleting it. An existing hook that doesn't start NEAT is listed as unplaced with the lines to add.
+1. **NEAT writes the framework's documented hook as a new file,** `instrumentation.js` (TypeScript doesn't check it, so a missing package can't fail the build, and a `try` keeps the app serving untraced), never a merge into an existing one, listed in the plan with `(none)` as before, idempotent, removed by deleting it. An existing hook that doesn't start NEAT is listed as unplaced with the lines to add.
 2. **For Next.js it also adds `@neat.is/otel-node` to `serverExternalPackages`** in `next.config`, keeping every entry there. A config whose shape NEAT doesn't recognise is left alone, and then nothing is written for the app; the plan prints the line to add.
 3. **`@neat.is/otel-node/next`** names the service from the hook (explicit env wins) and starts the SDK through the preload's own `register.cjs`, so the gate, the one-copy claim and the span processors are shared. It ships its own types.
 4. **An app that declares `@vercel/otel` gets no second SDK.** Next 13.4 to 14 need two `experimental` settings, which NEAT lists rather than edits.
