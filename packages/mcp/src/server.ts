@@ -7,7 +7,7 @@
 // opens no stdio and starts no poll.
 
 import { McpServer, type ToolCallback } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { z } from 'zod'
+import { z } from 'zod'
 import type { HttpClient } from './client.js'
 import type { ConnectorDeps } from './connectors.js'
 import { runWithBindingLine } from './format.js'
@@ -70,8 +70,6 @@ export interface NeatMcpServer {
   server: McpServer
   /** Stops the server's timers (the incidents poll). */
   stop: () => void
-  /** How many times each old tool name has been called on this server (neat#2630). */
-  oldNameCalls: () => Record<string, number>
 }
 
 /** Build one NEAT MCP server. See NeatMcpServerOptions; nothing is read from the environment unless passed. */
@@ -96,7 +94,7 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     ...(options.clientFor ? { clientFor: options.clientFor } : {}),
     ...(remote ? { remote: true } : {}),
   }
-  const built = new Map<string, ToolCallback<z.ZodRawShape>>()
+  const built = new Map<string, { handler: ToolCallback<z.ZodRawShape>; schema: z.ZodRawShape }>()
   for (const def of allTools) {
     if (hidden.has(def.name)) continue
     const handler = def.build(ctx)
@@ -105,20 +103,27 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     const scoped: typeof handler =
       bindingLine === undefined ? handler : (...args) => runWithBindingLine(bindingLine, () => handler(...args))
     server.tool(def.name, def.description, def.schema, scoped)
-    built.set(def.name, scoped)
+    built.set(def.name, { handler: scoped, schema: def.schema })
   }
 
-  // Old names (neat#2630): each answers through the tool that replaced it, with the old schema, and its answer
-  // starts with a line naming the new tool. An old name whose new tool this session hides is hidden with it.
-  const oldNameCalls = new Map<string, number>()
+  // Old names (neat#2630): each answers through the tool that replaced it. The call validates against the old
+  // schema, and the mapped arguments against the new tool's, so a mapping can't skip validation. The answer ends
+  // with a line naming the new tool, so its first item is still the new tool's. An old name whose new tool this
+  // session hides is hidden with it.
   const aliasNames = new Set<string>()
   for (const alias of options.aliases ?? TOOL_ALIASES) {
     const target = built.get(alias.to)
     if (!target) continue
+    const targetInput = z.object(target.schema)
     const answer: ToolCallback<z.ZodRawShape> = async (input, extra) => {
-      oldNameCalls.set(alias.from, (oldNameCalls.get(alias.from) ?? 0) + 1)
-      const result = await target(alias.args(input as Record<string, unknown>), extra)
-      return { ...result, content: [{ type: 'text' as const, text: aliasNote(alias) }, ...(result.content ?? [])] }
+      const mapped = targetInput.safeParse(alias.args(input as Record<string, unknown>))
+      if (!mapped.success) {
+        // Paths and codes only: a schema message can quote the value it rejected.
+        const where = mapped.error.issues.map((i) => `${i.path.join('.') || '(arguments)'}: ${i.code}`).join('; ')
+        return { isError: true, content: [{ type: 'text' as const, text: `\`${alias.from}\` could not be passed to \`${alias.to}\`: ${where}` }] }
+      }
+      const result = await target.handler(mapped.data, extra)
+      return { ...result, content: [...(result.content ?? []), { type: 'text' as const, text: aliasNote(alias) }] }
     }
     server.tool(alias.from, alias.description, alias.schema, answer)
     aliasNames.add(alias.from)
@@ -141,7 +146,6 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
   return {
     server,
     stop: () => resourceRegistration.stop(),
-    oldNameCalls: () => Object.fromEntries(oldNameCalls),
   }
 }
 

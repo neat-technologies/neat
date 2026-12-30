@@ -255,11 +255,10 @@ A host that serves many projects from one process, such as the hosted control pl
 
 When tools merge, a name that leaves the manifest keeps working. `TOOL_ALIASES` in `packages/mcp/src/tool-aliases.ts` holds one row per old name: the tool that answers it now, the old input schema, and how the old arguments map to the new ones.
 
-- **It answers as the new tool does.** A call to an old name validates against the old schema, runs the new tool with the mapped arguments, and returns its answer. The answer starts with one more text item that names the new call.
-- **It isn't listed.** Old names stay out of `tools/list`, so the list an agent reads stays short. `NEAT_MCP_TOOLS` naming `legacy` (for example `all,legacy`) lists them, for a client that only calls listed tools. An old name whose new tool the session hides is hidden too.
-- **It is counted.** Each server counts calls per old name (`oldNameCalls()` on the server `createNeatMcpServer` returns), on the local package and on a hosted server alike.
+- **It answers as the new tool does.** A call to an old name is checked against the old schema, then its mapped arguments against the new tool's schema, and runs the new tool. A mapping that doesn't fit is a tool error that names the argument paths and codes, never the values. The answer is the new tool's, with one more text item at the end that names the new call, so the first item is still the data.
+- **It isn't listed.** Old names stay out of `tools/list`, so the list an agent reads stays short. `NEAT_MCP_TOOLS` naming `legacy` (for example `all,legacy`) lists them, for a client that only calls listed tools. `legacy` changes only the list, never which tools are on: it is removed from the value before families are chosen and before the HTTP rule for the extend tools, so `legacy` alone reads as unset and `all,legacy` as `all`. An old name whose new tool the session hides is hidden too.
 - **Every row is tested.** A merge PR adds its rows and, for each one, a test that calls the old name and the new tool on the same fixture and asserts that the answers match apart from the note (`test/support/same-payload.ts`). An old name is never a name in the manifest, and the tool that answers it always is.
-- **Removing a row** needs two releases with the old names in place, call counts showing no use, and the orchestrator's OK.
+- **Removing a row** needs two releases with the old name in place, no NEAT surface (skill, plugin hooks, CLI text, the `CLAUDE.md` block `neat skill --apply` writes, docs) still naming it, and the orchestrator's OK. NEAT doesn't count old-name calls.
 
 ## Authority
 

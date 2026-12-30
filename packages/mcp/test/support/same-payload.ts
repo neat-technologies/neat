@@ -1,6 +1,6 @@
 // The payload harness for tool merges (neat#2630, mcp-tools.md "Old tool names"). A merge PR proves that it
 // lost nothing by calling each old name and its new tool on the same fixture and asserting that the answers
-// match, apart from the note line the old name adds. Every alias row gets one of these tests.
+// match, apart from the note line the old name adds at the end. Every alias row gets one of these tests.
 
 import { expect } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -45,8 +45,8 @@ export async function call(client: Client, name: string, args: Record<string, un
 }
 
 /**
- * Assert that an old name answers as its new tool does. The old answer must start with the note line, and the
- * rest must equal the new answer item for item.
+ * Assert that an old name answers as its new tool does. The old answer must end with the note line, and
+ * everything before it must equal the new answer item for item.
  */
 export async function expectSamePayload(
   client: Client,
@@ -55,7 +55,7 @@ export async function expectSamePayload(
 ): Promise<void> {
   const before = await call(client, oldCall.name, oldCall.args)
   const after = await call(client, newCall.name, newCall.args)
-  expect(before.texts[0]).toContain(`\`${oldCall.name}\` is now`)
+  expect(before.texts.at(-1)).toContain(`\`${oldCall.name}\` is now`)
   expect(before.isError).toBe(after.isError)
-  expect(before.texts.slice(1)).toEqual(after.texts)
+  expect(before.texts.slice(0, -1)).toEqual(after.texts)
 }

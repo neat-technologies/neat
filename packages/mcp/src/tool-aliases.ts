@@ -1,9 +1,9 @@
 // Old tool names that keep working after the tool set shrinks (neat#2630, mcp-tools.md "Old tool names").
 // When tools merge, each old name gets a row here: the tool that answers it now, how its arguments map,
 // and the schema it was called with, so an agent or a saved instruction that still uses it gets the same
-// answer. Old names are left out of tools/list unless NEAT_MCP_TOOLS names `legacy`, and every answer to
-// one starts with a line naming the new tool. The table starts empty; each merge adds its rows and its
-// payload tests in the same PR.
+// answer. Old names are left out of tools/list unless NEAT_MCP_TOOLS names `legacy` (which changes only the
+// list, never which tools are on), and every answer to one ends with a line naming the new tool. The table
+// starts empty; each merge adds its rows and its payload tests in the same PR.
 
 import type { z } from 'zod'
 import type { MCPToolName } from '@neat.is/types'

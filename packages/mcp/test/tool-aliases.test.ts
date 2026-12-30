@@ -1,6 +1,7 @@
 // Old tool names (neat#2630, mcp-tools.md "Old tool names"): an old name answers through the tool that
-// replaced it, is left out of tools/list unless NEAT_MCP_TOOLS names `legacy`, starts its answer with a line
-// naming the new tool, and is counted. The real table starts empty, so these use their own rows over
+// replaced it, with its mapped arguments checked against the new tool's schema, is left out of tools/list
+// unless NEAT_MCP_TOOLS names `legacy`, and ends its answer with a line naming the new tool. `legacy` never
+// changes which tools are on. The real table starts empty, so these use their own rows over
 // list_nodes, which stays.
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -8,6 +9,7 @@ import { z } from 'zod'
 import { MCP_TOOL_NAMES } from '@neat.is/types'
 import type { HttpClient } from '../src/client.js'
 import { createNeatMcpServer } from '../src/server.js'
+import { hiddenTools } from '../src/session-surface.js'
 import { aliasNote, oldNamesListed, TOOL_ALIASES, type ToolAlias } from '../src/tool-aliases.js'
 import { allTools } from '../src/tools.js'
 import { call, connectTo, expectSamePayload, type Connected } from './support/same-payload.js'
@@ -62,7 +64,7 @@ async function server(env: Record<string, string> = {}, aliases: readonly ToolAl
 }
 
 describe('old tool names', () => {
-  it('answers an old name with the new tool payload, after one line naming the new tool', async () => {
+  it('answers an old name with the new tool payload, then one line naming the new tool', async () => {
     const { client } = await server()
     await expectSamePayload(client, { name: 'old_list_nodes', args: {} }, { name: 'list_nodes', args: {} })
     await expectSamePayload(
@@ -71,8 +73,8 @@ describe('old tool names', () => {
       { name: 'list_nodes', args: { kind: 'DatabaseNode' } },
     )
     const answer = await call(client, 'nodes_of_type', { type: 'DatabaseNode' })
-    expect(answer.texts[0]).toBe(aliasNote(testAliases[1]!))
-    expect(answer.texts.join('\n')).toMatch(/1 DatabaseNode in the graph/)
+    expect(answer.texts.at(-1)).toBe(aliasNote(testAliases[1]!))
+    expect(answer.texts.slice(0, -1).join('\n')).toMatch(/1 DatabaseNode in the graph/)
   })
 
   it('leaves old names out of tools/list, and lists them when NEAT_MCP_TOOLS names legacy', async () => {
@@ -91,13 +93,13 @@ describe('old tool names', () => {
     expect(withSome).toEqual(withNone)
   })
 
-  it('counts each call to an old name on that server', async () => {
-    const { built, client } = await server()
-    await call(client, 'old_list_nodes', {})
-    await call(client, 'old_list_nodes', {})
-    await call(client, 'nodes_of_type', {})
-    await call(client, 'list_nodes', {})
-    expect(built.oldNameCalls()).toEqual({ old_list_nodes: 2, nodes_of_type: 1 })
+  it("checks the mapped arguments against the new tool's schema, and names only paths and codes", async () => {
+    const badMapping: ToolAlias = { ...testAliases[0]!, from: 'bad_list', args: () => ({ limit: 'not-a-number-secret' }) }
+    const { client } = await server({}, [badMapping])
+    const answer = await call(client, 'bad_list', {})
+    expect(answer.isError).toBe(true)
+    expect(answer.texts.join('\n')).toMatch(/`bad_list` could not be passed to `list_nodes`: limit: invalid_type/)
+    expect(answer.texts.join('\n')).not.toContain('not-a-number-secret')
   })
 
   it('hides an old name with its new tool when the session hides that tool', async () => {
@@ -113,6 +115,29 @@ describe('old tool names', () => {
     expect(oldNamesListed({ NEAT_MCP_TOOLS: 'legacy' })).toBe(true)
     expect(oldNamesListed({ NEAT_MCP_TOOLS: 'core, legacy' })).toBe(true)
     expect(oldNamesListed({ NEAT_MCP_TOOLS: 'legacyx' })).toBe(false)
+  })
+})
+
+describe('legacy only lists old names', () => {
+  const names = (set: ReadonlySet<string>) => [...set].sort()
+  it.each([
+    ['legacy', undefined],
+    ['all,legacy', 'all'],
+    ['core,legacy', 'core'],
+    ['legacy, ops', 'ops'],
+  ])('%s hides the same tools as %s, locally and over HTTP', (withLegacy, without) => {
+    for (const remote of [false, true]) {
+      const env = without === undefined ? {} : { NEAT_MCP_TOOLS: without }
+      expect(names(hiddenTools({ NEAT_MCP_TOOLS: withLegacy }, { remote }))).toEqual(names(hiddenTools(env, { remote })))
+    }
+  })
+
+  it('all,legacy hides nothing, and legacy alone keeps the extend tools off over HTTP', () => {
+    expect(hiddenTools({ NEAT_MCP_TOOLS: 'all,legacy' }).size).toBe(0)
+    const remote = hiddenTools({ NEAT_MCP_TOOLS: 'legacy' }, { remote: true })
+    for (const tool of ['neat_apply_extension', 'neat_rollback_extension', 'neat_dry_run_extension', 'neat_list_uninstrumented']) {
+      expect(remote.has(tool as never)).toBe(true)
+    }
   })
 })
 
