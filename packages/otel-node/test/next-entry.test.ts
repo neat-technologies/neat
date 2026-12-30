@@ -22,3 +22,29 @@ describe('the /next entry and the ESM loader hook', () => {
     expect(registerEsmHook(g)).toBe(false)
   })
 })
+
+describe('the /next entry with another tracer in the process', () => {
+  const { otherTracer } = require('../next.cjs') as {
+    otherTracer: (proc: { execArgv?: string[]; env: Record<string, string | undefined> }, g: Record<symbol, unknown>) => string | undefined
+  }
+  const API = Symbol.for('opentelemetry.js.api.1')
+
+  it("finds OpenTelemetry's zero-code preload in NODE_OPTIONS or on the command line, and a provider another SDK registered", () => {
+    expect(otherTracer({ env: { NODE_OPTIONS: '--require @opentelemetry/auto-instrumentations-node/register' } }, {})).toBe(
+      '@opentelemetry/auto-instrumentations-node/register',
+    )
+    expect(otherTracer({ execArgv: ['--import=@opentelemetry/auto-instrumentations-node/register'], env: {} }, {})).toBe(
+      '@opentelemetry/auto-instrumentations-node/register',
+    )
+    expect(otherTracer({ env: { NODE_OPTIONS: '-r dd-trace/init' } }, {})).toBe('dd-trace/init')
+    expect(otherTracer({ env: {} }, { [API]: { trace: {} } })).toBe('a global tracer provider another SDK registered')
+  })
+
+  it("is quiet for NEAT's own preload, an unrelated preload, a guard, and Next's API with no provider", () => {
+    expect(otherTracer({ env: { NODE_OPTIONS: '--require @neat.is/otel-node/register' } }, {})).toBeUndefined()
+    expect(otherTracer({ env: { NODE_OPTIONS: '--require ./net-guard.cjs --max-old-space-size=4096' } }, {})).toBeUndefined()
+    expect(otherTracer({ env: {} }, { [API]: { diag: {} } })).toBeUndefined()
+    // NEAT already started in this process (its preload): not another tracer.
+    expect(otherTracer({ env: {} }, { [Symbol.for('neat.otel.registered')]: { path: '/x' }, [API]: { trace: {} } })).toBeUndefined()
+  })
+})

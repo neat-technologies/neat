@@ -83,6 +83,7 @@ import {
   hookCarriesNeat,
   hookInsertPoint,
   tracerInDeps,
+  tracerInScripts,
   tracerInLocalImports,
   NEXT_HOOK_NAMES,
   NEXT_HOOK_PACKAGE,
@@ -1465,13 +1466,23 @@ function keptOutOfBundles(name: string): boolean {
   return entry.coverage === 'third-party' && entry.instrumentation_package === NEXT_HOOK_PACKAGE
 }
 
-// Whether a declared range can resolve to an otel-node older than the one this core writes, so without the /next
-// entry. A range NEAT can't read (workspace:, file:, a tag) is the app's own choice and left alone.
-export function rangeMissesNextEntry(declared: string, wanted: string): boolean {
-  if (!semver.validRange(declared) || !semver.validRange(wanted)) return false
+// The first @neat.is/otel-node release with the /next entry the hook loads (0.14.5 and earlier have none).
+export const FIRST_OTEL_NODE_WITH_NEXT = '0.14.6'
+
+// Whether a declared range can resolve to an otel-node without the /next entry: its lowest version is below the
+// first one that has it. Compared with that fixed version, never this release's, so a later release doesn't edit a
+// range that already works (which would leave package.json and the lockfile apart and fail \`npm ci\`). A range NEAT
+// can't read (workspace:, file:, a tag) is the app's own choice and left alone.
+export function rangeMissesNextEntry(declared: string, floor: string = FIRST_OTEL_NODE_WITH_NEXT): boolean {
+  if (!semver.validRange(declared)) return false
   const min = semver.minVersion(declared)
-  const floor = semver.minVersion(wanted)
-  return min !== null && floor !== null && semver.lt(min, floor)
+  return min !== null && semver.lt(min, floor)
+}
+
+// The raised range, in the declared one's style: an exact version stays exact, any range becomes a caret.
+export function raisedOtelNodeRange(declared: string, coreVersion: string = readPackageVersion()): string {
+  const to = semver.gte(coreVersion, FIRST_OTEL_NODE_WITH_NEXT) ? coreVersion : FIRST_OTEL_NODE_WITH_NEXT
+  return semver.valid(declared.trim()) ? to : `^${to}`
 }
 
 // ADR-335 (sdk-install.md, Framework hooks): by attachment, a Next.js app gets
@@ -1502,7 +1513,8 @@ async function planNextHook(
   })
 
   // An app that already starts @vercel/otel has an SDK: no second one.
-  const declaredTracer = tracerInDeps(existingDeps)
+  const preloaded = tracerInScripts(pkg.scripts)
+  const declaredTracer = tracerInDeps(existingDeps) ?? (preloaded ? `${preloaded.tracer} (preloaded by its \`${preloaded.script}\` script)` : undefined)
   if (declaredTracer) {
     startPath.unplaced.push({
       file: manifestPath,
@@ -1620,14 +1632,15 @@ async function planNextHook(
   }
 
   const dependencyEdits: DependencyEdit[] = []
-  const wanted = attachPackageRange()
+  // Never below the first version with /next, so the range written now is one the next run keeps.
+  const wanted = raisedOtelNodeRange('^0.0.0')
   const declared = existingDeps[NEXT_HOOK_PACKAGE]
   if (declared === undefined) {
     dependencyEdits.push({ file: manifestPath, kind: 'add', name: NEXT_HOOK_PACKAGE, version: wanted })
-  } else if (rangeMissesNextEntry(declared, wanted)) {
+  } else if (rangeMissesNextEntry(declared)) {
     // A range written before the /next entry existed (^0.13.x, ^0.14.0) can resolve to a version without it, and the
-    // hook's require would then fail quietly inside its try. Raised to the range this core writes.
-    dependencyEdits.push({ file: manifestPath, kind: 'upgrade', name: NEXT_HOOK_PACKAGE, version: wanted, fromVersion: declared })
+    // hook's require would then fail quietly inside its try. Raised, keeping its style.
+    dependencyEdits.push({ file: manifestPath, kind: 'upgrade', name: NEXT_HOOK_PACKAGE, version: raisedOtelNodeRange(declared), fromVersion: declared })
   }
   for (const inst of nonBundled) {
     if (inst.pkg in existingDeps) {

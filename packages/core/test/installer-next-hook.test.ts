@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { javascriptInstaller } from '../src/installers/index.js'
-import { attachPackageRange } from '../src/installers/javascript.js'
+import { FIRST_OTEL_NODE_WITH_NEXT, rangeMissesNextEntry } from '../src/installers/javascript.js'
 import { addServerExternal, hookBlock, hookInsertPoint, nextHookSupport, renderNextHook, spliceHookBlock } from '../src/installers/next-hook.js'
 import { startPathNextSteps } from '../src/installers/node-start-path.js'
 
@@ -377,7 +377,10 @@ export const onRequestError: Instrumentation.onRequestError = async (
           name: 'web',
           dependencies: { next: '^16.5.3', '@mono/db': 'workspace:*', pg: '^8.13.1', 'drizzle-orm': '^0.38.3', stripe: '^17.0.0' },
         },
-        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { postgres: '^3.4.7', ioredis: '^5.4.0' } },
+        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { postgres: '^3.4.7', ioredis: '>=4' } },
+        // What the install put under the workspace package: the app gets these versions, never what \`>=4\` resolves to.
+        'node_modules/postgres/package.json': { name: 'postgres', version: '3.4.7' },
+        'node_modules/ioredis/package.json': { name: 'ioredis', version: '5.4.1' },
         'node_modules/next/package.json': { name: 'next', version: '16.5.3' },
         'node_modules/next/dist/lib/server-external-packages.jsonc': '[\n  // Next keeps these external itself\n  "pg",\n  "@prisma/client"\n]\n',
       }),
@@ -389,7 +392,7 @@ export const onRequestError: Instrumentation.onRequestError = async (
     // Only a workspace package declares them, so the app gets them too, at that package's range (webpack keeps a
     // package external only when it resolves from the app).
     expect(plan.dependencyEdits.filter((d) => d.name !== '@neat.is/otel-node').map((d) => [d.kind, d.name, d.version])).toEqual([
-      ['add', 'ioredis', '^5.4.0'],
+      ['add', 'ioredis', '^5.4.1'],
       ['add', 'postgres', '^3.4.7'],
     ])
     await javascriptInstaller.apply(plan)
@@ -418,15 +421,46 @@ export const onRequestError: Instrumentation.onRequestError = async (
     if (res.kind === 'edit') expect(res.after).toBe("serverExternalPackages: ['@neat.is/otel-node', 'postgres']")
   })
 
-  it('raises an otel-node range that could resolve to a version without /next, and leaves a current or workspace one', async () => {
-    const wanted = attachPackageRange()
-    for (const [declared, raised] of [['^0.13.2', true], ['^0.14.0', true], [wanted, false], ['workspace:*', false]] as const) {
+  it('raises only a range that could resolve to an otel-node without /next, keeping its style', async () => {
+    const floor = FIRST_OTEL_NODE_WITH_NEXT
+    for (const [declared, raised] of [
+      ['^0.13.2', '^'],
+      ['^0.14.0', '^'],
+      ['0.14.5', 'exact'],
+      [`^${floor}`, undefined],
+      [floor, undefined],
+      ['^0.15.0', undefined],
+      ['workspace:*', undefined],
+    ] as const) {
       const root = await tree(app({ 'package.json': { name: 'web', dependencies: { next: '^16.5.3', '@neat.is/otel-node': declared } } }))
       const plan = await javascriptInstaller.plan(root, { project: 'shop' })
       const dep = plan.dependencyEdits.find((d) => d.name === '@neat.is/otel-node')
-      if (raised) expect(dep, declared).toMatchObject({ kind: 'upgrade', version: wanted, fromVersion: declared })
-      else expect(dep, declared).toBeUndefined()
+      if (raised === undefined) expect(dep, declared).toBeUndefined()
+      else {
+        expect(dep, declared).toMatchObject({ kind: 'upgrade', fromVersion: declared })
+        // An exact version stays exact; a range stays a range, at or above the first version with /next.
+        if (raised === 'exact') expect(dep!.version).toMatch(/^\d+\.\d+\.\d+$/)
+        else expect(dep!.version).toMatch(/^\^\d+\.\d+\.\d+$/)
+        expect(rangeMissesNextEntry(dep!.version)).toBe(false)
+      }
     }
+  })
+
+  it('a start script that preloads another tracer is another tracer', async () => {
+    const root = await tree(
+      app({
+        'package.json': {
+          name: 'web',
+          scripts: { start: 'node --require @opentelemetry/auto-instrumentations-node/register ./node_modules/.bin/next start' },
+          dependencies: { next: '^16.5.3' },
+        },
+      }),
+    )
+    const before = await snapshot(root)
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.startPath?.unplaced[0]?.reason).toMatch(/@opentelemetry\/auto-instrumentations-node\/register \(preloaded by its `start` script\)/)
+    expect((await javascriptInstaller.apply(plan)).outcome).toBe('start-unplaced')
+    expect(await snapshot(root)).toEqual(before)
   })
 
   it('keeps a CRLF hook CRLF, and edits a .mjs hook the same way', async () => {
@@ -504,7 +538,15 @@ describe('the otel-node range the hook depends on', () => {
     const core = JSON.parse(await fs.readFile(path.join(__dirname, '../package.json'), 'utf8'))
     const otel = JSON.parse(await fs.readFile(path.join(__dirname, '../../otel-node/package.json'), 'utf8'))
     expect(otel.version).toBe(core.version)
-    expect(otel.exports['./next']).toEqual({ types: './next.d.ts', import: './next.mjs', require: './next.cjs' })
-    expect(otel.files).toEqual(expect.arrayContaining(['next.cjs', 'next.mjs', 'next.d.ts']))
+    expect(otel.exports['./next']).toEqual({
+      import: { types: './next.d.ts', default: './next.mjs' },
+      require: { types: './next.d.cts', default: './next.cjs' },
+    })
+    // Every public entry has types for import and for require (a strict TypeScript app failed TS7016 on /register).
+    for (const [entry, conditions] of Object.entries(otel.exports as Record<string, Record<string, { types?: string }>>)) {
+      expect(conditions.import?.types, `${entry} import`).toBeDefined()
+      expect(conditions.require?.types, `${entry} require`).toBeDefined()
+    }
+    expect(otel.files).toEqual(expect.arrayContaining(['next.cjs', 'next.mjs', 'next.d.ts', 'next.d.cts', 'register.d.ts', 'register.d.cts']))
   })
 })

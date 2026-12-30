@@ -43,6 +43,10 @@ export function renderNextHook(serviceName: string, instrumentations: string[]):
 // second one there and prints its lines instead.
 export const OTHER_TRACERS = [
   '@vercel/otel',
+  // OpenTelemetry's own zero-code setup (\`--require @opentelemetry/auto-instrumentations-node/register\`), and its
+  // loader hook registered by hand.
+  '@opentelemetry/auto-instrumentations-node',
+  '@opentelemetry/instrumentation/hook.mjs',
   '@opentelemetry/sdk-node',
   '@opentelemetry/sdk-trace-node',
   '@opentelemetry/sdk-trace-base',
@@ -69,6 +73,21 @@ export function otherTracerIn(raw: string): string | undefined {
 }
 
 const tracerName = (t: string): string => t.replace(/\/$/, '')
+
+const PRELOAD_FLAG = /(?:^|\s)(?:--require|-r|--import|--loader|--experimental-loader)(?:=|\s+)(['"]?)([^\s'"]+)\1/g
+
+/** A tracer a package script preloads (\`node --require <tracer>\`, \`NODE_OPTIONS="--import <tracer>"\`), by script. */
+export function tracerInScripts(scripts: Record<string, string> | undefined): { script: string; tracer: string } | undefined {
+  for (const [script, cmd] of Object.entries(scripts ?? {})) {
+    for (const m of cmd.matchAll(PRELOAD_FLAG)) {
+      const spec = m[2]!
+      if (spec.startsWith('@neat.is/')) continue
+      const hit = OTHER_TRACERS.find((t) => spec === t || spec.startsWith(t.endsWith('/') ? t : `${t}/`))
+      if (hit) return { script, tracer: spec }
+    }
+  }
+  return undefined
+}
 
 /** A tracer the package declares in package.json, by name. */
 export function tracerInDeps(deps: Record<string, string>): string | undefined {
@@ -451,11 +470,19 @@ export async function tracedPackagesToKeepExternal(
   // One level into the workspace packages the app depends on, read where the install put them.
   for (const [name, spec] of Object.entries(deps)) {
     if (!/^(?:workspace:|file:|link:|portal:)/.test(spec)) continue
-    const manifest = await readInstalledManifest(serviceDir, name)
-    if (!manifest) unread.push(name)
+    const installed = await readInstalledManifest(serviceDir, name)
+    if (!installed) unread.push(name)
+    const manifest = installed?.manifest
     for (const [dep, range] of Object.entries({ ...(manifest?.peerDependencies ?? {}), ...(manifest?.dependencies ?? {}) })) {
       used.add(dep)
-      if (!(dep in deps) && !(dep in viaWorkspace)) viaWorkspace[dep] = range
+      if (dep in deps || dep in viaWorkspace) continue
+      // The version really installed under the workspace package, so the app gets the same major, never whatever a
+      // broad range (\`>=8\`) resolves to today. A workspace: or catalog: reference stays as written.
+      if (/^(?:workspace:|catalog:)/.test(range)) viaWorkspace[dep] = range
+      else {
+        const version = (await readInstalledManifest(installed!.dir, dep))?.manifest.version
+        viaWorkspace[dep] = version && semver.valid(version) ? (range.trim().startsWith('~') ? `~${version}` : semver.valid(range.trim()) ? version : `^${version}`) : range
+      }
     }
   }
   const builtIn = await nextBuiltInExternals(serviceDir)
@@ -468,14 +495,20 @@ export async function tracedPackagesToKeepExternal(
   return { names, unread: unread.sort(), viaWorkspace: kept }
 }
 
-async function readInstalledManifest(
-  from: string,
-  name: string,
-): Promise<{ dependencies?: Record<string, string>; peerDependencies?: Record<string, string> } | null> {
+interface InstalledManifest {
+  version?: string
+  dependencies?: Record<string, string>
+  peerDependencies?: Record<string, string>
+}
+
+// A package's manifest where Node would find it from `from`, and its real directory (pnpm links resolved).
+async function readInstalledManifest(from: string, name: string): Promise<{ manifest: InstalledManifest; dir: string } | null> {
   let dir = path.resolve(from)
   for (;;) {
     try {
-      return JSON.parse(await fs.readFile(path.join(dir, 'node_modules', name, 'package.json'), 'utf8'))
+      const at = path.join(dir, 'node_modules', name)
+      const manifest = JSON.parse(await fs.readFile(path.join(at, 'package.json'), 'utf8')) as InstalledManifest
+      return { manifest, dir: await fs.realpath(at) }
     } catch {
       // not here; keep walking up
     }
