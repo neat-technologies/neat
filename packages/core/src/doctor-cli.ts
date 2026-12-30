@@ -52,6 +52,8 @@ export interface DoctorCliDeps {
   // resolution every command shares). Undefined → resolveDoctorTarget.
   resolve?: (cwd: string, env: NodeJS.ProcessEnv) => DoctorTarget
   out?: (line: string) => void
+  // The clock, for how long a service has been watched (#2645). Undefined → Date.now.
+  now?: () => number
 }
 
 interface ResolvedDeps {
@@ -62,6 +64,7 @@ interface ResolvedDeps {
   readRecord: (scanPath: string) => Promise<DaemonRecord | null>
   resolve: (cwd: string, env: NodeJS.ProcessEnv) => DoctorTarget
   out: (line: string) => void
+  now: () => number
 }
 
 // What doctor checks against. `project` is absent when nothing resolves here;
@@ -118,6 +121,7 @@ function resolveDeps(deps: DoctorCliDeps): ResolvedDeps {
     readRecord: deps.readRecord ?? readDaemonRecord,
     resolve: deps.resolve ?? resolveDoctorTarget,
     out: deps.out ?? ((line: string) => console.log(line)),
+    now: deps.now ?? Date.now,
   }
 }
 
@@ -127,8 +131,10 @@ export interface DoctorCheck {
   name: string
   ok: boolean
   detail: string
-  // A one-line remediation, present only when the check failed.
+  // A one-line remediation, present only when the check failed or warns.
   fix?: string
+  // Passed, but with something to look at (#2645): shown, never counted as a failure.
+  warning?: boolean
 }
 
 const NODE_FLOOR = 20
@@ -283,7 +289,7 @@ async function checkConnectors(deps: ResolvedDeps, url: string, project: string,
 const DATA_WHY: Record<string, (store: string, library?: string) => string> = {
   'not-reached': (store) => `requests are seen but none reached ${store}: a bundled driver, a missing loader hook, or a code path not run yet`,
   'client-not-covered': (store, library) => `${library ?? 'its client'} isn't traced by NEAT, so calls to ${store} can't be seen`,
-  unknown: (store) => `requests are seen but none reached ${store}`,
+  unknown: (store) => `NEAT hasn't seen ${store} used yet`,
 }
 
 async function checkData(deps: ResolvedDeps, url: string, project: string, token: string | undefined): Promise<DoctorCheck | undefined> {
@@ -299,24 +305,36 @@ async function checkData(deps: ResolvedDeps, url: string, project: string, token
     return undefined
   }
   const lines: string[] = []
+  const watching: string[] = []
   let watched = 0
+  const now = deps.now()
   for (const svc of body.services ?? []) {
     if (!svc.observed || !svc.data || svc.data.state === 'none-declared') continue
     watched++
-    for (const store of svc.data.declared) {
-      if (!store.why) continue
+    const pending = svc.data.declared.filter((d) => !svc.data!.observed.includes(d.id))
+    for (const store of pending) {
       const name = store.engine ? `${store.name} (${store.engine})` : store.name
-      lines.push(`${svc.name}: ${DATA_WHY[store.why]!(name, store.library)}`)
+      if (store.why) lines.push(`${svc.name}: ${DATA_WHY[store.why]!(name, store.library)}`)
+    }
+    // Not reached yet and too early to say why: watching, not failing.
+    if (pending.length > 0 && pending.every((d) => !d.why) && svc.firstObserved) {
+      const minutes = Math.max(1, Math.round((now - Date.parse(svc.firstObserved)) / 60_000))
+      watching.push(`${svc.name} for ${minutes} min`)
     }
   }
   if (watched === 0) return undefined
-  if (lines.length === 0) return { name: 'data', ok: true, detail: 'every data store the running services use is reached' }
-  return {
-    name: 'data',
-    ok: false,
-    detail: lines.join('; '),
-    fix: 'for a Next.js app re-run `neat init --apply`, install and redeploy, then send a request that reads the database',
+  // A store not reached is a warning, never a failure: some code paths run once a month.
+  if (lines.length > 0) {
+    return {
+      name: 'data',
+      ok: true,
+      warning: true,
+      detail: lines.join('; '),
+      fix: 'for a Next.js app re-run `neat init --apply`, install and redeploy, then send a request that reads the database',
+    }
   }
+  if (watching.length > 0) return { name: 'data', ok: true, detail: `watching ${watching.join(', ')}; no data store reached yet` }
+  return { name: 'data', ok: true, detail: 'every data store the running services use is reached' }
 }
 
 // Where the dependency list goes when vulnerabilities are looked up
@@ -365,9 +383,9 @@ function renderHuman(checks: DoctorCheck[], out: (line: string) => void): void {
   out(style.heading('neat doctor') + style.dim(" — checking this project's setup"))
   out('')
   for (const c of checks) {
-    const mark = c.ok ? style.ok(style.sym.ok) : style.error(style.sym.fail)
+    const mark = !c.ok ? style.error(style.sym.fail) : c.warning ? style.warn('!') : style.ok(style.sym.ok)
     out(`  ${mark}  ${style.dim(c.name.padEnd(NAME_COL))}  ${c.detail}`)
-    if (!c.ok && c.fix) out(`  ${' '.repeat(NAME_COL + 3)}${style.dim('fix:')} ${style.warn(c.fix)}`)
+    if ((!c.ok || c.warning) && c.fix) out(`  ${' '.repeat(NAME_COL + 3)}${style.dim('fix:')} ${style.warn(c.fix)}`)
   }
   out('')
   const failed = checks.filter((c) => !c.ok).length

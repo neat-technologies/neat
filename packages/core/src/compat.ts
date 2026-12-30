@@ -78,6 +78,8 @@ export interface CompatMatrix {
   flagStores?: FlagStoreProvider[]
   // Client package -> data store engine (null for an ORM over another client), #2645. `_comment` is not a package.
   dataClients?: Record<string, string | null>
+  // Data clients that talk HTTP to their provider -> provider host suffixes (#2645).
+  dataClientHosts?: Record<string, string[] | string>
   engineAliases?: EngineAlias[]
   dbNamespaceRules?: DbNamespaceRule[]
 }
@@ -365,6 +367,13 @@ export function dataClientEngine(pkg: string): string | null | undefined {
   const clients = currentMatrix().dataClients
   if (!clients || !(pkg in clients)) return undefined
   return clients[pkg] ?? null
+}
+
+/** The provider host suffixes an HTTP data client calls, or undefined for one that isn't HTTP (#2645). */
+export function dataClientHosts(pkg: string): readonly string[] | undefined {
+  if (pkg === '_comment') return undefined
+  const hosts = currentMatrix().dataClientHosts?.[pkg]
+  return Array.isArray(hosts) ? hosts : undefined
 }
 
 export function flagStoreProviders(): readonly FlagStoreProvider[] {

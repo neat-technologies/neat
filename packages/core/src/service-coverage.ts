@@ -1,6 +1,6 @@
 import { EdgeType, NodeType, Provenance, type DataStore, type DataStoreWhy, type FileNode, type GraphEdge, type ServiceDataCoverage, type ServiceNode, type ServiceCoverageEntry, type ServiceCoverageResult, ServiceCoverageResultSchema } from '@neat.is/types'
 import { resolve as resolveRegistry } from '@neat.is/instrumentation-registry'
-import { canonicalEngine, dataClientEngine } from './compat.js'
+import { canonicalEngine, dataClientEngine, dataClientHosts } from './compat.js'
 import type { NeatGraph } from './graph.js'
 import { productionSet } from './production-edges.js'
 import { countOtherEnvEdges } from './env-view.js'
@@ -41,7 +41,17 @@ function ownerOf(graph: NeatGraph, nodeId: string, cache: Map<string, string | n
  * latest extraction pass's record, or undefined when none was written, which makes
  * `static` null: unknown, never a clean pass. Pure: the graph is only read.
  */
-export function serviceCoverage(graph: NeatGraph, env: string, health: ExtractionHealthInput | undefined): ServiceCoverageResult {
+// How long a service is watched before an unreached data store gets a \`why\` (#2645): a store not seen in the first
+// minutes is not seen yet, not missing.
+export const DATA_WATCH_MS = 60 * 60 * 1000
+
+export function serviceCoverage(
+  graph: NeatGraph,
+  env: string,
+  health: ExtractionHealthInput | undefined,
+  opts: { now?: number } = {},
+): ServiceCoverageResult {
+  const now = opts.now ?? Date.now()
   const services: Array<{ id: string; node: ServiceNode }> = []
   let filesRead = 0
   graph.forEachNode((id, attrs) => {
@@ -88,7 +98,8 @@ export function serviceCoverage(graph: NeatGraph, env: string, health: Extractio
         callerSideOnly: t ? !t.ownEvidence : false,
         ...(t?.lastObserved ? { lastObserved: t.lastObserved } : {}),
         ...(t?.firstObserved ? { firstObserved: t.firstObserved } : {}),
-        data: withWhy(data.get(id)!, t?.observed ?? false),
+        // Watched long enough: first seen an hour ago or more, or observed by edges that predate firstObserved.
+        data: withWhy(data.get(id)!, (t?.observed ?? false) && (!t?.firstObserved || now - Date.parse(t.firstObserved) >= DATA_WATCH_MS)),
       }
     })
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
@@ -132,10 +143,10 @@ function dataCoverage(
   services: Array<{ id: string; node: ServiceNode }>,
   production: Iterable<GraphEdge>,
   owners: Map<string, string | null>,
-): Map<string, { drafts: Map<string, StoreDraft>; clients: Map<string, string | null> }> {
+): Map<string, DataInput> {
   const workspaceNames = new Set(services.map((s) => s.node.name))
-  const out = new Map<string, { drafts: Map<string, StoreDraft>; clients: Map<string, string | null> }>()
-  for (const { id } of services) out.set(id, { drafts: new Map(), clients: new Map() })
+  const out = new Map<string, DataInput>()
+  for (const { id } of services) out.set(id, { drafts: new Map(), clients: new Map(), hosts: new Set() })
   const draft = (svc: string, storeId: string): StoreDraft => {
     const d = out.get(svc)!.drafts
     let x = d.get(storeId)
@@ -156,12 +167,17 @@ function dataCoverage(
     const x = draft(svc, e.target)
     if ((graph.getNodeAttributes(e.source) as { type?: string }).type === NodeType.FileNode) x.files.add(e.source)
   })
-  // What traffic reached.
+  // What traffic reached: data stores, and the hosts an HTTP data client calls.
   for (const e of production) {
-    if (!isDataStore(graph, e.target)) continue
     const svc = ownerOf(graph, e.source, owners)
     if (!svc || !out.has(svc)) continue
-    draft(svc, e.target).observed = true
+    if (isDataStore(graph, e.target)) {
+      draft(svc, e.target).observed = true
+      continue
+    }
+    const peer = graph.getNodeAttributes(e.target) as { host?: string; name?: string }
+    const host = peer.host ?? peer.name
+    if (typeof host === 'string') out.get(svc)!.hosts.add(host.toLowerCase())
   }
   // Client packages: direct dependencies, and those a workspace package of the repo brings in.
   graph.forEachEdge((_e, attrs, source, target) => {
@@ -179,10 +195,34 @@ function dataCoverage(
   return out
 }
 
-function withWhy(
-  input: { drafts: Map<string, StoreDraft>; clients: Map<string, string | null> },
-  serviceObserved: boolean,
-): ServiceDataCoverage {
+interface DataInput {
+  drafts: Map<string, StoreDraft>
+  clients: Map<string, string | null>
+  // Hosts the service's traffic called, lower-cased.
+  hosts: Set<string>
+}
+
+// An HTTP data client reached its store when the service called one of its provider's hosts.
+function httpClientReached(pkg: string, hosts: Set<string>): boolean {
+  const suffixes = dataClientHosts(pkg)
+  if (!suffixes) return false
+  return [...hosts].some((h) => suffixes.some((s) => h === s || h.endsWith(`.${s}`)))
+}
+
+// Why an unreached store wasn't seen, from what NEAT knows of its client. \`client-not-covered\` only where the
+// instrumentation registry says the client is a gap; a client it doesn't list is \`unknown\`, never "not covered".
+function whyUnreached(via: string | undefined, clients: Map<string, string | null>, tracedDrivers: number): DataStoreWhy {
+  if (via !== undefined && (clients.get(via) ?? null) !== null) {
+    const entry = resolveRegistry(via)
+    if (!entry) return 'unknown'
+    if (entry.coverage === 'gap') return 'client-not-covered'
+    return 'not-reached'
+  }
+  // An ORM, or no client known: it goes through whatever driver the service has.
+  return tracedDrivers > 0 ? 'not-reached' : 'unknown'
+}
+
+function withWhy(input: DataInput, explain: boolean): ServiceDataCoverage {
   const drafts = [...input.drafts.values()]
   // A client whose engine no store names yet stands for its store (`client:<package>`); one whose engine a store
   // names becomes that store's `via`. An ORM (no engine) adds nothing when a store is already known.
@@ -195,27 +235,25 @@ function withWhy(
     if (!engine && drafts.length > 0) continue
     drafts.push({ store: { id: `client:${pkg}`, name: pkg, ...(engine ? { engine } : {}), via: pkg }, observed: false, files: new Set() })
   }
-  // A client-only store counts as reached when traffic reached any store of its engine.
+  // A client-only store counts as reached when traffic reached any store of its engine, or, for an HTTP client,
+  // one of its provider's hosts. A known store reached through an HTTP client counts the same way.
   for (const d of drafts) {
-    if (!d.store.id.startsWith('client:') || d.observed) continue
+    if (d.observed) continue
+    if (d.store.via && httpClientReached(d.store.via, input.hosts)) {
+      d.observed = true
+      continue
+    }
+    if (!d.store.id.startsWith('client:')) continue
     d.observed = drafts.some((o) => o.observed && !o.store.id.startsWith('client:') && (!d.store.engine || !o.store.engine || o.store.engine === d.store.engine))
   }
-  const traced = [...input.clients.keys()].filter(clientTraced)
+  const tracedDrivers = [...input.clients.entries()].filter(([pkg, engine]) => engine !== null && (clientTraced(pkg) || dataClientHosts(pkg) !== undefined)).length
   const declared: DataStore[] = drafts
     .map((d) => {
       const files = [...d.files].map((f) => f.replace(/^file:[^:]+:/, '')).sort()
       const store: DataStore = { ...d.store, ...(files.length > 0 ? { usedIn: { count: files.length, example: files[0] } } : {}) }
-      if (!serviceObserved || d.observed) return store
-      let why: DataStoreWhy = 'unknown'
-      let library: string | undefined
-      const via = d.store.via
-      // Only a driver (a client with an engine) can be uncovered; an ORM talks through its driver.
-      const viaIsDriver = via !== undefined && (input.clients.get(via) ?? null) !== null
-      if (via && viaIsDriver && !clientTraced(via)) {
-        why = 'client-not-covered'
-        library = via
-      } else if (via || traced.length > 0) why = 'not-reached'
-      return { ...store, why, ...(library ? { library } : {}) }
+      if (!explain || d.observed) return store
+      const why = whyUnreached(d.store.via, input.clients, tracedDrivers)
+      return { ...store, why, ...(why === 'client-not-covered' && d.store.via ? { library: d.store.via } : {}) }
     })
     .sort((a, b) => a.id.localeCompare(b.id))
   const observed = drafts.filter((d) => d.observed).map((d) => d.store.id).sort()

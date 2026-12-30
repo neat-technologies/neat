@@ -46,7 +46,8 @@ const served = (g: NeatGraph) =>
     callCount: 5,
   } as unknown as GraphEdge)
 
-const web = (g: NeatGraph) => serviceCoverage(g, 'production', undefined).services.find((s) => s.name === 'web')!
+const NOW = Date.parse('2026-12-30T12:00:00.000Z')
+const web = (g: NeatGraph, now = NOW) => serviceCoverage(g, 'production', undefined, { now }).services.find((s) => s.name === 'web')!
 
 describe('service data coverage (#2645)', () => {
   it('routes seen and no database call: the table and the driver are unseen, not reached, and NEAT has watched since the first span', () => {
@@ -99,16 +100,63 @@ describe('service data coverage (#2645)', () => {
     expect(lib.data).toEqual({ declared: [], observed: [], state: 'none-declared' })
   })
 
-  it("a client NEAT doesn't trace is client-not-covered, naming it", () => {
-    const g = graph()
-    served(g)
-    g.dropNode('dep:npm:postgres@3.4.7')
-    g.addNode('dep:npm:@neondatabase/serverless@0.10.0', { id: 'dep:npm:@neondatabase/serverless@0.10.0', type: NodeType.DependencyNode, name: '@neondatabase/serverless', ecosystem: 'npm', version: '0.10.0' } as unknown as GraphNode)
-    g.addEdgeWithKey('d', 'service:web', 'dep:npm:@neondatabase/serverless@0.10.0', {
-      id: 'd', source: 'service:web', target: 'dep:npm:@neondatabase/serverless@0.10.0', type: EdgeType.DEPENDS_ON,
+  // A client the registry doesn't list is not "not covered": it may well be traced (an HTTP client is seen as calls
+  // to its provider's host). It reads `unknown` while unreached.
+  const withDep = (g: NeatGraph, name: string, version = '1.0.0') => {
+    g.addNode(`dep:npm:${name}@${version}`, { id: `dep:npm:${name}@${version}`, type: NodeType.DependencyNode, name, ecosystem: 'npm', version } as unknown as GraphNode)
+    g.addEdgeWithKey(`d:${name}`, 'service:web', `dep:npm:${name}@${version}`, {
+      id: `d:${name}`, source: 'service:web', target: `dep:npm:${name}@${version}`, type: EdgeType.DEPENDS_ON,
       provenance: Provenance.EXTRACTED, dependency: { scope: 'direct', dev: false, introducedBy: [] },
     } as unknown as GraphEdge)
-    const client = web(g).data?.declared.find((d) => d.id === 'client:@neondatabase/serverless')
-    expect(client).toMatchObject({ engine: 'postgresql', why: 'client-not-covered', library: '@neondatabase/serverless' })
+  }
+  const call = (g: NeatGraph, key: string, target: string, attrs: Record<string, unknown>, type = EdgeType.CALLS) => {
+    if (!g.hasNode(target)) g.addNode(target, { id: target, ...attrs } as unknown as GraphNode)
+    g.addEdgeWithKey(key, 'file:web:app/api/users/route.ts', target, {
+      id: key, source: 'file:web:app/api/users/route.ts', target, type, provenance: Provenance.OBSERVED,
+      env: 'production', lastObserved: T1, firstObserved: T1, callCount: 3,
+    } as unknown as GraphEdge)
+  }
+  const plain = () => {
+    const g = graph()
+    g.dropNode('dep:npm:postgres@3.4.7')
+    g.dropNode('dep:npm:drizzle-orm@0.38.3')
+    g.dropNode('infra:sql-table:users')
+    served(g)
+    return g
+  }
+
+  it('a Neon HTTP app is reached when it calls its Neon host, and unknown (never not-covered) when it has not', () => {
+    const g = plain()
+    withDep(g, '@neondatabase/serverless', '0.10.0')
+    expect(web(g).data?.declared).toEqual([
+      { id: 'client:@neondatabase/serverless', name: '@neondatabase/serverless', engine: 'postgresql', via: '@neondatabase/serverless', why: 'unknown' },
+    ])
+    call(g, 'neon', 'frontier:ep-cool-1.eu-central-1.aws.neon.tech', { type: NodeType.FrontierNode, name: 'ep-cool-1.eu-central-1.aws.neon.tech', host: 'ep-cool-1.eu-central-1.aws.neon.tech' })
+    expect(web(g).data).toMatchObject({ observed: ['client:@neondatabase/serverless'], state: 'seen' })
+  })
+
+  it('postgres.js on Neon is reached through its database connection', () => {
+    const g = plain()
+    withDep(g, 'postgres', '3.4.7')
+    call(g, 'pgjs', 'database:postgresql:ep-cool-1.eu-central-1.aws.neon.tech', { type: NodeType.DatabaseNode, name: 'ep-cool-1.eu-central-1.aws.neon.tech', engine: 'postgresql' }, EdgeType.CONNECTS_TO)
+    expect(web(g).data).toMatchObject({ state: 'seen', observed: ['database:postgresql:ep-cool-1.eu-central-1.aws.neon.tech'] })
+    expect(web(g).data?.declared[0]).toMatchObject({ engine: 'postgresql', via: 'postgres' })
+  })
+
+  it('a Supabase app is reached when it calls its supabase.co host', () => {
+    const g = plain()
+    withDep(g, '@supabase/supabase-js', '2.47.0')
+    call(g, 'supa', 'frontier:abcd.supabase.co', { type: NodeType.FrontierNode, name: 'abcd.supabase.co', host: 'abcd.supabase.co' })
+    expect(web(g).data).toMatchObject({ state: 'seen', observed: ['client:@supabase/supabase-js'] })
+  })
+
+  it('a service first seen a minute ago gets no why yet: not seen yet is not missing', () => {
+    const g = graph()
+    served(g)
+    const s = web(g, Date.parse(T0) + 60_000)
+    expect(s.data?.state).toBe('unseen')
+    expect(s.data?.declared.every((d) => d.why === undefined)).toBe(true)
+    // An hour on, it explains.
+    expect(web(g, Date.parse(T0) + 61 * 60_000).data?.declared.every((d) => d.why === 'not-reached')).toBe(true)
   })
 })
