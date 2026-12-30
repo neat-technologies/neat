@@ -152,7 +152,8 @@ describe('services without OBSERVED coverage: what to do per package (#2373)', (
     expect(out).not.toContain("load the service's .env.neat (NODE_OPTIONS set) first")
     expect(out).toContain('not attached (no start carries the preload, so no dependency and no .env.neat):')
     expect(out).toContain('      /repo/apps/web')
-    expect(out).toContain('add @neat.is/otel-node to the package.json, install, then re-run `neat init --apply`.')
+    expect(out).toContain('a Next.js app: the lines to add to its instrumentation')
+    expect(out).toContain('any other package: add @neat.is/otel-node to its package.json), install, then re-run `neat init --apply`.')
   })
 
   it('leaves the not-attached lines out when every package was attached', () => {
