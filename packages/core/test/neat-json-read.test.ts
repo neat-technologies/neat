@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { convertToNeatJson } from '../src/sandbox/neat-json-convert.js'
-import { brokenNeatJsonNote, keepsNeatJson, neatJsonState } from '../src/sandbox/neat-json-read.js'
+import { brokenNeatJsonNote, keepsNeatJson, neatJsonState, settingsSourceNotes } from '../src/sandbox/neat-json-read.js'
 import { sayAlways } from '../src/gate-cli.js'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../src/gate-providers.js'
 import { readQaConfig } from '../src/sandbox/qa-config.js'
@@ -80,13 +80,36 @@ describe('reading settings through neat.json', () => {
     expect(recon).toMatchObject({ ok: true, suite: {}, present: false })
   })
 
-  it('reads neat.json and not the old files when both are there', async () => {
-    const neatJson = JSON.stringify({ version: 1, app: { port: 4000 } })
-    const dir = await repo({ ...oldFiles, 'neat.json': neatJson })
+  it('reads a part from neat.json when it has it, and keeps reading the old file for a part it leaves out', async () => {
+    // neat.json holds only `app`: qa.json is ignored, and stubs.json and recon.yml are still read.
+    const dir = await repo({ ...oldFiles, 'neat.json': JSON.stringify({ version: 1, app: { port: 4000 } }) })
     expect(await readQaConfig(dir)).toEqual({ ok: true, config: { app: { port: 4000 } } })
-    // neat.json has no stubs, so this side has none, as an absent stubs.json would.
-    expect(await readStubFixtures(dir, dir)).toEqual({ ok: true, fixtures: [], from: 'none' })
+    const fromOld = await readAll(await repo(oldFiles))
+    expect(await readStubFixtures(dir, dir)).toEqual(fromOld.stubs)
+    const recon = await readReconSuite(dir)
+    expect(recon.ok && recon.suite).toEqual(fromOld.recon.ok && (fromOld.recon as { suite: unknown }).suite)
+    expect(await settingsSourceNotes(dir, dir, 'base')).toEqual([
+      '.neat/qa.json on the base branch is ignored: neat.json holds app, routes, steps or cases',
+      '.neat/stubs.json on the base branch is still read: neat.json has no stubs',
+      '.neat/recon.yml on the base branch is still read: neat.json has no recon or journeys',
+    ])
+  })
+
+  it('takes an explicitly empty part as the setting, and says the old file is ignored', async () => {
+    const dir = await repo({ ...oldFiles, 'neat.json': JSON.stringify({ version: 1, stubs: [], steps: [], recon: {} }) })
+    expect(await readStubFixtures(dir, dir)).toEqual({ ok: true, fixtures: [], from: 'base' })
+    expect(await readQaConfig(dir)).toEqual({ ok: true, config: { steps: [] } })
     expect(await readReconSuite(dir)).toMatchObject({ ok: true, suite: {}, present: true })
+    expect(await settingsSourceNotes(dir, dir, 'head')).toEqual([
+      '.neat/qa.json in this pull request is ignored: neat.json holds app, routes, steps or cases',
+      '.neat/stubs.json in this pull request is ignored: neat.json holds stubs',
+      '.neat/recon.yml in this pull request is ignored: neat.json holds recon or journeys',
+    ])
+  })
+
+  it('says nothing about sources when only one kind of file is there', async () => {
+    expect(await settingsSourceNotes(await repo(oldFiles), '/nonexistent-root', 'base')).toEqual([])
+    expect(await settingsSourceNotes(await repo({ 'neat.json': JSON.stringify({ version: 1, app: { port: 1 } }) }), '/nonexistent-root', 'base')).toEqual([])
   })
 
   it('falls back to the old files when neat.json is broken, and says where it is broken', async () => {

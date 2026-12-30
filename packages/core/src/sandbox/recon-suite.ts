@@ -92,7 +92,8 @@ export async function readReconSuite(dir: string): Promise<ReconSuiteRead> {
   const root = await gitRootOf(dir)
   // A valid neat.json holds the suite (ADR-333). Without one, or with a broken one, the old file.
   const settings = await neatJsonState(root)
-  if (settings.state === 'ok') return { ok: true, suite: reconFromNeatJson(settings.value), present: true, text: '' }
+  const fromNeatJson = settings.state === 'ok' ? reconFromNeatJson(settings.value) : undefined
+  if (fromNeatJson !== undefined) return { ok: true, suite: fromNeatJson, present: true, text: '' }
   if (await leavesRepository(root, path.join(root, RECON_SUITE_PATH))) return { ok: false, reason: notReadText(LABEL) }
   try {
     text = await fs.readFile(path.join(root, RECON_SUITE_PATH), 'utf8')

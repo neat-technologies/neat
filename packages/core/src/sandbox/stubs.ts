@@ -51,7 +51,6 @@ export async function readStubFixtures(baseDir: string, headDir: string): Promis
     // A valid neat.json with stubs holds this side's fixtures (ADR-333); without them, the old file.
     const settings = await neatJsonState(dir)
     const fromNeatJson = settings.state === 'ok' ? stubsFromNeatJson(settings.value) : undefined
-    if (settings.state === 'ok' && fromNeatJson === undefined) continue
     if (fromNeatJson !== undefined) {
       if (hasTiedFixtures(fromNeatJson)) return { ok: false, reason: 'neat.json has two stub fixtures that tie for one request', from }
       return { ok: true, fixtures: fromNeatJson, from }

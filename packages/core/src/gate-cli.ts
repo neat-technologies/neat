@@ -8,7 +8,7 @@ import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type Ga
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { APP_START_AFTER_MERGE, readQaConfig } from './sandbox/qa-config.js'
-import { brokenNeatJsonNote } from './sandbox/neat-json-read.js'
+import { brokenNeatJsonNote, settingsSourceNotes } from './sandbox/neat-json-read.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
@@ -29,7 +29,7 @@ import { sandboxUiReplayProvider } from './sandbox/ui-replay-run.js'
 import { stopSandbox } from './sandbox/cleanup.js'
 import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
 import { readSubject } from './recon-subject.js'
-import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
+import { CONDITIONS_FILE, formalGateProviders, gitRootOf, type HeadConditions } from './formal/gate-providers.js'
 import { CopyTooLargeError, holdsCommit, materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
 
@@ -225,7 +225,13 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   const taken = new Set(providers.map((p) => p.name))
   const said = base.ok && head.ok && base.config.app?.start !== head.config.app?.start ? providers.map(sayStartWaits) : providers
   // A broken neat.json on either side is said on every check of every run (ADR-333 decision 5), and blocks nothing.
-  const brokenSettings = [await brokenNeatJsonNote(baseDir, 'base'), await brokenNeatJsonNote(headDir, 'head')].filter((n): n is string => n !== undefined)
+  // Where the settings came from, when neat.json and an old file are both there (ADR-333 decision 6).
+  const brokenSettings = [
+    await brokenNeatJsonNote(baseDir, 'base'),
+    await brokenNeatJsonNote(headDir, 'head'),
+    ...(await settingsSourceNotes(baseDir, await gitRootOf(baseDir), 'base')),
+    ...(await settingsSourceNotes(headDir, await gitRootOf(headDir), 'head')),
+  ].filter((n): n is string => n !== undefined)
   const told = brokenSettings.length > 0 ? said.map((p) => sayAlways(p, brokenSettings.join('; '))) : said
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...withSuiteChecks(told, resolved.suite.checks)]
 }

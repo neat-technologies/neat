@@ -20,8 +20,14 @@ export async function neatJsonState(dir: string): Promise<NeatJsonState> {
   return read.ok ? { state: 'ok', value: read.value } : { state: 'broken', reason: read.reason }
 }
 
-/** The settings `.neat/qa.json` held, from a valid `neat.json`. */
-export function qaFromNeatJson(file: NeatJson): QaConfig {
+// Which part of neat.json stands for which old file. A part neat.json leaves out entirely is still read from the old
+// file, so adding neat.json for one setting never drops another. A part it has, even empty (`stubs: []`), is the
+// setting, and the old file is no longer read.
+const QA_KEYS = ['app', 'routes', 'steps', 'cases'] as const
+
+/** The settings `.neat/qa.json` held, from a valid `neat.json`, or undefined when it has none of those keys. */
+export function qaFromNeatJson(file: NeatJson): QaConfig | undefined {
+  if (!QA_KEYS.some((k) => file[k] !== undefined)) return undefined
   return {
     ...(file.app !== undefined ? { app: file.app } : {}),
     ...(file.routes !== undefined ? { routes: file.routes } : {}),
@@ -35,12 +41,41 @@ export function stubsFromNeatJson(file: NeatJson): StubFixture[] | undefined {
   return file.stubs
 }
 
-/** The suite `.neat/recon.yml` held, from a valid `neat.json`: its `journeys` are the suite's `flows`. */
-export function reconFromNeatJson(file: NeatJson): ReconSuite {
+/** The suite `.neat/recon.yml` held, from a valid `neat.json` (its `journeys` are the suite's `flows`), or undefined when it has neither. */
+export function reconFromNeatJson(file: NeatJson): ReconSuite | undefined {
+  if (file.recon === undefined && file.journeys === undefined) return undefined
   return {
     ...(file.recon ?? {}),
     ...(file.journeys !== undefined ? { flows: file.journeys } : {}),
   } as ReconSuite
+}
+
+const PARTS = [
+  { file: '.neat/qa.json', keys: 'app, routes, steps or cases', has: (f: NeatJson) => qaFromNeatJson(f) !== undefined, atRoot: false },
+  { file: '.neat/stubs.json', keys: 'stubs', has: (f: NeatJson) => f.stubs !== undefined, atRoot: false },
+  { file: '.neat/recon.yml', keys: 'recon or journeys', has: (f: NeatJson) => reconFromNeatJson(f) !== undefined, atRoot: true },
+] as const
+
+/**
+ * What a run says about where a side's settings came from, when a valid `neat.json` and an old file are both there:
+ * the old file is still read (neat.json has no such part), or it is ignored (neat.json holds that part). Nothing when
+ * there is no neat.json or no old file. `root` is the git root, where `.neat/recon.yml` is read.
+ */
+export async function settingsSourceNotes(dir: string, root: string, side: 'base' | 'head'): Promise<string[]> {
+  const settings = await neatJsonState(dir)
+  if (settings.state !== 'ok') return []
+  const where = side === 'base' ? 'on the base branch' : 'in this pull request'
+  const out: string[] = []
+  for (const part of PARTS) {
+    const present = await fs.access(path.join(part.atRoot ? root : dir, part.file)).then(() => true, () => false)
+    if (!present) continue
+    out.push(
+      part.has(settings.value)
+        ? `${part.file} ${where} is ignored: neat.json holds ${part.keys}`
+        : `${part.file} ${where} is still read: neat.json has no ${part.keys}`,
+    )
+  }
+  return out
 }
 
 /**

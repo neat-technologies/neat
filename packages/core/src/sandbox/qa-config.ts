@@ -54,7 +54,8 @@ export const namesCompose = (item: { service?: string; profiles?: readonly strin
 export async function readQaConfig(dir: string): Promise<QaConfigResult> {
   // A valid neat.json holds these settings (ADR-333). Without one, or with a broken one, the old file.
   const settings = await neatJsonState(dir)
-  if (settings.state === 'ok') return { ok: true, config: qaFromNeatJson(settings.value) }
+  const fromNeatJson = settings.state === 'ok' ? qaFromNeatJson(settings.value) : undefined
+  if (fromNeatJson !== undefined) return { ok: true, config: fromNeatJson }
   const read = await readRepoJson(dir, QA_CONFIG_PATH, QaConfigSchema)
   if (!read.found) return { ok: true, config: {} }
   return read.ok ? { ok: true, config: read.value } : { ok: false, reason: read.reason }
