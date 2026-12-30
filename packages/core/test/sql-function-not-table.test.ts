@@ -29,11 +29,19 @@ describe('tableFromSqlStatement and function calls', () => {
     expect(tableFromSqlStatement(sql)).toBe(table)
   })
 
-  it('takes the one real table joined to function calls, and still gives none for two real tables or a subquery', () => {
-    expect(tableFromSqlStatement('SELECT * FROM claim_job() c JOIN jobs j ON j.id = c.id')).toBe('jobs')
-    expect(tableFromSqlStatement('SELECT * FROM jobs j JOIN LATERAL fn(j.id) f ON true')).toBe('jobs')
+  it('gives no table for a joined statement, as before, whatever the join holds', () => {
+    // The reviewer's three shapes, which a join rule once named wrongly: main gives none for each, and so does this.
+    expect(tableFromSqlStatement('UPDATE t SET x = 1 FROM fn() f JOIN u ON u.id = f.id WHERE t.id = u.id')).toBeNull()
+    expect(tableFromSqlStatement('INSERT INTO a (x) SELECT b.y FROM fn() f JOIN b ON b.id = f.id')).toBeNull()
+    expect(tableFromSqlStatement('SELECT * FROM generate_series(1,3) g, orders o JOIN items i ON i.order_id = o.id')).toBeNull()
+    expect(tableFromSqlStatement('SELECT * FROM claim_job() c JOIN jobs j ON j.id = c.id')).toBeNull()
     expect(tableFromSqlStatement('SELECT * FROM jobs JOIN job_runs ON true')).toBeNull()
-    expect(tableFromSqlStatement('SELECT * FROM a JOIN (SELECT * FROM b) x ON true')).toBeNull()
     expect(tableFromSqlStatement('WITH x AS (SELECT * FROM jobs) SELECT * FROM x')).toBeNull()
+  })
+
+  it('reads ONLY as a keyword before the table', () => {
+    expect(tableFromSqlStatement('SELECT * FROM ONLY jobs WHERE id = $1')).toBe('jobs')
+    expect(tableFromSqlStatement('UPDATE ONLY jobs SET a = $1')).toBe('jobs')
+    expect(tableFromSqlStatement('DELETE FROM ONLY "app"."jobs" WHERE id = $1')).toBe('jobs')
   })
 })
