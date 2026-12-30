@@ -1,5 +1,5 @@
 import { ENV_UNKNOWN } from '@neat.is/types'
-import { readPolicyText } from './policy-text.js'
+import { readPolicySource, readPolicyText } from './policy-text.js'
 import { runtimeEnvironments } from './runtime-env.js'
 import { staticView, viewForEnvironment } from './runtime-view.js'
 import { promises as fs } from 'node:fs'
@@ -951,6 +951,8 @@ export async function loadPolicyFile(policyPath: string): Promise<Policy[]> {
 // ref). A policy.json that fails to parse throws, as loadPolicyFile does.
 export interface PolicySources {
   policies: Policy[]
+  // Which of neat.json and policy.json was read, when both are in play (policy-text.ts).
+  notice?: string
   specs: Map<string, OpenApiSpec>
   errors: OpenApiSpecError[]
   skipped: OpenApiSpecError[]
@@ -960,8 +962,9 @@ export async function loadPolicySources(
   policyPath: string,
   root: string = path.dirname(policyPath),
 ): Promise<PolicySources> {
-  const policies = await loadPolicyFile(policyPath)
-  return { policies, ...(await loadPolicySpecs(policies, root)) }
+  const source = await readPolicySource(policyPath)
+  const policies = source.text === null ? [] : PolicyFileSchema.parse(JSON.parse(source.text) as unknown).policies
+  return { policies, ...(await loadPolicySpecs(policies, root)), ...(source.notice ? { notice: source.notice } : {}) }
 }
 
 // The OpenAPI specs a set of parsed policies name, each read once, from `root`

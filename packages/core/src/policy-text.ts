@@ -1,44 +1,58 @@
-// The text of a project's policies (ADR-333): `policy.json` as it is, or, when a valid `neat.json` sits beside it,
-// its `policies` written out in policy.json's shape. Every reader of policy.json reads through this, so the
-// daemon's loop, the policy routes, the hosted repo sync and the gate's proofs all move together.
+// The text of a project's policies (ADR-333): `policy.json` as it is, or, when a valid `neat.json` beside it has a
+// `policies` key, its policies written out in policy.json's shape. Every reader of policy.json reads through this, so
+// the daemon's loop, the policy routes, the hosted repo sync and the gate's proofs all move together.
 //
-// A broken neat.json doesn't block (ADR-333 decision 5): policy.json is read as before. A neat.json that is a
-// symbolic link is not read.
+// Three cases, so that adding neat.json for one setting never switches a project's rules off:
+// - neat.json has a `policies` key (an empty list included): its policies are the project's, and policy.json is
+//   ignored, which the notice says when policy.json is there;
+// - neat.json has no `policies` key: policy.json is read, and the notice says the policies come from it;
+// - neat.json is broken: policy.json is read, and the notice says neat.json is broken and where.
+// A neat.json that is a symbolic link, or larger than the settings file can be, is not read.
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { NEAT_JSON_PATH, NeatJsonSchema } from '@neat.is/types'
+import { NEAT_JSON_PATH, NeatJsonSchema, type Policy } from '@neat.is/types'
 
 export const POLICY_FILE_NAME = 'policy.json'
+const NEAT_JSON_MAX_BYTES = 4 * 1024 * 1024
 
 /** The neat.json beside a policy.json path, which the policy loop also watches. */
 export function neatJsonBeside(policyPath: string): string {
   return path.join(path.dirname(policyPath), NEAT_JSON_PATH)
 }
 
-async function policiesFromNeatJson(policyPath: string): Promise<string | null> {
-  if (path.basename(policyPath) !== POLICY_FILE_NAME) return null
+type NeatJsonPolicies = { state: 'absent' } | { state: 'none' } | { state: 'policies'; policies: Policy[] } | { state: 'broken'; reason: string }
+
+async function neatJsonPolicies(policyPath: string): Promise<NeatJsonPolicies> {
+  if (path.basename(policyPath) !== POLICY_FILE_NAME) return { state: 'absent' }
   const file = neatJsonBeside(policyPath)
   const st = await fs.lstat(file).catch(() => null)
-  if (!st || !st.isFile()) return null
+  if (!st || !st.isFile()) return { state: 'absent' }
+  if (st.size > NEAT_JSON_MAX_BYTES) return { state: 'broken', reason: `${NEAT_JSON_PATH} is larger than ${NEAT_JSON_MAX_BYTES / 1024} KB` }
   let raw: unknown
   try {
     raw = JSON.parse(await fs.readFile(file, 'utf8'))
   } catch {
-    return null
+    return { state: 'broken', reason: `${NEAT_JSON_PATH} is not valid JSON` }
   }
   const parsed = NeatJsonSchema.safeParse(raw)
-  if (!parsed.success) return null
-  return JSON.stringify({ version: 1, policies: parsed.data.policies ?? [] })
+  if (!parsed.success) {
+    // Only the top-level part and the kind of problem: deeper keys can be the repo's own, and values never appear.
+    const issue = parsed.error.issues[0]!
+    const part = issue.code === 'unrecognized_keys' || typeof issue.path[0] !== 'string' ? '(top level)' : issue.path[0]
+    return { state: 'broken', reason: `${NEAT_JSON_PATH}: ${part}: ${issue.code === 'unrecognized_keys' ? 'unknown key' : issue.code}` }
+  }
+  return parsed.data.policies === undefined ? { state: 'none' } : { state: 'policies', policies: parsed.data.policies }
 }
 
-/**
- * The policies' text for `policyPath`: from a valid neat.json beside it, else the file itself, else null when
- * neither is there. A policy.json that can't be read for another reason throws, as a plain read would.
- */
-export async function readPolicyText(policyPath: string): Promise<string | null> {
-  const fromNeatJson = await policiesFromNeatJson(policyPath)
-  if (fromNeatJson !== null) return fromNeatJson
+export interface PolicySource {
+  /** The policies' text in policy.json's shape, or null when neither file holds any. */
+  text: string | null
+  /** Where the policies came from, when neat.json and policy.json are both in play; said wherever policies are judged. */
+  notice?: string
+}
+
+async function readPolicyFile(policyPath: string): Promise<string | null> {
   try {
     return await fs.readFile(policyPath, 'utf8')
   } catch (err) {
@@ -47,8 +61,35 @@ export async function readPolicyText(policyPath: string): Promise<string | null>
   }
 }
 
+/**
+ * The policies for `policyPath` and, when both files are in play, a notice saying which was read. A policy.json that
+ * can't be read for another reason than being absent throws, as a plain read would.
+ */
+export async function readPolicySource(policyPath: string): Promise<PolicySource> {
+  const neat = await neatJsonPolicies(policyPath)
+  if (neat.state === 'policies') {
+    const text = JSON.stringify({ version: 1, policies: neat.policies })
+    const old = await fs.lstat(policyPath).catch(() => null)
+    return old ? { text, notice: 'policy.json is ignored: neat.json holds the policies' } : { text }
+  }
+  const text = await readPolicyFile(policyPath)
+  if (neat.state === 'none') return text === null ? { text } : { text, notice: 'the policies come from policy.json: neat.json has no policies key' }
+  if (neat.state === 'broken') {
+    return {
+      text,
+      notice: text === null ? `neat.json is broken (${neat.reason}), so no policies are read from it` : `neat.json is broken (${neat.reason}), so the policies come from policy.json`,
+    }
+  }
+  return { text }
+}
+
+/** The policies' text for `policyPath` (readPolicySource without the notice). */
+export async function readPolicyText(policyPath: string): Promise<string | null> {
+  return (await readPolicySource(policyPath)).text
+}
+
 /** Whether a valid neat.json in `dir` holds policies, so a check that runs only when a project has policies runs. */
 export async function neatJsonHoldsPolicies(dir: string): Promise<boolean> {
-  const text = await policiesFromNeatJson(path.join(dir, POLICY_FILE_NAME))
-  return text !== null && (JSON.parse(text) as { policies: unknown[] }).policies.length > 0
+  const neat = await neatJsonPolicies(path.join(dir, POLICY_FILE_NAME))
+  return neat.state === 'policies' && neat.policies.length > 0
 }

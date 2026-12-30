@@ -21,7 +21,7 @@
  * stamps `observedAt`, so the result would be the same.
  */
 
-import { neatJsonBeside, readPolicyText } from './policy-text.js'
+import { neatJsonBeside, readPolicySource as readPolicyFileSource } from './policy-text.js'
 import { unwatchFile, watchFile, type Stats } from 'node:fs'
 import path from 'node:path'
 import type { Policy } from '@neat.is/types'
@@ -102,19 +102,21 @@ export interface PolicyTriggersHandle {
   stop: () => void
 }
 
-async function readPolicySource(policyPath: string): Promise<{ raw: string | null; state: PolicySourceState }> {
+async function readPolicySource(policyPath: string): Promise<{ raw: string | null; state: PolicySourceState; notice?: string }> {
   let raw: string
+  let notice: string | undefined
   try {
     // A valid neat.json beside it holds the policies instead (ADR-333, policy-text.ts).
-    const text = await readPolicyText(policyPath)
-    if (text === null) return { raw: null, state: { status: 'loaded', policies: [] } }
-    raw = text
+    const source = await readPolicyFileSource(policyPath)
+    notice = source.notice
+    if (source.text === null) return { raw: null, state: { status: 'loaded', policies: [] }, ...(notice ? { notice } : {}) }
+    raw = source.text
   } catch (err) {
     return { raw: null, state: { status: 'invalid', error: `${policyPath} could not be read: ${(err as Error).message}` } }
   }
   try {
     const file = PolicyFileSchema.parse(JSON.parse(raw) as unknown)
-    return { raw, state: { status: 'loaded', policies: file.policies } }
+    return { raw, state: { status: 'loaded', policies: file.policies }, ...(notice ? { notice } : {}) }
   } catch (err) {
     return { raw, state: { status: 'invalid', error: `${policyPath} failed to parse: ${(err as Error).message}` } }
   }
@@ -189,7 +191,10 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
       specPart += `\0${JSON.stringify(specErrors)}`
     }
     if (next.status === 'loaded') watchNamedSpecs(next.policies)
-    adopt(next, `${read.raw ?? '\0absent'}${specPart}`, specErrors)
+    // Which of neat.json and policy.json was read, when both are in play (ADR-333): said with the load, and again
+    // whenever it changes.
+    const said = read.notice ? [read.notice] : []
+    adopt(next, `${read.raw ?? '\0absent'}${specPart}\0${read.notice ?? ''}`, [...said, ...specErrors])
   }
 
   const evaluate = async (): Promise<void> => {

@@ -3,7 +3,7 @@ import { neatJsonHoldsPolicies } from '../policy-text.js'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { Policy, PolicyViolation } from '@neat.is/types'
-import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderBody } from '../gate-providers.js'
+import { emptyPass, providerStatus, withNote, type GateConditionProvider, type GateProviderBody, type GateProviderResult } from '../gate-providers.js'
 import { leavesRepository, notReadText } from '../copy-links.js'
 import type { NeatGraph } from '../graph.js'
 import { normalizeSpecPath } from '../openapi.js'
@@ -123,31 +123,37 @@ export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHo
     async run(ctx) {
       if (await leavesRepository(ctx.headDir, path.join(ctx.headDir, 'policy.json'))) return { name: 'proven-policies', status: 'unknown', reason: 'sandbox-unavailable', detail: notReadText('policy.json') }
       const sources = await loadPolicySources(path.join(ctx.headDir, 'policy.json'))
-      const policies = sources.policies
-      const specs = policies.some((p) => p.rule.type === 'openapi') ? await readGateSpecs(ctx.baseDir, sources) : undefined
-      const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies, sandbox, ...(specs ? { specs } : {}) }, prove)
-      // Proven over nothing: no policy encoded and none held heuristically, so the proof checked
-      // nothing (an empty policy.json, or rules held by another check). Flagged, never a plain pass.
-      if (r.status === 'proven' && r.encoded.length === 0 && r.heuristic.length === 0) {
-        return emptyPass('proven-policies', r.claim, { note: 'policies proven', covered: 0, total: 0, empty: 'nothing-to-check' }, { evidence: r })
-      }
-      const condition = toCondition(r)
-      if (r.heuristic.length === 0) return { name: 'proven-policies', ...condition }
-      const hold = holdHeuristically(ctx.baseGraph, ctx.headGraph, policies)
-      const evidence = { ...r, heuristicHold: hold }
-      if (hold.newViolations.length === 0) {
-        return { name: 'proven-policies', ...condition, detail: `${condition.detail}; held heuristically, not proven: ${hold.policies.join(', ')}`, evidence }
-      }
-      // A new violation fails the condition whatever the proof said; it is the evaluator's
-      // finding, not Lean's, and the detail says so.
-      const byPolicy = [...new Set(hold.newViolations.map((v) => v.policyId))]
-      return {
-        name: 'proven-policies',
-        status: 'fail',
-        detail: `held heuristically, not proven: ${hold.newViolations.length} new violation(s) of ${byPolicy.join(', ')}`,
-        evidence,
-      }
+      // Which of neat.json and policy.json the policies came from, when both are in play (ADR-333).
+      const result = await proveSources(ctx, sources)
+      return sources.notice ? withNote(result, sources.notice) : result
     },
+  }
+
+  async function proveSources(ctx: Parameters<GateConditionProvider['run']>[0], sources: PolicySources): Promise<GateProviderResult> {
+    const policies = sources.policies
+    const specs = policies.some((p) => p.rule.type === 'openapi') ? await readGateSpecs(ctx.baseDir, sources) : undefined
+    const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies, sandbox, ...(specs ? { specs } : {}) }, prove)
+    // Proven over nothing: no policy encoded and none held heuristically, so the proof checked
+    // nothing (an empty policy.json, or rules held by another check). Flagged, never a plain pass.
+    if (r.status === 'proven' && r.encoded.length === 0 && r.heuristic.length === 0) {
+      return emptyPass('proven-policies', r.claim, { note: 'policies proven', covered: 0, total: 0, empty: 'nothing-to-check' }, { evidence: r })
+    }
+    const condition = toCondition(r)
+    if (r.heuristic.length === 0) return { name: 'proven-policies', ...condition }
+    const hold = holdHeuristically(ctx.baseGraph, ctx.headGraph, policies)
+    const evidence = { ...r, heuristicHold: hold }
+    if (hold.newViolations.length === 0) {
+      return { name: 'proven-policies', ...condition, detail: `${condition.detail}; held heuristically, not proven: ${hold.policies.join(', ')}`, evidence }
+    }
+    // A new violation fails the condition whatever the proof said; it is the evaluator's
+    // finding, not Lean's, and the detail says so.
+    const byPolicy = [...new Set(hold.newViolations.map((v) => v.policyId))]
+    return {
+      name: 'proven-policies',
+      status: 'fail',
+      detail: `held heuristically, not proven: ${hold.newViolations.length} new violation(s) of ${byPolicy.join(', ')}`,
+      evidence,
+    }
   }
 }
 

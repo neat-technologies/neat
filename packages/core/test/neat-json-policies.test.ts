@@ -8,9 +8,10 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { formalGateProviders } from '../src/formal/gate-providers.js'
 import { getGraph } from '../src/graph.js'
-import { loadPolicyFile } from '../src/policy.js'
+import { loadPolicyFile, loadPolicySources } from '../src/policy.js'
+import { readAuthoredPolicies, readPolicySources } from '../src/policy-status.js'
 import { readDirectoryPolicySources } from '../src/policy-sources.js'
-import { neatJsonHoldsPolicies } from '../src/policy-text.js'
+import { neatJsonHoldsPolicies, readPolicySource } from '../src/policy-text.js'
 import { startPolicyTriggers } from '../src/policy-triggers.js'
 import { classifyChange } from '../src/watch.js'
 
@@ -40,15 +41,38 @@ describe('policies from neat.json', () => {
     expect(sources.status === 'loaded' && ids(sources.policies)).toEqual(['from-neat-json'])
   })
 
-  it('a valid neat.json without policies means no policies, as an absent policy.json would', async () => {
-    const dir = await repo({ 'policy.json': policyJson, 'neat.json': '{"version":1}' })
-    expect(await loadPolicyFile(path.join(dir, 'policy.json'))).toEqual([])
+  it('keeps reading policy.json when neat.json has no policies key, and says so', async () => {
+    const dir = await repo({ 'policy.json': policyJson, 'neat.json': JSON.stringify({ version: 1, app: { port: 3000 } }) })
+    expect(ids(await loadPolicyFile(path.join(dir, 'policy.json')))).toEqual(['from-policy-json'])
+    expect(await readPolicySource(path.join(dir, 'policy.json'))).toMatchObject({ notice: 'the policies come from policy.json: neat.json has no policies key' })
     expect(await neatJsonHoldsPolicies(dir)).toBe(false)
+  })
+
+  it('takes an explicitly empty list as no policies, and says policy.json is ignored', async () => {
+    const dir = await repo({ 'policy.json': policyJson, 'neat.json': JSON.stringify({ version: 1, policies: [] }) })
+    expect(await loadPolicyFile(path.join(dir, 'policy.json'))).toEqual([])
+    expect((await readPolicySource(path.join(dir, 'policy.json'))).notice).toBe('policy.json is ignored: neat.json holds the policies')
+  })
+
+  it('says nothing when only one of the two files is there', async () => {
+    expect((await readPolicySource(path.join(await repo({ 'policy.json': policyJson }), 'policy.json'))).notice).toBeUndefined()
+    expect((await readPolicySource(path.join(await repo({ 'neat.json': neatJson(['p']) }), 'policy.json'))).notice).toBeUndefined()
+  })
+
+  it('carries the notice to GET /policies, /policies/status and the policy proof', async () => {
+    const dir = await repo({ 'policy.json': policyJson, 'neat.json': neatJson(['from-neat-json']) })
+    const authored = await readAuthoredPolicies(path.join(dir, 'policy.json'), getGraph('neat-json-policies-notice'))
+    expect(authored.ok && authored.body.notice).toBe('policy.json is ignored: neat.json holds the policies')
+    const sources = await readPolicySources(path.join(dir, 'policy.json'))
+    expect(sources.ok && sources.notice).toBe('policy.json is ignored: neat.json holds the policies')
+    const loaded = await loadPolicySources(path.join(dir, 'policy.json'))
+    expect(loaded.notice).toBe('policy.json is ignored: neat.json holds the policies')
   })
 
   it('reads policy.json as before when neat.json is broken, absent, or a symbolic link', async () => {
     const broken = await repo({ 'policy.json': policyJson, 'neat.json': '{"policies":[{"id":"x"}]}' })
     expect(ids(await loadPolicyFile(path.join(broken, 'policy.json')))).toEqual(['from-policy-json'])
+    expect((await readPolicySource(path.join(broken, 'policy.json'))).notice).toBe('neat.json is broken (neat.json: policies: invalid_type), so the policies come from policy.json')
 
     const absent = await repo({ 'policy.json': policyJson })
     expect(ids(await loadPolicyFile(path.join(absent, 'policy.json')))).toEqual(['from-policy-json'])

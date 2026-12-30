@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readPolicyText } from './policy-text.js'
+import { readPolicySource } from './policy-text.js'
 import {
   PolicyFileSchema,
   type GateRunRecord,
@@ -35,6 +35,7 @@ export type PolicySources =
       hash: string
       declared?: Array<{ repo: string; policies: Policy[] }>
       origins?: Record<string, string[]>
+      notice?: string
     } & PolicySet)
   | { ok: false; error: string; details: string }
 
@@ -59,10 +60,11 @@ export async function readPolicySources(policyPath: string | null | undefined): 
   const file = await readPolicyJson(policyPath)
   if (!file.ok) return file
   const { policies, raw } = file
+  const said = file.notice ? { notice: file.notice } : {}
   // No path, or no file: no policies, and the empty hash.
-  if (!policyPath || raw === '') return { ok: true, policies, hash: '' }
+  if (!policyPath || raw === '') return { ok: true, policies, hash: '', ...said }
   const hash = createHash('sha256').update(raw)
-  if (!policies.some((p) => p.rule.type === 'openapi')) return { ok: true, policies, hash: hash.digest('hex') }
+  if (!policies.some((p) => p.rule.type === 'openapi')) return { ok: true, policies, hash: hash.digest('hex'), ...said }
   // The OpenAPI specs the `openapi` rules name (ADR-297). One that can't be read is an
   // error on this read, never an empty set of violations (policy-schema.md, Validation).
   // The parsed specs join the hash, so editing a spec moves the cache.
@@ -71,20 +73,22 @@ export async function readPolicySources(policyPath: string | null | undefined): 
     return { ok: false, error: 'an OpenAPI spec a policy names failed to load', details: named.errors.map((e) => e.message).join('; ') }
   }
   for (const file of [...named.specs.keys()].sort()) hash.update(`\0${file}\0${JSON.stringify(named.specs.get(file))}`)
-  return { ok: true, policies, hash: hash.digest('hex'), specs: named.specs }
+  return { ok: true, policies, hash: hash.digest('hex'), specs: named.specs, ...said }
 }
 
 /** `policy.json` parsed, with its text; no path or no file is no policies and empty text. */
 async function readPolicyJson(
   policyPath: string | null | undefined,
-): Promise<{ ok: true; policies: Policy[]; raw: string } | { ok: false; error: string; details: string }> {
+): Promise<{ ok: true; policies: Policy[]; raw: string; notice?: string } | { ok: false; error: string; details: string }> {
   if (!policyPath) return { ok: true, policies: [], raw: '' }
   let raw: string
+  let notice: string | undefined
   try {
-    // A valid neat.json beside it holds the policies instead (ADR-333, policy-text.ts).
-    const text = await readPolicyText(policyPath)
-    if (text === null) return { ok: true, policies: [], raw: '' }
-    raw = text
+    // neat.json beside it can hold the policies instead (ADR-333, policy-text.ts).
+    const source = await readPolicySource(policyPath)
+    notice = source.notice
+    if (source.text === null) return { ok: true, policies: [], raw: '', ...(notice ? { notice } : {}) }
+    raw = source.text
   } catch (err) {
     return { ok: false, error: 'policy.json could not be read', details: (err as Error).message }
   }
@@ -98,7 +102,7 @@ async function readPolicyJson(
   if (!parsed.success) {
     return { ok: false, error: 'policy.json failed to parse', details: parsed.error.message }
   }
-  return { ok: true, policies: parsed.data.policies, raw }
+  return { ok: true, policies: parsed.data.policies, raw, ...(notice ? { notice } : {}) }
 }
 
 /** `GET /policies`: a hosted project adds `repos`, each bound repo's policies as declared. */
@@ -130,8 +134,9 @@ export async function readAuthoredPolicies(
   const file = await readPolicyJson(policyPath)
   if (!file.ok) return file
   const { policies } = file
+  const said = file.notice ? { notice: file.notice } : {}
   const sources: PoliciesResponse['sources'] = { specs: [], errors: [], skipped: [] }
-  if (!policyPath) return { ok: true, body: { version: 1, policies, sources } }
+  if (!policyPath) return { ok: true, body: { version: 1, policies, sources, ...said } }
   const root = path.dirname(policyPath)
   const namedBy = namedSpecs(policies)
   if (namedBy.size > 0) {
@@ -155,7 +160,7 @@ export async function readAuthoredPolicies(
     scrub: (message) => message,
     service: true,
   })
-  return { ok: true, body: { version: 1, policies, sources } }
+  return { ok: true, body: { version: 1, policies, sources, ...said } }
 }
 
 /**
@@ -293,6 +298,7 @@ export function policyStatus(
   policies: Policy[],
   latestRun: GateRunRecord | null,
   origins?: Record<string, string[]>,
+  notice?: string,
 ): PolicyStatusResponse {
   const counts = new Map<string, number>()
   for (const v of current.violations) counts.set(v.policyId, (counts.get(v.policyId) ?? 0) + 1)
@@ -311,5 +317,5 @@ export function policyStatus(
       ...(proof ? { proof } : {}),
     }
   })
-  return { evaluatedAt: current.evaluatedAt, policies: rows }
+  return { evaluatedAt: current.evaluatedAt, policies: rows, ...(notice ? { notice } : {}) }
 }
