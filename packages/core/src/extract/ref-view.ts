@@ -24,12 +24,18 @@ import git from 'isomorphic-git'
 import { Provenance, type GraphEdge, type GraphNode, type RefBlock } from '@neat.is/types'
 import { makeGraph, type NeatGraph } from '../graph.js'
 import {
+  changesSince,
   commitKey,
+  dropFromView,
+  holdView,
   mutationCount,
   parseRefKey,
+  trackChanges,
+  type ComposedView,
   type RefLayerEntry,
   type RefRegistry,
   type StaticLayer,
+  type ViewLease,
 } from '../ref-registry.js'
 import { forgetTree } from '../copy-links.js'
 import { defaultCloneCommit, scrubCloneToken, type CloneCommit } from '../connectors/hosted-repos.js'
@@ -201,6 +207,27 @@ export interface ComposeResult {
   graph: NeatGraph
   /** Runtime edges left out because an endpoint is absent at the ref. */
   hiddenRuntimeEdges: number
+  /** Which ones, by edge id. */
+  hidden: Set<string>
+}
+
+// A live node as the view shows it: the layer's own attributes when live adds nothing,
+// undefined when the view leaves the node out.
+function viewNode(layer: NeatGraph, id: string, liveAttrs: GraphNode, repository: string): GraphNode | undefined {
+  if (layer.hasNode(id)) {
+    // Declared at the ref and present live: the ref's declared fields, with
+    // the runtime fields the live node carries.
+    const refAttrs = layer.getNodeAttributes(id)
+    const next = preserveRuntimeAttributes(liveAttrs, refAttrs)
+    const declaredBy = mergedDeclarers(refAttrs.declaredBy, liveAttrs.declaredBy)
+    if (declaredBy !== refAttrs.declaredBy) return { ...next, declaredBy } as GraphNode
+    return next
+  }
+  // The ref lacks it. A runtime-discovered node always shows. A static node
+  // leaves only when the ref's repository alone declared it.
+  const runtimeDiscovered = (liveAttrs as { discoveredVia?: string }).discoveredVia === 'otel'
+  if (!runtimeDiscovered && soleDeclarer(liveAttrs.declaredBy, repository)) return undefined
+  return withoutDeclarer(liveAttrs, repository)
 }
 
 /**
@@ -219,24 +246,13 @@ export function composeView(
   const view = layer.copy() as NeatGraph
 
   live.forEachNode((id, liveAttrs) => {
-    if (view.hasNode(id)) {
-      // Declared at the ref and present live: the ref's declared fields, with
-      // the runtime fields the live node carries.
-      const refAttrs = view.getNodeAttributes(id)
-      let next = preserveRuntimeAttributes(liveAttrs, refAttrs)
-      const declaredBy = mergedDeclarers(refAttrs.declaredBy, liveAttrs.declaredBy)
-      if (declaredBy !== refAttrs.declaredBy) next = { ...next, declaredBy } as GraphNode
-      if (next !== refAttrs) view.replaceNodeAttributes(id, next)
-      return
-    }
-    // The ref lacks it. A runtime-discovered node always shows. A static node
-    // leaves only when the ref's repository alone declared it.
-    const runtimeDiscovered = (liveAttrs as { discoveredVia?: string }).discoveredVia === 'otel'
-    if (!runtimeDiscovered && soleDeclarer(liveAttrs.declaredBy, repository)) return
-    if (!view.hasNode(id)) view.addNode(id, withoutDeclarer(liveAttrs, repository))
+    const attrs = viewNode(layer, id, liveAttrs, repository)
+    if (!attrs) return
+    if (!view.hasNode(id)) view.addNode(id, attrs)
+    else if (attrs !== layer.getNodeAttributes(id)) view.replaceNodeAttributes(id, attrs)
   })
 
-  let hiddenRuntimeEdges = 0
+  const hidden = new Set<string>()
   live.forEachEdge((key, liveAttrs, source, target) => {
     const runtime = liveAttrs.provenance !== Provenance.EXTRACTED
     if (!runtime) {
@@ -254,7 +270,7 @@ export function composeView(
     }
     if (keepRuntime && !keepRuntime(key, liveAttrs as GraphEdge)) return
     if (!view.hasNode(source) || !view.hasNode(target)) {
-      hiddenRuntimeEdges++
+      hidden.add(key)
       return
     }
     // The runtime layer is the live graph's, so a key the ref also holds reads as live does.
@@ -262,7 +278,47 @@ export function composeView(
     view.addEdgeWithKey(key, source, target, { ...liveAttrs })
   })
 
-  return { graph: view, hiddenRuntimeEdges }
+  return { graph: view, hiddenRuntimeEdges: hidden.size, hidden }
+}
+
+// Bring a kept view up to date with `live`, so it equals a fresh compose, order
+// included. Only what ingest does on every span is replayed: node attributes and
+// runtime edges. False for anything else, with the view part written.
+function catchUp(view: ComposedView, layer: NeatGraph, live: NeatGraph, repository: string): boolean {
+  const changes = changesSince(live, view.mutation)
+  if (!changes) return false
+  const { graph, hidden } = view
+  for (const id of changes.nodes) {
+    const attrs = viewNode(layer, id, live.getNodeAttributes(id), repository)
+    if ((attrs !== undefined) !== graph.hasNode(id)) return false
+    if (attrs) graph.replaceNodeAttributes(id, { ...attrs })
+  }
+  for (const { key, readded } of changes.edges) {
+    const held = graph.hasEdge(key)
+    if (layer.hasEdge(key) || (held && graph.getEdgeAttributes(key).provenance === Provenance.EXTRACTED)) return false
+    if (!live.hasEdge(key)) {
+      if (held && !dropFromView(graph, key)) return false
+      hidden.delete(key)
+      continue
+    }
+    const liveAttrs = live.getEdgeAttributes(key)
+    if (liveAttrs.provenance === Provenance.EXTRACTED) return false
+    const [source, target] = live.extremities(key) as [string, string]
+    if (!graph.hasNode(source) || !graph.hasNode(target)) {
+      if (held && !dropFromView(graph, key)) return false
+      hidden.add(key)
+      continue
+    }
+    if (held && !readded) {
+      graph.replaceEdgeAttributes(key, { ...liveAttrs })
+      continue
+    }
+    if (!readded) return false
+    if (held && !dropFromView(graph, key)) return false
+    hidden.delete(key)
+    if (!graph.hasEdge(key)) graph.addEdgeWithKey(key, source, target, { ...liveAttrs })
+  }
+  return true
 }
 
 /** What one request reads: the view, the block its answer carries, and the view's baselines. */
@@ -290,21 +346,26 @@ function layerBaseline(entry: RefLayerEntry): SourceBaseline | undefined {
 
 /**
  * The view a request on this layer reads, resolved once at the request's start:
- * the last composed view while the live graph has not changed since, otherwise a
- * fresh compose. The caller holds the returned object for the whole request, so
- * every step reads one runtime state however many times it awaits.
+ * the kept view, brought up to date with the live graph when no other request holds
+ * it, otherwise a fresh compose. The caller reads one runtime state, however many
+ * times it awaits, for as long as it holds `lease`; without one, for good.
  */
-export function resolveView(registry: RefRegistry, entry: RefLayerEntry, live: NeatGraph): RefView {
+export function resolveView(registry: RefRegistry, entry: RefLayerEntry, live: NeatGraph, lease?: ViewLease): RefView {
   const layer = entry.layer
   if (!layer) throw new Error(`ref ${entry.key} has no built layer`)
   registry.touch(entry)
   const mutation = mutationCount(live)
   let view = entry.view
   if (!view || view.live !== live || view.mutation !== mutation) {
-    const composed = composeView(layer.graph, live, entry.repository)
-    view = { graph: composed.graph, live, mutation, hiddenRuntimeEdges: composed.hiddenRuntimeEdges }
-    entry.view = view
+    if (view && view.live === live && view.holders === 0 && catchUp(view, layer.graph, live, entry.repository)) {
+      view.mutation = mutation
+    } else {
+      const composed = composeView(layer.graph, live, entry.repository)
+      view = { graph: composed.graph, live, mutation: trackChanges(live), hidden: composed.hidden, holders: 0 }
+      entry.view = view
+    }
   }
+  holdView(view, lease)
   const own = layerBaseline(entry)
   const sourceBaselines = [
     ...readSourceBaselines(live).filter((b) => b.repository !== entry.repository),
@@ -314,7 +375,7 @@ export function resolveView(registry: RefRegistry, entry: RefLayerEntry, live: N
     graph: view.graph,
     ref: {
       key: entry.key,
-      hiddenRuntimeEdges: view.hiddenRuntimeEdges,
+      hiddenRuntimeEdges: view.hidden.size,
       ...(entry.status === 'incomplete'
         ? { extractionErrors: layer.extractionErrors, skippedFiles: layer.skippedFiles }
         : {}),

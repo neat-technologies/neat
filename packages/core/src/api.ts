@@ -79,7 +79,7 @@ import { DEFAULT_PROJECT } from './graph.js'
 import { extractFromDirectory } from './extract.js'
 import { readSourceBaselines, type SourceBaseline } from './extract/source-baseline.js'
 import { requestStaticLayer, resolveView, type BuildLayerDeps, type RefView } from './extract/ref-view.js'
-import { RefRegistry } from './ref-registry.js'
+import { RefRegistry, ViewLease } from './ref-registry.js'
 import { readExtractionHealth, extractionHealthPathFor } from './extract/errors.js'
 import { readErrorEventById, readErrorEvents, readStaleEvents } from './ingest.js'
 import { buildFeed, parseFeedQuery } from './feed.js'
@@ -513,6 +513,24 @@ const REF_ERRORS: Record<RefErrorCode, { status: 404 | 409; error: string }> = {
   ref_ambiguous: { status: 409, error: 'ref names more than one repository' },
 }
 
+// The views a request reads, held until its answer is serialised (ref-views.md §5.2).
+// A request that ends without the hooks leaves its views held, so they are copied again,
+// never written under a reader.
+const leases = new WeakMap<FastifyRequest, ViewLease>()
+
+function leaseOf(req: FastifyRequest): ViewLease {
+  let lease = leases.get(req)
+  if (!lease) {
+    lease = new ViewLease()
+    leases.set(req, lease)
+  }
+  return lease
+}
+
+function releaseViews(req: FastifyRequest): void {
+  leases.get(req)?.release()
+}
+
 // A read that names a ref is answered from that ref or refused with a fixed
 // code. It is never answered from the live graph instead.
 async function resolveRead(
@@ -538,7 +556,7 @@ async function resolveRead(
     return null
   }
   if (mode === 'resolve') return { ...ref, env: resolved.env }
-  const narrowed = envView(ref.graph, resolved.env)
+  const narrowed = envView(ref.graph, resolved.env, leaseOf(req))
   return { ...ref, graph: narrowed.graph, env: resolved.env, otherEnvEdges: narrowed.otherEnvEdges }
 }
 
@@ -569,7 +587,7 @@ function resolveRef(
   const entry = found.entry
   if (entry.status === 'building') return refuse('ref_building')
   if (entry.status === 'failed' || !entry.layer) return refuse('ref_failed', entry.error)
-  const view = resolveView(refs, entry, proj.graph)
+  const view = resolveView(refs, entry, proj.graph, leaseOf(req))
   return { graph: view.graph, view, whole: view.graph }
 }
 
@@ -2801,6 +2819,14 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
       return payload
     })
   }
+
+  // The answer is a string by now, so the views it was read from can be brought up to
+  // date for the next request (ref-views.md §5.2). onResponse covers a reply that sent nothing.
+  app.addHook('onSend', async (req, _reply, payload) => {
+    releaseViews(req)
+    return payload
+  })
+  app.addHook('onResponse', async (req) => releaseViews(req))
 
   // Debug mode (#878, debug-recorder.ts): while `neat debug on` holds, each
   // query this daemon answers becomes one row in ~/.neat/debug/events.ndjson.

@@ -65,7 +65,9 @@ On main, the defaults are 4 layers per project and a 30-minute TTL (packages/cor
    - A static-owned node the ref lacks is never added.
    - A runtime edge is added only when both endpoints are in the view.
 2. **Freshness.**
-   - A request resolves its view once, at its start: the cached view if the live graph's mutation counter equals the value at compose, otherwise a fresh compose (1–3 ms single-repo, 20 ms at 12k nodes over two repos *(one run)*).
+   - A request resolves its view once, at its start: the kept view if the live graph's mutation counter equals the value it was last current at; else the kept view brought up to date (below); else a fresh compose (1–3 ms single-repo, 20 ms at 12k nodes over two repos *(one run)*).
+   - **Brought up to date, never reused stale (#2079).** Ingest rewrites an edge's counts on every span, so under live traffic the counter moves between nearly every two reads. The graph journals which nodes and edges changed (`changesSince`, `ref-registry.ts`), and those alone are applied to the kept view, which then equals a fresh compose, order included. A change the journal can't replay (a node added or dropped, a static edge changed, one of two parallel edges dropped, a bulk change) composes afresh.
+   - **A view a request is reading is never written.** A request holds its views until its answer is serialised (`ViewLease`). A kept view another request holds is left to it, and the new request gets a fresh compose, which is kept in its place. A caller that takes a view with no lease holds it for good.
    - **Every step of that request reads the same view object, across awaits. Nothing recomposes mid-request.**
    - A view is never built from runtime older than its request's start.
    - Only static layers are retained. A view lives while a request holds it or until it's replaced.

@@ -305,11 +305,16 @@ describe('the schemas pin the rules (evidence-line.md §1, §4)', () => {
 describe('the evidence read counts without copying', () => {
   it('never copies the graph, where a derived read on the same project does', async () => {
     const graph = project()
-    const copy = vi.spyOn(graph, 'copy')
+    const copy = vi.spyOn(graph, 'emptyCopy')
     const app = await buildApi({ graph })
     const res = await app.inject({ method: 'GET', url: '/graph/evidence' })
     expect(res.json()).toMatchObject({ env: 'production', productionEdges: 2, otherEnvEdges: 2 })
     expect(copy).not.toHaveBeenCalled()
+    await app.inject({ method: 'GET', url: `/graph/blast-radius/${encodeURIComponent(ORDERS)}` })
+    expect(copy).toHaveBeenCalledTimes(1)
+    // The next one, after more traffic, is answered from the same copy brought up to date (#2079).
+    const key = observedEdgeId(WEB, ORDERS, EdgeType.CALLS, 'production')
+    graph.mergeEdgeAttributes(key, { callCount: 41 } as never)
     await app.inject({ method: 'GET', url: `/graph/blast-radius/${encodeURIComponent(ORDERS)}` })
     expect(copy).toHaveBeenCalledTimes(1)
   })

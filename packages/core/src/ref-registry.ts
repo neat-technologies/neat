@@ -53,21 +53,72 @@ export function parseRefKey(key: string): RefState | null {
 
 // ── the live graph's mutation counter (ref-views.md §5.2) ────────────────────
 
-const MUTATION_EVENTS = [
+// What changed, kept only for a graph some view was copied from. One entry per
+// touched node or edge, so a hot edge's thousand updates are one entry. `floor` is
+// the last change that can't be replayed onto a copy: nothing before it is answered.
+interface Journal {
+  floor: number
+  nodes: Map<string, number>
+  // `added` is when the key was last added: a copy then drops and adds it again, so
+  // its edges stay in the order the graph has them.
+  edges: Map<string, { at: number; added?: number }>
+}
+
+interface Counter {
+  count: number
+  journal?: Journal
+}
+
+const counters = new WeakMap<NeatGraph, Counter>()
+
+const UNREPLAYED_EVENTS = [
   'nodeAdded',
   'nodeDropped',
-  'edgeAdded',
-  'edgeDropped',
   'cleared',
   'edgesCleared',
   'attributesUpdated',
-  'nodeAttributesUpdated',
-  'edgeAttributesUpdated',
   'eachNodeAttributesUpdated',
   'eachEdgeAttributesUpdated',
 ] as const
 
-const counters = new WeakMap<NeatGraph, { count: number }>()
+function resetJournal(counter: Counter): void {
+  counter.journal = { floor: counter.count, nodes: new Map(), edges: new Map() }
+}
+
+function counterOf(graph: NeatGraph): Counter {
+  const existing = counters.get(graph)
+  if (existing) return existing
+  const counter: Counter = { count: 0 }
+  for (const event of UNREPLAYED_EVENTS) {
+    graph.on(event, () => {
+      counter.count++
+      if (counter.journal) resetJournal(counter)
+    })
+  }
+  graph.on('nodeAttributesUpdated', ({ key }) => {
+    counter.count++
+    counter.journal?.nodes.set(key, counter.count)
+  })
+  graph.on('edgeAttributesUpdated', ({ key }) => {
+    counter.count++
+    const edges = counter.journal?.edges
+    if (edges) edges.set(key, { ...edges.get(key), at: counter.count })
+  })
+  graph.on('edgeDropped', ({ key }) => {
+    counter.count++
+    counter.journal?.edges.set(key, { at: counter.count })
+  })
+  graph.on('edgeAdded', ({ key }) => {
+    counter.count++
+    const edges = counter.journal?.edges
+    if (!edges) return
+    // Last in the map, as it is last in the graph.
+    edges.delete(key)
+    edges.set(key, { at: counter.count, added: counter.count })
+  })
+  counters.set(graph, counter)
+  return counter
+}
 
 /**
  * How many times `graph` has changed since this was first asked about it. A view
@@ -75,17 +126,78 @@ const counters = new WeakMap<NeatGraph, { count: number }>()
  * starts on the first call, which listens to the graph and writes nothing to it.
  */
 export function mutationCount(graph: NeatGraph): number {
-  let counter = counters.get(graph)
-  if (!counter) {
-    const fresh = { count: 0 }
-    const bump = (): void => {
-      fresh.count++
-    }
-    for (const event of MUTATION_EVENTS) graph.on(event, bump)
-    counters.set(graph, fresh)
-    counter = fresh
-  }
+  return counterOf(graph).count
+}
+
+/** The count, for a copy made now that `changesSince` will bring up to date later. */
+export function trackChanges(graph: NeatGraph): number {
+  const counter = counterOf(graph)
+  if (!counter.journal) resetJournal(counter)
   return counter.count
+}
+
+export interface GraphChanges {
+  nodes: string[]
+  /** In the order the graph added them. `readded`: added since, so a copy adds it anew. */
+  edges: Array<{ key: string; readded: boolean }>
+}
+
+/**
+ * The nodes whose attributes changed and the edges added, dropped or changed since
+ * `count`, a count `trackChanges` gave. Null when they can't be replayed onto a copy
+ * made then (a node came or went, a bulk change), or are so many that copying is cheaper.
+ */
+export function changesSince(graph: NeatGraph, count: number): GraphChanges | null {
+  const counter = counterOf(graph)
+  const journal = counter.journal
+  if (!journal || count < journal.floor) return null
+  const nodes: string[] = []
+  const edges: GraphChanges['edges'] = []
+  for (const [key, at] of journal.nodes) if (at > count) nodes.push(key)
+  for (const [key, e] of journal.edges) if (e.at > count) edges.push({ key, readded: (e.added ?? 0) > count })
+  // Edges that came and went leave their keys behind; start over before they outgrow the graph.
+  if (journal.edges.size > 2 * graph.size + 1000) resetJournal(counter)
+  return nodes.length + edges.length > (graph.order + graph.size) / 2 ? null : { nodes, edges }
+}
+
+/**
+ * Drop an edge from a kept view. False when another edge joins the same two nodes: the
+ * pair then keeps its place in each node's edge order, where a fresh copy would give it
+ * the remaining edge's, so the view has to be copied again.
+ */
+export function dropFromView(view: NeatGraph, key: string): boolean {
+  const [source, target] = view.extremities(key) as [string, string]
+  view.dropEdge(key)
+  return view.outEdges(source, target).length === 0
+}
+
+// ── who is reading a kept view (ref-views.md §5.2) ───────────────────────────
+
+/** A copy kept between requests. It is written only while nobody holds it. */
+export interface Kept {
+  holders: number
+}
+
+/** One request's hold on the views it reads, released once its answer is serialised. */
+export class ViewLease {
+  private readonly held = new Set<Kept>()
+
+  hold(view: Kept): void {
+    if (this.held.has(view)) return
+    this.held.add(view)
+    view.holders++
+  }
+
+  release(): void {
+    for (const view of this.held) view.holders--
+    this.held.clear()
+  }
+}
+
+/** Hold `view` for `lease`, or for good when the caller took it without one. */
+export function holdView(view: Kept, lease: ViewLease | undefined): void {
+  if (lease) lease.hold(view)
+  else view.holders = Infinity
 }
 
 // ── layers ───────────────────────────────────────────────────────────────────
@@ -98,14 +210,15 @@ export interface StaticLayer {
 }
 
 /**
- * The last view composed from a layer. It is reusable only while `live` is the
- * graph it was composed from and that graph's mutation count is still `mutation`.
+ * The view kept for a layer, current at `live`'s mutation count `mutation`. A later
+ * read brings it up to date, or replaces it when a request still holds it.
  */
-export interface ComposedView {
+export interface ComposedView extends Kept {
   graph: NeatGraph
   live: NeatGraph
   mutation: number
-  hiddenRuntimeEdges: number
+  /** The runtime edges left out because an endpoint is absent at the ref. */
+  hidden: Set<string>
 }
 
 export interface RefLayerEntry {
@@ -123,7 +236,7 @@ export interface RefLayerEntry {
   requestedAt: number
   lastReadAt: number
   pins: number
-  /** The view last composed from this layer, replaced by the next compose. */
+  /** The view kept for this layer. */
   view?: ComposedView
 }
 
