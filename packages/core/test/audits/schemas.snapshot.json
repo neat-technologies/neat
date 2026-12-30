@@ -6563,6 +6563,11 @@
             "platformName": {
               "_optional": "_string"
             },
+            "runtimeServices": {
+              "_optional": {
+                "_array": "_string"
+              }
+            },
             "service": "_string",
             "source": {
               "_optional": "_string"

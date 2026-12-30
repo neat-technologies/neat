@@ -380,6 +380,9 @@ export const FileNodeSchema = z.object({
   // this original `src/...ts` (file-awareness.md §4 / `code.original_filepath`).
   // Absent when the call site was already source-grained.
   originalPath: z.string().optional(),
+  // The services that ran this file when it belongs to another one: a workspace package's file run by an app that
+  // imports it (#2647). Runtime evidence from the file is credited to these services, not to the package.
+  runtimeServices: z.array(z.string()).max(64).optional(),
   // The hosting platform this file is the entry point for (`'cloudflare'`
   // today) — set on a Worker/Pages-Function's entry file only, mirroring
   // ServiceNode's own `platform` field. See `platformName` below.

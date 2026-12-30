@@ -301,6 +301,42 @@ export function reconcileObservedRelPath(
   return best ?? relPath
 }
 
+// The static file of ANOTHER service a runtime path names (#2647). The path is made relative to the serving
+// service, so a file outside its folder keeps its absolute form (\`Users/me/repo/packages/b/src/x.ts\`, or
+// \`app/packages/b/src/x.ts\` in an image rooted at /app). A service whose repoPath appears in it as whole segments
+// owns it if it has a static file at the tail. The longest repoPath wins (packages/b/sub over packages/b); a tie,
+// or no static file, matches nothing, and today's behaviour stands: never a guess.
+export function foreignServiceFile(
+  graph: NeatGraph,
+  servingServiceId: string,
+  relPath: string,
+): { service: string; path: string; fileNodeId: string } | undefined {
+  const p = `/${toPosix(relPath).replace(/^\/+/, '')}`
+  let best: { service: string; path: string; fileNodeId: string; rootLen: number } | undefined
+  let tie = false
+  graph.forEachNode((id, attrs) => {
+    const a = attrs as ServiceNode & { type?: string }
+    if (a.type !== NodeType.ServiceNode || id === servingServiceId) return
+    const root = toPosix(a.repoPath ?? '').replace(/^\/+|\/+$/g, '')
+    if (!root || root === '.') return
+    const idx = p.lastIndexOf(`/${root}/`)
+    if (idx === -1) return
+    const tail = p.slice(idx + root.length + 2)
+    if (!tail) return
+    const fid = fileId(a.name, tail)
+    if (!graph.hasNode(fid)) return
+    const f = graph.getNodeAttributes(fid) as FileNode
+    if (f.discoveredVia === 'otel') return
+    if (!best || root.length > best.rootLen) {
+      best = { service: a.name, path: tail, fileNodeId: fid, rootLen: root.length }
+      tie = false
+    } else if (root.length === best.rootLen) tie = true
+  })
+  if (!best || tie) return undefined
+  const { rootLen: _r, ...hit } = best
+  return hit
+}
+
 // Ensure the FileNode for an observed call site and the owning service's
 // OBSERVED `CONTAINS` edge both exist, returning the FileNode id so the caller
 // can originate the relationship from it (file-awareness.md §1–2 + §4). The
@@ -333,6 +369,23 @@ export function ensureObservedFileNode(
       : serviceName
   const relPath = reconcileObservedRelPath(graph, canonicalService, callSite.relPath)
   const fileNodeId = fileId(canonicalService, relPath)
+  // A file of another workspace package the service ran (#2647): land on that package's file the extractor already
+  // has, and record the running service on it, rather than minting a duplicate under this service keyed by the
+  // absolute path. Only when this service has no static file of its own here.
+  const own = graph.hasNode(fileNodeId) ? (graph.getNodeAttributes(fileNodeId) as FileNode) : undefined
+  if (!own || own.discoveredVia === 'otel') {
+    const foreign = foreignServiceFile(graph, serviceNodeId, callSite.relPath)
+    if (foreign) {
+      const f = graph.getNodeAttributes(foreign.fileNodeId) as FileNode
+      const ran = new Set(f.runtimeServices ?? [])
+      if (!ran.has(serviceNodeId) && ran.size < 64) {
+        ran.add(serviceNodeId)
+        graph.mergeNodeAttributes(foreign.fileNodeId, { runtimeServices: [...ran].sort() } as Partial<FileNode>)
+      }
+      addRuntimePlane(graph, foreign.fileNodeId, via)
+      return landObservedSymbol(graph, foreign.fileNodeId, foreign.service, foreign.path, callSite, true, via)
+    }
+  }
   if (!graph.hasNode(fileNodeId)) {
     const language = languageForExt(relPath)
     const node: FileNode = {
