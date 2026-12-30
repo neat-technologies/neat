@@ -128,6 +128,10 @@ export const ServiceNodeSchema = z.object({
   // growth (ADR-031), absent on a non-k8s or healthy service.
   observedDeployContext: ObservedDeployContextSchema.optional(),
   repoPath: z.string().optional(),
+  // Where the repo root sits in the paths this service's spans report (`/app` when its own files arrive as
+  // `/app/<repoPath>/...`), learned at ingest from a span of its own file. Lets ingest tell a file of another
+  // workspace package the service ran from a same-named folder elsewhere on the machine (#2647).
+  deployedRepoRoot: z.string().max(1024).optional(),
   owner: z.string().optional(),
   dependencies: z.record(z.string(), z.string()).optional(),
   // How completely the service's resolved dependencies are known (ADR-274,

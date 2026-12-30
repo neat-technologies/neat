@@ -88,6 +88,8 @@ export function relPathForRuntimeFile(
   filepath: string,
   serviceNode?: ServiceNode,
   scanPath?: string,
+  // Set to where the repo root sits in this path, when the service's own root anchored it (#2647).
+  learned?: { deployedRepoRoot?: string },
 ): string | null {
   let p = toPosix(filepath).replace(/^file:\/\//, '')
   // When ingest knows the absolute scan root, the service's absolute root is
@@ -98,14 +100,20 @@ export function relPathForRuntimeFile(
   if (scanPath && scanPath.length > 0) {
     const absRoot = toPosix(path.resolve(scanPath, serviceNode?.repoPath ?? ''))
     const anchor = absRoot.endsWith('/') ? absRoot : `${absRoot}/`
-    if (p.startsWith(anchor)) return p.slice(anchor.length)
+    if (p.startsWith(anchor)) {
+      if (learned) learned.deployedRepoRoot = toPosix(path.resolve(scanPath)).replace(/\/+$/, '')
+      return p.slice(anchor.length)
+    }
   }
   const root = serviceNode?.repoPath
   if (root && root !== '.' && root.length > 0) {
     const rootPosix = toPosix(root)
     const anchor = `/${rootPosix}/`
     const idx = p.lastIndexOf(anchor)
-    if (idx !== -1) return p.slice(idx + anchor.length)
+    if (idx !== -1) {
+      if (learned && !p.slice(0, idx + 1).includes('/node_modules/')) learned.deployedRepoRoot = p.slice(0, idx)
+      return p.slice(idx + anchor.length)
+    }
     const base = rootPosix.split('/').filter(Boolean).pop()
     if (base) {
       const baseAnchor = `/${base}/`
@@ -124,6 +132,8 @@ export function relPathForRuntimeFile(
 // FileNode through the same primitives below.
 export interface CallSite {
   relPath: string
+  // Where the repo root sits in this span's paths, when the service's own root anchored it (#2647).
+  deployedRepoRoot?: string
   line?: number
   fn?: string
   // The service-relative dist path the call site was captured on, when ingest
@@ -228,7 +238,8 @@ export function callSiteFromSpan(
     effectivePath = resolved.filepath
     if (resolved.line !== undefined) line = resolved.line
   }
-  const relPath = relPathForRuntimeFile(effectivePath, serviceNode, scanPath)
+  const learned: { deployedRepoRoot?: string } = {}
+  const relPath = relPathForRuntimeFile(effectivePath, serviceNode, scanPath, learned)
   if (!relPath) return null
   // A compiled `dist/...js` call site that didn't resolve through a map keeps
   // the (honest) dist path. Surface the absence once per service so the
@@ -251,6 +262,7 @@ export function callSiteFromSpan(
     ...(line !== undefined ? { line } : {}),
     ...(fn ? { fn } : {}),
     ...(originalRelPath && originalRelPath !== relPath ? { originalRelPath } : {}),
+    ...(learned.deployedRepoRoot !== undefined ? { deployedRepoRoot: learned.deployedRepoRoot } : {}),
   }
 }
 
@@ -312,6 +324,9 @@ export function foreignServiceFile(
   relPath: string,
 ): { service: string; path: string; fileNodeId: string } | undefined {
   const p = `/${toPosix(relPath).replace(/^\/+/, '')}`
+  // Where the repo root sits in the serving service's own paths, when ingest has learned it.
+  const serving = graph.hasNode(servingServiceId) ? (graph.getNodeAttributes(servingServiceId) as ServiceNode) : undefined
+  const known = serving?.deployedRepoRoot
   let best: { service: string; path: string; fileNodeId: string; rootLen: number } | undefined
   let tie = false
   graph.forEachNode((id, attrs) => {
@@ -323,6 +338,11 @@ export function foreignServiceFile(
     if (idx === -1) return
     const tail = p.slice(idx + root.length + 2)
     if (!tail) return
+    // A published package is never a workspace file, whatever its folder is called.
+    if (p.slice(0, idx + 1).includes('/node_modules/') || tail.includes('node_modules/')) return
+    // Anchor on the serving service's deployed repo root when known; without it, a one-segment root (`utils`, `app`)
+    // is too easy to find by accident, so it is refused.
+    if (known !== undefined ? p.slice(0, idx) !== known : !root.includes('/')) return
     const fid = fileId(a.name, tail)
     if (!graph.hasNode(fid)) return
     const f = graph.getNodeAttributes(fid) as FileNode
@@ -372,6 +392,12 @@ export function ensureObservedFileNode(
   // A file of another workspace package the service ran (#2647): land on that package's file the extractor already
   // has, and record the running service on it, rather than minting a duplicate under this service keyed by the
   // absolute path. Only when this service has no static file of its own here.
+  if (callSite.deployedRepoRoot !== undefined && graph.hasNode(serviceNodeId)) {
+    const svc = graph.getNodeAttributes(serviceNodeId) as ServiceNode
+    if (svc.type === NodeType.ServiceNode && svc.deployedRepoRoot !== callSite.deployedRepoRoot) {
+      graph.mergeNodeAttributes(serviceNodeId, { deployedRepoRoot: callSite.deployedRepoRoot } as Partial<ServiceNode>)
+    }
+  }
   const own = graph.hasNode(fileNodeId) ? (graph.getNodeAttributes(fileNodeId) as FileNode) : undefined
   if (!own || own.discoveredVia === 'otel') {
     const foreign = foreignServiceFile(graph, serviceNodeId, callSite.relPath)
@@ -383,6 +409,14 @@ export function ensureObservedFileNode(
         graph.mergeNodeAttributes(foreign.fileNodeId, { runtimeServices: [...ran].sort() } as Partial<FileNode>)
       }
       addRuntimePlane(graph, foreign.fileNodeId, via)
+      // The link traversals follow from the running service into what that code did (root cause, blast radius,
+      // observed dependencies). `ran` keeps it from ever reading as ownership: the package owns its file.
+      const ranId = makeObservedEdgeId(EdgeType.CONTAINS, serviceNodeId, foreign.fileNodeId)
+      if (!graph.hasEdge(ranId)) {
+        graph.addEdgeWithKey(ranId, serviceNodeId, foreign.fileNodeId, {
+          id: ranId, source: serviceNodeId, target: foreign.fileNodeId, type: EdgeType.CONTAINS, provenance: Provenance.OBSERVED, ran: true,
+        } as GraphEdge)
+      }
       return landObservedSymbol(graph, foreign.fileNodeId, foreign.service, foreign.path, callSite, true, via)
     }
   }

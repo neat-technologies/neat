@@ -287,6 +287,9 @@ export const GraphEdgeSchema = z.object({
   target: z.string(),
   type: EdgeTypeSchema,
   provenance: ProvenanceSchema,
+  // On an OBSERVED CONTAINS from a service to a file of another workspace package that the service ran (#2647):
+  // traversals follow it from the service into what that code did, but it never makes the service the file's owner.
+  ran: z.literal(true).optional(),
   confidence: z.number().min(0).max(1).optional(),
   lastObserved: z.string().datetime().optional(),
   callCount: z.number().int().nonnegative().optional(),

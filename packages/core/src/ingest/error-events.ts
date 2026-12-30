@@ -22,6 +22,7 @@ import {
 import {
   type CallSite,
   callSiteFromSpan,
+  foreignServiceFile,
   landObservedSymbol,
   reconcileObservedRelPath,
   relPathForRuntimeFile,
@@ -230,6 +231,19 @@ export function landIncidentCallSite(
   const recovered = !trusted
   if (graph) {
     const fusedFileId = fileId(canonicalService, relPath)
+    // A file of another workspace package the service ran lands on that package's file, as OBSERVED edges do
+    // (ensureObservedFileNode, #2647), so the incident and the edges name the same node.
+    const own = graph.hasNode(fusedFileId) ? (graph.getNodeAttributes(fusedFileId) as { discoveredVia?: string }) : undefined
+    if (!own || own.discoveredVia === 'otel') {
+      const foreign = foreignServiceFile(graph, resolveFusedServiceId(graph, span.service, span.env), callSite.relPath)
+      if (foreign) {
+        const node = landObservedSymbol(graph, foreign.fileNodeId, foreign.service, foreign.path, { ...callSite, relPath: foreign.path }, false)
+        return {
+          affectedNode: node,
+          ...(recovered ? { codeFilepath: foreign.path, ...(callSite.line !== undefined ? { codeLineno: callSite.line } : {}) } : {}),
+        }
+      }
+    }
     if (graph.hasNode(fusedFileId)) {
       const node = landObservedSymbol(
         graph,

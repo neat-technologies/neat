@@ -149,7 +149,7 @@ export function resolveOwningService(
   if (attrs.type === NodeType.FileNode || attrs.type === NodeType.SymbolNode || attrs.type === NodeType.RouteNode) {
     for (const edgeId of graph.inboundEdges(nodeId)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-      if (e.type !== EdgeType.CONTAINS) continue
+      if (e.type !== EdgeType.CONTAINS || e.ran) continue
       const owner = graph.getNodeAttributes(e.source) as GraphNode
       if (owner.type === NodeType.ServiceNode) {
         return { id: e.source, svc: owner as ServiceNode }
@@ -2185,7 +2185,7 @@ function ownerViaContains(graph: NeatGraph, id: string): string | undefined {
   if (!graph.hasNode(id)) return undefined
   for (const eid of graph.inboundEdges(id)) {
     const e = graph.getEdgeAttributes(eid) as GraphEdge
-    if (e.type === EdgeType.CONTAINS) return e.source
+    if (e.type === EdgeType.CONTAINS && !e.ran) return e.source
   }
   return undefined
 }

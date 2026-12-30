@@ -131,7 +131,7 @@ export function selectFlows(input: SelectionInput): Selection {
     if (!project.hasNode(id)) continue
     const inbound = project.inboundEdges(id).map((e) => project.getEdgeAttributes(e) as GraphEdge)
     if (inbound.every((e) => e.type === EdgeType.CONTAINS)) {
-      const owner = inbound.find((e) => project.getNodeAttributes(e.source).type === NodeType.ServiceNode)
+      const owner = inbound.find((e) => !e.ran && project.getNodeAttributes(e.source).type === NodeType.ServiceNode)
       if (owner) orphanServices.add(owner.source)
     }
   }
