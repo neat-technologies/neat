@@ -279,7 +279,7 @@ On main, there is no `@neat.is/instrumenter` package; `@neat.is/core` holds the 
 
 ## ADR-084 — LLM usage policy: validator + offline curator, not author
 
-**Status:** Accepted. Lands in v0.5.0. Use case 1 is superseded by ADR-086 §3.
+**Status:** Accepted. Lands in v0.5.0. Use case 1 is superseded by ADR-086 §3. The ban on LLMs on user-facing and daemon paths is superseded by ADR-332.
 **Contract:** `docs/contracts/llm-policy.md`.
 
 ### Context
@@ -335,7 +335,7 @@ NEAT's engineering attention concentrates on the OTel substrate. Specifically:
 
 ## ADR-086 — Agent-driven extension: NEAT exposes surgical tools, the agent reasons
 
-**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. The dashboard named in §5 was removed with the local web UI (ADR-289).
+**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. §1 (NEAT holds no LLM key) is superseded by ADR-332. The dashboard named in §5 was removed with the local web UI (ADR-289).
 **Contracts:** `docs/contracts/extend-skill.md`, `docs/contracts/llm-policy.md`, `docs/contracts/package-split.md`.
 
 ### Context
@@ -8410,3 +8410,34 @@ FastAPI and Flask are not decided here. A router reached at two prefixes there k
 - A router mounted twice is called at both paths in the sandbox, so those runs take longer, and one bug in it can be reported once per path.
 - A path the app serves and its OpenAPI file doesn't list is now reported as undeclared, which can block a repo that has that rule on.
 - Two routers built under one name in one file can't be told apart, so mounted at two paths their routes stay as declared and the gap is recorded.
+
+## ADR-332: AI may block a pull request on the gate's result or on proof it shows
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-29. Supersedes ADR-086 §1 and the part of ADR-084 that keeps LLMs off user-facing and daemon paths. The offline registry refresh (ADR-084) and the confirmation step of the extend tools (ADR-086) stay.
+
+### Contracts
+
+`llm-policy.md`.
+
+### Context
+
+README, `direction.md` and `llm-policy.md` said there was no LLM anywhere in the product: NEAT held no model key, and no model took part in a verdict. An agent that sets up and runs a customer's app is a model inside the product, so the rule and the product disagreed.
+
+Asked whether AI alone may block, Deniz answered:
+
+> ai can block a pull request / but itll use the neat harness's decisions to block it. / for example: an agent is running thru recon, the code doesnt pass the gate, itll block the pr. / or, for example, only an AI finds a weird edge case and it finds proof for it via CVE, docs or wtv then itll block it itself.
+
+### Decision
+
+1. **The no-LLM rule is dropped.** AI may take part in NEAT, including in deciding whether a change passes, and NEAT may run a model itself.
+2. **AI may block a pull request on the gate's own result.** An agent runs Recon, the change doesn't pass the gate, and the pull request is blocked.
+3. **AI may block by itself only with proof:** a CVE or other advisory, documentation, or a reproduction. The proof is shown on the pull request.
+4. **No proof, no block.**
+
+### Consequences
+
+- The sentence "No LLM anywhere in the product" leaves README and `direction.md`, and `llm-policy.md` states the rule above.
+- No code changes with this ADR. Blocking by an agent, and showing its proof on the pull request, still have to be built.
+- `ask` and the other queries that are deterministic today stay as they are. This ADR doesn't require a model in them.
