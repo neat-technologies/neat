@@ -53,7 +53,7 @@ export interface PlanUnplaced {
 export interface StartPathEdit {
   // framework-hook: a new file (ADR-335), `before` is `(none)`; next-config:
   // `@neat.is/otel-node` added to next.config's serverExternalPackages.
-  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line' | 'procfile-line' | 'service-map' | 'framework-hook' | 'next-config'
+  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line' | 'procfile-line' | 'service-map' | 'framework-hook' | 'next-config' | 'hook-insert'
   file: string
   // Human locator: `scripts.start`, `targets.serve.options.runtimeArgs`, `CMD (line 23)`.
   where: string
@@ -64,6 +64,8 @@ export interface StartPathEdit {
   jsonPath?: string[]
   // dockerfile-line, procfile-line: 1-based line number.
   line?: number
+  // next-config: the package names the edit adds to serverExternalPackages, in order.
+  packages?: string[]
 }
 
 export interface StartPathRef {

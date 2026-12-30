@@ -253,6 +253,62 @@ export function countStatusCode(
   return counts
 }
 
+// One request counts once on its route (otel-ingest.md). Next.js reports one request with several spans that each
+// name its route: behind proxy.ts an outer SERVER span with the concrete path, an inner SERVER span with the
+// template, and a middleware span with the method and path; and once `http` is required after the SDK starts, the
+// http instrumentation wraps Next's SERVER span in one of its own. They are joined, per trace and route, only where
+// Next is involved, so two real requests are never merged:
+//  - parent and child, when either is a Next span (`next.span_type`);
+//  - two children of one parent, only when one is Next's middleware span (`Middleware.execute`), which never
+//    stands for a request of its own.
+// Two requests that share a parent and neither is middleware (a client retrying inside one span) both count.
+// Kept per graph and bounded; the order spans arrive in doesn't matter.
+const COUNTED_REQUEST_IDS_LIMIT = 20_000
+
+interface CountedSpan {
+  next: boolean
+  middleware: boolean
+}
+interface CountedRequests {
+  // trace+route+spanId of each counted span.
+  spans: Map<string, CountedSpan>
+  // trace+route+parentSpanId to the counted spans under it.
+  children: Map<string, CountedSpan[]>
+}
+const countedRequests = new WeakMap<NeatGraph, CountedRequests>()
+
+function bounded<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > COUNTED_REQUEST_IDS_LIMIT) map.delete(map.keys().next().value!)
+}
+
+export function firstSpanOfRequest(
+  graph: NeatGraph,
+  span: Pick<ParsedSpan, 'traceId' | 'spanId' | 'parentSpanId' | 'attributes'>,
+  routeNodeId: string,
+): boolean {
+  if (!span.traceId || !span.spanId) return true
+  let seen = countedRequests.get(graph)
+  if (!seen) {
+    seen = { spans: new Map(), children: new Map() }
+    countedRequests.set(graph, seen)
+  }
+  const key = (id: string): string => `${span.traceId}\u0000${routeNodeId}\u0000${id}`
+  const type = span.attributes['next.span_type']
+  const me: CountedSpan = { next: typeof type === 'string', middleware: type === 'Middleware.execute' }
+  const parent = span.parentSpanId ? seen.spans.get(key(span.parentSpanId)) : undefined
+  const children = seen.children.get(key(span.spanId)) ?? []
+  const siblings = span.parentSpanId ? (seen.children.get(key(span.parentSpanId)) ?? []) : []
+  const repeat =
+    (parent !== undefined && (me.next || parent.next)) ||
+    children.some((c) => me.next || c.next) ||
+    siblings.some((c) => me.middleware || c.middleware)
+  bounded(seen.spans, key(span.spanId), me)
+  if (span.parentSpanId) bounded(seen.children, key(span.parentSpanId), [...siblings, me])
+  return !repeat
+}
+
 /** Returns the route the served request matched, for the sequence ledger (recon-flows.md section 2). */
 export function ingestServerRoute(s: SpanIngest): string | undefined {
   const { ctx, span, ts, isError, durationMs, errorDetail, callSiteEvidence } = s
@@ -295,6 +351,8 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
     } else if (routeNodeId) {
       fillObservedRouteLocation(ctx.graph, routeNodeId, callSiteEvidence)
     }
+    // A second span of a request already counted on this route adds nothing (one request counts once).
+    if (routeNodeId && !firstSpanOfRequest(ctx.graph, span, routeNodeId)) return undefined
     if (routeNodeId) {
       const routeSvc = (ctx.graph.getNodeAttributes(routeNodeId) as RouteNode).service
       const up = upsertObservedEdge(ctx.graph, EdgeType.CONTAINS, serviceId(routeSvc), routeNodeId, ts, isError, { durationMs, errorDetail, env: s.env })

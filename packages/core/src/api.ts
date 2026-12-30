@@ -134,7 +134,7 @@ import { scanDiffLocal } from './security-diff.js'
 import { classify } from './security/fix-plan.js'
 import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './connectors/status.js'
 import { listHostedConnectorStatus } from './connectors/hosted.js'
-import { runConnectorPoll } from './connectors/index.js'
+import { pollRunningConnector, runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
 import { otlpLimits } from './otlp-limits.js'
 import { buildRegistration } from './connectors/registry.js'
@@ -317,6 +317,8 @@ export interface BuildApiOptions {
   // Defaults to runConnectorPoll; tests inject a stub so the trigger's wiring
   // is verifiable without a live provider round-trip.
   runPoll?: typeof runConnectorPoll
+  // How long POST /connectors/:id/poll waits for a running loop's tick in progress (#2637). Tests shorten it.
+  manualPollWaitMs?: number
   // §6 (project-identity.md) — the `neat-binding` line this daemon stamps on
   // every response ("project=<name> (<id>) · binding=<local|hosted@org> ·
   // daemon=<endpoint|pid:port>"). The daemon computes it (daemon-binding.ts,
@@ -652,6 +654,7 @@ interface RouteContext {
   // #871 — the poll executor the manual trigger runs; defaults to
   // runConnectorPoll, overridable for tests.
   runPoll: typeof runConnectorPoll
+  manualPollWaitMs?: number
 }
 
 // ADR-302: on a durable hosted tenant a graph write is acknowledged only once the
@@ -1257,6 +1260,22 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       const entry = entries.find((e) => e.id === id)
       if (!entry) {
         return reply.code(404).send({ error: 'connector not found', id, project: proj.name })
+      }
+      // The running loop's connector, with its baselines and its window (#2637). A fresh connector would start
+      // from nothing, so one that keeps counts between polls could only ever report a baseline.
+      const running = pollRunningConnector(proj.name, id, ctx.manualPollWaitMs)
+      if (running) {
+        const tick = await running
+        if (tick.outcome === 'busy') {
+          return reply.code(504).send({
+            id,
+            outcome: 'busy',
+            error: 'a poll of this connector is still reading and did not finish in time, so this one was not run; try again shortly',
+            status: getConnectorStatus(id),
+          })
+        }
+        if (tick.outcome === 'error') return reply.code(502).send({ id, outcome: 'error', error: tick.error, status: getConnectorStatus(id) })
+        return { id, outcome: 'ok', signalsLastPoll: tick.signalCount, status: getConnectorStatus(id) }
       }
       const built = buildRegistration(entry, proj.graph, process.env)
       if (!built.ok) {
@@ -2936,6 +2955,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     reconExplore,
     ...(graphCommit ? { graphCommit } : {}),
     runPoll: opts.runPoll ?? runConnectorPoll,
+    ...(opts.manualPollWaitMs !== undefined ? { manualPollWaitMs: opts.manualPollWaitMs } : {}),
   }
 
   // Daemon-wide /health (issue #343). Per ADR-049 the daemon is the unit of

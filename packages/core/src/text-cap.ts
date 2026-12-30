@@ -11,7 +11,7 @@ const NOTE_ROOM = 96
 /** Attributes ingest names, addresses, places or classifies something by. They are never cut. */
 export const IDENTITY_KEYS: ReadonlySet<string> = new Set([
   'service.name', 'k8s.namespace.name', 'deployment.environment.name', 'deployment.environment', 'namespace', 'component',
-  'session.id', 'next.span_name',
+  'session.id', 'next.span_name', 'next.span_type',
   'http.route', 'http.target', 'http.url', 'url.full', 'url.path', 'http.method', 'http.request.method',
   'http.request.header.upgrade', 'http.status_code', 'http.response.status_code',
   'server.address', 'server.port', 'net.host.name', 'net.peer.name', 'net.peer.port', 'net.transport', 'network.transport',
