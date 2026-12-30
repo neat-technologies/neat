@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { javascriptInstaller } from '../src/installers/index.js'
+import { attachPackageRange } from '../src/installers/javascript.js'
 import { addServerExternal, hookBlock, hookInsertPoint, nextHookSupport, renderNextHook, spliceHookBlock } from '../src/installers/next-hook.js'
 import { startPathNextSteps } from '../src/installers/node-start-path.js'
 
@@ -314,6 +315,133 @@ export const onRequestError: Instrumentation.onRequestError = async (
     // The next steps print the lines themselves, not only the reason.
     const steps = startPathNextSteps([{ ...plan.startPath!, serviceDir: root, notAttached: [] }]).join('\n')
     expect(steps).toContain("const { registerNeat } = require('@neat.is/otel-node/next')")
+  })
+
+  // Another tracer that starts outside the hook's own text (#2640 review): NEAT's provider registering first would
+  // stop it tracing, so nothing is written and the lines are printed.
+  it.each([
+    [
+      'the Sentry wizard shape, declared in package.json',
+      {
+        'package.json': { name: 'web', dependencies: { next: '^16.5.3', '@sentry/nextjs': '^9.0.0' } },
+        'instrumentation.ts': "export async function register() {\n  if (process.env.NEXT_RUNTIME === 'nodejs') {\n    await import('./sentry.server.config')\n  }\n}\n",
+        'sentry.server.config.ts': "import * as Sentry from '@sentry/nextjs'\nSentry.init({ dsn: process.env.SENTRY_DSN })\n",
+      },
+      /declares @sentry\/nextjs/,
+    ],
+    [
+      'the Sentry wizard shape, declared at the workspace root only',
+      {
+        'instrumentation.ts': "export async function register() {\n  if (process.env.NEXT_RUNTIME === 'nodejs') {\n    await import('./sentry.server.config')\n  }\n}\n",
+        'sentry.server.config.ts': "import * as Sentry from '@sentry/nextjs'\nSentry.init({ dsn: process.env.SENTRY_DSN })\n",
+      },
+      /loads sentry\.server\.config\.ts, which starts @sentry\/nextjs/,
+    ],
+    [
+      'an ./otel module that starts its own SDK',
+      {
+        'instrumentation.ts': "import { startOtel } from './otel'\nexport function register() {\n  startOtel()\n}\n",
+        'otel/index.ts': "import { NodeSDK } from '@opentelemetry/sdk-node'\nexport function startOtel() { new NodeSDK({}).start() }\n",
+      },
+      /loads otel\/index\.ts, which starts @opentelemetry\/sdk-node/,
+    ],
+  ])('%s: nothing written, lines printed', async (_name, files, reason) => {
+    const root = await tree(app(files as Record<string, string | object>))
+    const before = await snapshot(root)
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.startUnplaced).toBeDefined()
+    expect(plan.startPath?.unplaced[0]?.reason).toMatch(reason)
+    expect(plan.startPath?.unplaced[0]?.command).toContain("require('@neat.is/otel-node/next')")
+    expect((await javascriptInstaller.apply(plan)).outcome).toBe('start-unplaced')
+    expect(await snapshot(root)).toEqual(before)
+  })
+
+  it('a hand-written reporter that only names SENTRY_DSN is no tracer: NEAT still adds its block', async () => {
+    const root = await tree(
+      app({
+        'instrumentation.ts': "import { report } from './lib/report'\nexport async function register() {\n  report('up')\n}\n",
+        'lib/report.ts': "const dsn = process.env.SENTRY_DSN\nexport function report(m: string) { if (dsn) void fetch(dsn, { method: 'POST', body: m }) }\n",
+      }),
+    )
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.startUnplaced).toBeUndefined()
+    expect(plan.startPath?.edits.map((e) => e.kind)).toContain('hook-insert')
+  })
+
+  // A driver Next bundles never passes through NEAT's hooks, so its calls go unseen (postgres.js through a
+  // transpiled workspace package gave no spans until it was external).
+  it('keeps the traced packages the app and its workspace packages use out of the bundle, and only those', async () => {
+    const root = await tree(
+      app({
+        'package.json': {
+          name: 'web',
+          dependencies: { next: '^16.5.3', '@mono/db': 'workspace:*', pg: '^8.13.1', 'drizzle-orm': '^0.38.3', stripe: '^17.0.0' },
+        },
+        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { postgres: '^3.4.7', ioredis: '^5.4.0' } },
+        'node_modules/next/package.json': { name: 'next', version: '16.5.3' },
+        'node_modules/next/dist/lib/server-external-packages.jsonc': '[\n  // Next keeps these external itself\n  "pg",\n  "@prisma/client"\n]\n',
+      }),
+    )
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    const config = plan.startPath?.edits.find((e) => e.kind === 'next-config')
+    expect(config?.packages).toEqual(['@neat.is/otel-node', 'ioredis', 'postgres'])
+    expect(config?.after).toBe("serverExternalPackages: ['@neat.is/otel-node', 'ioredis', 'postgres'],")
+    // Only a workspace package declares them, so the app gets them too, at that package's range (webpack keeps a
+    // package external only when it resolves from the app).
+    expect(plan.dependencyEdits.filter((d) => d.name !== '@neat.is/otel-node').map((d) => [d.kind, d.name, d.version])).toEqual([
+      ['add', 'ioredis', '^5.4.0'],
+      ['add', 'postgres', '^3.4.7'],
+    ])
+    await javascriptInstaller.apply(plan)
+    expect(await read(root, 'next.config.ts')).toContain("serverExternalPackages: ['@neat.is/otel-node', 'ioredis', 'postgres'],")
+    const again = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(again.startPath?.edits).toEqual([])
+  })
+
+  it('says so when a workspace package is not installed yet, since its drivers could not be checked', async () => {
+    const root = await tree(app({ 'package.json': { name: 'web', dependencies: { next: '^16.5.3', '@mono/db': 'workspace:*' } } }))
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.warnings?.join('\n')).toMatch(/the workspace package @mono\/db isn't installed, so NEAT couldn't check whether it uses a database driver/)
+  })
+
+  it('names a custom server in one line, with the start command that traces its own routes from the first request', async () => {
+    const root = await tree(app({ 'package.json': { name: 'web', scripts: { start: 'node server.js', build: 'next build' }, dependencies: { next: '^16.5.3' } } }))
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.warnings).toEqual([
+      `${root}: \`start\` runs a custom server (server.js); its own routes are traced only once http is loaded after startup. To trace them from the first request, start it with: NODE_OPTIONS="--require @neat.is/otel-node/register" node server.js`,
+    ])
+  })
+
+  it('adds the missing traced packages to a list that already has NEAT', async () => {
+    const res = addServerExternal("module.exports = {\n  serverExternalPackages: ['@neat.is/otel-node'],\n}\n", 'next.config.js', ['@neat.is/otel-node', 'postgres'])
+    expect(res.kind).toBe('edit')
+    if (res.kind === 'edit') expect(res.after).toBe("serverExternalPackages: ['@neat.is/otel-node', 'postgres']")
+  })
+
+  it('raises an otel-node range that could resolve to a version without /next, and leaves a current or workspace one', async () => {
+    const wanted = attachPackageRange()
+    for (const [declared, raised] of [['^0.13.2', true], ['^0.14.0', true], [wanted, false], ['workspace:*', false]] as const) {
+      const root = await tree(app({ 'package.json': { name: 'web', dependencies: { next: '^16.5.3', '@neat.is/otel-node': declared } } }))
+      const plan = await javascriptInstaller.plan(root, { project: 'shop' })
+      const dep = plan.dependencyEdits.find((d) => d.name === '@neat.is/otel-node')
+      if (raised) expect(dep, declared).toMatchObject({ kind: 'upgrade', version: wanted, fromVersion: declared })
+      else expect(dep, declared).toBeUndefined()
+    }
+  })
+
+  it('keeps a CRLF hook CRLF, and edits a .mjs hook the same way', async () => {
+    const crlf = EXISTING_HOOK.replace(/\n/g, '\r\n')
+    const root = await tree(app({ 'instrumentation.ts': crlf }))
+    await javascriptInstaller.apply(await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' }))
+    const out = await read(root, 'instrumentation.ts')
+    expect(out).toContain('registerNeat')
+    expect(out.replace(/\r\n/g, '')).not.toContain('\n')
+
+    const mjs = await tree(app({ 'instrumentation.mjs': "export async function register() {\n  console.log('mine')\n}\n" }))
+    const plan = await javascriptInstaller.plan(mjs, { project: 'shop', serviceName: 'web' })
+    expect(plan.startPath?.edits.map((e) => [e.kind, path.relative(mjs, e.file)])).toContainEqual(['hook-insert', 'instrumentation.mjs'])
+    await javascriptInstaller.apply(plan)
+    expect(await read(mjs, 'instrumentation.mjs')).toMatch(/^export async function register\(\) \{\n {2}\/\/ Added by `neat init`[\s\S]*require\('@neat\.is\/otel-node\/next'\)[\s\S]*\n {2}console\.log\('mine'\)\n\}\n$/)
   })
 
   it('two hook files: nothing is written, and both are named', async () => {

@@ -32,27 +32,12 @@ import { tracingDisabled } from './gate.js'
 // `true` here.
 const REGISTERED = Symbol.for('neat.otel.registered')
 
-// Inside a Next.js server (NEXT_RUNTIME is set when the SDK starts from the app's instrumentation hook), Next makes
-// a SERVER span for every request itself. The http instrumentation would make a second one around it, and only once
-// something requires `http` after the SDK started (from then on, every request), so one request would count twice.
-// There it leaves incoming requests to Next and still traces outgoing calls (sdk-install.md, Framework hooks).
-// `disableIncomingRequestInstrumentation`, not `ignoreIncomingRequestHook`: an ignored request runs with tracing
-// suppressed, which would silence Next's own spans for it.
-export function nextServesItsOwnRequests(env: Record<string, string | undefined> = process.env): boolean {
-  return env.NEXT_RUNTIME === 'nodejs'
-}
-
-export function autoInstrumentationConfig(env: Record<string, string | undefined> = process.env): Record<string, unknown> | undefined {
-  if (!nextServesItsOwnRequests(env)) return undefined
-  return { '@opentelemetry/instrumentation-http': { disableIncomingRequestInstrumentation: true } }
-}
-
 export interface WireDeps {
   NodeSDK: new (config: { instrumentations: unknown[]; spanProcessors: unknown[] }) => {
     start: () => void
     shutdown?: () => Promise<unknown>
   }
-  getNodeAutoInstrumentations: (config?: Record<string, unknown>) => unknown
+  getNodeAutoInstrumentations: () => unknown
   trace: {
     getTracer: (name: string) => { startSpan: (name: string) => unknown }
     // Read before the SDK starts, to tell NEAT's own provider from one the app
@@ -310,7 +295,7 @@ export function wire(deps: WireDeps): void {
     // NEAT ships its own. The
     // OpenFeature hook records flag evaluations, only in apps that load the SDK.
     instrumentations: [
-      deps.getNodeAutoInstrumentations(autoInstrumentationConfig()),
+      deps.getNodeAutoInstrumentations(),
       ...fastifyInstrumentation(deps.require),
       new PostgresJsInstrumentation(),
       // mongodb 2.x / 3.0-3.2 (mongodb-core); the upstream instrumentation starts at 3.3.

@@ -253,30 +253,59 @@ export function countStatusCode(
   return counts
 }
 
-// One request counts once on its route (otel-ingest.md). A framework can report one request with several spans
-// that each name its route: Next.js behind a proxy sends an outer SERVER span with the concrete path, an inner
-// SERVER span with the template, and a middleware span with the method and path, all in one trace, the outer one
-// the parent of the other two. Spans of one request are joined by their ids: per trace and route, each counted
-// span leaves its own id and its parent's, and a span whose id or parent id is already there is the same request.
-// Two calls to the route from two client spans share neither, so each still counts. Kept per graph and bounded.
+// One request counts once on its route (otel-ingest.md). Next.js reports one request with several spans that each
+// name its route: behind proxy.ts an outer SERVER span with the concrete path, an inner SERVER span with the
+// template, and a middleware span with the method and path; and once `http` is required after the SDK starts, the
+// http instrumentation wraps Next's SERVER span in one of its own. They are joined, per trace and route, only where
+// Next is involved, so two real requests are never merged:
+//  - parent and child, when either is a Next span (`next.span_type`);
+//  - two children of one parent, only when one is Next's middleware span (`Middleware.execute`), which never
+//    stands for a request of its own.
+// Two requests that share a parent and neither is middleware (a client retrying inside one span) both count.
+// Kept per graph and bounded; the order spans arrive in doesn't matter.
 const COUNTED_REQUEST_IDS_LIMIT = 20_000
-const countedRequestIds = new WeakMap<NeatGraph, Map<string, true>>()
 
-export function firstSpanOfRequest(graph: NeatGraph, span: Pick<ParsedSpan, 'traceId' | 'spanId' | 'parentSpanId'>, routeNodeId: string): boolean {
+interface CountedSpan {
+  next: boolean
+  middleware: boolean
+}
+interface CountedRequests {
+  // trace+route+spanId of each counted span.
+  spans: Map<string, CountedSpan>
+  // trace+route+parentSpanId to the counted spans under it.
+  children: Map<string, CountedSpan[]>
+}
+const countedRequests = new WeakMap<NeatGraph, CountedRequests>()
+
+function bounded<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > COUNTED_REQUEST_IDS_LIMIT) map.delete(map.keys().next().value!)
+}
+
+export function firstSpanOfRequest(
+  graph: NeatGraph,
+  span: Pick<ParsedSpan, 'traceId' | 'spanId' | 'parentSpanId' | 'attributes'>,
+  routeNodeId: string,
+): boolean {
   if (!span.traceId || !span.spanId) return true
-  let seen = countedRequestIds.get(graph)
+  let seen = countedRequests.get(graph)
   if (!seen) {
-    seen = new Map()
-    countedRequestIds.set(graph, seen)
+    seen = { spans: new Map(), children: new Map() }
+    countedRequests.set(graph, seen)
   }
   const key = (id: string): string => `${span.traceId}\u0000${routeNodeId}\u0000${id}`
-  const ids = span.parentSpanId ? [span.spanId, span.parentSpanId] : [span.spanId]
-  const repeat = ids.some((id) => seen!.has(key(id)))
-  for (const id of ids) {
-    seen.delete(key(id))
-    seen.set(key(id), true)
-  }
-  while (seen.size > COUNTED_REQUEST_IDS_LIMIT) seen.delete(seen.keys().next().value!)
+  const type = span.attributes['next.span_type']
+  const me: CountedSpan = { next: typeof type === 'string', middleware: type === 'Middleware.execute' }
+  const parent = span.parentSpanId ? seen.spans.get(key(span.parentSpanId)) : undefined
+  const children = seen.children.get(key(span.spanId)) ?? []
+  const siblings = span.parentSpanId ? (seen.children.get(key(span.parentSpanId)) ?? []) : []
+  const repeat =
+    (parent !== undefined && (me.next || parent.next)) ||
+    children.some((c) => me.next || c.next) ||
+    siblings.some((c) => me.middleware || c.middleware)
+  bounded(seen.spans, key(span.spanId), me)
+  if (span.parentSpanId) bounded(seen.children, key(span.parentSpanId), [...siblings, me])
   return !repeat
 }
 

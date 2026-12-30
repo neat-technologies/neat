@@ -64,6 +64,8 @@ export interface StartPathEdit {
   jsonPath?: string[]
   // dockerfile-line, procfile-line: 1-based line number.
   line?: number
+  // next-config: the package names the edit adds to serverExternalPackages, in order.
+  packages?: string[]
 }
 
 export interface StartPathRef {

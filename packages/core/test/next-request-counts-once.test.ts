@@ -95,4 +95,29 @@ describe('one request counts once on its route', () => {
       await cleanup()
     }
   })
+  it('a client retrying inside one span: two requests with the same parent both count, Next or not', async () => {
+    const spans = capture('page-route-post-proxy.otlp.ndjson')
+    const server = spans.find((s) => s.kind === 2 && s.httpRoute === '/api/orders')!
+    const trace = spans.filter((s) => s.traceId === server.traceId)
+    const parent = 'cccccccccccccccc'
+    // The whole request twice, both answering the same client span.
+    const attempt = (n: string, strip: boolean): ParsedSpan[] =>
+      trace.map((s) => {
+        const attributes = strip ? Object.fromEntries(Object.entries(s.attributes).filter(([k]) => !k.startsWith('next.'))) : s.attributes
+        return {
+          ...s,
+          attributes,
+          spanId: `${s.spanId.slice(0, -1)}${n}`,
+          parentSpanId: s.spanId === server.spanId ? parent : s.parentSpanId && `${s.parentSpanId.slice(0, -1)}${n}`,
+        }
+      })
+    for (const strip of [false, true]) {
+      const { calls, cleanup } = await ingest([...attempt('1', strip), ...attempt('2', strip)])
+      try {
+        expect(calls[routeId(SERVICE, 'GET', '/api/orders')], strip ? 'plain http spans' : 'Next spans').toBe(2)
+      } finally {
+        await cleanup()
+      }
+    }
+  })
 })

@@ -913,7 +913,7 @@ export function applyStartPathEdit(raw: string, edit: StartPathEdit): string {
     return spliceHookBlock(raw, point, edit.after)
   }
   if (edit.kind === 'next-config') {
-    const res = addServerExternal(raw, edit.file)
+    const res = addServerExternal(raw, edit.file, edit.packages)
     if (res.kind === 'present') return raw
     if (res.kind !== 'edit' || res.after.trim() !== edit.after.trim()) {
       throw new Error(`${edit.file} changed since the plan: ${edit.where} can no longer be edited as planned`)

@@ -3,6 +3,7 @@
 // `serverExternalPackages` edit to next.config. The planner and the apply live
 // in javascript.ts with the rest of the Node installer.
 import { promises as fs } from 'node:fs'
+import { builtinModules } from 'node:module'
 import path from 'node:path'
 import semver from 'semver'
 import Parser from 'tree-sitter'
@@ -56,8 +57,66 @@ export const OTHER_TRACERS = [
   '@traceloop/',
 ] as const
 
+// The package a text names as a module (a quoted specifier), never a bare word: a hand-written reporter that reads
+// SENTRY_DSN names no package.
 export function otherTracerIn(raw: string): string | undefined {
-  return OTHER_TRACERS.find((t) => raw.includes(`'${t}`) || raw.includes(`"${t}`) || raw.includes(`\`${t}`))
+  for (const t of OTHER_TRACERS) {
+    const esc = t.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+    const m = new RegExp(`(['"\`])(${esc}${t.endsWith('/') ? '[^\'"\`]+' : '(?:/[^\'"\`]*)?'})\\1`).exec(raw)
+    if (m) return m[2]
+  }
+  return undefined
+}
+
+const tracerName = (t: string): string => t.replace(/\/$/, '')
+
+/** A tracer the package declares in package.json, by name. */
+export function tracerInDeps(deps: Record<string, string>): string | undefined {
+  for (const name of Object.keys(deps)) {
+    const hit = OTHER_TRACERS.find((t) => (t.endsWith('/') ? name.startsWith(t) : name === t))
+    if (hit) return name
+  }
+  return undefined
+}
+
+const LOCAL_EXTENSIONS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx', '/index.js', '/index.mjs']
+
+/** The relative modules a hook imports or requires, one level, as written. */
+export function relativeImports(raw: string, file: string): string[] {
+  const parser = new Parser()
+  parser.setLanguage(hookGrammar(file) as Parameters<Parser['setLanguage']>[0])
+  const root = parser.parse((i: number) => (i < raw.length ? raw.slice(i, i + 8192) : null)).rootNode
+  const out: string[] = []
+  const take = (n: Parser.SyntaxNode | null | undefined) => {
+    const t = n?.type === 'string' ? n.text.slice(1, -1) : undefined
+    if (t && (t.startsWith('./') || t.startsWith('../'))) out.push(t)
+  }
+  for (const imp of root.descendantsOfType('import_statement')) take(imp.childForFieldName('source'))
+  for (const call of root.descendantsOfType('call_expression')) {
+    const fn = call.childForFieldName('function')
+    if (fn?.type === 'import' || fn?.text === 'require') take(call.childForFieldName('arguments')?.namedChildren[0])
+  }
+  for (const exp of root.descendantsOfType('export_statement')) take(exp.childForFieldName('source'))
+  return [...new Set(out)]
+}
+
+/** A tracer one of the hook's own modules names, one level deep: Sentry's server config, an `./otel` module. */
+export async function tracerInLocalImports(hookFile: string, raw: string): Promise<{ file: string; tracer: string } | undefined> {
+  for (const spec of relativeImports(raw, hookFile)) {
+    const base = path.resolve(path.dirname(hookFile), spec)
+    for (const ext of LOCAL_EXTENSIONS) {
+      let text: string
+      try {
+        text = await fs.readFile(base + ext, 'utf8')
+      } catch {
+        continue
+      }
+      const tracer = otherTracerIn(text)
+      if (tracer) return { file: base + ext, tracer: tracerName(tracer) }
+      break
+    }
+  }
+  return undefined
 }
 
 export interface HookStyle {
@@ -69,7 +128,7 @@ export interface HookStyle {
 // TypeScript types it through @types/node (which `next build` requires) without resolving the package, so a hook
 // in a .ts file still type-checks while the package isn't installed yet. The bundler still sees the literal and
 // Next's file tracing still carries the package, and the try keeps the app serving untraced without it.
-export function hookBlock(serviceName: string, instrumentations: string[], indent: string, style: HookStyle): string {
+export function hookBlock(serviceName: string, instrumentations: string[], indent: string, style: HookStyle, eol = '\n'): string {
   const q = (v: string) => style.quote + v.replace(/\\/g, '\\\\').replace(new RegExp(style.quote, 'g'), '\\' + style.quote) + style.quote
   const end = style.semi ? ';' : ''
   const opts = [`serviceName: ${q(serviceName)}`]
@@ -87,7 +146,7 @@ export function hookBlock(serviceName: string, instrumentations: string[], inden
     '}',
   ]
     .map((l) => indent + l)
-    .join('\n')
+    .join(eol)
 }
 
 // The lines to add as the first statement of an existing hook's register(), for the unplaced notice.
@@ -103,6 +162,8 @@ export interface HookInsertPoint {
   empty: boolean
   closeIndent: string
   style: HookStyle
+  // The file's own line ending, so a CRLF file stays CRLF.
+  eol: '\n' | '\r\n'
 }
 
 const lineIndent = (raw: string, at: number): string => /^[ \t]*/.exec(raw.slice(raw.lastIndexOf('\n', at - 1) + 1))?.[0] ?? ''
@@ -120,7 +181,7 @@ export function hookInsertPoint(raw: string, file: string): HookInsertPoint | st
   const root = parser.parse((i: number) => (i < raw.length ? raw.slice(i, i + 8192) : null)).rootNode
   if (root.hasError) return 'the file does not parse'
   const tracer = otherTracerIn(raw)
-  if (tracer) return `it already starts ${tracer.replace(/\/$/, '')}, and NEAT adds no second SDK`
+  if (tracer) return `it already starts ${tracerName(tracer)}, and NEAT adds no second SDK`
   const decls: Parser.SyntaxNode[] = []
   let otherExports = 0
   for (const st of root.namedChildren) {
@@ -160,12 +221,13 @@ export function hookInsertPoint(raw: string, file: string): HookInsertPoint | st
     empty: body.namedChildren.length === 0 && !raw.slice(body.startIndex + 1, body.endIndex - 1).includes('\n'),
     closeIndent: declIndent,
     style: { quote: firstString.startsWith('"') ? '"' : "'", semi },
+    eol: raw.includes('\r\n') ? '\r\n' : '\n',
   }
 }
 
 /** The file with `block` (already indented) as the first statement of register(). */
 export function spliceHookBlock(raw: string, point: HookInsertPoint, block: string): string {
-  const insert = point.empty ? `\n${block}\n${point.closeIndent}` : `\n${block}`
+  const insert = point.empty ? `${point.eol}${block}${point.eol}${point.closeIndent}` : `${point.eol}${block}`
   return raw.slice(0, point.offset) + insert + raw.slice(point.offset)
 }
 
@@ -213,6 +275,11 @@ export function nextHookSupport(version: string | null): NextHookSupport {
 }
 
 export const SERVER_EXTERNAL_LINE = `serverExternalPackages: ['${NEXT_HOOK_PACKAGE}'],`
+
+/** The line to add for these package names, for a config NEAT can't edit itself. */
+export function serverExternalLine(names: readonly string[]): string {
+  return `serverExternalPackages: [${names.map((n) => `'${n}'`).join(', ')}],`
+}
 
 export type ExternalEdit =
   | { kind: 'present' }
@@ -317,7 +384,8 @@ const keyText = (key: Node | null): string | undefined =>
 
 // Add '@neat.is/otel-node' to serverExternalPackages in a next.config, keeping every entry already there. Only an
 // object NEAT is sure is the Next config is edited; anything else is reported, never guessed at.
-export function addServerExternal(raw: string, file = 'next.config.js'): ExternalEdit {
+// `names` are kept in order; the ones already listed are skipped.
+export function addServerExternal(raw: string, file = 'next.config.js', names: readonly string[] = [NEXT_HOOK_PACKAGE]): ExternalEdit {
   const root = parseConfig(file, raw)
   if (root.hasError) return { kind: 'unrecognised', reason: 'the config does not parse' }
   const obj = configObject(root)
@@ -339,9 +407,11 @@ export function addServerExternal(raw: string, file = 'next.config.js'): Externa
     if (!items.every((c) => c.type === 'string')) {
       return { kind: 'unrecognised', reason: `${KEY} holds something other than plain package names` }
     }
-    if (items.some((c) => c.text.slice(1, -1) === NEXT_HOOK_PACKAGE)) return { kind: 'present' }
+    const listed = new Set(items.map((c) => c.text.slice(1, -1)))
+    const missing = names.filter((n) => !listed.has(n))
+    if (missing.length === 0) return { kind: 'present' }
     const quote = items[0]?.text.startsWith('"') ? '"' : "'"
-    const ours = `${quote}${NEXT_HOOK_PACKAGE}${quote}`
+    const ours = missing.map((n) => `${quote}${n}${quote}`).join(', ')
     const last = items.at(-1)
     const at = last ? last.endIndex : arr.startIndex + 1
     const insert = last ? `, ${ours}` : ours
@@ -354,9 +424,82 @@ export function addServerExternal(raw: string, file = 'next.config.js'): Externa
   const firstMember = obj.namedChildren[0]
   const lineStart = firstMember ? raw.lastIndexOf('\n', firstMember.startIndex) : -1
   const indent = firstMember && lineStart >= open - 1 ? (/^[ \t]*/.exec(raw.slice(lineStart + 1))?.[0] ?? '  ') : '  '
-  const line = `${indent || '  '}${SERVER_EXTERNAL_LINE}`
+  const added = serverExternalLine(names)
+  const line = `${indent || '  '}${added}`
   const empty = members.length === 0 && raw.slice(open, obj.endIndex - 1).trim() === ''
   const insert = empty ? `\n${line}\n` : `\n${line}`
   const next = raw.slice(0, open) + insert + (empty ? raw.slice(obj.endIndex - 1) : raw.slice(open))
-  return { kind: 'edit', raw: next, before: '(none)', after: SERVER_EXTERNAL_LINE }
+  return { kind: 'edit', raw: next, before: '(none)', after: added }
+}
+
+// Packages the app or its workspace packages use that NEAT's hooks patch: a database driver, an ORM, a cache or
+// queue client. Next bundles a package into its server chunks unless it is external, and a bundled copy never
+// passes through the hooks, so its calls go unseen (measured: postgres.js through a transpiled workspace package
+// gave no spans). Each such package goes into serverExternalPackages with NEAT's own, except one Next already
+// keeps external. The names come from the instrumentation registry, never a list here.
+export async function tracedPackagesToKeepExternal(
+  serviceDir: string,
+  deps: Record<string, string>,
+  traced: (name: string) => boolean,
+): Promise<{ names: string[]; unread: string[]; viaWorkspace: Record<string, string> }> {
+  const used = new Set(Object.keys(deps))
+  const unread: string[] = []
+  // A package only a workspace package declares, with the range it declares. Webpack (Next 15, or
+  // \`next build --webpack\`) keeps a package external only when it resolves from the app's own folder, which under
+  // pnpm it doesn't, so the planner adds it to the app's dependencies too (measured: bundled until then).
+  const viaWorkspace: Record<string, string> = {}
+  // One level into the workspace packages the app depends on, read where the install put them.
+  for (const [name, spec] of Object.entries(deps)) {
+    if (!/^(?:workspace:|file:|link:|portal:)/.test(spec)) continue
+    const manifest = await readInstalledManifest(serviceDir, name)
+    if (!manifest) unread.push(name)
+    for (const [dep, range] of Object.entries({ ...(manifest?.peerDependencies ?? {}), ...(manifest?.dependencies ?? {}) })) {
+      used.add(dep)
+      if (!(dep in deps) && !(dep in viaWorkspace)) viaWorkspace[dep] = range
+    }
+  }
+  const builtIn = await nextBuiltInExternals(serviceDir)
+  const builtins = new Set(builtinModules)
+  const names = [...used]
+    .filter((n) => n !== 'next' && n !== NEXT_HOOK_PACKAGE && !builtins.has(n) && !builtIn.has(n) && traced(n))
+    .sort()
+  const kept: Record<string, string> = {}
+  for (const n of names) if (viaWorkspace[n] !== undefined) kept[n] = viaWorkspace[n]!
+  return { names, unread: unread.sort(), viaWorkspace: kept }
+}
+
+async function readInstalledManifest(
+  from: string,
+  name: string,
+): Promise<{ dependencies?: Record<string, string>; peerDependencies?: Record<string, string> } | null> {
+  let dir = path.resolve(from)
+  for (;;) {
+    try {
+      return JSON.parse(await fs.readFile(path.join(dir, 'node_modules', name, 'package.json'), 'utf8'))
+    } catch {
+      // not here; keep walking up
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
+}
+
+// The packages Next keeps external on its own (next/dist/lib/server-external-packages.json[c]).
+async function nextBuiltInExternals(serviceDir: string): Promise<Set<string>> {
+  let dir = path.resolve(serviceDir)
+  for (;;) {
+    for (const name of ['server-external-packages.jsonc', 'server-external-packages.json']) {
+      try {
+        const raw = await fs.readFile(path.join(dir, 'node_modules', 'next', 'dist', 'lib', name), 'utf8')
+        const list = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '').replace(/,(\s*\])/g, '$1')) as unknown
+        return new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [])
+      } catch {
+        // not this name or not here
+      }
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return new Set()
+    dir = parent
+  }
 }
