@@ -324,6 +324,11 @@ export interface ReconSuiteProposeInput {
   remote?: boolean
 }
 
+// A repository with neat.json (ADR-333) reads its settings from there, so a write to .neat/qa.json or
+// .neat/recon.yml would never be read. NEAT doesn't edit neat.json yet, so these tools write nothing.
+const KEEPS_NEAT_JSON =
+  "This repository keeps its settings in neat.json, so .neat/qa.json and .neat/recon.yml aren't read. NEAT doesn't edit neat.json yet, so nothing was written: make the change in neat.json by hand."
+
 export async function reconSuitePropose(client: HttpClient, input: ReconSuiteProposeInput, deps: SuiteFs = nodeSuiteFs): Promise<ToolResponse> {
   if (input.remote && input.dir !== undefined) {
     const { dir: _ignored, ...rest } = input
@@ -380,6 +385,7 @@ export async function reconSuitePropose(client: HttpClient, input: ReconSuitePro
   }
   const root = input.dir !== undefined ? await gitWorkingTreeRoot(input.dir, deps) : null
   if (input.dir !== undefined && !root) return formatErrorResponse(`${input.dir} is not inside a git working tree, so nothing was written.`)
+  if (root && (await deps.lstat(path.join(root, 'neat.json')))) return formatErrorResponse(KEEPS_NEAT_JSON)
   const neatDir = root ? path.join(root, '.neat') : null
   const reconPath = neatDir ? path.join(neatDir, 'recon.yml') : null
   const qaPath = neatDir ? path.join(neatDir, 'qa.json') : null
@@ -514,6 +520,7 @@ export async function reconSuiteConfigure(client: HttpClient, input: ReconSuiteC
     }
     const root = await gitWorkingTreeRoot(input.dir, deps)
     if (!root) return formatErrorResponse(`${input.dir} is not inside a git working tree, so nothing was written.`)
+    if (await deps.lstat(path.join(root, 'neat.json'))) return formatErrorResponse(KEEPS_NEAT_JSON)
     neatDir = path.join(root, '.neat')
     reconPath = path.join(neatDir, 'recon.yml')
     for (const p of [neatDir, reconPath]) {
@@ -796,6 +803,7 @@ export async function reconCasesPropose(client: HttpClient, input: ReconCasesPro
     if (inProject !== true) return formatErrorResponse(`${input.dir} is outside the daemon's project, so nothing was written. Pass a dir inside the project this daemon serves.`)
     const root = await gitWorkingTreeRoot(input.dir, deps)
     if (!root) return formatErrorResponse(`${input.dir} is not inside a git working tree, so nothing was written.`)
+    if (await deps.lstat(path.join(root, 'neat.json'))) return formatErrorResponse(KEEPS_NEAT_JSON)
     neatDir = path.join(root, '.neat')
     qaPath = path.join(neatDir, 'qa.json')
     const reconPath = path.join(neatDir, 'recon.yml')
