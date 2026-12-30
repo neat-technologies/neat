@@ -13,6 +13,7 @@
 // resolution (minting the OBSERVED edge) is the shared connectors/index.ts
 // pipeline; this module never touches the graph directly (ADR-030).
 
+import { splitStatementRead, statementReadWarning } from '../pg-stat-statements.js'
 import type { NeatGraph } from '../../graph.js'
 import type { ResolveConnectorTarget } from '../index.js'
 import { DbJunctionTimeoutError } from '../junction.js'
@@ -149,7 +150,10 @@ export class SupabaseConnector implements ObservedConnector {
           this.config.statementLimit ?? DEFAULT_STATEMENT_LIMIT,
           this.config.apiProjectRef,
         )
-        signals.push(...diffPgStatStatementsToSignals(statementRows, this.statementBaselines, now.toISOString()))
+        const first = this.statementBaselines.size === 0
+        const { visible, hidden } = splitStatementRead(statementRows)
+        this.warning = statementReadWarning({ visible: visible.length, hidden, first }, 'GRANT pg_read_all_stats TO the role')
+        signals.push(...diffPgStatStatementsToSignals(visible, this.statementBaselines, now.toISOString()))
       } catch (err) {
         this.warning = `database statements not read: ${postgresFailureReason(err)}`
         const summary = describeSupabasePostgresSurfaceFailure(this.config.apiProjectRef, err)
