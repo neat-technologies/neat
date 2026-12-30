@@ -29,12 +29,14 @@ Use a dedicated login role, never the app's own. The connector skips statements 
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 CREATE ROLE neat_observer LOGIN PASSWORD '<generated-password>';
-GRANT pg_read_all_stats TO neat_observer;
+GRANT pg_monitor TO neat_observer;
 REVOKE ALL ON SCHEMA public FROM neat_observer;
 GRANT USAGE ON SCHEMA public TO neat_observer;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM neat_observer;
 ALTER ROLE neat_observer SET default_transaction_read_only = on;
 ```
+
+On Neon, `GRANT pg_read_all_stats` is refused even for the project owner (`neon_superuser` holds `pg_monitor`, not `pg_read_all_stats`, with admin). `pg_monitor` includes `pg_read_all_stats`, so the role reads other roles' statement text, and it still can't read table data. Without it every other role's statement is hidden, and the poll warns `N statements hidden from this role`.
 
 The connector reads only statements run in the database its connection string names, so that string has
 to name the app's database, not `postgres`. Neon's own monitoring runs in `postgres`, and the connector

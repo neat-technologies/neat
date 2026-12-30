@@ -80,7 +80,9 @@ beforeEach(async () => {
 describe('the pg_stat_statements readers in a real Postgres engine (#1392, #2637)', () => {
   it("Neon's shipped statement matches exactly the app's statements in this database", async () => {
     const rows = await fetchNeonStatements('postgres://unused', 'proj', 500, client)
-    const counted = rows.filter((r) => !r.own_login)
+    const counted = rows.filter((r) => !r.own_login && !r.hidden_count)
+    // The hidden count is its own row, outside the limit: none here.
+    expect(rows.filter((r) => r.hidden_count).map((r) => Number(r.calls))).toEqual([0])
     expect(counted.map((r) => r.query).sort()).toEqual([...APP_STATEMENTS].sort())
     expect(counted.map((r) => r.queryid).sort()).toEqual(['100', '101', '102', '103'])
     // Its own polling is read flagged and without text, so it is never counted.
@@ -90,8 +92,8 @@ describe('the pg_stat_statements readers in a real Postgres engine (#1392, #2637
   it('the same statement with \\b matches nothing in Postgres, so the test can tell the two apart', async () => {
     const withBackspace = NEON_STATEMENTS_QUERY.replace('(select|insert|update|delete)\\y', '(select|insert|update|delete)\\b')
     expect(withBackspace).not.toBe(NEON_STATEMENTS_QUERY)
-    const res = await db.query<{ own_login: boolean }>(withBackspace, [500])
-    expect(res.rows.filter((r) => !r.own_login)).toEqual([])
+    const res = await db.query<{ own_login: boolean; hidden_count: boolean }>(withBackspace, [500])
+    expect(res.rows.filter((r) => !r.own_login && !r.hidden_count)).toEqual([])
   })
 
   it("Supabase's shipped statement matches the read statements only", async () => {
@@ -118,7 +120,7 @@ describe('the pg_stat_statements readers in a real Postgres engine (#1392, #2637
       "2 statements hidden from this role: it can't read other roles' query text, so they can't be counted (on Neon, GRANT pg_monitor TO the role)",
     )
     const supabase = await fetchPgStatStatements('postgres://unused', 500, 'ref', client)
-    expect(supabase.filter((r) => r.query === HIDDEN_STATEMENT_TEXT)).toHaveLength(2)
+    expect(supabase.filter((r) => (r as { hidden_count?: boolean }).hidden_count).map((r) => Number(r.calls))).toEqual([2])
   })
 
   it('says a first poll read a baseline, then nothing once it counts, and says so when it finds no statement', async () => {
@@ -194,5 +196,43 @@ describe('the pg_stat_statements readers in a real Postgres engine (#1392, #2637
       ['projects', 5],
       ['users', 5],
     ])
+  })
+  it('hidden rows never take a slot: with more hidden rows than the limit, every app statement is still counted', async () => {
+    await seed([
+      ...APP_STATEMENTS.map((query, i) => ({ role: 'app_user', query, queryid: 100 + i, calls: 10 + i })),
+      ...Array.from({ length: 12 }, (_, i) => ({ role: 'app_user', query: HIDDEN_STATEMENT_TEXT, queryid: null, calls: 1000 + i })),
+    ])
+    const limit = 4
+    const neon = await fetchNeonStatements('postgres://unused', 'proj', limit, client)
+    expect(neon.filter((r) => !r.hidden_count).map((r) => r.query).sort()).toEqual([...APP_STATEMENTS].sort())
+    // The count isn't capped by the limit either.
+    expect(neon.filter((r) => r.hidden_count).map((r) => Number(r.calls))).toEqual([12])
+
+    await seed([
+      ...Array.from({ length: 6 }, (_, i) => ({ role: 'app_user', query: `SELECT id FROM table_${i}`, queryid: 100 + i, calls: 10 + i })),
+      ...Array.from({ length: 12 }, (_, i) => ({ role: 'app_user', query: HIDDEN_STATEMENT_TEXT, queryid: null, calls: 1000 + i })),
+    ])
+    const supabase = await fetchPgStatStatements('postgres://unused', 6, 'ref', client)
+    const readable = supabase.filter((r) => !(r as { hidden_count?: boolean }).hidden_count)
+    expect(readable).toHaveLength(6)
+    expect(supabase.filter((r) => (r as { hidden_count?: boolean }).hidden_count).map((r) => Number(r.calls))).toEqual([12])
+  })
+
+  it('a healthy read with a few hidden rows from other roles stays quiet', async () => {
+    await seed([
+      ...APP_STATEMENTS.map((query, i) => ({ role: 'app_user', query, queryid: 100 + i, calls: 10 + i })),
+      { role: 'app_user', query: HIDDEN_STATEMENT_TEXT, queryid: null, calls: 5 },
+      { role: 'app_user', query: HIDDEN_STATEMENT_TEXT, queryid: null, calls: 6 },
+    ])
+    const connector = new NeonConnector(
+      { projectId: 'proj', serviceName: 'web' },
+      { fetchStatements: (cs, p, l) => fetchNeonStatements(cs, p, l, client) },
+    )
+    const ctx = { projectDir: '/x', credentials: { connectionString: 'postgres://unused' } }
+    await connector.poll(ctx)
+    expect(connector.pollWarning()).toMatch(/^first poll: read a baseline of 4 statements/)
+    await db.exec("update pg_stat_statements set calls = calls + 1 where query <> '<insufficient privilege>'")
+    expect((await connector.poll(ctx)).length).toBe(4)
+    expect(connector.pollWarning()).toBeUndefined()
   })
 })

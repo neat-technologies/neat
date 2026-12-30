@@ -550,7 +550,11 @@ export function startConnectorPollLoop(
   // One poll at a time: a manual poll waits for a tick that is reading, and the next tick waits for it, so a
   // connector that keeps counts or a window never reads the same calls twice.
   let queue: Promise<unknown> = Promise.resolve()
+  // Ticks queued or reading. A timer tick is skipped while any is, so a poll slower than its interval never builds a
+  // backlog that then runs back to back; a manual poll still queues and waits.
+  let pending = 0
   const runTick = (cancelled?: () => boolean): Promise<ConnectorTickOutcome> => {
+    pending++
     const run = queue.then(async (): Promise<ConnectorTickOutcome> => {
       // A manual poll that stopped waiting is dropped here, before it reads.
       if (cancelled?.()) return { outcome: 'busy' }
@@ -585,11 +589,14 @@ export function startConnectorPollLoop(
       }
     })
     queue = run
+    void run.finally(() => {
+      pending--
+    })
     return run
   }
 
   const tick = (): void => {
-    if (stopped) return
+    if (stopped || pending > 0) return
     // A poll runs on a timer, between requests (cpu-hold.ts).
     void cpuHold.run('connector-poll', () => runTick())
   }

@@ -137,4 +137,29 @@ describe('POST /connectors/:id/poll uses the running connector', () => {
     expect(pollRunningConnector('a', 'db')).toBeUndefined()
     expect(pollRunningConnector('b', 'db')).toBeDefined()
   })
+  it('a poll slower than its interval builds no backlog: timer ticks are skipped while one is reading', async () => {
+    let release!: () => void
+    const slow = new Promise<void>((r) => (release = r))
+    let reads = 0
+    const fetchStatements = async (): Promise<NeonStatementRow[]> => {
+      reads++
+      if (reads === 1) await slow
+      return [{ queryid: '1', query: 'SELECT id FROM users', calls: 10 + reads }]
+    }
+    const { connector, resolveTarget } = createNeonConnector({ projectId: 'p', serviceName: 'web' }, { fetchStatements })
+    stop = startConnectorPollLoop(
+      connector,
+      { projectDir: scanPath, project: DEFAULT_PROJECT, credentials: { connectionString: 'postgres://unused' } },
+      getGraph(),
+      resolveTarget,
+      { connectorId: 'db', intervalMs: 20 },
+    )
+    // About 15 intervals pass while the first read is stuck.
+    await new Promise((r) => setTimeout(r, 300))
+    expect(reads).toBe(1)
+    release()
+    // Right after it finishes, at most the next interval's tick has read: nothing queued up behind it.
+    await new Promise((r) => setTimeout(r, 30))
+    expect(reads).toBeLessThanOrEqual(3)
+  })
 })
