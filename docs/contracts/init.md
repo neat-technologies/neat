@@ -47,6 +47,10 @@ On main, `--dry-run` writes `neat.patch` and nothing else (`packages/core/src/cl
 - `.env` and config files, never modified.
 - Running processes, never instrumented; SDK install only modifies start commands for next-process start.
 
+## One service: `--only <dir>` (#2642)
+
+`neat init --only <dir>` sets up one service in a monorepo. `<dir>` is relative to the scanned path. The whole repo is still discovered and extracted, so the graph stays whole and every service keeps its name. Only that service's install is planned and applied, so its own files are the only service files written. The other services' files, and the root `package.json`, are left as they are. NEAT's own project files at the root (`.neat/`, `neat-out/`, the `neat-out/` line in `.gitignore`) are written as on any run, and the repo's `.neat/services.json` gets only that service's entry. The lockfile is the user's install, as always. The run prints which services it left alone. A `<dir>` that is no discovered service exits 2 and lists the services there are, writing nothing.
+
 ## Discovery report
 
 Lists what `init` will / won't do, what it found, what it skipped. Includes services + language + framework, files patched if `--apply`, target SDK package versions, runtime overhead estimate.
