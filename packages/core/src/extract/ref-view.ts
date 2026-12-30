@@ -316,7 +316,7 @@ function catchUp(view: ComposedView, layer: NeatGraph, live: NeatGraph, reposito
     if (!readded) return false
     if (held && !dropFromView(graph, key)) return false
     hidden.delete(key)
-    graph.addEdgeWithKey(key, source, target, { ...liveAttrs })
+    if (!graph.hasEdge(key)) graph.addEdgeWithKey(key, source, target, { ...liveAttrs })
   }
   return true
 }
