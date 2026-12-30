@@ -11,7 +11,7 @@ import { brokenNeatJsonNote, keepsNeatJson, neatJsonState } from '../src/sandbox
 import { sayAlways } from '../src/gate-cli.js'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../src/gate-providers.js'
 import { readQaConfig } from '../src/sandbox/qa-config.js'
-import { ensureReconSuiteStarter, readReconSuite } from '../src/sandbox/recon-suite.js'
+import { ensureReconSuiteStarter, readReconSuite, resolveReconSuite } from '../src/sandbox/recon-suite.js'
 import { readStubFixtures } from '../src/sandbox/stubs.js'
 
 const qaJson = JSON.stringify({
@@ -140,5 +140,37 @@ describe('reading settings through neat.json', () => {
       expect(told.detail).toContain(base!)
       expect(told.coverage?.note).toContain(base!)
     }
+  })
+
+  it("can't loosen its own checks by editing neat.json: base's settings decide, as with recon.yml", async () => {
+    const preset = { budgets: { minutes: 30, fixAttempts: 2 }, personas: [], platforms: [] }
+    const strict = { version: 1, recon: { budgets: { minutes: 20 }, checks: { replay: 'block' } }, journeys: { deny: ['archive'] } }
+    const looser = { version: 1, recon: { budgets: { minutes: 30 }, checks: { replay: 'warn', routes: 'warn' } }, journeys: { skip: ['step:sign up'] } }
+    const base = await readReconSuite(await repo({ 'neat.json': JSON.stringify(strict) }))
+    const head = await readReconSuite(await repo({ 'neat.json': JSON.stringify(looser) }))
+    const fromNeatJson = resolveReconSuite({ preset, base, head })
+
+    // The same two settings as recon.yml files resolve the same way.
+    const yml = (o: typeof strict | typeof looser) =>
+      JSON.stringify({ ...o.recon, flows: o.journeys })
+    const baseYml = await readReconSuite(await repo({ '.neat/recon.yml': yml(strict) }))
+    const headYml = await readReconSuite(await repo({ '.neat/recon.yml': yml(looser) }))
+    const fromYml = resolveReconSuite({ preset, base: baseYml, head: headYml })
+
+    expect(fromNeatJson.suite).toEqual(fromYml.suite)
+    expect(fromNeatJson.suite.checks.replay).toBe('block')
+    expect(fromNeatJson.suite.checks.routes).not.toBe('warn')
+    expect(fromNeatJson.suite.budgets.minutes).toBe(20)
+    expect(fromNeatJson.malformed).toEqual([])
+  })
+
+  it('names neat.json, not .neat/stubs.json, when fixtures from neat.json tie', async () => {
+    const tie = { version: 1, stubs: [
+      { host: 'api.vendor.test', method: 'GET', path: '/v1/items/{id}', status: 200 },
+      { host: 'api.vendor.test', method: 'GET', path: '/v1/items/{slug}', status: 404 },
+    ] }
+    const dir = await repo({ 'neat.json': JSON.stringify(tie) })
+    const read = await readStubFixtures(dir, dir)
+    expect(read).toEqual({ ok: false, reason: 'neat.json has two stub fixtures that tie for one request', from: 'base' })
   })
 })

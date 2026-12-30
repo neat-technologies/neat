@@ -53,7 +53,7 @@ export async function readStubFixtures(baseDir: string, headDir: string): Promis
     const fromNeatJson = settings.state === 'ok' ? stubsFromNeatJson(settings.value) : undefined
     if (settings.state === 'ok' && fromNeatJson === undefined) continue
     if (fromNeatJson !== undefined) {
-      if (hasTiedFixtures(fromNeatJson)) return { ok: false, reason: STUBS_TIED_REASON, from }
+      if (hasTiedFixtures(fromNeatJson)) return { ok: false, reason: 'neat.json has two stub fixtures that tie for one request', from }
       return { ok: true, fixtures: fromNeatJson, from }
     }
     const read = await readRepoJson(dir, STUBS_PATH, StubsFileSchema)
