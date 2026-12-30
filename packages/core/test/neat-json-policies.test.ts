@@ -6,8 +6,8 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { formalGateProviders } from '../src/formal/gate-providers.js'
-import { getGraph } from '../src/graph.js'
+import { formalGateProviders, policyProofProvider } from '../src/formal/gate-providers.js'
+import { getGraph, makeGraph } from '../src/graph.js'
 import { loadPolicyFile, loadPolicySources } from '../src/policy.js'
 import { readAuthoredPolicies, readPolicySources } from '../src/policy-status.js'
 import { readDirectoryPolicySources } from '../src/policy-sources.js'
@@ -114,6 +114,64 @@ describe('policies from neat.json', () => {
       await fs.writeFile(path.join(dir, 'neat.json'), neatJson(['first', 'second']), 'utf8')
       for (let i = 0; i < 100 && loaded.at(-1)?.length !== 2; i++) await new Promise((r) => setTimeout(r, 20))
       expect(loaded.at(-1)).toEqual(['first', 'second'])
+    } finally {
+      loop.stop()
+    }
+  })
+
+  it('never reads a broken neat.json with no policy.json as no policies', async () => {
+    const dir = await repo({ 'neat.json': '{ not json' })
+    const policyPath = path.join(dir, 'policy.json')
+    const source = await readPolicySource(policyPath)
+    expect(source.text).toBeNull()
+    expect(source.unreadable).toMatch(/^neat\.json can't be read \(neat\.json is not valid JSON\), and there's no policy\.json to fall back to/)
+    await expect(loadPolicyFile(policyPath)).rejects.toThrow(/can't be read/)
+    expect(await readPolicySources(policyPath)).toMatchObject({ ok: false, error: 'the policies could not be read' })
+    const proof = await policyProofProvider().run({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
+    expect(proof).toMatchObject({ name: 'proven-policies', status: 'unknown', reason: 'no-runtime-plan' })
+  })
+
+  it('keeps the last policies a running loop read when neat.json breaks with nothing to fall back to', async () => {
+    const dir = await repo({ 'neat.json': neatJson(['kept']) })
+    const states: Array<{ status: string; ids?: string[] }> = []
+    const errors: string[] = []
+    const loop = await startPolicyTriggers({
+      project: 'neat-json-kept',
+      graph: getGraph('neat-json-kept-test'),
+      policyPath: path.join(dir, 'policy.json'),
+      violationsPath: path.join(dir, 'violations.ndjson'),
+      pollMs: 20,
+      onLoaded: (st) => states.push(st.status === 'loaded' ? { status: 'loaded', ids: ids(st.policies) } : { status: st.status }),
+      onError: (e) => errors.push(e.message),
+    })
+    try {
+      expect(loop.state()).toMatchObject({ status: 'loaded' })
+      await new Promise((r) => setTimeout(r, 30))
+      await fs.writeFile(path.join(dir, 'neat.json'), '{ broken', 'utf8')
+      for (let i = 0; i < 100 && errors.length === 0; i++) await new Promise((r) => setTimeout(r, 20))
+      expect(errors.at(-1)).toMatch(/the policies last read stay in force until it's fixed$/)
+      const st = loop.state()
+      expect(st.status === 'loaded' && ids(st.policies)).toEqual(['kept'])
+      expect(states.every((x) => x.status === 'loaded')).toBe(true)
+    } finally {
+      loop.stop()
+    }
+  })
+
+  it('starts with the policies unreadable, not empty, when neat.json is already broken', async () => {
+    const dir = await repo({ 'neat.json': '{ broken' })
+    const errors: string[] = []
+    const loop = await startPolicyTriggers({
+      project: 'neat-json-fresh',
+      graph: getGraph('neat-json-fresh-test'),
+      policyPath: path.join(dir, 'policy.json'),
+      violationsPath: path.join(dir, 'violations.ndjson'),
+      pollMs: 0,
+      onError: (e) => errors.push(e.message),
+    })
+    try {
+      expect(loop.state()).toMatchObject({ status: 'invalid' })
+      expect(errors.join('\n')).toMatch(/can't be read/)
     } finally {
       loop.stop()
     }

@@ -1,5 +1,5 @@
 import { ENV_UNKNOWN } from '@neat.is/types'
-import { readPolicySource, readPolicyText } from './policy-text.js'
+import { PoliciesUnreadableError, readPolicySource, readPolicyText } from './policy-text.js'
 import { runtimeEnvironments } from './runtime-env.js'
 import { staticView, viewForEnvironment } from './runtime-view.js'
 import { promises as fs } from 'node:fs'
@@ -963,6 +963,7 @@ export async function loadPolicySources(
   root: string = path.dirname(policyPath),
 ): Promise<PolicySources> {
   const source = await readPolicySource(policyPath)
+  if (source.unreadable) throw new PoliciesUnreadableError(source.unreadable)
   const policies = source.text === null ? [] : PolicyFileSchema.parse(JSON.parse(source.text) as unknown).policies
   return { policies, ...(await loadPolicySpecs(policies, root)), ...(source.notice ? { notice: source.notice } : {}) }
 }

@@ -1,5 +1,5 @@
 import fsSync, { promises as fs } from 'node:fs'
-import { neatJsonHoldsPolicies } from '../policy-text.js'
+import { neatJsonHoldsPolicies, PoliciesUnreadableError } from '../policy-text.js'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { Policy, PolicyViolation } from '@neat.is/types'
@@ -122,7 +122,15 @@ export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHo
     section: 'proofs',
     async run(ctx) {
       if (await leavesRepository(ctx.headDir, path.join(ctx.headDir, 'policy.json'))) return { name: 'proven-policies', status: 'unknown', reason: 'sandbox-unavailable', detail: notReadText('policy.json') }
-      const sources = await loadPolicySources(path.join(ctx.headDir, 'policy.json'))
+      let sources: PolicySources
+      try {
+        sources = await loadPolicySources(path.join(ctx.headDir, 'policy.json'))
+      } catch (err) {
+        // neat.json broke with no policy.json beside it: the policies can't be read, which is the repo's to fix, and
+        // never a pass over no policies (ADR-333).
+        if (err instanceof PoliciesUnreadableError) return { name: 'proven-policies', status: 'unknown', reason: 'no-runtime-plan', detail: err.message }
+        throw err
+      }
       // Which of neat.json and policy.json the policies came from, when both are in play (ADR-333).
       const result = await proveSources(ctx, sources)
       return sources.notice ? withNote(result, sources.notice) : result

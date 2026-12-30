@@ -86,6 +86,7 @@ async function readPolicyJson(
   try {
     // neat.json beside it can hold the policies instead (ADR-333, policy-text.ts).
     const source = await readPolicySource(policyPath)
+    if (source.unreadable) return { ok: false, error: 'the policies could not be read', details: source.unreadable }
     notice = source.notice
     if (source.text === null) return { ok: true, policies: [], raw: '', ...(notice ? { notice } : {}) }
     raw = source.text

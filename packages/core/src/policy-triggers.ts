@@ -102,12 +102,14 @@ export interface PolicyTriggersHandle {
   stop: () => void
 }
 
-async function readPolicySource(policyPath: string): Promise<{ raw: string | null; state: PolicySourceState; notice?: string }> {
+async function readPolicySource(policyPath: string): Promise<{ raw: string | null; state: PolicySourceState; notice?: string; keepLast?: boolean }> {
   let raw: string
   let notice: string | undefined
   try {
     // A valid neat.json beside it holds the policies instead (ADR-333, policy-text.ts).
     const source = await readPolicyFileSource(policyPath)
+    // neat.json broke with no policy.json beside it: the caller keeps the policies it last read.
+    if (source.unreadable) return { raw: null, state: { status: 'invalid', error: source.unreadable }, keepLast: true }
     notice = source.notice
     if (source.text === null) return { raw: null, state: { status: 'loaded', policies: [] }, ...(notice ? { notice } : {}) }
     raw = source.text
@@ -140,6 +142,8 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
   // any spec error, so a spec that changes, appears or goes missing is a change too.
   let fingerprint: string | null = null
   let loadedOnce = false
+  // What the loop last said while keeping its policies over an unreadable neat.json, so it says it once per change.
+  let keptNotice: string | null = null
   // Bumped each time the policies in force change.
   let generation = 0
   // `${mutations}:${generation}` of the last evaluation that completed.
@@ -176,6 +180,17 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
     const policyPath = input.policyPath
     const read = await readPolicySource(policyPath)
     if (stopped) return
+    // A running loop keeps the policies it last read when neat.json breaks with nothing to fall back to: rules don't
+    // disappear because of a typo. A fresh start has none to keep, so the source is invalid and nothing passes.
+    if (read.keepLast && loadedOnce && state.status === 'loaded') {
+      const kept = `${read.state.status === 'invalid' ? read.state.error : 'the policies could not be read'}; the policies last read stay in force until it's fixed`
+      if (kept !== keptNotice) {
+        keptNotice = kept
+        fail(new Error(kept))
+      }
+      return
+    }
+    keptNotice = null
     let next = read.state
     // The OpenAPI specs the policies name, read from beside policy.json (ADR-297).
     // A spec that can't be read is reported; its rule raises nothing until it can

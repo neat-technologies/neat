@@ -50,7 +50,15 @@ export interface PolicySource {
   text: string | null
   /** Where the policies came from, when neat.json and policy.json are both in play; said wherever policies are judged. */
   notice?: string
+  /**
+   * Set when neat.json is broken and there's no policy.json to fall back to: the policies can't be read. Never read
+   * as an empty list or as passing; a running daemon keeps the policies it last read (policy-triggers.ts).
+   */
+  unreadable?: string
 }
+
+/** The error a reader throws for an unreadable source, so it reads as a failure to parse, never as no policies. */
+export class PoliciesUnreadableError extends Error {}
 
 async function readPolicyFile(policyPath: string): Promise<string | null> {
   try {
@@ -75,17 +83,20 @@ export async function readPolicySource(policyPath: string): Promise<PolicySource
   const text = await readPolicyFile(policyPath)
   if (neat.state === 'none') return text === null ? { text } : { text, notice: 'the policies come from policy.json: neat.json has no policies key' }
   if (neat.state === 'broken') {
-    return {
-      text,
-      notice: text === null ? `neat.json is broken (${neat.reason}), so no policies are read from it` : `neat.json is broken (${neat.reason}), so the policies come from policy.json`,
+    if (text === null) {
+      const unreadable = `neat.json can't be read (${neat.reason}), and there's no policy.json to fall back to, so the policies can't be read`
+      return { text, notice: unreadable, unreadable }
     }
+    return { text, notice: `neat.json is broken (${neat.reason}), so the policies come from policy.json` }
   }
   return { text }
 }
 
 /** The policies' text for `policyPath` (readPolicySource without the notice). */
 export async function readPolicyText(policyPath: string): Promise<string | null> {
-  return (await readPolicySource(policyPath)).text
+  const source = await readPolicySource(policyPath)
+  if (source.unreadable) throw new PoliciesUnreadableError(source.unreadable)
+  return source.text
 }
 
 /** Whether a valid neat.json in `dir` holds policies, so a check that runs only when a project has policies runs. */
