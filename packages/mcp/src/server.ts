@@ -6,12 +6,15 @@
 // starts nothing: it resolves no target from the environment, binds no port,
 // opens no stdio and starts no poll.
 
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { McpServer, type ToolCallback } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { z } from 'zod'
 import type { HttpClient } from './client.js'
 import type { ConnectorDeps } from './connectors.js'
 import { runWithBindingLine } from './format.js'
 import { registerResources } from './resources.js'
 import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
+import { aliasNote, oldNamesListed, TOOL_ALIASES, type ToolAlias } from './tool-aliases.js'
+import { hideFromToolList } from './tool-list-filter.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
 import type { ReconToolDeps } from './tools/recon-deps.js'
 
@@ -59,12 +62,16 @@ export interface NeatMcpServerOptions {
   clientFor?: ToolContext['clientFor']
   /** The Recon tools' hosted-or-local inputs (neat#1991): env, binding and daemon. Absent, the ones that need it answer not configured. */
   recon?: ReconToolDeps
+  /** Old tool names and the tools that answer them (neat#2630). Defaults to TOOL_ALIASES; tests pass their own. */
+  aliases?: readonly ToolAlias[]
 }
 
 export interface NeatMcpServer {
   server: McpServer
   /** Stops the server's timers (the incidents poll). */
   stop: () => void
+  /** How many times each old tool name has been called on this server (neat#2630). */
+  oldNameCalls: () => Record<string, number>
 }
 
 /** Build one NEAT MCP server. See NeatMcpServerOptions; nothing is read from the environment unless passed. */
@@ -89,6 +96,7 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     ...(options.clientFor ? { clientFor: options.clientFor } : {}),
     ...(remote ? { remote: true } : {}),
   }
+  const built = new Map<string, ToolCallback<z.ZodRawShape>>()
   for (const def of allTools) {
     if (hidden.has(def.name)) continue
     const handler = def.build(ctx)
@@ -97,6 +105,27 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     const scoped: typeof handler =
       bindingLine === undefined ? handler : (...args) => runWithBindingLine(bindingLine, () => handler(...args))
     server.tool(def.name, def.description, def.schema, scoped)
+    built.set(def.name, scoped)
+  }
+
+  // Old names (neat#2630): each answers through the tool that replaced it, with the old schema, and its answer
+  // starts with a line naming the new tool. An old name whose new tool this session hides is hidden with it.
+  const oldNameCalls = new Map<string, number>()
+  const aliasNames = new Set<string>()
+  for (const alias of options.aliases ?? TOOL_ALIASES) {
+    const target = built.get(alias.to)
+    if (!target) continue
+    const answer: ToolCallback<z.ZodRawShape> = async (input, extra) => {
+      oldNameCalls.set(alias.from, (oldNameCalls.get(alias.from) ?? 0) + 1)
+      const result = await target(alias.args(input as Record<string, unknown>), extra)
+      return { ...result, content: [{ type: 'text' as const, text: aliasNote(alias) }, ...(result.content ?? [])] }
+    }
+    server.tool(alias.from, alias.description, alias.schema, answer)
+    aliasNames.add(alias.from)
+  }
+  if (aliasNames.size > 0 && !oldNamesListed(options.env ?? {})) {
+    const connect = server.connect.bind(server)
+    server.connect = (transport) => connect(hideFromToolList(transport, aliasNames))
   }
 
   // Resources sit alongside tools: same data, different access pattern. Read
@@ -109,7 +138,11 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     pollClient: options.pollClient ?? client,
   })
 
-  return { server, stop: () => resourceRegistration.stop() }
+  return {
+    server,
+    stop: () => resourceRegistration.stop(),
+    oldNameCalls: () => Object.fromEntries(oldNameCalls),
+  }
 }
 
 // ADR-260: the push side at session start. When the daemon holds live incidents,
