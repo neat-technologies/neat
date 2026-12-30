@@ -44,6 +44,8 @@ Every OBSERVED edge's `lastObserved` field is derived from `span.startTimeUnixNa
 
 The conversion lives in `parseOtlpRequest` so every consumer of `ParsedSpan.startTimeUnixNano` gets a normalized form. `nowIso(ctx)` is for cases where a span timestamp doesn't apply (e.g. ad-hoc test fixtures); production paths use the span time. Issue #132 closes this gap.
 
+
+**`firstObserved` (#2645).** An OBSERVED edge created by ingest carries `firstObserved`, the creating span's time, and keeps it on every later span; an edge created before this field carries none and is not back-filled with a later time, which would understate how long NEAT has watched. `serviceCoverage` reads it ([`service-coverage.md`](./service-coverage.md) §2).
 ## Parent-span cache for cross-service CALLS
 
 Today peer resolution uses `server.address` / `net.peer.name` / `url.full` only. That misses non-HTTP RPCs and any span whose peer is opaque.

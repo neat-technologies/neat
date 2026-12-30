@@ -163,5 +163,34 @@
     { "engine": "mssql", "use": "last-segment", "separator": "|", "reason": "db.namespace on SQL Server is `<instance>|<database>` or the database alone; db.name was the database, so the database part keeps a local SQL Server node's id across the upgrade (#2379)." },
     { "engine": "redis", "use": "ignore", "reason": "db.namespace on Redis is the database index (`0`), not a name; db.name was never set, so the node stays named by its engine as before (#2379)." },
     { "engine": "oracle", "use": "ignore", "reason": "Semantic conventions qualify Oracle's db.namespace with `|` without fixing which part is the database, and no captured span shows it; ignored until a real capture settles it, so the node is named by its engine (#2379)." }
-  ]
+  ],
+  "dataClients": {
+    "_comment": "Client packages that talk to a data store, and the store's engine (null for an ORM or query builder over another client). Read by serviceCoverage (#2645).",
+    "pg": "postgresql",
+    "postgres": "postgresql",
+    "@neondatabase/serverless": "postgresql",
+    "@vercel/postgres": "postgresql",
+    "@supabase/supabase-js": "postgresql",
+    "mysql": "mysql",
+    "mysql2": "mysql",
+    "@planetscale/database": "mysql",
+    "mongodb": "mongodb",
+    "mongoose": "mongodb",
+    "redis": "redis",
+    "ioredis": "redis",
+    "@upstash/redis": "redis",
+    "better-sqlite3": "sqlite",
+    "sqlite3": "sqlite",
+    "@libsql/client": "sqlite",
+    "tedious": "mssql",
+    "mssql": "mssql",
+    "oracledb": "oracle",
+    "cassandra-driver": "cassandra",
+    "@prisma/client": null,
+    "drizzle-orm": null,
+    "knex": null,
+    "sequelize": null,
+    "typeorm": null,
+    "kysely": null
+  }
 }

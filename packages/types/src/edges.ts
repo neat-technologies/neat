@@ -289,6 +289,8 @@ export const GraphEdgeSchema = z.object({
   provenance: ProvenanceSchema,
   confidence: z.number().min(0).max(1).optional(),
   lastObserved: z.string().datetime().optional(),
+  // When an OBSERVED edge was first seen (its first span's time). Absent on edges older than this field (#2645).
+  firstObserved: z.string().datetime().optional(),
   callCount: z.number().int().nonnegative().optional(),
   evidence: EdgeEvidenceSchema.optional(),
   signal: EdgeSignalSchema.optional(),

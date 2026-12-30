@@ -76,6 +76,8 @@ export interface CompatMatrix {
   packageConflicts?: PackageConflict[]
   deprecatedApis?: DeprecatedApi[]
   flagStores?: FlagStoreProvider[]
+  // Client package -> data store engine (null for an ORM over another client), #2645. `_comment` is not a package.
+  dataClients?: Record<string, string | null>
   engineAliases?: EngineAlias[]
   dbNamespaceRules?: DbNamespaceRule[]
 }
@@ -352,6 +354,17 @@ export function packageConflicts(): readonly PackageConflict[] {
 
 export function deprecatedApis(): readonly DeprecatedApi[] {
   return currentMatrix().deprecatedApis ?? []
+}
+
+/**
+ * The data store engine a client package talks to (postgresql, redis...), null for an ORM or query builder that
+ * talks through another client, undefined for a package that is no data client (#2645).
+ */
+export function dataClientEngine(pkg: string): string | null | undefined {
+  if (pkg === '_comment') return undefined
+  const clients = currentMatrix().dataClients
+  if (!clients || !(pkg in clients)) return undefined
+  return clients[pkg] ?? null
 }
 
 export function flagStoreProviders(): readonly FlagStoreProvider[] {

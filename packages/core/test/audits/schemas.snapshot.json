@@ -332,6 +332,13 @@
                             }
                           }
                         },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
+                        },
                         "grain": {
                           "_optional": {
                             "_enum": [
@@ -739,6 +746,13 @@
                                 "_optional": "_string"
                               }
                             }
+                          }
+                        },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
                           }
                         },
                         "grain": {
@@ -1184,6 +1198,13 @@
                                 "_optional": "_string"
                               }
                             }
+                          }
+                        },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
                           }
                         },
                         "grain": {
@@ -1654,6 +1675,13 @@
                               "_optional": "_string"
                             }
                           }
+                        }
+                      },
+                      "firstObserved": {
+                        "_optional": {
+                          "_string": [
+                            "datetime"
+                          ]
                         }
                       },
                       "grain": {
@@ -2231,6 +2259,13 @@
                                 "_optional": "_string"
                               }
                             }
+                          }
+                        },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
                           }
                         },
                         "grain": {
@@ -3042,6 +3077,13 @@
                       }
                     }
                   },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
+                  },
                   "grain": {
                     "_optional": {
                       "_enum": [
@@ -3449,6 +3491,13 @@
                           "_optional": "_string"
                         }
                       }
+                    }
+                  },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
                     }
                   },
                   "grain": {
@@ -3894,6 +3943,13 @@
                           "_optional": "_string"
                         }
                       }
+                    }
+                  },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
                     }
                   },
                   "grain": {
@@ -4364,6 +4420,13 @@
                         "_optional": "_string"
                       }
                     }
+                  }
+                },
+                "firstObserved": {
+                  "_optional": {
+                    "_string": [
+                      "datetime"
+                    ]
                   }
                 },
                 "grain": {
@@ -4941,6 +5004,13 @@
                           "_optional": "_string"
                         }
                       }
+                    }
+                  },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
                     }
                   },
                   "grain": {
@@ -5723,6 +5793,13 @@
               "_optional": "_string"
             }
           }
+        }
+      },
+      "firstObserved": {
+        "_optional": {
+          "_string": [
+            "datetime"
+          ]
         }
       },
       "grain": {

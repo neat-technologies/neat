@@ -23,6 +23,7 @@
 // work). Handlers take their cwd, environment, `fetch`, and record reader as
 // injected deps so the whole surface is testable without a live daemon.
 
+import type { ServiceCoverageResult } from '@neat.is/types'
 import { formatGraphSize } from './graph-size.js'
 import type { GraphSize } from '@neat.is/types'
 import { promises as fs } from 'node:fs'
@@ -277,6 +278,47 @@ async function checkConnectors(deps: ResolvedDeps, url: string, project: string,
   }
 }
 
+// A service whose traffic is seen while a data store its code uses isn't (#2645): the same fact GET /graph/coverage
+// serves (serviceCoverage), so doctor, the API and the hosted setup page agree. Nothing to say without traffic.
+const DATA_WHY: Record<string, (store: string, library?: string) => string> = {
+  'not-reached': (store) => `requests are seen but none reached ${store}: a bundled driver, a missing loader hook, or a code path not run yet`,
+  'client-not-covered': (store, library) => `${library ?? 'its client'} isn't traced by NEAT, so calls to ${store} can't be seen`,
+  unknown: (store) => `requests are seen but none reached ${store}`,
+}
+
+async function checkData(deps: ResolvedDeps, url: string, project: string, token: string | undefined): Promise<DoctorCheck | undefined> {
+  let body: ServiceCoverageResult
+  try {
+    const res = await deps.fetchImpl(`${url.replace(/\/$/, '')}/projects/${encodeURIComponent(project)}/graph/coverage`, {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+    })
+    if (!res.ok) return undefined
+    body = (await res.json()) as ServiceCoverageResult
+  } catch {
+    return undefined
+  }
+  const lines: string[] = []
+  let watched = 0
+  for (const svc of body.services ?? []) {
+    if (!svc.observed || !svc.data || svc.data.state === 'none-declared') continue
+    watched++
+    for (const store of svc.data.declared) {
+      if (!store.why) continue
+      const name = store.engine ? `${store.name} (${store.engine})` : store.name
+      lines.push(`${svc.name}: ${DATA_WHY[store.why]!(name, store.library)}`)
+    }
+  }
+  if (watched === 0) return undefined
+  if (lines.length === 0) return { name: 'data', ok: true, detail: 'every data store the running services use is reached' }
+  return {
+    name: 'data',
+    ok: false,
+    detail: lines.join('; '),
+    fix: 'for a Next.js app re-run `neat init --apply`, install and redeploy, then send a request that reads the database',
+  }
+}
+
 // Where the dependency list goes when vulnerabilities are looked up
 // (advisory-cache.md §2). Information, not a failure: it passes whatever the
 // source, and says plainly when the names and versions go to OSV.
@@ -312,7 +354,8 @@ export async function runDoctorChecks(deps: DoctorCliDeps = {}): Promise<DoctorC
   }
   const daemon = await checkDaemon(d, t.endpoint, t.token, t.via)
   const connectors = daemon.ok && t.daemonProject ? await checkConnectors(d, t.endpoint, t.daemonProject, t.token) : undefined
-  return [...(connectors ? [node, project, daemon, connectors] : [node, project, daemon]), checkAdvisories(d.env)]
+  const data = daemon.ok && t.daemonProject ? await checkData(d, t.endpoint, t.daemonProject, t.token) : undefined
+  return [node, project, daemon, ...(connectors ? [connectors] : []), ...(data ? [data] : []), checkAdvisories(d.env)]
 }
 
 // Longest check name, for aligning the human table.

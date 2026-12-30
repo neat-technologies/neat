@@ -14,6 +14,37 @@ export const StaticCoverageSchema = z.object({
 })
 export type StaticCoverage = z.infer<typeof StaticCoverageSchema>
 
+// Why a data store the code uses wasn't reached while the service itself was (#2645). A closed set, so a reader
+// writes its own words: `client-not-covered` names a client package NEAT doesn't trace (`library`); `not-reached`
+// means NEAT traces the client but none of the service's traffic reached the store (a bundled driver, a missing
+// loader hook, a code path not run yet); `unknown` when neither is known.
+export const DataStoreWhySchema = z.enum(['client-not-covered', 'not-reached', 'unknown'])
+export type DataStoreWhy = z.infer<typeof DataStoreWhySchema>
+
+export const DataStoreSchema = z.object({
+  // A database or table node id, or `client:<package>` when only the client package names it.
+  id: z.string(),
+  name: z.string(),
+  // postgresql, mysql, mongodb, redis... when known.
+  engine: z.string().optional(),
+  // The client package, when the store is known through it.
+  via: z.string().optional(),
+  // Places in the code that use it, and one example file (repo-relative), when extraction recorded them.
+  usedIn: z.object({ count: z.number().int().nonnegative(), example: z.string().optional() }).optional(),
+  // Set only on a store the service's traffic didn't reach while the service was observed.
+  why: DataStoreWhySchema.optional(),
+  library: z.string().optional(),
+})
+export type DataStore = z.infer<typeof DataStoreSchema>
+
+export const ServiceDataCoverageSchema = z.object({
+  declared: z.array(DataStoreSchema),
+  // Ids of the declared stores production traffic reached.
+  observed: z.array(z.string()),
+  state: z.enum(['seen', 'partly-seen', 'unseen', 'none-declared']),
+})
+export type ServiceDataCoverage = z.infer<typeof ServiceDataCoverageSchema>
+
 export const ServiceCoverageEntrySchema = z
   .object({
     id: z.string(),
@@ -27,6 +58,11 @@ export const ServiceCoverageEntrySchema = z
     callerSideOnly: z.boolean(),
     // The latest lastObserved across the crediting edges, raw ISO 8601. Absent when dark.
     lastObserved: z.string().optional(),
+    // The earliest firstObserved across them: how long NEAT has watched the service. Absent when dark, or when
+    // every crediting edge predates the field.
+    firstObserved: z.string().optional(),
+    // The data stores the code says the service uses, and which production traffic reached (#2645).
+    data: ServiceDataCoverageSchema.optional(),
   })
   .refine((s) => s.observed || (!s.callerSideOnly && s.lastObserved === undefined), {
     message: 'a dark service is never caller-side and has no lastObserved',
