@@ -45,7 +45,7 @@ export async function namesAppStart(baseDir: string): Promise<boolean> {
 }
 
 /** Said by every check that starts the app when a change adds, changes or removes `app.start`. */
-export const APP_START_AFTER_MERGE = 'the change to app.start in .neat/qa.json takes effect after the merge'
+export const APP_START_AFTER_MERGE = 'the change to app.start takes effect after the merge'
 
 /** Whether a step or case asks for the compose services by name. */
 export const namesCompose = (item: { service?: string; profiles?: readonly string[] }): boolean => item.service !== undefined || (item.profiles?.length ?? 0) > 0

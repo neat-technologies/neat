@@ -44,6 +44,19 @@ export function reconFromNeatJson(file: NeatJson): ReconSuite {
 }
 
 /**
+ * What a run says when a side's `neat.json` is broken (ADR-333 decision 5), or undefined when it isn't. Every
+ * check's result carries it, so it is said on every run until the file is fixed, and it never blocks by itself.
+ * The reason names the key path, never a value.
+ */
+export async function brokenNeatJsonNote(dir: string, side: 'base' | 'head'): Promise<string | undefined> {
+  const settings = await neatJsonState(dir)
+  if (settings.state !== 'broken') return undefined
+  return side === 'base'
+    ? `neat.json on the base branch is broken (${settings.reason}), so this run used the .neat/ files or NEAT's defaults instead; fix neat.json`
+    : `this pull request's neat.json is broken (${settings.reason}), so its settings weren't used and the base branch's decide; this alone doesn't block`
+}
+
+/**
  * Whether `dir` keeps its settings in `neat.json`. The tools that write the old files leave them alone
  * then: NEAT doesn't edit `neat.json` yet, and a write to an old file would never be read.
  */

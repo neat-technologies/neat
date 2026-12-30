@@ -7,7 +7,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { convertToNeatJson } from '../src/sandbox/neat-json-convert.js'
-import { keepsNeatJson, neatJsonState } from '../src/sandbox/neat-json-read.js'
+import { brokenNeatJsonNote, keepsNeatJson, neatJsonState } from '../src/sandbox/neat-json-read.js'
+import { sayAlways } from '../src/gate-cli.js'
+import type { GateConditionProvider, GateContext, GateProviderResult } from '../src/gate-providers.js'
 import { readQaConfig } from '../src/sandbox/qa-config.js'
 import { ensureReconSuiteStarter, readReconSuite } from '../src/sandbox/recon-suite.js'
 import { readStubFixtures } from '../src/sandbox/stubs.js'
@@ -113,5 +115,30 @@ describe('reading settings through neat.json', () => {
 
     const without = await repo({})
     expect(await ensureReconSuiteStarter(without)).toBe(path.join(without, '.neat/recon.yml'))
+  })
+
+  it('says a broken neat.json on every check, on either side, and names only the key path', async () => {
+    const broken = await repo({ 'neat.json': JSON.stringify({ steps: [{ name: 'x', request: { path: 'no-slash-sk_live_x' } }] }) })
+    const fine = await repo({ 'neat.json': '{"version":1}' })
+    const none = await repo({})
+    expect(await brokenNeatJsonNote(fine, 'base')).toBeUndefined()
+    expect(await brokenNeatJsonNote(none, 'head')).toBeUndefined()
+    const base = await brokenNeatJsonNote(broken, 'base')
+    const head = await brokenNeatJsonNote(broken, 'head')
+    expect(base).toMatch(/^neat\.json on the base branch is broken \(neat\.json: steps\.0\.request\.path: /)
+    expect(head).toMatch(/^this pull request's neat\.json is broken .*this alone doesn't block$/)
+    expect(`${base}${head}`).not.toContain('sk_live_x')
+
+    // Every result carries it, a pass that checked nothing included, and the status is untouched.
+    const empty = { name: 'routes', status: 'pass', detail: 'nothing to call', coverage: { empty: 'none-extracted' } } as unknown as GateProviderResult
+    const failed = { name: 'steps', status: 'fail', detail: 'step 1 failed' } as unknown as GateProviderResult
+    const provider = (r: GateProviderResult): GateConditionProvider => ({ name: r.name, required: true, run: async () => r })
+    const ctx = {} as GateContext
+    for (const r of [empty, failed]) {
+      const told = await sayAlways(provider(r), base!).run(ctx)
+      expect(told.status).toBe(r.status)
+      expect(told.detail).toContain(base!)
+      expect(told.coverage?.note).toContain(base!)
+    }
   })
 })

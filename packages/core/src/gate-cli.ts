@@ -8,6 +8,7 @@ import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type Ga
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { APP_START_AFTER_MERGE, readQaConfig } from './sandbox/qa-config.js'
+import { brokenNeatJsonNote } from './sandbox/neat-json-read.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
@@ -223,7 +224,10 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   }
   const taken = new Set(providers.map((p) => p.name))
   const said = base.ok && head.ok && base.config.app?.start !== head.config.app?.start ? providers.map(sayStartWaits) : providers
-  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...withSuiteChecks(said, resolved.suite.checks)]
+  // A broken neat.json on either side is said on every check of every run (ADR-333 decision 5), and blocks nothing.
+  const brokenSettings = [await brokenNeatJsonNote(baseDir, 'base'), await brokenNeatJsonNote(headDir, 'head')].filter((n): n is string => n !== undefined)
+  const told = brokenSettings.length > 0 ? said.map((p) => sayAlways(p, brokenSettings.join('; '))) : said
+  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...withSuiteChecks(told, resolved.suite.checks)]
 }
 
 // The checks that start no app of the repo's, so a changed `app.start` says nothing about them.
@@ -243,6 +247,22 @@ function sayStartWaits(p: GateConditionProvider): GateConditionProvider {
           last: async (ctx, answer, leftMs) => {
             const r = await p.last!(ctx, answer, leftMs)
             return r && !r.coverage?.empty ? withNote(r, APP_START_AFTER_MERGE) : r
+          },
+        }
+      : {}),
+  }
+}
+
+/** `p`, with `say` on every result it gives, empty ones included. */
+export function sayAlways(p: GateConditionProvider, say: string): GateConditionProvider {
+  return {
+    ...p,
+    run: async (ctx) => withNote(await p.run(ctx), say),
+    ...(p.last
+      ? {
+          last: async (ctx, answer, leftMs) => {
+            const r = await p.last!(ctx, answer, leftMs)
+            return r ? withNote(r, say) : r
           },
         }
       : {}),
