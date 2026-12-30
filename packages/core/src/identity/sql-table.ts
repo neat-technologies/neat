@@ -8,7 +8,9 @@
 // against a live app — ADR-152); the table lives only in the `db.statement` SQL.
 // Conservative by design: the single table after FROM / INTO / UPDATE, quote- and
 // schema-stripped. A joined or multi-`FROM` (subquery) statement degrades to
-// `null` — the database-grain edge stands, and the table is never guessed.
+// `null` — the database-grain edge stands, and the table is never guessed. A
+// function call after FROM (`generate_series(1, 5)`) is no table, and a join whose
+// other items are all function calls gives its one real table (#2651).
 // MySQL-style ORMs (xorm, GORM on MySQL, Sequelize on MySQL) quote identifiers
 // with backticks, and SQL Server with brackets. Both parsers below read
 // double-quoted identifiers, so the other two styles are rewritten to that one
@@ -21,14 +23,37 @@ function normalizeSqlQuotes(sql: string): string {
     .replace(/(^|[\s.(,])\[([A-Za-z_][\w$]*)\]/g, '$1"$2"')
 }
 
+// Each item after FROM or JOIN: its name, and whether it is a call (a set-returning function, or after LATERAL).
+const FROM_ITEM = /\b(?:from|join)\s+(lateral\s+)?(?:"?[\w$]+"?\s*\.\s*)?"?([a-zA-Z_][\w$]*)"?(\s*\()?/gi
+
+// A joined statement names more than one table, so it gives none, unless every item but one is a function call: then
+// the one real table is the table (`FROM next_job() j JOIN jobs ON ...` is jobs). A subquery still gives none (#2651).
+function onlyRealTable(sql: string): string | null {
+  if ((sql.match(/\bfrom\b/gi) ?? []).length > 1) return null
+  const real = new Set<string>()
+  for (const m of sql.matchAll(FROM_ITEM)) {
+    const call = m[1] !== undefined || m[3] !== undefined || m[2]!.toLowerCase() === 'lateral'
+    if (!call) real.add(m[2]!)
+  }
+  // A JOIN on a subquery (`JOIN (SELECT ...)`) names no item here, and would hide a table: give none.
+  if (/\bjoin\s+\(/i.test(sql)) return null
+  return real.size === 1 ? [...real][0]! : null
+}
+
 export function tableFromSqlStatement(sql: string): string | null {
   if (typeof sql !== 'string' || sql.length === 0) return null
   sql = normalizeSqlQuotes(sql)
-  if (/\bjoin\b/i.test(sql)) return null
+  if (/\bjoin\b/i.test(sql)) return onlyRealTable(sql)
   const froms = sql.match(/\bfrom\b/gi)
   if (froms && froms.length > 1) return null // subquery / multi-table — degrade
-  const m = /\b(?:from|into|update)\s+(?:"?[\w$]+"?\s*\.\s*)?"?([a-zA-Z_][\w$]*)"?/i.exec(sql)
-  return m ? m[1]! : null
+  const m = /\b(from|into|update)\s+(?:"?[\w$]+"?\s*\.\s*)?"?([a-zA-Z_][\w$]*)"?/i.exec(sql)
+  if (!m) return null
+  // After FROM, a name followed by `(` is a call: a set-returning function such as `generate_series(1, 5)` or
+  // `app.next_job()`, never a table (#2651). After INTO the bracket opens the column list of a real table.
+  if (m[1]!.toLowerCase() === 'from' && /^\s*\(/.test(sql.slice(m.index + m[0].length))) return null
+  // `FROM LATERAL ...` is a lateral subquery or function call, and `lateral` is a keyword, not a table.
+  if (m[1]!.toLowerCase() === 'from' && m[2]!.toLowerCase() === 'lateral') return null
+  return m[2]!
 }
 
 const NAME_RUN = /[\w$]+/g
