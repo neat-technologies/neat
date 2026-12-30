@@ -435,6 +435,11 @@
                             "STALE"
                           ]
                         },
+                        "ran": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
                         "routeUnverified": {
                           "_optional": "_boolean"
                         },
@@ -843,6 +848,11 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "ran": {
+                          "_optional": {
+                            "_literal": true
+                          }
                         },
                         "routeUnverified": {
                           "_optional": "_boolean"
@@ -1288,6 +1298,11 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "ran": {
+                          "_optional": {
+                            "_literal": true
+                          }
                         },
                         "routeUnverified": {
                           "_optional": "_boolean"
@@ -1758,6 +1773,11 @@
                           "OBSERVED",
                           "STALE"
                         ]
+                      },
+                      "ran": {
+                        "_optional": {
+                          "_literal": true
+                        }
                       },
                       "routeUnverified": {
                         "_optional": "_boolean"
@@ -2335,6 +2355,11 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "ran": {
+                          "_optional": {
+                            "_literal": true
+                          }
                         },
                         "routeUnverified": {
                           "_optional": "_boolean"
@@ -3145,6 +3170,11 @@
                       "STALE"
                     ]
                   },
+                  "ran": {
+                    "_optional": {
+                      "_literal": true
+                    }
+                  },
                   "routeUnverified": {
                     "_optional": "_boolean"
                   },
@@ -3553,6 +3583,11 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "ran": {
+                    "_optional": {
+                      "_literal": true
+                    }
                   },
                   "routeUnverified": {
                     "_optional": "_boolean"
@@ -3998,6 +4033,11 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "ran": {
+                    "_optional": {
+                      "_literal": true
+                    }
                   },
                   "routeUnverified": {
                     "_optional": "_boolean"
@@ -4468,6 +4508,11 @@
                     "OBSERVED",
                     "STALE"
                   ]
+                },
+                "ran": {
+                  "_optional": {
+                    "_literal": true
+                  }
                 },
                 "routeUnverified": {
                   "_optional": "_boolean"
@@ -5045,6 +5090,11 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "ran": {
+                    "_optional": {
+                      "_literal": true
+                    }
                   },
                   "routeUnverified": {
                     "_optional": "_boolean"
@@ -5828,6 +5878,11 @@
           "STALE"
         ]
       },
+      "ran": {
+        "_optional": {
+          "_literal": true
+        }
+      },
       "routeUnverified": {
         "_optional": "_boolean"
       },
@@ -6000,6 +6055,13 @@
                 "_enum": [
                   "complete",
                   "partial"
+                ]
+              }
+            },
+            "deployedRepoRoot": {
+              "_optional": {
+                "_string": [
+                  "max"
                 ]
               }
             },
