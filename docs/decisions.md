@@ -279,7 +279,7 @@ On main, there is no `@neat.is/instrumenter` package; `@neat.is/core` holds the 
 
 ## ADR-084 — LLM usage policy: validator + offline curator, not author
 
-**Status:** Accepted. Lands in v0.5.0. Use case 1 is superseded by ADR-086 §3.
+**Status:** Accepted. Lands in v0.5.0. Use case 1 is superseded by ADR-086 §3. The ban on LLMs on user-facing and daemon paths is superseded by ADR-332.
 **Contract:** `docs/contracts/llm-policy.md`.
 
 ### Context
@@ -335,7 +335,7 @@ NEAT's engineering attention concentrates on the OTel substrate. Specifically:
 
 ## ADR-086 — Agent-driven extension: NEAT exposes surgical tools, the agent reasons
 
-**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. The dashboard named in §5 was removed with the local web UI (ADR-289).
+**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. §1 (NEAT holds no LLM key) is superseded by ADR-332. The dashboard named in §5 was removed with the local web UI (ADR-289).
 **Contracts:** `docs/contracts/extend-skill.md`, `docs/contracts/llm-policy.md`, `docs/contracts/package-split.md`.
 
 ### Context
@@ -8410,3 +8410,134 @@ FastAPI and Flask are not decided here. A router reached at two prefixes there k
 - A router mounted twice is called at both paths in the sandbox, so those runs take longer, and one bug in it can be reported once per path.
 - A path the app serves and its OpenAPI file doesn't list is now reported as undeclared, which can block a repo that has that rule on.
 - Two routers built under one name in one file can't be told apart, so mounted at two paths their routes stay as declared and the gap is recorded.
+
+## ADR-332: AI may block a pull request on the gate's result or on proof it shows
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-29. Supersedes ADR-086 §1 and the part of ADR-084 that keeps LLMs off user-facing and daemon paths. The offline registry refresh (ADR-084) and the confirmation step of the extend tools (ADR-086) stay.
+
+### Contracts
+
+`llm-policy.md`.
+
+### Context
+
+README, `direction.md` and `llm-policy.md` said there was no LLM anywhere in the product: NEAT held no model key, and no model took part in a verdict. An agent that sets up and runs a customer's app is a model inside the product, so the rule and the product disagreed.
+
+Asked whether AI alone may block, Deniz answered:
+
+> ai can block a pull request / but itll use the neat harness's decisions to block it. / for example: an agent is running thru recon, the code doesnt pass the gate, itll block the pr. / or, for example, only an AI finds a weird edge case and it finds proof for it via CVE, docs or wtv then itll block it itself.
+
+### Decision
+
+1. **The no-LLM rule is dropped.** AI may take part in NEAT, including in deciding whether a change passes, and NEAT may run a model itself.
+2. **AI may block a pull request on the gate's own result.** An agent runs Recon, the change doesn't pass the gate, and the pull request is blocked.
+3. **AI may block by itself only with proof:** a CVE or other advisory, documentation, or a reproduction. The proof is shown on the pull request.
+4. **No proof, no block.**
+
+### Consequences
+
+- The sentence "No LLM anywhere in the product" leaves README and `direction.md`, and `llm-policy.md` states the rule above.
+- No code changes with this ADR. Blocking by an agent, and showing its proof on the pull request, still have to be built.
+- `ask` and the other queries that are deterministic today stay as they are. This ADR doesn't require a model in them.
+
+## ADR-333: One settings file, neat.json, read from main, with NEAT's copy as the backup
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-30: "B, but we keep a backup. call it a neat.json". The orchestrator ruled the rest on 2026-12-30, speaking for Deniz: a broken file doesn't block, and head may only tighten. Refs #2633.
+
+### Contracts
+
+A new `neat-json.md` replaces the file sections of `recon-suite.md` (sections 1 to 7), `sandbox-qa.md` section 4, `formal-proofs.md` section 6 and `policy-schema.md` ("File location", "Top-level shape", "Loading"), when the resolver lands. Until then those sections stand.
+
+### Context
+
+A repo tunes NEAT through up to six files today: `.neat/qa.json`, `.neat/recon.yml` (YAML), `.neat/traffic.json`, `.neat/conditions.json`, `.neat/stubs.json`, and `policy.json` at the root. Each has its own reader, base-and-head rule and error text, and 42 files in core, mcp and action name one of them.
+
+`neat.json` is free as a name: nothing in NEAT uses it, there is no npm package by that name, and editors have no schema for it.
+
+### Decision
+
+1. **One file, `neat.json`, at the repository root.** It's JSON, every key is optional, and keys are strict at every level. It holds what four of the six files hold, in the shapes they have today:
+   - `app`, `routes`, `steps` and `cases`, from `qa.json`
+   - `stubs`, the fixtures from `stubs.json`
+   - `journeys` (`add`, `skip`, `deny`), from `recon.yml`'s `flows`
+   - `recon`, the rest of `recon.yml`
+   - `policies`, from `policy.json`
+
+   It also holds `behaviour`: `training.pullRequests` (how many pull requests are reported before NEAT blocks, default 10), `flaky` (`fix-pr` by default, or `note`) and `sniperFixes` (`branch` by default). Limits, the rule that values never appear in an error, and the single hash of the resolved settings carry over.
+2. **Two files don't move into it.**
+   - Recorded traffic (`traffic.json`) is stored by NEAT.
+   - Stated conditions (`conditions.json`) belong to one change, so NEAT stores them against that pull request's head.
+   - Journeys NEAT saves are stored by NEAT too, and `journeys.add` refers to them by id.
+3. **Base governs, and head may only tighten.**
+   - The default branch's `neat.json` decides.
+   - A pull request may add a step, a case, a journey or a `block`, or lower a budget, and those run on that pull request.
+   - Anything it removes or loosens waits until it's on the default branch, and the run says so.
+   - A pull request can't weaken its own test.
+4. **NEAT keeps the last good copy as a backup,** once storing it is switched on (see Consequences).
+   - Before the pull request that adds `neat.json` merges, NEAT runs from its own copy, so nothing waits on a person. Until the switch is on, it reads the old files from the default branch, which gives the same result.
+   - If the file is deleted, NEAT runs from the copy and says so on every run. Until the switch is on, it runs from what it detects, and every run says so.
+5. **A broken file doesn't block.** A malformed `neat.json` isn't proof that a change is bad (ADR-332).
+   - On the default branch: NEAT runs from the last good copy, or from what it detects when there is none or the switch is off.
+   - In a pull request: the run uses the default branch's settings, says the pull request's file is broken and where by key path, and doesn't block on that alone.
+   - Every run says in plain words that the file is broken and where, by key path.
+   - For the default branch, a fix pull request is opened.
+   - Because it's said on every run, it isn't a quiet fallback.
+6. **NEAT moves a repo over.**
+   - Both are read for at least two releases: `neat.json` if present, otherwise the old files as today.
+   - With both present, `neat.json` wins and every run names the old files as no longer read.
+   - One pure function converts the old files to `neat.json`, and NEAT opens one pull request that adds `neat.json` and removes the old files. Once the switch is on, NEAT also stores the result as its copy. Before then, the converter only writes the pull request.
+   - Removing the old readers needs a separate decision.
+
+### Consequences
+
+- The MCP settings tools (`recon_suite_get`, `recon_suite_configure`, `recon_suite_propose`, `recon_cases_propose`) become one tool, named after this file. `check_conditions` saves to NEAT instead of writing `.neat/conditions.json`.
+- A repo's first run after the move gives the same verdicts as before, because NEAT's copy is converted from the same files.
+- Storing traffic, conditions, journeys and NEAT's backup copy of `neat.json` is new data kept outside the repo. All four are built behind one switch that stays off until the published wording about what NEAT keeps says so.
+- The build comes in small pieces, each tested as it lands:
+  1. the schema and the converter
+  2. one resolver that every reader moves to, with golden tests showing no change in behaviour
+  3. reading from the default branch, and the backup
+  4. the stores
+  5. the migration pull request
+  6. the contract
+- Not decided here: Sniper fix modes other than `branch`, and where a project records permission to undo a live change.
+
+## ADR-335: A Next.js app gets its own instrumentation hook and a serverExternalPackages entry
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-30: OpenTelemetry comes with onboarding and NEAT adds it itself ("having neat on your codebase without otel is impossible, as a rule please"); the `serverExternalPackages` edit chosen over a bundler-ignored import on the same day. Amends ADR-322 (a Next.js app was unplaced) and ADR-232 (no source edit). Refs #2390, #2373.
+
+### Contracts
+
+`sdk-install.md`, "Framework hooks".
+
+### Context
+
+Since #2373 a package whose every start is unplaced gets no dependency and no `.env.neat`. `next`, `nuxt`, `remix`, `react-router`, `astro` and `vite` own their server process, so their apps got nothing by default, and `--source-edit`'s generated files never ran. Next.js has its own documented hook for this: an `instrumentation` file whose `register()` runs once per server start.
+
+Measured on Next 16.5.3 (Turbopack, App Router, strict TypeScript), `next build` then `next start`, with a real request and a local OTLP receiver:
+
+- A hook that imports `@neat.is/otel-node` with nothing else builds and starts, and Next's server spans carry the route. But Turbopack bundles the package into `.next/server/chunks`, and the call-site processor then stamps its own bundled code as the caller: a client span's `code.file.path` was a chunk, its function NEAT's own processor.
+- With `serverExternalPackages: ['@neat.is/otel-node']` the package stays external and the processor no longer stamps itself. With `output: 'standalone'`, Next's file tracing copies the package and 80 `@opentelemetry` packages into the output.
+- A bundler-ignored import (`webpackIgnore`/`turbopackIgnore`) behaves the same on `next start`, but the standalone output doesn't carry the package, so a deployed app would run untraced.
+
+### Decision
+
+1. **NEAT writes the framework's documented hook as a new file,** `instrumentation.js` (TypeScript doesn't check it, so a missing package can't fail the build, and a `try` keeps the app serving untraced), never a merge into an existing one, listed in the plan with `(none)` as before, idempotent, removed by deleting it. An existing hook that doesn't start NEAT is listed as unplaced with the lines to add.
+2. **For Next.js it also adds `@neat.is/otel-node` to `serverExternalPackages`** in `next.config`, keeping every entry there. A config whose shape NEAT doesn't recognise is left alone, and then nothing is written for the app; the plan prints the line to add.
+3. **`@neat.is/otel-node/next`** names the service from the hook (explicit env wins) and starts the SDK through the preload's own `register.cjs`, so the gate, the one-copy claim and the span processors are shared. It ships its own types.
+4. **An app that declares `@vercel/otel` gets no second SDK.** Next 13.4 to 14 need two `experimental` settings, which NEAT lists rather than edits.
+5. **Next.js first.** Nuxt, Remix and React Router, Astro and Vite follow in order of use, each verified against the framework's docs and a real app.
+
+### Consequences
+
+- A Next.js 15+ app is traced after `neat init --apply` and an install: its routes land in NEAT.
+- The exact source file of a span isn't known in a production build, because the app's own code is bundled and minified (#2632).
+- Middleware and edge routes stay untraced; the Node SDK doesn't run in the edge runtime.
+- Vercel is not claimed until measured on a real deployment, since a function can freeze before the batch exporter flushes.
+- `next.config` joins the files the installer may edit.

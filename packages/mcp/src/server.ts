@@ -6,12 +6,16 @@
 // starts nothing: it resolves no target from the environment, binds no port,
 // opens no stdio and starts no poll.
 
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { McpServer, type ToolCallback } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { z } from 'zod'
+import { toolInputParser } from '@neat.is/types'
 import type { HttpClient } from './client.js'
 import type { ConnectorDeps } from './connectors.js'
 import { runWithBindingLine } from './format.js'
 import { registerResources } from './resources.js'
 import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
+import { aliasNote, oldNamesListed, TOOL_ALIASES, type ToolAlias } from './tool-aliases.js'
+import { hideFromToolList } from './tool-list-filter.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
 import type { ReconToolDeps } from './tools/recon-deps.js'
 
@@ -59,6 +63,8 @@ export interface NeatMcpServerOptions {
   clientFor?: ToolContext['clientFor']
   /** The Recon tools' hosted-or-local inputs (neat#1991): env, binding and daemon. Absent, the ones that need it answer not configured. */
   recon?: ReconToolDeps
+  /** Old tool names and the tools that answer them (neat#2630). Defaults to TOOL_ALIASES; tests pass their own. */
+  aliases?: readonly ToolAlias[]
 }
 
 export interface NeatMcpServer {
@@ -89,6 +95,7 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     ...(options.clientFor ? { clientFor: options.clientFor } : {}),
     ...(remote ? { remote: true } : {}),
   }
+  const built = new Map<string, { handler: ToolCallback<z.ZodRawShape>; schema: z.ZodRawShape }>()
   for (const def of allTools) {
     if (hidden.has(def.name)) continue
     const handler = def.build(ctx)
@@ -97,6 +104,34 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     const scoped: typeof handler =
       bindingLine === undefined ? handler : (...args) => runWithBindingLine(bindingLine, () => handler(...args))
     server.tool(def.name, def.description, def.schema, scoped)
+    built.set(def.name, { handler: scoped, schema: def.schema })
+  }
+
+  // Old names (neat#2630): each answers through the tool that replaced it. The call validates against the old
+  // schema, and the mapped arguments against the new tool's, so a mapping can't skip validation. The answer ends
+  // with a line naming the new tool, so its first item is still the new tool's. An old name whose new tool this
+  // session hides is hidden with it.
+  const aliasNames = new Set<string>()
+  for (const alias of options.aliases ?? TOOL_ALIASES) {
+    const target = built.get(alias.to)
+    if (!target) continue
+    const targetInput = toolInputParser(target.schema)
+    const answer: ToolCallback<z.ZodRawShape> = async (input, extra) => {
+      const mapped = targetInput.safeParse(alias.args(input as Record<string, unknown>))
+      if (!mapped.success) {
+        // Paths and codes only: a schema message can quote the value it rejected.
+        const where = mapped.error.issues.map((i) => `${i.path.join('.') || '(arguments)'}: ${i.code}`).join('; ')
+        return { isError: true, content: [{ type: 'text' as const, text: `\`${alias.from}\` could not be passed to \`${alias.to}\`: ${where}` }] }
+      }
+      const result = await target.handler(mapped.data, extra)
+      return { ...result, content: [...(result.content ?? []), { type: 'text' as const, text: aliasNote(alias) }] }
+    }
+    server.tool(alias.from, alias.description, alias.schema, answer)
+    aliasNames.add(alias.from)
+  }
+  if (aliasNames.size > 0 && !oldNamesListed(options.env ?? {})) {
+    const connect = server.connect.bind(server)
+    server.connect = (transport) => connect(hideFromToolList(transport, aliasNames))
   }
 
   // Resources sit alongside tools: same data, different access pattern. Read
@@ -109,7 +144,10 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     pollClient: options.pollClient ?? client,
   })
 
-  return { server, stop: () => resourceRegistration.stop() }
+  return {
+    server,
+    stop: () => resourceRegistration.stop(),
+  }
 }
 
 // ADR-260: the push side at session start. When the daemon holds live incidents,

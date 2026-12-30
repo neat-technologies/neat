@@ -20,6 +20,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { installPlacement, preloadSpecifierFor } from './node-preload-layout.js'
 import type { StartPathEdit, StartPathPlan, StartPathRef, UnplacedStart } from './shared.js'
+import { addServerExternal } from './next-hook.js'
 
 export const NODE_PRELOAD = '@neat.is/otel-node/register'
 
@@ -897,6 +898,21 @@ export async function planNodeStartPath(
  * longer matches what the plan saw (it changed since; nothing is guessed).
  */
 export function applyStartPathEdit(raw: string, edit: StartPathEdit): string {
+  if (edit.kind === 'framework-hook') {
+    // ADR-335: a new file. Already there as planned is a no-op; anything else
+    // there is never overwritten.
+    if (raw === edit.after) return raw
+    if (raw.length > 0) throw new Error(`${edit.file} exists now; NEAT never overwrites an instrumentation file`)
+    return edit.after
+  }
+  if (edit.kind === 'next-config') {
+    const res = addServerExternal(raw, edit.file)
+    if (res.kind === 'present') return raw
+    if (res.kind !== 'edit' || res.after.trim() !== edit.after.trim()) {
+      throw new Error(`${edit.file} changed since the plan: ${edit.where} can no longer be edited as planned`)
+    }
+    return res.raw
+  }
   if (edit.kind === 'dockerfile-line' || edit.kind === 'procfile-line') {
     const eol = raw.includes('\r\n') ? '\r\n' : '\n'
     const lines = raw.split(/\r?\n/)
@@ -1092,6 +1108,7 @@ const oneLine = (t: string): string => t.replace(/\s*\r?\n\s*/g, ' ')
 
 /** The line apply prints for each start-path edit it placed. */
 export function startPathEditLine(edit: StartPathEdit): string {
+  if (edit.kind === 'framework-hook') return `start path: ${edit.file}: created (${edit.where})`
   return `start path: ${edit.file} ${edit.where}: \`${oneLine(edit.before)}\` -> \`${oneLine(edit.after)}\``
 }
 
