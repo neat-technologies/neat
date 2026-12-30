@@ -23,6 +23,7 @@
 // work). Handlers take their cwd, environment, `fetch`, and record reader as
 // injected deps so the whole surface is testable without a live daemon.
 
+import type { ServiceCoverageResult } from '@neat.is/types'
 import { formatGraphSize } from './graph-size.js'
 import type { GraphSize } from '@neat.is/types'
 import { promises as fs } from 'node:fs'
@@ -51,6 +52,8 @@ export interface DoctorCliDeps {
   // resolution every command shares). Undefined → resolveDoctorTarget.
   resolve?: (cwd: string, env: NodeJS.ProcessEnv) => DoctorTarget
   out?: (line: string) => void
+  // The clock, for how long a service has been watched (#2645). Undefined → Date.now.
+  now?: () => number
 }
 
 interface ResolvedDeps {
@@ -61,6 +64,7 @@ interface ResolvedDeps {
   readRecord: (scanPath: string) => Promise<DaemonRecord | null>
   resolve: (cwd: string, env: NodeJS.ProcessEnv) => DoctorTarget
   out: (line: string) => void
+  now: () => number
 }
 
 // What doctor checks against. `project` is absent when nothing resolves here;
@@ -117,6 +121,7 @@ function resolveDeps(deps: DoctorCliDeps): ResolvedDeps {
     readRecord: deps.readRecord ?? readDaemonRecord,
     resolve: deps.resolve ?? resolveDoctorTarget,
     out: deps.out ?? ((line: string) => console.log(line)),
+    now: deps.now ?? Date.now,
   }
 }
 
@@ -126,8 +131,10 @@ export interface DoctorCheck {
   name: string
   ok: boolean
   detail: string
-  // A one-line remediation, present only when the check failed.
+  // A one-line remediation, present only when the check failed or warns.
   fix?: string
+  // Passed, but with something to look at (#2645): shown, never counted as a failure.
+  warning?: boolean
 }
 
 const NODE_FLOOR = 20
@@ -277,6 +284,60 @@ async function checkConnectors(deps: ResolvedDeps, url: string, project: string,
   }
 }
 
+// A service whose traffic is seen while a data store its code uses isn't (#2645): the same fact GET /graph/coverage
+// serves (serviceCoverage), so doctor, the API and the hosted setup page agree. Nothing to say without traffic.
+const DATA_WHY: Record<string, (store: string, library?: string) => string> = {
+  'not-reached': (store) => `requests are seen but none reached ${store}: a bundled driver, a missing loader hook, or a code path not run yet`,
+  'client-not-covered': (store, library) => `${library ?? 'its client'} isn't traced by NEAT, so calls to ${store} can't be seen`,
+  unknown: (store) => `NEAT hasn't seen ${store} used yet`,
+}
+
+async function checkData(deps: ResolvedDeps, url: string, project: string, token: string | undefined): Promise<DoctorCheck | undefined> {
+  let body: ServiceCoverageResult
+  try {
+    const res = await deps.fetchImpl(`${url.replace(/\/$/, '')}/projects/${encodeURIComponent(project)}/graph/coverage`, {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+    })
+    if (!res.ok) return undefined
+    body = (await res.json()) as ServiceCoverageResult
+  } catch {
+    return undefined
+  }
+  const lines: string[] = []
+  const watching: string[] = []
+  let watched = 0
+  const now = deps.now()
+  for (const svc of body.services ?? []) {
+    if (!svc.observed || !svc.data || svc.data.state === 'none-declared' || svc.data.state === 'cannot-tell') continue
+    watched++
+    // A store NEAT can't tell about from the traffic gets no line at all (#2645).
+    const pending = svc.data.declared.filter((d) => !d.cannotTell && !svc.data!.observed.includes(d.id))
+    for (const store of pending) {
+      const name = store.engine ? `${store.name} (${store.engine})` : store.name
+      if (store.why) lines.push(`${svc.name}: ${DATA_WHY[store.why]!(name, store.library)}`)
+    }
+    // Not reached yet and too early to say why: watching, not failing.
+    if (pending.length > 0 && pending.every((d) => !d.why) && svc.firstObserved) {
+      const minutes = Math.max(1, Math.round((now - Date.parse(svc.firstObserved)) / 60_000))
+      watching.push(`${svc.name} for ${minutes} min`)
+    }
+  }
+  if (watched === 0) return undefined
+  // A store not reached is a warning, never a failure: some code paths run once a month.
+  if (lines.length > 0) {
+    return {
+      name: 'data',
+      ok: true,
+      warning: true,
+      detail: lines.join('; '),
+      fix: 'for a Next.js app re-run `neat init --apply`, install and redeploy, then send a request that reads the database',
+    }
+  }
+  if (watching.length > 0) return { name: 'data', ok: true, detail: `watching ${watching.join(', ')}; no data store reached yet` }
+  return { name: 'data', ok: true, detail: 'every data store the running services use is reached' }
+}
+
 // Where the dependency list goes when vulnerabilities are looked up
 // (advisory-cache.md §2). Information, not a failure: it passes whatever the
 // source, and says plainly when the names and versions go to OSV.
@@ -312,7 +373,8 @@ export async function runDoctorChecks(deps: DoctorCliDeps = {}): Promise<DoctorC
   }
   const daemon = await checkDaemon(d, t.endpoint, t.token, t.via)
   const connectors = daemon.ok && t.daemonProject ? await checkConnectors(d, t.endpoint, t.daemonProject, t.token) : undefined
-  return [...(connectors ? [node, project, daemon, connectors] : [node, project, daemon]), checkAdvisories(d.env)]
+  const data = daemon.ok && t.daemonProject ? await checkData(d, t.endpoint, t.daemonProject, t.token) : undefined
+  return [node, project, daemon, ...(connectors ? [connectors] : []), ...(data ? [data] : []), checkAdvisories(d.env)]
 }
 
 // Longest check name, for aligning the human table.
@@ -322,9 +384,9 @@ function renderHuman(checks: DoctorCheck[], out: (line: string) => void): void {
   out(style.heading('neat doctor') + style.dim(" — checking this project's setup"))
   out('')
   for (const c of checks) {
-    const mark = c.ok ? style.ok(style.sym.ok) : style.error(style.sym.fail)
+    const mark = !c.ok ? style.error(style.sym.fail) : c.warning ? style.warn('!') : style.ok(style.sym.ok)
     out(`  ${mark}  ${style.dim(c.name.padEnd(NAME_COL))}  ${c.detail}`)
-    if (!c.ok && c.fix) out(`  ${' '.repeat(NAME_COL + 3)}${style.dim('fix:')} ${style.warn(c.fix)}`)
+    if ((!c.ok || c.warning) && c.fix) out(`  ${' '.repeat(NAME_COL + 3)}${style.dim('fix:')} ${style.warn(c.fix)}`)
   }
   out('')
   const failed = checks.filter((c) => !c.ok).length
