@@ -28,11 +28,19 @@
     "./register": {
       "require": "./register.cjs",
       "import": "./register.mjs"
+    },
+    "./next": {
+      "types": "./next.d.ts",
+      "import": "./next.mjs",
+      "require": "./next.cjs"
     }
   },
   "files": [
     "copies.cjs",
     "dist",
+    "next.cjs",
+    "next.d.ts",
+    "next.mjs",
     "register.cjs",
     "register.mjs"
   ],
