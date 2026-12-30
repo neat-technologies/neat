@@ -69,11 +69,12 @@ describe('Neon pg_stat_statements client', () => {
     expect(NEON_STATEMENTS_QUERY).not.toMatch(/\\b/)
   })
 
-  it('reads only this database, minus its own polling and Neon-managed roles', () => {
+  it('reads only this database, minus Neon-managed roles, flagging its own login', () => {
     // On a live Neon project most of pg_stat_statements was Neon's cloud_admin monitoring in `postgres`, which
     // otherwise surfaces as OBSERVED calls to "tables" like pg_stat_activity (#1392).
     expect(NEON_STATEMENTS_QUERY).toContain('dbid = (select oid from pg_database where datname = current_database())')
-    expect(NEON_STATEMENTS_QUERY).toContain('userid <> (select oid from pg_roles where rolname = current_user)')
+    // Its own login's statements are read flagged, never counted, so an app sharing that login can be named (#2637).
+    expect(NEON_STATEMENTS_QUERY).toContain('(userid = (select oid from pg_roles where rolname = current_user)) as own_login')
     expect(NEON_STATEMENTS_QUERY).toContain(`rolname in ('cloud_admin', 'neon_service', 'neon_auth')`)
   })
 
