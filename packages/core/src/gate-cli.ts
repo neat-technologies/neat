@@ -8,7 +8,7 @@ import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type Ga
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { APP_START_AFTER_MERGE, readQaConfig } from './sandbox/qa-config.js'
-import { brokenNeatJsonNote, brokenSettingsDetail, neatJsonState, settingsSourceNotes } from './sandbox/neat-json-read.js'
+import { brokenNeatJsonNote, brokenSettingsProvider, neatJsonState, settingsSourceNotes } from './sandbox/neat-json-read.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
@@ -235,10 +235,7 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   ].filter((n): n is string => n !== undefined)
   const told = brokenSettings.length > 0 ? said.map((p) => sayAlways(p, brokenSettings.join('; '))) : said
   // A pull request that breaks a valid neat.json reads unknown (ADR-333 decision 5, as amended).
-  const settingsBroken = await brokenSettingsDetail(baseDir, headDir)
-  const settingsCheck: GateConditionProvider[] = settingsBroken
-    ? [{ name: 'neat-json', required: true, run: async () => ({ name: 'neat-json', status: 'unknown', detail: settingsBroken }) }]
-    : []
+  const settingsCheck = await brokenSettingsProvider(baseDir, headDir)
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...settingsCheck, ...withSuiteChecks(told, resolved.suite.checks)]
 }
 

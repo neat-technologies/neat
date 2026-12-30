@@ -13,6 +13,7 @@ import { sandboxStepsProvider } from '../src/sandbox/steps-provider.js'
 import { sandboxCasesProvider } from '../src/sandbox/cases-provider.js'
 import { sandboxReplayProvider } from '../src/sandbox/replay-provider.js'
 import { bootFailureReason, type BootFailure } from '../src/sandbox/app.js'
+import { brokenSettingsProvider } from '../src/sandbox/neat-json-read.js'
 
 // The standing rule (neat#2238): an unknown condition always carries a reason, and so a side.
 // These drive the checks the first prod Recon runs came back unknown on (tests, routes and the
@@ -122,6 +123,18 @@ describe('every unknown carries a reason and a side (neat#2238)', () => {
       ['throws-in-run', 'unknown', 'sandbox-unavailable'],
     ])
     for (const e of evaluated) expect(GATE_UNKNOWN_REASON_SIDE[e.condition.reason!]).toBe('neat')
+  })
+
+  it('a pull request that breaks a valid neat.json reads unknown with a repo-side reason', async () => {
+    await fs.writeFile(path.join(base, 'neat.json'), JSON.stringify({ version: 1, app: { port: 3000 } }))
+    await fs.writeFile(path.join(head, 'neat.json'), '{ not json')
+    const providers = await brokenSettingsProvider(base, head)
+    expect(providers.map((p) => p.name)).toEqual(['neat-json'])
+    const { evaluated } = await evaluateGateProviders(providers, ctx())
+    const unknowns = evaluated.map((e) => e.condition).filter((c) => c.status === 'unknown')
+    expect(unknowns.map((c) => [c.name, c.reason])).toEqual([['neat-json', 'no-runtime-plan']])
+    expect(GATE_UNKNOWN_REASON_SIDE['no-runtime-plan']).toBe('repo')
+    expectEveryUnknownHasAReason(unknowns)
   })
 
   it('names a reason for every way a boot can fail', () => {

@@ -10,6 +10,7 @@ import path from 'node:path'
 import { NEAT_JSON_PATH, NeatJsonSchema, type NeatJson, type QaConfig, type ReconSuite, type StubFixture } from '@neat.is/types'
 import { promises as fs } from 'node:fs'
 import { leavesRepository, notReadText } from '../copy-links.js'
+import type { GateConditionProvider } from '../gate-providers.js'
 
 export type NeatJsonState = { state: 'absent' } | { state: 'ok'; value: NeatJson } | { state: 'broken'; reason: string }
 
@@ -128,6 +129,17 @@ export async function brokenSettingsDetail(baseDir: string, headDir: string): Pr
   const head = await neatJsonState(headDir)
   if (head.state !== 'broken') return undefined
   return `this pull request's neat.json can't be read (${head.reason}), and the base branch's can; fix it before merging, or every run after the merge falls back to the old files or NEAT's defaults`
+}
+
+/**
+ * The run's `neat-json` condition, when a pull request breaks the base branch's valid `neat.json`: required, `unknown`
+ * with `no-runtime-plan` (the repo's side, as a malformed `.neat/qa.json` is), and outside `checks`, so no `warn` lowers
+ * it. None otherwise.
+ */
+export async function brokenSettingsProvider(baseDir: string, headDir: string): Promise<GateConditionProvider[]> {
+  const detail = await brokenSettingsDetail(baseDir, headDir)
+  if (!detail) return []
+  return [{ name: 'neat-json', required: true, run: async () => ({ name: 'neat-json', status: 'unknown', reason: 'no-runtime-plan', detail }) }]
 }
 
 /**
