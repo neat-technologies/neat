@@ -253,6 +253,33 @@ export function countStatusCode(
   return counts
 }
 
+// One request counts once on its route (otel-ingest.md). A framework can report one request with several spans
+// that each name its route: Next.js behind a proxy sends an outer SERVER span with the concrete path, an inner
+// SERVER span with the template, and a middleware span with the method and path, all in one trace, the outer one
+// the parent of the other two. Spans of one request are joined by their ids: per trace and route, each counted
+// span leaves its own id and its parent's, and a span whose id or parent id is already there is the same request.
+// Two calls to the route from two client spans share neither, so each still counts. Kept per graph and bounded.
+const COUNTED_REQUEST_IDS_LIMIT = 20_000
+const countedRequestIds = new WeakMap<NeatGraph, Map<string, true>>()
+
+export function firstSpanOfRequest(graph: NeatGraph, span: Pick<ParsedSpan, 'traceId' | 'spanId' | 'parentSpanId'>, routeNodeId: string): boolean {
+  if (!span.traceId || !span.spanId) return true
+  let seen = countedRequestIds.get(graph)
+  if (!seen) {
+    seen = new Map()
+    countedRequestIds.set(graph, seen)
+  }
+  const key = (id: string): string => `${span.traceId}\u0000${routeNodeId}\u0000${id}`
+  const ids = span.parentSpanId ? [span.spanId, span.parentSpanId] : [span.spanId]
+  const repeat = ids.some((id) => seen!.has(key(id)))
+  for (const id of ids) {
+    seen.delete(key(id))
+    seen.set(key(id), true)
+  }
+  while (seen.size > COUNTED_REQUEST_IDS_LIMIT) seen.delete(seen.keys().next().value!)
+  return !repeat
+}
+
 /** Returns the route the served request matched, for the sequence ledger (recon-flows.md section 2). */
 export function ingestServerRoute(s: SpanIngest): string | undefined {
   const { ctx, span, ts, isError, durationMs, errorDetail, callSiteEvidence } = s
@@ -295,6 +322,8 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
     } else if (routeNodeId) {
       fillObservedRouteLocation(ctx.graph, routeNodeId, callSiteEvidence)
     }
+    // A second span of a request already counted on this route adds nothing (one request counts once).
+    if (routeNodeId && !firstSpanOfRequest(ctx.graph, span, routeNodeId)) return undefined
     if (routeNodeId) {
       const routeSvc = (ctx.graph.getNodeAttributes(routeNodeId) as RouteNode).service
       const up = upsertObservedEdge(ctx.graph, EdgeType.CONTAINS, serviceId(routeSvc), routeNodeId, ts, isError, { durationMs, errorDetail, env: s.env })

@@ -175,7 +175,7 @@ export function usage(): void {
   console.log('  welcome        Open the first-run menu: log in to a hosted NEAT, or set up')
   console.log('                 self-hosted (print an agent-setup prompt, then build the graph')
   console.log('                 for the current directory).')
-  console.log('  init <path>    One-time install: discover, extract, register, plan SDK install.')
+  console.log('  init [path]    One-time install: discover, extract, register, plan SDK install (path defaults to .).')
   console.log('                 Snapshot lands in <path>/neat-out/graph.json by default')
   console.log('                 (or <path>/neat-out/<project>.json for non-default).')
   console.log('                 Flags:')
@@ -1532,12 +1532,9 @@ export async function main(): Promise<void> {
   }
 
   if (cmd === 'init') {
-    const target = positional[0]
-    if (!target) {
-      console.error('neat init: missing <path>')
-      usage()
-      process.exit(2)
-    }
+    // With no path, the current directory, as the bare `neat` run and NEAT's own printed advice
+    // (`re-run \`neat init --apply\``) assume.
+    const target = positional[0] ?? '.'
     if (apply && dryRun) {
       console.error('neat init: --apply and --dry-run are mutually exclusive')
       process.exit(2)

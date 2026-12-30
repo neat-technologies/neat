@@ -38,6 +38,7 @@ import type {
   Installer,
   InstallPlan,
   PlanOptions,
+  StartPathEdit,
   StartPathPlan,
 } from './shared.js'
 import {
@@ -78,7 +79,9 @@ import { resolve as resolveRegistry } from '@neat.is/instrumentation-registry'
 import { applyStartPathEdit, planNodeStartPath, type PackageShape } from './node-start-path.js'
 import {
   addServerExternal,
+  hookBlock,
   hookCarriesNeat,
+  hookInsertPoint,
   NEXT_HOOK_NAMES,
   NEXT_HOOK_PACKAGE,
   nextHookLines,
@@ -1492,22 +1495,46 @@ async function planNextHook(
   // The hook file: carried when one already starts NEAT, unplaced when another exists.
   const srcLayout = await detectsSrcLayout(serviceDir)
   const hookDir = srcLayout ? path.join(serviceDir, 'src') : serviceDir
+  const nonBundled = detectNonBundledInstrumentations(pkg, await prismaClientVersionFor(serviceDir, pkg))
+  const instrumentationSpecs = nonBundled.map((i) => `${i.pkg}#${i.exportName}`)
+  const existingHooks: Array<{ file: string; raw: string }> = []
   for (const dir of [serviceDir, path.join(serviceDir, 'src')]) {
     for (const name of NEXT_HOOK_NAMES) {
       const file = path.join(dir, name)
       const raw = await readFileMaybe(file)
       if (raw === null) continue
-      if (hookCarriesNeat(raw)) {
-        startPath.carried.push({ file, where: 'Next.js instrumentation hook' })
-      } else {
-        startPath.unplaced.push({
-          file,
-          where: 'Next.js instrumentation hook',
-          command: nextHookLines(svcName),
-          reason: 'the app already has an instrumentation file and NEAT does not merge into it; add this to its register()',
-        })
+      if (hookCarriesNeat(raw)) startPath.carried.push({ file, where: 'Next.js instrumentation hook' })
+      else existingHooks.push({ file, raw })
+    }
+  }
+  // ADR-335: an existing hook gets NEAT's block as the first statement of its register(), when NEAT is sure where
+  // that is. Otherwise nothing is written for the app, and the lines are printed with where they go.
+  const hookLines = nextHookLines(svcName, instrumentationSpecs)
+  const unplacedHook = (file: string, why: string) =>
+    startPath.unplaced.push({
+      file,
+      where: 'Next.js instrumentation hook',
+      command: hookLines,
+      reason: `${why}, so NEAT changed nothing; add these lines as the first statement of its register(), add '${NEXT_HOOK_PACKAGE}' to serverExternalPackages in next.config and to package.json, install, then re-run \`neat init --apply\``,
+    })
+  let hookInsert: StartPathEdit | undefined
+  if (startPath.carried.length === 0 && existingHooks.length > 1) {
+    for (const h of existingHooks) unplacedHook(h.file, 'the app has more than one instrumentation file')
+  } else if (startPath.carried.length === 0 && existingHooks.length === 1) {
+    const h = existingHooks[0]!
+    const point = hookInsertPoint(h.raw, h.file)
+    if (typeof point === 'string') unplacedHook(h.file, `the app's instrumentation file can't take NEAT's lines safely: ${point}`)
+    else {
+      hookInsert = {
+        kind: 'hook-insert',
+        file: h.file,
+        where: 'first statement of register() in the existing instrumentation file',
+        before: '(none)',
+        after: hookBlock(svcName, instrumentationSpecs, point.indent, point.style),
       }
     }
+  } else if (startPath.carried.length > 0 && existingHooks.length > 0) {
+    for (const h of existingHooks) unplacedHook(h.file, 'the app has another instrumentation file besides the one that starts NEAT')
   }
   if (startPath.unplaced.length > 0) return notAttached()
 
@@ -1521,14 +1548,15 @@ async function planNextHook(
       command: SERVER_EXTERNAL_LINE,
       reason: `${external.reason}, so NEAT left the config as it is and wrote no hook; add this line to the config object`,
     })
+    if (hookInsert) unplacedHook(hookInsert.file, 'NEAT could not edit next.config')
     return notAttached()
   }
   if (external.kind === 'edit') {
     startPath.edits.push({ kind: 'next-config', file: nextConfigPath, where: 'serverExternalPackages', before: external.before, after: external.after })
   }
 
-  const nonBundled = detectNonBundledInstrumentations(pkg, await prismaClientVersionFor(serviceDir, pkg))
-  if (startPath.carried.length === 0) {
+  if (hookInsert) startPath.edits.push(hookInsert)
+  else if (startPath.carried.length === 0) {
     // Always .js, in a TypeScript app too: TypeScript doesn't check it, so `next build` still passes while the
     // package isn't installed yet, and the try in the hook keeps the app serving untraced.
     const hookFile = path.join(hookDir, 'instrumentation.js')
@@ -1537,7 +1565,7 @@ async function planNextHook(
       file: hookFile,
       where: 'Next.js instrumentation hook',
       before: '(none)',
-      after: renderNextHook(svcName, nonBundled.map((i) => `${i.pkg}#${i.exportName}`)),
+      after: renderNextHook(svcName, instrumentationSpecs),
     })
   }
 

@@ -3,7 +3,8 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { javascriptInstaller } from '../src/installers/index.js'
-import { addServerExternal, nextHookSupport, renderNextHook } from '../src/installers/next-hook.js'
+import { addServerExternal, hookBlock, hookInsertPoint, nextHookSupport, renderNextHook, spliceHookBlock } from '../src/installers/next-hook.js'
+import { startPathNextSteps } from '../src/installers/node-start-path.js'
 
 // ADR-335 (sdk-install.md, Framework hooks): by attachment, a Next.js app gets
 // its own instrumentation hook as a new file and '@neat.is/otel-node' in
@@ -216,16 +217,110 @@ describe('Next.js framework hook (ADR-335)', () => {
     expect(again.dependencyEdits).toEqual([])
   })
 
-  it('never merges into an existing instrumentation file', async () => {
-    const root = await tree(app({ 'instrumentation.ts': "export function register() { console.log('mine') }\n" }))
+  // The shape a production app's existing hook has: two imports, a register() that already branches on
+  // NEXT_RUNTIME, and an onRequestError export. Generic names only.
+  const EXISTING_HOOK = `import type { Instrumentation } from "next";
+import { logger } from "./lib/logger";
+
+export async function register() {
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    logger.info("server instrumentation registered");
+  }
+
+  if (process.env.NEXT_RUNTIME === "edge") {
+    logger.info("edge instrumentation registered");
+  }
+}
+
+export const onRequestError: Instrumentation.onRequestError = async (
+  err,
+  request,
+  context,
+) => {
+  logger.info(
+    \`request error on \${request.method} \${request.path} (\${context.routeType})\`,
+  );
+  void err;
+};
+`
+
+  it('puts its block first in an existing register(), with next.config and package.json in the same run', async () => {
+    const root = await tree(app({ 'instrumentation.ts': EXISTING_HOOK }))
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.startUnplaced).toBeUndefined()
+    expect(plan.startPath?.edits.map((e) => [e.kind, path.relative(root, e.file), e.before])).toEqual([
+      ['next-config', 'next.config.ts', '(none)'],
+      ['hook-insert', 'instrumentation.ts', '(none)'],
+    ])
+    expect(plan.dependencyEdits.map((d) => d.name)).toEqual(['@neat.is/otel-node'])
+    expect((await javascriptInstaller.apply(plan)).outcome).toBe('instrumented')
+
+    const block = [
+      "  // Added by `neat init`: starts NEAT's OpenTelemetry tracing (sdk-install.md, Framework hooks).",
+      '  if (process.env.NEXT_RUNTIME === "nodejs") {',
+      '    try {',
+      '      // eslint-disable-next-line',
+      '      const { registerNeat } = require("@neat.is/otel-node/next");',
+      '      registerNeat({ serviceName: "web" });',
+      '    } catch (err) {',
+      '      console.warn("[neat] tracing not started: " + String(err));',
+      '    }',
+      '  }',
+    ].join('\n')
+    // Every other byte is left alone: the block goes right after register()'s `{`.
+    expect(await read(root, 'instrumentation.ts')).toBe(EXISTING_HOOK.replace('export async function register() {\n', `export async function register() {\n${block}\n`))
+    expect(await read(root, 'next.config.ts')).toContain("serverExternalPackages: ['@neat.is/otel-node'],")
+    expect(JSON.parse(await read(root, 'package.json')).dependencies['@neat.is/otel-node']).toBeDefined()
+    expect(await missing(root, 'instrumentation.js')).toBe(true)
+
+    const before = await snapshot(root)
+    const again = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(again.startPath?.edits).toEqual([])
+    expect(again.startPath?.carried.map((c) => path.relative(root, c.file))).toEqual(['instrumentation.ts'])
+    expect((await javascriptInstaller.apply(again)).outcome).toBe('already-instrumented')
+    expect(await snapshot(root)).toEqual(before)
+  })
+
+  it('follows the file: single quotes and no semicolons, and an empty register() body', () => {
+    const raw = "import { a } from './a'\n\nexport function register() {}\n"
+    const point = hookInsertPoint(raw, 'instrumentation.ts')
+    expect(typeof point).toBe('object')
+    if (typeof point === 'string') return
+    const out = spliceHookBlock(raw, point, hookBlock('web', [], point.indent, point.style))
+    expect(out).toContain("\nexport function register() {\n  // Added by `neat init`")
+    expect(out).toContain("const { registerNeat } = require('@neat.is/otel-node/next')\n")
+    expect(out).toMatch(/\n {2}\}\n\}\n$/)
+  })
+
+  it.each([
+    ['an arrow function', 'export const register = async () => {\n  console.log(1)\n}\n'],
+    ['a re-export', "export { register } from './otel'\n"],
+    ['a local function re-exported', 'async function register() {}\nexport { register }\n'],
+    ['two register exports', 'export async function register() {}\nexport { register as other, register }\n'],
+    ['a file that does not parse', 'export async function register( {\n'],
+    ['@vercel/otel set up', "import { registerOTel } from '@vercel/otel'\nexport function register() {\n  registerOTel({ serviceName: 'web' })\n}\n"],
+    ['another tracer imported', "export async function register() {\n  if (process.env.NEXT_RUNTIME === 'nodejs') await import('@sentry/nextjs')\n}\n"],
+  ])('leaves %s alone, writes nothing for the app, and gives the lines to add', async (_name, hook) => {
+    const root = await tree(app({ 'instrumentation.ts': hook }))
     const before = await snapshot(root)
     const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
-    expect(plan.startPath?.unplaced.map((u) => [path.relative(root, u.file), u.reason])).toEqual([
-      ['instrumentation.ts', 'the app already has an instrumentation file and NEAT does not merge into it; add this to its register()'],
-    ])
-    expect(plan.startPath?.unplaced[0]?.command).toContain("await import('@neat.is/otel-node/next')")
+    expect(plan.startUnplaced).toBeDefined()
+    const u = plan.startPath?.unplaced[0]
+    expect(u?.reason).toMatch(/so NEAT changed nothing; add these lines as the first statement of its register\(\), add '@neat\.is\/otel-node' to serverExternalPackages/)
+    expect(u?.command).toContain("const { registerNeat } = require('@neat.is/otel-node/next')")
+    expect(u?.command).toContain("registerNeat({ serviceName: 'web' })")
     expect((await javascriptInstaller.apply(plan)).outcome).toBe('start-unplaced')
     expect(await snapshot(root)).toEqual(before)
+    // The next steps print the lines themselves, not only the reason.
+    const steps = startPathNextSteps([{ ...plan.startPath!, serviceDir: root, notAttached: [] }]).join('\n')
+    expect(steps).toContain("const { registerNeat } = require('@neat.is/otel-node/next')")
+  })
+
+  it('two hook files: nothing is written, and both are named', async () => {
+    const root = await tree(app({ 'instrumentation.ts': 'export function register() {}\n', 'src/instrumentation.js': 'export function register() {}\n' }))
+    const plan = await javascriptInstaller.plan(root, { project: 'shop' })
+    expect(plan.startPath?.unplaced.map((u) => path.relative(root, u.file)).sort()).toEqual(['instrumentation.ts', 'src/instrumentation.js'])
+    expect(plan.startUnplaced).toBeDefined()
   })
 
   it('adds no second SDK to an app that declares @vercel/otel', async () => {
@@ -270,5 +365,18 @@ describe('Next.js framework hook (ADR-335)', () => {
     expect(after['neat-rollback.patch']).toContain('restored:')
     delete after['neat-rollback.patch']
     expect(after).toEqual(before)
+  })
+})
+
+// The range the installer writes for @neat.is/otel-node is `^<core's version>` (attachPackageRange). The release
+// bumps core and otel-node together, so that range can only resolve to an otel-node with the /next entry the hook
+// loads, never an older one without it. This keeps the two in step on main.
+describe('the otel-node range the hook depends on', () => {
+  it('core and otel-node share a version, and otel-node exports ./next with types', async () => {
+    const core = JSON.parse(await fs.readFile(path.join(__dirname, '../package.json'), 'utf8'))
+    const otel = JSON.parse(await fs.readFile(path.join(__dirname, '../../otel-node/package.json'), 'utf8'))
+    expect(otel.version).toBe(core.version)
+    expect(otel.exports['./next']).toEqual({ types: './next.d.ts', import: './next.mjs', require: './next.cjs' })
+    expect(otel.files).toEqual(expect.arrayContaining(['next.cjs', 'next.mjs', 'next.d.ts']))
   })
 })

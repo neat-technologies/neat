@@ -38,9 +38,135 @@ export function renderNextHook(serviceName: string, instrumentations: string[]):
   ].join('\n')
 }
 
-// The lines to add to an existing hook's register(), for the unplaced notice.
-export function nextHookLines(serviceName: string): string {
-  return `if (process.env.NEXT_RUNTIME === 'nodejs') { try { const { registerNeat } = await import('${HOOK_IMPORT}'); registerNeat({ serviceName: ${JSON.stringify(serviceName)} }) } catch (err) { console.warn('[neat] tracing not started: ' + String(err)) } }`
+// Packages that start a tracer of their own. An existing hook that names one already has an SDK, so NEAT adds no
+// second one there and prints its lines instead.
+export const OTHER_TRACERS = [
+  '@vercel/otel',
+  '@opentelemetry/sdk-node',
+  '@opentelemetry/sdk-trace-node',
+  '@opentelemetry/sdk-trace-base',
+  '@sentry/',
+  'dd-trace',
+  '@highlight-run/',
+  'newrelic',
+  '@splunk/otel',
+  '@honeycombio/',
+  '@azure/monitor-opentelemetry',
+  '@google-cloud/opentelemetry',
+  '@traceloop/',
+] as const
+
+export function otherTracerIn(raw: string): string | undefined {
+  return OTHER_TRACERS.find((t) => raw.includes(`'${t}`) || raw.includes(`"${t}`) || raw.includes(`\`${t}`))
+}
+
+export interface HookStyle {
+  quote: '"' | "'"
+  semi: boolean
+}
+
+// The block NEAT puts first in an existing register(), each line prefixed with `indent`. `require`, not `import()`:
+// TypeScript types it through @types/node (which `next build` requires) without resolving the package, so a hook
+// in a .ts file still type-checks while the package isn't installed yet. The bundler still sees the literal and
+// Next's file tracing still carries the package, and the try keeps the app serving untraced without it.
+export function hookBlock(serviceName: string, instrumentations: string[], indent: string, style: HookStyle): string {
+  const q = (v: string) => style.quote + v.replace(/\\/g, '\\\\').replace(new RegExp(style.quote, 'g'), '\\' + style.quote) + style.quote
+  const end = style.semi ? ';' : ''
+  const opts = [`serviceName: ${q(serviceName)}`]
+  if (instrumentations.length > 0) opts.push(`instrumentations: [${[...instrumentations].sort().map(q).join(', ')}]`)
+  return [
+    "// Added by `neat init`: starts NEAT's OpenTelemetry tracing (sdk-install.md, Framework hooks).",
+    `if (process.env.NEXT_RUNTIME === ${q('nodejs')}) {`,
+    '  try {',
+    '    // eslint-disable-next-line',
+    `    const { registerNeat } = require(${q(HOOK_IMPORT)})${end}`,
+    `    registerNeat({ ${opts.join(', ')} })${end}`,
+    '  } catch (err) {',
+    `    console.warn(${q('[neat] tracing not started: ')} + String(err))${end}`,
+    '  }',
+    '}',
+  ]
+    .map((l) => indent + l)
+    .join('\n')
+}
+
+// The lines to add as the first statement of an existing hook's register(), for the unplaced notice.
+export function nextHookLines(serviceName: string, instrumentations: string[] = []): string {
+  return hookBlock(serviceName, instrumentations, '  ', { quote: "'", semi: false })
+}
+
+export interface HookInsertPoint {
+  // The offset just after the `{` of register()'s body.
+  offset: number
+  indent: string
+  // The body is `{}` on one line: the block goes on its own lines with the closing brace after it.
+  empty: boolean
+  closeIndent: string
+  style: HookStyle
+}
+
+const lineIndent = (raw: string, at: number): string => /^[ \t]*/.exec(raw.slice(raw.lastIndexOf('\n', at - 1) + 1))?.[0] ?? ''
+
+function hookGrammar(file: string): unknown {
+  if (/\.tsx$/.test(file)) return TypeScript.tsx
+  if (/\.(?:ts|mts|cts)$/.test(file)) return TypeScript.typescript
+  return JavaScript
+}
+
+/** Where NEAT's block goes in an existing hook, or why NEAT isn't sure it can put it there. */
+export function hookInsertPoint(raw: string, file: string): HookInsertPoint | string {
+  const parser = new Parser()
+  parser.setLanguage(hookGrammar(file) as Parameters<Parser['setLanguage']>[0])
+  const root = parser.parse((i: number) => (i < raw.length ? raw.slice(i, i + 8192) : null)).rootNode
+  if (root.hasError) return 'the file does not parse'
+  const tracer = otherTracerIn(raw)
+  if (tracer) return `it already starts ${tracer.replace(/\/$/, '')}, and NEAT adds no second SDK`
+  const decls: Parser.SyntaxNode[] = []
+  let otherExports = 0
+  for (const st of root.namedChildren) {
+    if (st.type !== 'export_statement') continue
+    const d = st.childForFieldName('declaration')
+    if (d && (d.type === 'function_declaration' || d.type === 'generator_function_declaration') && d.childForFieldName('name')?.text === 'register') {
+      decls.push(d)
+      continue
+    }
+    if (d && (d.type === 'lexical_declaration' || d.type === 'variable_declaration')) {
+      for (const v of d.namedChildren) if (v.type === 'variable_declarator' && v.childForFieldName('name')?.text === 'register') otherExports++
+    }
+    for (const c of st.namedChildren) {
+      if (c.type !== 'export_clause') continue
+      for (const sp of c.namedChildren) {
+        const name = sp.childForFieldName('alias') ?? sp.childForFieldName('name')
+        if (name?.text === 'register') otherExports++
+      }
+    }
+  }
+  if (decls.length === 0 || otherExports > 0) return 'its register() is not an exported function declaration NEAT recognises'
+  if (decls.length > 1) return 'it exports register() more than once'
+  const decl = decls[0]!
+  if (decl.type !== 'function_declaration') return 'its register() is a generator'
+  const body = decl.childForFieldName('body')
+  if (body?.type !== 'statement_block') return 'its register() has no block body'
+  const first = body.namedChildren[0]
+  const declIndent = lineIndent(raw, decl.parent?.startIndex ?? decl.startIndex)
+  const indent = first ? lineIndent(raw, first.startIndex) || `${declIndent}  ` : `${declIndent}  `
+  const imports = root.namedChildren.filter((c) => c.type === 'import_statement')
+  const firstString = imports[0]?.descendantsOfType('string')[0]?.text ?? raw.match(/["']/)?.[0] ?? "'"
+  const stmts = root.namedChildren.filter((c) => c.type !== 'comment')
+  const semi = stmts.length > 0 ? stmts.filter((c) => c.text.trimEnd().endsWith(';')).length * 2 >= stmts.length : false
+  return {
+    offset: body.startIndex + 1,
+    indent,
+    empty: body.namedChildren.length === 0 && !raw.slice(body.startIndex + 1, body.endIndex - 1).includes('\n'),
+    closeIndent: declIndent,
+    style: { quote: firstString.startsWith('"') ? '"' : "'", semi },
+  }
+}
+
+/** The file with `block` (already indented) as the first statement of register(). */
+export function spliceHookBlock(raw: string, point: HookInsertPoint, block: string): string {
+  const insert = point.empty ? `\n${block}\n${point.closeIndent}` : `\n${block}`
+  return raw.slice(0, point.offset) + insert + raw.slice(point.offset)
 }
 
 export function hookCarriesNeat(raw: string): boolean {
