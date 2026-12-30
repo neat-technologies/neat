@@ -12,8 +12,12 @@ export interface NeonCredentials {
 
 export interface NeonStatementRow {
   queryid: string
-  query: string
+  query: string | null
   calls: string | number
+  // Run under the connector's own login: never counted, and read with no text (query is null).
+  own_login?: boolean
+  // Run under the connector's own login and not its own polling: an app statement it had to skip.
+  own_app?: boolean
 }
 
 export function readNeonCredentials(input: Record<string, unknown>): NeonCredentials {

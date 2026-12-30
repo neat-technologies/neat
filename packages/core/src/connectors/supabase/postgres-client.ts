@@ -5,6 +5,7 @@
 
 import { dbJunction } from '../junction.js'
 import { openPostgresClient, readPostgres, type PgClientLike } from '../postgres-read.js'
+import { HIDDEN_STATEMENT_TERM } from '../pg-stat-statements.js'
 import type { PgStatStatementsRow } from './types.js'
 
 // Defensive cap, not a documented Postgres limit — see types.ts's
@@ -19,10 +20,11 @@ export const DEFAULT_STATEMENT_LIMIT = 500
 // statement pg_stat_statements also tracks, which this connector's read-call-
 // count signal (supabase.md §Surfaces — "call count / total time") has no use
 // for. `\y` is Postgres regex's word boundary; `\b` there is a backspace and would match nothing.
+// Rows whose text is hidden from this role are read too, only to be counted (pg-stat-statements.ts, #2637).
 export const STATEMENTS_QUERY = `
   select queryid, query, calls, total_exec_time, rows
   from pg_stat_statements
-  where query ~* '^\\s*select\\y'
+  where (query ~* '^\\s*select\\y' or ${HIDDEN_STATEMENT_TERM})
   order by calls desc
   limit $1
 `

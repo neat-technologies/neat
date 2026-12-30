@@ -24,7 +24,7 @@ unresolved rather than being assigned to a guessed table.
 
 ## Least-privilege credential
 
-Use a dedicated login role. Run this once as a project owner, choosing a strong password:
+Use a dedicated login role, never the app's own. The connector skips statements run under the login it connects with, so it never counts its own polling; given the app's login, it skips every app statement and its poll warns `the app's statements run under NEAT's own login` (#2637). Run this once as a project owner, choosing a strong password:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
@@ -38,7 +38,9 @@ ALTER ROLE neat_observer SET default_transaction_read_only = on;
 
 The connector reads only statements run in the database its connection string names, so that string has
 to name the app's database, not `postgres`. Neon's own monitoring runs in `postgres`, and the connector
-leaves it out along with its own polling and Neon's managed roles.
+leaves it out along with its own login's statements and Neon's managed roles.
+
+A poll that can't count anything says why in the connector's status (`lastWarning`): a first poll only reads a baseline, statements hidden from a role without the stats grant, statements all run under NEAT's own login, or no statement from the app in this database.
 
 Store its Neon connection string in an environment variable. The connector also makes
 each read in its own read-only transaction as defense in depth. The hosted
