@@ -137,6 +137,9 @@ export interface InitOptions {
   // ADR-232 — plan source-edit injection instead of runtime attachment. Only
   // an explicit `--source-edit` sets it.
   sourceEdit?: boolean
+  // #2642: the one service directory (absolute) to plan and apply for. The whole repo is still discovered and
+  // extracted; the other services and their files are left as they are, and the summary names them.
+  only?: string
   // ADR-073 §5 — when true, append the per-type node/edge breakdown after
   // the value-forward findings block. Default false.
   verbose: boolean
@@ -184,6 +187,8 @@ export function usage(): void {
   console.log('                   --no-install  skip SDK install planning entirely')
   console.log('                   --source-edit inject the OTel init into entry points instead of')
   console.log('                                 attaching it at process start (ADR-232)')
+  console.log('                   --only <dir>  plan and apply for that one service (relative to <path>);')
+  console.log('                                 every other service is left as it is')
   console.log('  watch <path>   Start neat-core, watch <path>, re-extract on changes.')
   console.log('                 PORT (default 8080), OTEL_PORT (4318), HOST (0.0.0.0)')
   console.log('                 control listeners. NEAT_OTLP_GRPC=true also opens 4317.')
@@ -457,6 +462,8 @@ interface ParsedArgs {
   // `neat sync` (ADR-074 §1) — remote daemon URL + bearer token.
   to: string | null
   token: string | null
+  // `neat init --only <dir>` (#2642): plan and apply for that one service.
+  only: string | null
   positional: string[]
 }
 
@@ -479,6 +486,7 @@ const STRING_FLAGS = [
   ['--min-confidence', 'minConfidence'],
   ['--to', 'to'],
   ['--token', 'token'],
+  ['--only', 'only'],
 ] as const
 
 function parseArgs(rest: string[]): ParsedArgs {
@@ -491,6 +499,7 @@ function parseArgs(rest: string[]): ParsedArgs {
     noInstall: false,
     noInstrument: false,
     sourceEdit: false,
+    only: null,
     yes: false,
     verbose: false,
     printConfig: false,
@@ -707,11 +716,13 @@ async function buildPatchSections(
   project: string,
   sourceEdit?: boolean,
   repoRoot?: string,
+  // Every discovered service, when `services` is only the ones to plan (--only, #2642).
+  allServices: DiscoveredService[] = services,
 ): Promise<PatchSection[]> {
   const sections: PatchSection[] = []
   // ADR-322: every service's extracted name, for a start that reaches another
   // service's code (an Nx project).
-  const serviceNames = Object.fromEntries(services.map((s) => [s.dir, runtimeServiceName(s)]))
+  const serviceNames = Object.fromEntries(allServices.map((s) => [s.dir, runtimeServiceName(s)]))
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
@@ -754,7 +765,21 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   printDiscoveryReport(opts, services)
 
   // ── Step 3: plan SDK install (pure data, no fs writes) ───────────────
-  const sections = opts.noInstall ? [] : await buildPatchSections(services, opts.project, opts.sourceEdit, opts.scanPath)
+  // #2642: `--only <dir>` plans one service; every service is still discovered, extracted and named.
+  let planned = services
+  if (opts.only !== undefined) {
+    const only = path.resolve(opts.only)
+    const match = services.filter((s) => path.resolve(s.dir) === only)
+    if (match.length === 0) {
+      const dirs = services.map((s) => path.relative(opts.scanPath, s.dir) || '.').sort()
+      console.error(`neat init: --only ${path.relative(opts.scanPath, only) || '.'} is not a service NEAT found. The services are: ${dirs.join(', ') || '(none)'}`)
+      return { exitCode: 2, writtenFiles: written }
+    }
+    planned = match
+    const skipped = services.filter((s) => path.resolve(s.dir) !== only).map((s) => path.relative(opts.scanPath, s.dir) || '.').sort()
+    console.log(`only:      ${path.relative(opts.scanPath, only) || '.'}; left as they are: ${skipped.join(', ') || '(no other service)'}`)
+  }
+  const sections = opts.noInstall ? [] : await buildPatchSections(planned, opts.project, opts.sourceEdit, opts.scanPath, services)
   // What a plan can't fix itself (an older .env.neat it won't overwrite,
   // #1964), printed before anything is written so it isn't lost under the summary.
   for (const w of planWarnings(sections.map((s) => s.plan))) console.warn(style.warn(w))
@@ -1552,6 +1577,8 @@ export async function main(): Promise<void> {
     const outPath = path.resolve(process.env.NEAT_OUT_PATH ?? fallback)
     const result = await runInit({
       scanPath,
+      // #2642: relative to the scanned path, so `neat init . --only apps/web` and `neat init /repo --only apps/web` agree.
+      ...(parsed.only !== null ? { only: path.resolve(scanPath, parsed.only) } : {}),
       outPath,
       project: projectName,
       projectExplicit,
