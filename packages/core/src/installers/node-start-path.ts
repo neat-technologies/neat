@@ -20,7 +20,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { installPlacement, preloadSpecifierFor } from './node-preload-layout.js'
 import type { StartPathEdit, StartPathPlan, StartPathRef, UnplacedStart } from './shared.js'
-import { addServerExternal } from './next-hook.js'
+import { addServerExternal, hookInsertPoint, spliceHookBlock } from './next-hook.js'
 
 export const NODE_PRELOAD = '@neat.is/otel-node/register'
 
@@ -905,8 +905,15 @@ export function applyStartPathEdit(raw: string, edit: StartPathEdit): string {
     if (raw.length > 0) throw new Error(`${edit.file} exists now; NEAT never overwrites an instrumentation file`)
     return edit.after
   }
+  if (edit.kind === 'hook-insert') {
+    // ADR-335: NEAT's block as the first statement of an existing register(). Already there is a no-op.
+    if (raw.includes('@neat.is/otel-node')) return raw
+    const point = hookInsertPoint(raw, edit.file)
+    if (typeof point === 'string') throw new Error(`${edit.file} changed since the plan: ${point}`)
+    return spliceHookBlock(raw, point, edit.after)
+  }
   if (edit.kind === 'next-config') {
-    const res = addServerExternal(raw, edit.file)
+    const res = addServerExternal(raw, edit.file, edit.packages)
     if (res.kind === 'present') return raw
     if (res.kind !== 'edit' || res.after.trim() !== edit.after.trim()) {
       throw new Error(`${edit.file} changed since the plan: ${edit.where} can no longer be edited as planned`)
@@ -1109,6 +1116,7 @@ const oneLine = (t: string): string => t.replace(/\s*\r?\n\s*/g, ' ')
 /** The line apply prints for each start-path edit it placed. */
 export function startPathEditLine(edit: StartPathEdit): string {
   if (edit.kind === 'framework-hook') return `start path: ${edit.file}: created (${edit.where})`
+  if (edit.kind === 'hook-insert') return `start path: ${edit.file}: NEAT's lines added as the ${edit.where}`
   return `start path: ${edit.file} ${edit.where}: \`${oneLine(edit.before)}\` -> \`${oneLine(edit.after)}\``
 }
 
@@ -1135,7 +1143,11 @@ export function startPathNextSteps(services: readonly ServiceStartPath[]): strin
   }
   if (unplaced.length > 0) {
     out.push('      Node, unplaced (NEAT could not put the preload on these starts):')
-    for (const u of unplaced) out.push(`            ${u.file} ${u.where}: ${u.reason}`)
+    for (const u of unplaced) {
+      out.push(`            ${u.file} ${u.where}: ${u.reason}`)
+      // A multi-line command is lines to add (a Next.js hook's block): printed as they are, to copy.
+      if (u.command.includes('\n')) for (const l of u.command.split('\n')) out.push(`              ${l}`)
+    }
     out.push('            Only for those, load the service\'s .env.neat, which keeps NODE_OPTIONS when any of its')
     out.push('            starts is unplaced: `set -a; . ./.env.neat; set +a`, then that start command. In a')
     out.push(`            platform, set NODE_OPTIONS="--require ${NODE_PRELOAD}" (\`--import\` for ESM) on that process.`)
@@ -1144,7 +1156,10 @@ export function startPathNextSteps(services: readonly ServiceStartPath[]): strin
     out.push('      Node, not attached (no start carries the preload, so NEAT added no dependency and no .env.neat):')
     for (const s of notAttached) {
       out.push(`            ${s.serviceDir}`)
-      for (const u of s.unplaced) out.push(`              ${u.file} ${u.where}: ${u.reason}`)
+      for (const u of s.unplaced) {
+        out.push(`              ${u.file} ${u.where}: ${u.reason}`)
+        if (u.command.includes('\n')) for (const l of u.command.split('\n')) out.push(`                ${l}`)
+      }
     }
     const pkgs = [...new Set(notAttached.flatMap((s) => s.notAttached ?? []))].sort()
     if (pkgs.length > 0) {
