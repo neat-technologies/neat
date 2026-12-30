@@ -1,5 +1,6 @@
 import { QaConfigSchema, type QaConfig } from '@neat.is/types'
 import { readRepoJson } from './repo-json.js'
+import { neatJsonState, qaFromNeatJson } from './neat-json-read.js'
 
 // The repo's own QA file, `.neat/qa.json` (#1777). It is how a repo tells the sandbox what
 // NEAT cannot read from the code: how the app starts, where it listens, when it is ready,
@@ -51,6 +52,9 @@ export const namesCompose = (item: { service?: string; profiles?: readonly strin
 
 /** Read the QA file from a checkout. A missing file is an empty config; a malformed one is an error. */
 export async function readQaConfig(dir: string): Promise<QaConfigResult> {
+  // A valid neat.json holds these settings (ADR-333). Without one, or with a broken one, the old file.
+  const settings = await neatJsonState(dir)
+  if (settings.state === 'ok') return { ok: true, config: qaFromNeatJson(settings.value) }
   const read = await readRepoJson(dir, QA_CONFIG_PATH, QaConfigSchema)
   if (!read.found) return { ok: true, config: {} }
   return read.ok ? { ok: true, config: read.value } : { ok: false, reason: read.reason }

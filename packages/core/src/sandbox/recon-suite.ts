@@ -19,6 +19,7 @@ import type { GateConditionProvider } from '../gate-providers.js'
 import { gitRootOf } from '../formal/gate-providers.js'
 import { leavesRepository, notReadText } from '../copy-links.js'
 import { schemaReason } from './repo-json.js'
+import { keepsNeatJson, neatJsonState, reconFromNeatJson } from './neat-json-read.js'
 
 export const RECON_SUITE_PATH = path.join('.neat', 'recon.yml')
 const LABEL = '.neat/recon.yml'
@@ -89,6 +90,9 @@ export function parseReconSuite(text: string): ReconSuiteRead {
 export async function readReconSuite(dir: string): Promise<ReconSuiteRead> {
   let text: string
   const root = await gitRootOf(dir)
+  // A valid neat.json holds the suite (ADR-333). Without one, or with a broken one, the old file.
+  const settings = await neatJsonState(root)
+  if (settings.state === 'ok') return { ok: true, suite: reconFromNeatJson(settings.value), present: true, text: '' }
   if (await leavesRepository(root, path.join(root, RECON_SUITE_PATH))) return { ok: false, reason: notReadText(LABEL) }
   try {
     text = await fs.readFile(path.join(root, RECON_SUITE_PATH), 'utf8')
@@ -111,6 +115,8 @@ export async function readReconSuite(dir: string): Promise<ReconSuiteRead> {
 export async function ensureReconSuiteStarter(dir: string): Promise<string | null> {
   const root = await gitRootOf(dir)
   if (path.resolve(root) !== path.resolve(dir)) return null
+  // A repository that keeps its settings in neat.json gets no recon.yml beside it (ADR-333).
+  if (await keepsNeatJson(root)) return null
   const file = path.join(root, RECON_SUITE_PATH)
   await fs.mkdir(path.dirname(file), { recursive: true })
   try {

@@ -779,7 +779,9 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         : `dry-run: would create ${path.join(opts.scanPath, '.neat', 'project.json')} and .neat/binding.json (local)`,
     )
     const reconFile = path.join(opts.scanPath, '.neat', 'recon.yml')
-    if (!(await fs.stat(reconFile).then(() => true).catch(() => false))) {
+    // A repository that keeps neat.json gets no starter (ADR-333), so the dry run doesn't announce one.
+    const keepsSettingsFile = await fs.stat(path.join(opts.scanPath, 'neat.json')).then(() => true).catch(() => false)
+    if (!keepsSettingsFile && !(await fs.stat(reconFile).then(() => true).catch(() => false))) {
       console.log(`dry-run: would create ${reconFile} (Recon's defaults, every key commented) at a repository root`)
     }
     console.log('rerun without --dry-run to register and snapshot.')
