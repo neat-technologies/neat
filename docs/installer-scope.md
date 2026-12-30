@@ -1,14 +1,13 @@
 # Installer scope
 
-`neat init` installs OTel deterministically for the following runtimes and frameworks:
+`neat init --apply` installs OTel deterministically for the following runtimes and frameworks, by attachment (the default, [`sdk-install.md`](contracts/sdk-install.md)):
 
-**Node.js**: Express, Fastify, Koa, raw HTTP  
-**Next.js**: Pages + App Router, Webpack + Turbopack, flat and src/ layouts  
-**Remix**: v2+  
-**SvelteKit**: adapter-node  
-**Nuxt**: Nuxt 3  
-**Astro**: @astrojs/node adapter  
+**Node.js**: Express, Fastify, Koa, Nest, raw HTTP: the preload goes on the app's start command.  
+**Next.js 15 and later**: App and Pages Router, flat and `src/` layouts. NEAT writes a new `instrumentation.ts` (or `.js`) and adds `@neat.is/otel-node` to `serverExternalPackages` in `next.config` (ADR-335, Framework hooks). Next's server spans carry the route; a span's exact source file isn't known yet in a production build, because the app's code is bundled (#2632). Middleware and edge routes aren't traced. Vercel deployments aren't verified yet.  
+**Next.js 13.4 to 14**: listed as unplaced, with the two `experimental` settings to add.  
 **Python**: Flask, FastAPI, Django
+
+**Remix, SvelteKit, Nuxt, Astro** own their server process, so by default they are listed as unplaced and nothing is written. `neat init --apply --source-edit` still generates their instrumentation files. Framework hooks for them follow Next.js (#2390).
 
 ## Manual setup for out-of-scope runtimes
 

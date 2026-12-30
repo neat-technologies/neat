@@ -12276,13 +12276,18 @@ describe('ADR-074 — neat sync + env-dimension + framework installers', () => {
         expect(plan.startPath?.edits[0]?.after).toBe('node --import @neat.is/otel-node/register index.js')
       })
 
-      it('a framework (Next) service also defaults to attachment, and with its start unplaced it gets no dependency (#2373)', async () => {
+      it('a Next.js service gets its framework hook by attachment, with no generated otel-init and no .env.neat (ADR-335)', async () => {
         const { javascriptInstaller } = await import('../../src/installers/javascript.js')
         const plan = await javascriptInstaller.plan(join(__dirname, '../fixtures/next-baseline'), { project: 'demo' })
-        expect(plan.dependencyEdits).toEqual([])
+        expect(plan.framework).toBe('next')
+        expect(plan.startUnplaced).toBeUndefined()
         expect(plan.generatedFiles ?? []).toEqual([])
-        expect(plan.startUnplaced?.packages).toContain('@neat.is/otel-node')
-        expect(plan.framework).toBeUndefined()
+        expect(plan.envEdits).toEqual([])
+        expect(plan.dependencyEdits.map((d) => d.name)).toEqual(['@neat.is/otel-node'])
+        expect(plan.startPath?.edits.map((e) => [e.kind, e.file.split(/[\\/]/).pop()])).toEqual([
+          ['next-config', 'next.config.js'],
+          ['framework-hook', 'instrumentation.ts'],
+        ])
       })
     })
   })

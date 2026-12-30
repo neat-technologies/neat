@@ -38,6 +38,7 @@ import type {
   Installer,
   InstallPlan,
   PlanOptions,
+  StartPathPlan,
 } from './shared.js'
 import {
   ASTRO_MIDDLEWARE_JS,
@@ -75,6 +76,17 @@ import {
 } from './templates.js'
 import { resolve as resolveRegistry } from '@neat.is/instrumentation-registry'
 import { applyStartPathEdit, planNodeStartPath, type PackageShape } from './node-start-path.js'
+import {
+  addServerExternal,
+  hookCarriesNeat,
+  NEXT_HOOK_NAMES,
+  NEXT_HOOK_PACKAGE,
+  nextHookLines,
+  nextHookSupport,
+  nextVersion,
+  renderNextHook,
+  SERVER_EXTERNAL_LINE,
+} from './next-hook.js'
 
 // ADR-069 §5 — three OTel packages land in `dependencies`. `dotenv` was a
 // fourth from v0.3.6 through v0.4.3; the generated `otel-init` templates
@@ -1420,6 +1432,140 @@ export function attachPackageRange(coreVersion: string = readPackageVersion()): 
   return semver.valid(coreVersion) ? `^${coreVersion}` : 'latest'
 }
 
+// ADR-335 (sdk-install.md, Framework hooks): by attachment, a Next.js app gets
+// its own instrumentation hook as a new file, `@neat.is/otel-node` in
+// next.config's serverExternalPackages, and the dependency. Anything NEAT
+// can't place is listed as unplaced with the lines to add, and then nothing is
+// written for the package.
+async function planNextHook(
+  serviceDir: string,
+  pkg: PackageJsonShape,
+  manifestPath: string,
+  nextConfigPath: string,
+  extractedName: string | undefined,
+): Promise<InstallPlan> {
+  const svcName = extractedName ?? serviceNodeName(pkg, serviceDir)
+  const existingDeps = allDeps(pkg)
+  const startPath: StartPathPlan = { edits: [], carried: [], unplaced: [] }
+  const notAttached = (): InstallPlan => ({
+    language: 'javascript',
+    serviceDir,
+    dependencyEdits: [],
+    entrypointEdits: [],
+    envEdits: [],
+    generatedFiles: [],
+    framework: 'next',
+    startPath,
+    startUnplaced: { packages: [] },
+  })
+
+  // An app that already starts @vercel/otel has an SDK: no second one.
+  if ('@vercel/otel' in existingDeps) {
+    startPath.unplaced.push({
+      file: manifestPath,
+      where: 'Next.js instrumentation hook',
+      command: '',
+      reason:
+        'the app declares @vercel/otel, so it already has an OpenTelemetry SDK and NEAT adds no second one; point its exporter at NEAT with OTEL_EXPORTER_OTLP_TRACES_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS',
+    })
+    return notAttached()
+  }
+
+  const version = await nextVersion(serviceDir, pkg.dependencies?.next ?? pkg.devDependencies?.next)
+  const support = nextHookSupport(version)
+  if (support !== 'hook') {
+    startPath.unplaced.push({
+      file: nextConfigPath,
+      where: 'Next.js instrumentation hook',
+      command:
+        support === 'flagged'
+          ? `experimental: { instrumentationHook: true, serverComponentsExternalPackages: ['${NEXT_HOOK_PACKAGE}'] }`
+          : '',
+      reason:
+        support === 'flagged'
+          ? `Next ${version} loads the instrumentation hook only with experimental.instrumentationHook, and keeps packages external with experimental.serverComponentsExternalPackages; NEAT edits neither`
+          : `Next ${version} has no instrumentation hook (it arrived in 13.4)`,
+    })
+    return notAttached()
+  }
+
+  // The hook file: carried when one already starts NEAT, unplaced when another exists.
+  const srcLayout = await detectsSrcLayout(serviceDir)
+  const hookDir = srcLayout ? path.join(serviceDir, 'src') : serviceDir
+  for (const dir of [serviceDir, path.join(serviceDir, 'src')]) {
+    for (const name of NEXT_HOOK_NAMES) {
+      const file = path.join(dir, name)
+      const raw = await readFileMaybe(file)
+      if (raw === null) continue
+      if (hookCarriesNeat(raw)) {
+        startPath.carried.push({ file, where: 'Next.js instrumentation hook' })
+      } else {
+        startPath.unplaced.push({
+          file,
+          where: 'Next.js instrumentation hook',
+          command: nextHookLines(svcName),
+          reason: 'the app already has an instrumentation file and NEAT does not merge into it; add this to its register()',
+        })
+      }
+    }
+  }
+  if (startPath.unplaced.length > 0) return notAttached()
+
+  // serverExternalPackages, so Next's bundler leaves the package external.
+  const configRaw = (await readFileMaybe(nextConfigPath)) ?? ''
+  const external = addServerExternal(configRaw)
+  if (external.kind === 'unrecognised') {
+    startPath.unplaced.push({
+      file: nextConfigPath,
+      where: 'serverExternalPackages',
+      command: SERVER_EXTERNAL_LINE,
+      reason: `${external.reason}, so NEAT left the config as it is and wrote no hook; add this line to the config object`,
+    })
+    return notAttached()
+  }
+  if (external.kind === 'edit') {
+    startPath.edits.push({ kind: 'next-config', file: nextConfigPath, where: 'serverExternalPackages', before: external.before, after: external.after })
+  }
+
+  const nonBundled = detectNonBundledInstrumentations(pkg, await prismaClientVersionFor(serviceDir, pkg))
+  if (startPath.carried.length === 0) {
+    const useTs = await isTypeScriptProject(serviceDir)
+    const hookFile = path.join(hookDir, useTs ? 'instrumentation.ts' : 'instrumentation.js')
+    startPath.edits.push({
+      kind: 'framework-hook',
+      file: hookFile,
+      where: 'Next.js instrumentation hook',
+      before: '(none)',
+      after: renderNextHook(svcName, nonBundled.map((i) => `${i.pkg}#${i.exportName}`)),
+    })
+  }
+
+  const dependencyEdits: DependencyEdit[] = []
+  if (!(NEXT_HOOK_PACKAGE in existingDeps)) {
+    dependencyEdits.push({ file: manifestPath, kind: 'add', name: NEXT_HOOK_PACKAGE, version: attachPackageRange() })
+  }
+  for (const inst of nonBundled) {
+    if (inst.pkg in existingDeps) {
+      if (needsVersionUpgrade(existingDeps[inst.pkg]!, inst.version)) {
+        dependencyEdits.push({ file: manifestPath, kind: 'upgrade', name: inst.pkg, version: inst.version, fromVersion: existingDeps[inst.pkg]! })
+      }
+      continue
+    }
+    dependencyEdits.push({ file: manifestPath, kind: 'add', name: inst.pkg, version: inst.version })
+  }
+
+  return {
+    language: 'javascript',
+    serviceDir,
+    dependencyEdits,
+    entrypointEdits: [],
+    envEdits: [],
+    generatedFiles: [],
+    framework: 'next',
+    startPath,
+  }
+}
+
 // Attachment delivery (ADR-232, the default): add `@neat.is/otel-node` and
 // write `.env.neat` with a NODE_OPTIONS `--require`/`--import` line that loads
 // the bootstrap before the app boots. Framework-agnostic — no otel-init, no
@@ -1747,6 +1893,11 @@ async function planInstall(serviceDir: string, opts?: PlanOptions): Promise<Inst
   // source, and needs none of the per-framework planners. Source-edit
   // injection runs only under --source-edit.
   if (!opts?.sourceEdit) {
+    // ADR-335: Next.js owns its server process, so it gets its framework hook.
+    if (hasNextDependency(pkg)) {
+      const nextConfig = await findNextConfig(serviceDir)
+      if (nextConfig) return planNextHook(serviceDir, pkg, manifestPath, nextConfig, opts?.serviceName)
+    }
     return planAttachment(serviceDir, pkg, manifestPath, project, opts?.serviceName, opts?.serviceNames, opts?.repoRoot)
   }
 
@@ -1941,7 +2092,14 @@ function isAllowedStartPathFile(serviceDir: string, target: string): boolean {
   const rel = path.relative(serviceDir, target)
   if (rel.startsWith('..') || path.isAbsolute(rel)) return false
   const base = path.basename(target)
-  return base === 'package.json' || base === 'project.json' || base === 'Dockerfile' || base === 'Procfile'
+  if (base === 'package.json' || base === 'project.json' || base === 'Dockerfile' || base === 'Procfile') return true
+  // ADR-335: Next.js' config and its hook, at the package root or under src/.
+  if (/^next\.config\.(?:js|mjs|ts)$/.test(base)) return path.dirname(target) === path.resolve(serviceDir)
+  if (NEXT_HOOK_NAMES.includes(base)) {
+    const dir = path.dirname(target)
+    return dir === path.resolve(serviceDir) || dir === path.join(path.resolve(serviceDir), 'src')
+  }
+  return false
 }
 
 async function writeAtomic(file: string, contents: string): Promise<void> {
@@ -2128,10 +2286,10 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     // is checked against the file as it is now; one already in place is a no-op.
     const startPathFiles = [...new Set(startPathEdits.map((e) => e.file))]
     for (const file of startPathFiles) {
-      // Only `.neat/services.json` may not exist yet; it is created here and
-      // removed again if the apply rolls back.
+      // Only `.neat/services.json` and a framework hook may not exist yet; they
+      // are created here and removed again if the apply rolls back.
       const isNew = !(await exists(file))
-      if (isNew && !startPathEdits.some((e) => e.file === file && e.kind === 'service-map')) {
+      if (isNew && !startPathEdits.some((e) => e.file === file && (e.kind === 'service-map' || e.kind === 'framework-hook'))) {
         throw new Error(`javascript installer: cannot read ${file} during apply`)
       }
       const raw = isNew ? '' : await fs.readFile(file, 'utf8')

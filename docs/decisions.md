@@ -8410,3 +8410,39 @@ FastAPI and Flask are not decided here. A router reached at two prefixes there k
 - A router mounted twice is called at both paths in the sandbox, so those runs take longer, and one bug in it can be reported once per path.
 - A path the app serves and its OpenAPI file doesn't list is now reported as undeclared, which can block a repo that has that rule on.
 - Two routers built under one name in one file can't be told apart, so mounted at two paths their routes stay as declared and the gap is recorded.
+
+## ADR-335: A Next.js app gets its own instrumentation hook and a serverExternalPackages entry
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-30: OpenTelemetry comes with onboarding and NEAT adds it itself ("having neat on your codebase without otel is impossible, as a rule please"); the `serverExternalPackages` edit chosen over a bundler-ignored import on the same day. Amends ADR-322 (a Next.js app was unplaced) and ADR-232 (no source edit). Refs #2390, #2373.
+
+### Contracts
+
+`sdk-install.md`, "Framework hooks".
+
+### Context
+
+Since #2373 a package whose every start is unplaced gets no dependency and no `.env.neat`. `next`, `nuxt`, `remix`, `react-router`, `astro` and `vite` own their server process, so their apps got nothing by default, and `--source-edit`'s generated files never ran. Next.js has its own documented hook for this: an `instrumentation` file whose `register()` runs once per server start.
+
+Measured on Next 16.5.3 (Turbopack, App Router, strict TypeScript), `next build` then `next start`, with a real request and a local OTLP receiver:
+
+- A hook that imports `@neat.is/otel-node` with nothing else builds and starts, and Next's server spans carry the route. But Turbopack bundles the package into `.next/server/chunks`, and the call-site processor then stamps its own bundled code as the caller: a client span's `code.file.path` was a chunk, its function NEAT's own processor.
+- With `serverExternalPackages: ['@neat.is/otel-node']` the package stays external and the processor no longer stamps itself. With `output: 'standalone'`, Next's file tracing copies the package and 80 `@opentelemetry` packages into the output.
+- A bundler-ignored import (`webpackIgnore`/`turbopackIgnore`) behaves the same on `next start`, but the standalone output doesn't carry the package, so a deployed app would run untraced.
+
+### Decision
+
+1. **NEAT writes the framework's documented hook as a new file,** never a merge into an existing one, listed in the plan with `(none)` as before, idempotent, removed by deleting it. An existing hook that doesn't start NEAT is listed as unplaced with the lines to add.
+2. **For Next.js it also adds `@neat.is/otel-node` to `serverExternalPackages`** in `next.config`, keeping every entry there. A config whose shape NEAT doesn't recognise is left alone, and then nothing is written for the app; the plan prints the line to add.
+3. **`@neat.is/otel-node/next`** names the service from the hook (explicit env wins) and starts the SDK through the preload's own `register.cjs`, so the gate, the one-copy claim and the span processors are shared. It ships its own types.
+4. **An app that declares `@vercel/otel` gets no second SDK.** Next 13.4 to 14 need two `experimental` settings, which NEAT lists rather than edits.
+5. **Next.js first.** Nuxt, Remix and React Router, Astro and Vite follow in order of use, each verified against the framework's docs and a real app.
+
+### Consequences
+
+- A Next.js 15+ app is traced after `neat init --apply` and an install: its routes land in NEAT.
+- The exact source file of a span isn't known in a production build, because the app's own code is bundled and minified (#2632).
+- Middleware and edge routes stay untraced; the Node SDK doesn't run in the edge runtime.
+- Vercel is not claimed until measured on a real deployment, since a function can freeze before the batch exporter flushes.
+- `next.config` joins the files the installer may edit.
