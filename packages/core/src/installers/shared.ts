@@ -51,7 +51,9 @@ export interface PlanUnplaced {
 // process. `before` and `after` are what the patch shows; `jsonPath` and `line`
 // say where apply splices, so the file keeps its own layout.
 export interface StartPathEdit {
-  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line' | 'procfile-line' | 'service-map'
+  // framework-hook: a new file (ADR-335), `before` is `(none)`; next-config:
+  // `@neat.is/otel-node` added to next.config's serverExternalPackages.
+  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line' | 'procfile-line' | 'service-map' | 'framework-hook' | 'next-config'
   file: string
   // Human locator: `scripts.start`, `targets.serve.options.runtimeArgs`, `CMD (line 23)`.
   where: string
@@ -343,6 +345,9 @@ export function applyReport(result: ApplyResult): string[] {
 // dependency it left out. Empty for any other plan.
 export function startUnplacedLines(plan: InstallPlan): string[] {
   if (!plan.startUnplaced) return []
+  if (plan.framework === 'next') {
+    return [`not attached: ${plan.serviceDir}: NEAT wrote no Next.js hook (see the unplaced lines), so it added no dependency and changed no file.`]
+  }
   const pkgs = plan.startUnplaced.packages
   return [
     `not attached: ${plan.serviceDir}: no start command carries the preload, so NEAT added no dependency to its package.json and wrote no .env.neat.`,

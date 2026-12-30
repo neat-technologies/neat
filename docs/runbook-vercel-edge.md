@@ -1,5 +1,7 @@
 # Runbook, deploy-and-observe: Vercel edge-runtime tracing (ADR-126)
 
+> **Only under `--source-edit`.** By default (attachment, ADR-335) `neat init --apply` writes a single `instrumentation.js` that starts `@neat.is/otel-node` in the Node.js runtime only, plus a `serverExternalPackages` entry in `next.config` ([`sdk-install.md`](contracts/sdk-install.md), Framework hooks). It adds no `@vercel/otel` and no edge file, and an app that already declares `@vercel/otel` gets nothing from NEAT. The three-file shape below is what `neat init --apply --source-edit` generates. Neither path is verified on a real Vercel deployment yet.
+
 Next.js apps on Vercel run two runtimes. Node-runtime routes get the standard
 `@opentelemetry/sdk-node` init (`instrumentation.node.ts`); edge-runtime routes and
 middleware run in a V8 isolate where the Node SDK cannot execute at all, so NEAT
@@ -13,9 +15,9 @@ Everything up to "Deploy to Vercel" you can do on a laptop. The deploy-and-obser
 half needs a Vercel project and a NEAT daemon the deployment can reach over the
 network.
 
-## What the installer generates
+## What the installer generates under `--source-edit`
 
-`neat init --apply` on a Next.js package (`next` dep + `next.config.*`) writes a
+`neat init --apply --source-edit` on a Next.js package (`next` dep + `next.config.*`) writes a
 three-file instrumentation shape at the package root (or under `src/` for
 `create-next-app --src-dir` layouts):
 
@@ -73,7 +75,7 @@ format, one token.
 From the app directory:
 
 ```bash
-npx neat.is init . --apply          # or: neat init . --apply
+npx neat.is init . --apply --source-edit   # or: neat init . --apply --source-edit
 ```
 
 Confirm the three files landed and the edge file is well-formed:

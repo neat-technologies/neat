@@ -60,10 +60,12 @@ describe('dependencies only where a start carries the preload (#2373)', () => {
       'packages/db/index.js': 'module.exports = {}\n',
     })
     const { changed, outcomes, lines } = await applyAll(root, ['apps/api', 'apps/web', 'packages/db'])
-    expect(changed).toEqual(['apps/api'])
+    // apps/web is a Next.js app: it gets its framework hook (ADR-335), not a preload.
+    expect(changed).toEqual(['apps/api', 'apps/web'])
     const api = JSON.parse(await fs.readFile(path.join(root, 'apps/api/package.json'), 'utf8'))
     expect(Object.keys(api.dependencies)).toEqual(['@neat.is/otel-node', '@prisma/client', '@prisma/instrumentation'])
-    expect(outcomes).toEqual({ 'apps/api': 'instrumented', 'apps/web': 'start-unplaced', 'packages/db': 'start-unplaced' })
+    expect(outcomes).toEqual({ 'apps/api': 'instrumented', 'apps/web': 'instrumented', 'packages/db': 'start-unplaced' })
+    await expect(fs.access(path.join(root, 'apps/web/instrumentation.js'))).resolves.toBeUndefined()
     await expect(fs.access(path.join(root, 'apps/web/.env.neat'))).rejects.toThrow()
     await expect(fs.access(path.join(root, 'packages/db/.env.neat'))).rejects.toThrow()
     expect(lines.join('\n')).toContain('add @neat.is/otel-node, @prisma/instrumentation to its dependencies')
