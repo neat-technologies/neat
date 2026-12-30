@@ -8477,25 +8477,26 @@ A repo tunes NEAT through up to six files today: `.neat/qa.json`, `.neat/recon.y
    - A pull request may add a step, a case, a journey or a `block`, or lower a budget, and those run on that pull request.
    - Anything it removes or loosens waits until it's on the default branch, and the run says so.
    - A pull request can't weaken its own test.
-4. **NEAT keeps the last good copy as a backup.**
-   - Before the pull request that adds `neat.json` merges, NEAT runs from its own copy, so nothing waits on a person.
-   - If the file is deleted, NEAT runs from the copy and says so on every run.
-5. **A broken file doesn't block.** A malformed `neat.json` on the default branch isn't proof that a change is bad (ADR-332).
-   - NEAT runs from the last good copy, or from what it detects when there is none.
+4. **NEAT keeps the last good copy as a backup,** once storing it is switched on (see Consequences).
+   - Before the pull request that adds `neat.json` merges, NEAT runs from its own copy, so nothing waits on a person. Until the switch is on, it reads the old files from the default branch, which gives the same result.
+   - If the file is deleted, NEAT runs from the copy and says so on every run. Until the switch is on, it runs from what it detects, and every run says so.
+5. **A broken file doesn't block.** A malformed `neat.json` isn't proof that a change is bad (ADR-332).
+   - On the default branch: NEAT runs from the last good copy, or from what it detects when there is none or the switch is off.
+   - In a pull request: the run uses the default branch's settings, says the pull request's file is broken and where by key path, and doesn't block on that alone.
    - Every run says in plain words that the file is broken and where, by key path.
-   - A fix pull request is opened.
+   - For the default branch, a fix pull request is opened.
    - Because it's said on every run, it isn't a quiet fallback.
 6. **NEAT moves a repo over.**
    - Both are read for at least two releases: `neat.json` if present, otherwise the old files as today.
    - With both present, `neat.json` wins and every run names the old files as no longer read.
-   - One pure function converts the old files to `neat.json`. NEAT stores the result as its copy and opens one pull request that adds `neat.json` and removes the old files.
+   - One pure function converts the old files to `neat.json`, and NEAT opens one pull request that adds `neat.json` and removes the old files. Once the switch is on, NEAT also stores the result as its copy. Before then, the converter only writes the pull request.
    - Removing the old readers needs a separate decision.
 
 ### Consequences
 
 - The MCP settings tools (`recon_suite_get`, `recon_suite_configure`, `recon_suite_propose`, `recon_cases_propose`) become one tool, named after this file. `check_conditions` saves to NEAT instead of writing `.neat/conditions.json`.
 - A repo's first run after the move gives the same verdicts as before, because NEAT's copy is converted from the same files.
-- Storing traffic, conditions and journeys in NEAT is new data kept outside the repo. It is built behind a switch that stays off until the published wording about what NEAT keeps says so.
+- Storing traffic, conditions, journeys and NEAT's backup copy of `neat.json` is new data kept outside the repo. All four are built behind one switch that stays off until the published wording about what NEAT keeps says so.
 - The build comes in small pieces, each tested as it lands:
   1. the schema and the converter
   2. one resolver that every reader moves to, with golden tests showing no change in behaviour
