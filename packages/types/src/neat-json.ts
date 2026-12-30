@@ -6,7 +6,17 @@
 import { z } from 'zod'
 import { QaConfigSchema, STUB_FIXTURES_LIMIT, StubFixtureSchema, stubFixtureKey } from './sandbox.js'
 import { ReconFlowRefSchema, ReconNameSchema, ReconSuiteSchema } from './recon.js'
-import { PolicySchema } from './policy.js'
+import {
+  BlastRadiusRuleSchema,
+  CompatibilityRuleSchema,
+  ConditionRuleSchema,
+  FieldGuardRuleSchema,
+  OpenApiRuleSchema,
+  OwnershipRuleSchema,
+  PolicySchema,
+  ProvenanceRuleSchema,
+  StructuralRuleSchema,
+} from './policy.js'
 
 export const NEAT_JSON_PATH = 'neat.json'
 
@@ -17,6 +27,21 @@ export const NEAT_JSON_PATH = 'neat.json'
 export const NeatJourneyRefSchema = z.union([z.string().regex(/^journey:[0-9a-f]{12}$/), ReconFlowRefSchema])
 
 const qa = QaConfigSchema.shape
+
+// policy.json's shapes strip a key they don't name. neat.json's are strict, as every other part is, so a
+// misspelled key inside a policy or a rule is an error rather than a setting that silently does nothing.
+// policy.json's own reader is unchanged.
+export const NeatPolicyRuleSchema = z.discriminatedUnion('type', [
+  StructuralRuleSchema.strict(),
+  CompatibilityRuleSchema.strict(),
+  ProvenanceRuleSchema.strict(),
+  OwnershipRuleSchema.strict(),
+  BlastRadiusRuleSchema.strict(),
+  FieldGuardRuleSchema.strict(),
+  OpenApiRuleSchema.strict(),
+  ConditionRuleSchema.strict(),
+])
+export const NeatPolicySchema = PolicySchema.extend({ rule: NeatPolicyRuleSchema }).strict()
 
 export const NeatJsonSchema = z
   .object({
@@ -48,7 +73,7 @@ export const NeatJsonSchema = z
       .optional(),
     recon: ReconSuiteSchema.omit({ version: true, flows: true }).optional(),
     policies: z
-      .array(PolicySchema)
+      .array(NeatPolicySchema)
       .superRefine((policies, ctx) => {
         const seen = new Set<string>()
         policies.forEach((p, i) => {

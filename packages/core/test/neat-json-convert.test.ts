@@ -119,6 +119,27 @@ describe('convertToNeatJson', () => {
     expect(out.problems).toEqual(['.neat/qa.json: not valid JSON'])
   })
 
+  it('names and leaves out an unknown key on a policy or a rule, and writes no default the author left out', () => {
+    const written = {
+      version: 1,
+      policies: [
+        { id: 'p-blast', name: 'blast', severity: 'warning', sevrity: 'error', rule: { type: 'blast-radius', nodeType: 'ServiceNode', maxAffected: 5, maxAfected: 2 } },
+        { id: 'p-owner', name: 'owned', severity: 'info', rule: { type: 'ownership', nodeType: 'ServiceNode' } },
+      ],
+    }
+    const out = convertToNeatJson({ policy: JSON.stringify(written) })
+    expect(out.problems).toEqual([
+      'policy.json: policies.0.sevrity: not a neat.json key, left out',
+      'policy.json: policies.0.rule.maxAfected: not a neat.json key, left out',
+    ])
+    expect(out.carried).toEqual(['policy.json'])
+    const text = JSON.parse(out.text) as { policies: Record<string, unknown>[] }
+    expect(text.policies[0]).toEqual({ id: 'p-blast', name: 'blast', severity: 'warning', rule: { type: 'blast-radius', nodeType: 'ServiceNode', maxAffected: 5 } })
+    // ownership's `field` defaults to `owner`: the file says nothing the author didn't, and a reader still gets it.
+    expect(text.policies[1]).toEqual(written.policies[1])
+    expect((out.neatJson.policies?.[1]?.rule as { field?: string }).field).toBe('owner')
+  })
+
   it('keeps recorded traffic and stated conditions out of the file and hands them back untouched', () => {
     const traffic = '{"requests":[{"method":"GET","path":"/users/1","status":200}]}'
     const conditions = '[{"kind":"no-path","from":"service:web","to":"database:orders"}]'
@@ -135,6 +156,13 @@ describe('NeatJsonSchema', () => {
     expect(NeatJsonSchema.safeParse({ recon: { flows: {} } }).success).toBe(false)
     expect(NeatJsonSchema.safeParse({ journeys: { other: [] } }).success).toBe(false)
     expect(NeatJsonSchema.safeParse({ behaviour: { retries: 3 } }).success).toBe(false)
+  })
+
+  it('rejects an unknown key on a policy and on a rule, which policy.json would drop', () => {
+    const p = policy.policies[0]!
+    expect(NeatJsonSchema.safeParse({ policies: [p] }).success).toBe(true)
+    expect(NeatJsonSchema.safeParse({ policies: [{ ...p, sevrity: 'error' }] }).success).toBe(false)
+    expect(NeatJsonSchema.safeParse({ policies: [{ ...p, rule: { ...p.rule, maxAfected: 2 } }] }).success).toBe(false)
   })
 
   it('takes journey, flow and step references, and only the ruled behaviour values', () => {
