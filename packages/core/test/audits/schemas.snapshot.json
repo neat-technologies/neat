@@ -221,6 +221,9 @@
                         "connectionType": {
                           "_optional": "_string"
                         },
+                        "dataApi": {
+                          "_optional": "_boolean"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -636,6 +639,9 @@
                         },
                         "connectionType": {
                           "_optional": "_string"
+                        },
+                        "dataApi": {
+                          "_optional": "_boolean"
                         },
                         "declaredBy": {
                           "_optional": {
@@ -1088,6 +1094,9 @@
                         },
                         "connectionType": {
                           "_optional": "_string"
+                        },
+                        "dataApi": {
+                          "_optional": "_boolean"
                         },
                         "declaredBy": {
                           "_optional": {
@@ -1565,6 +1574,9 @@
                       },
                       "connectionType": {
                         "_optional": "_string"
+                      },
+                      "dataApi": {
+                        "_optional": "_boolean"
                       },
                       "declaredBy": {
                         "_optional": {
@@ -2149,6 +2161,9 @@
                         },
                         "connectionType": {
                           "_optional": "_string"
+                        },
+                        "dataApi": {
+                          "_optional": "_boolean"
                         },
                         "declaredBy": {
                           "_optional": {
@@ -2966,6 +2981,9 @@
                   "connectionType": {
                     "_optional": "_string"
                   },
+                  "dataApi": {
+                    "_optional": "_boolean"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -3381,6 +3399,9 @@
                   },
                   "connectionType": {
                     "_optional": "_string"
+                  },
+                  "dataApi": {
+                    "_optional": "_boolean"
                   },
                   "declaredBy": {
                     "_optional": {
@@ -3833,6 +3854,9 @@
                   },
                   "connectionType": {
                     "_optional": "_string"
+                  },
+                  "dataApi": {
+                    "_optional": "_boolean"
                   },
                   "declaredBy": {
                     "_optional": {
@@ -4310,6 +4334,9 @@
                 },
                 "connectionType": {
                   "_optional": "_string"
+                },
+                "dataApi": {
+                  "_optional": "_boolean"
                 },
                 "declaredBy": {
                   "_optional": {
@@ -4894,6 +4921,9 @@
                   },
                   "connectionType": {
                     "_optional": "_string"
+                  },
+                  "dataApi": {
+                    "_optional": "_boolean"
                   },
                   "declaredBy": {
                     "_optional": {
@@ -5683,6 +5713,9 @@
       },
       "connectionType": {
         "_optional": "_string"
+      },
+      "dataApi": {
+        "_optional": "_boolean"
       },
       "declaredBy": {
         "_optional": {

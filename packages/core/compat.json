@@ -196,10 +196,14 @@
   "dataClientHosts": {
     "_comment": "Data clients that talk HTTP to their provider, and the provider host suffixes: a call to one of these hosts is the client reaching its store (#2645).",
     "@neondatabase/serverless": ["neon.tech"],
-    "@vercel/postgres": ["neon.tech", "vercel-storage.com"],
+    "@vercel/postgres": ["neon.tech"],
     "@supabase/supabase-js": ["supabase.co", "supabase.in"],
     "@upstash/redis": ["upstash.io"],
     "@planetscale/database": ["psdb.cloud"],
     "@libsql/client": ["turso.io"]
+  },
+  "dataClientPaths": {
+    "_comment": "For a provider that serves other products from the same hosts, the request paths of its database API: only a call to one of these reaches the store. The path is matched at ingest and never stored (#2645).",
+    "@supabase/supabase-js": ["/rest/v1", "/graphql/v1"]
   }
 }

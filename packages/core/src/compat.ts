@@ -80,6 +80,8 @@ export interface CompatMatrix {
   dataClients?: Record<string, string | null>
   // Data clients that talk HTTP to their provider -> provider host suffixes (#2645).
   dataClientHosts?: Record<string, string[] | string>
+  // HTTP data client -> its database API path prefixes, for a provider whose hosts serve other products too (#2645).
+  dataClientPaths?: Record<string, string[] | string>
   engineAliases?: EngineAlias[]
   dbNamespaceRules?: DbNamespaceRule[]
 }
@@ -367,6 +369,27 @@ export function dataClientEngine(pkg: string): string | null | undefined {
   const clients = currentMatrix().dataClients
   if (!clients || !(pkg in clients)) return undefined
   return clients[pkg] ?? null
+}
+
+/** The database API path prefixes of an HTTP data client whose provider's hosts serve other products too (#2645). */
+export function dataClientPaths(pkg: string): readonly string[] | undefined {
+  if (pkg === '_comment') return undefined
+  const paths = currentMatrix().dataClientPaths?.[pkg]
+  return Array.isArray(paths) ? paths : undefined
+}
+
+/** Whether an HTTP call to `host` at `path` is a data provider's database API call (#2645). */
+export function isDataApiCall(host: string, path: string | undefined): boolean {
+  if (!path) return false
+  const h = host.toLowerCase()
+  const matrix = currentMatrix()
+  for (const [pkg, prefixes] of Object.entries(matrix.dataClientPaths ?? {})) {
+    if (pkg === '_comment' || !Array.isArray(prefixes)) continue
+    const suffixes = matrix.dataClientHosts?.[pkg]
+    if (!Array.isArray(suffixes) || !suffixes.some((s) => h === s || h.endsWith(`.${s}`))) continue
+    if (prefixes.some((p) => path === p || path.startsWith(`${p}/`))) return true
+  }
+  return false
 }
 
 /** The provider host suffixes an HTTP data client calls, or undefined for one that isn't HTTP (#2645). */

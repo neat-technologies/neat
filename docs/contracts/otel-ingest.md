@@ -46,6 +46,8 @@ The conversion lives in `parseOtlpRequest` so every consumer of `ParsedSpan.star
 
 
 **`firstObserved` (#2645).** An OBSERVED edge created by ingest carries `firstObserved`, the creating span's time, and keeps it on every later span; an edge created before this field carries none and is not back-filled with a later time, which would understate how long NEAT has watched. `serviceCoverage` reads it ([`service-coverage.md`](./service-coverage.md) §2).
+
+**`dataApi` (#2645).** An HTTP client call to an external host (a FrontierNode) whose host belongs to a data provider in `compat.json`'s `dataClientPaths` and whose request path starts with one of its database API paths (Supabase: `/rest/v1`, `/graphql/v1`) sets `dataApi: true` on its edge, so coverage can tell a database call from the provider's auth or storage. The path is matched at ingest and never stored.
 ## Parent-span cache for cross-service CALLS
 
 Today peer resolution uses `server.address` / `net.peer.name` / `url.full` only. That misses non-HTTP RPCs and any span whose peer is opaque.

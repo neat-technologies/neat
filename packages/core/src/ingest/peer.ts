@@ -1,4 +1,6 @@
 import { EdgeType, NodeType, grpcMethodId, type GraphEdge, type RouteNode } from '@neat.is/types'
+import { isDataApiCall } from '../compat.js'
+import { requestPathFromAttrs } from './route.js'
 import type { NeatGraph } from '../graph.js'
 import { databaseIdentity } from '../identity/database.js'
 import type { ParsedSpan } from '../otel.js'
@@ -239,7 +241,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
       // No gRPC method node captured this callee, so a bare host (pod IP, ingress
       // hostname, a ClusterIP) still mints a FrontierNode placeholder (ADR-068).
       const frontierNodeId = ensureFrontierNode(ctx.graph, host, ts)
-      upsertObservedEdge(
+      const up = upsertObservedEdge(
         ctx.graph,
         EdgeType.CALLS,
         observedSource(),
@@ -248,6 +250,8 @@ export function ingestPeerSpan(s: SpanIngest): void {
         isError,
         { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
       )
+      // A call to a data provider's database API path (#2645): it reached the database, not auth or storage.
+      if (up && isDataApiCall(host, requestPathFromAttrs(span.attributes))) ctx.graph.setEdgeAttribute(up.edge.id, 'dataApi', true)
       resolvedViaAddress = true
     }
   }
