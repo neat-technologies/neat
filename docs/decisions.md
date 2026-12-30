@@ -8441,3 +8441,66 @@ Asked whether AI alone may block, Deniz answered:
 - The sentence "No LLM anywhere in the product" leaves README and `direction.md`, and `llm-policy.md` states the rule above.
 - No code changes with this ADR. Blocking by an agent, and showing its proof on the pull request, still have to be built.
 - `ask` and the other queries that are deterministic today stay as they are. This ADR doesn't require a model in them.
+
+## ADR-333: One settings file, neat.json, read from main, with NEAT's copy as the backup
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-30: "B, but we keep a backup. call it a neat.json". The orchestrator ruled the rest on 2026-12-30, speaking for Deniz: a broken file doesn't block, and head may only tighten. Refs #2633.
+
+### Contracts
+
+A new `neat-json.md` replaces the file sections of `recon-suite.md` (sections 1 to 7), `sandbox-qa.md` section 4, `formal-proofs.md` section 6 and `policy-schema.md` ("File location", "Top-level shape", "Loading"), when the resolver lands. Until then those sections stand.
+
+### Context
+
+A repo tunes NEAT through up to six files today: `.neat/qa.json`, `.neat/recon.yml` (YAML), `.neat/traffic.json`, `.neat/conditions.json`, `.neat/stubs.json`, and `policy.json` at the root. Each has its own reader, base-and-head rule and error text, and 42 files in core, mcp and action name one of them.
+
+`neat.json` is free as a name: nothing in NEAT uses it, there is no npm package by that name, and editors have no schema for it.
+
+### Decision
+
+1. **One file, `neat.json`, at the repository root.** It's JSON, every key is optional, and keys are strict at every level. It holds what four of the six files hold, in the shapes they have today:
+   - `app`, `routes`, `steps` and `cases`, from `qa.json`
+   - `stubs`, the fixtures from `stubs.json`
+   - `journeys` (`add`, `skip`, `deny`), from `recon.yml`'s `flows`
+   - `recon`, the rest of `recon.yml`
+   - `policies`, from `policy.json`
+
+   It also holds `behaviour`: `training.pullRequests` (how many pull requests are reported before NEAT blocks, default 10), `flaky` (`fix-pr` by default, or `note`) and `sniperFixes` (`branch` by default). Limits, the rule that values never appear in an error, and the single hash of the resolved settings carry over.
+2. **Two files don't move into it.**
+   - Recorded traffic (`traffic.json`) is stored by NEAT.
+   - Stated conditions (`conditions.json`) belong to one change, so NEAT stores them against that pull request's head.
+   - Journeys NEAT saves are stored by NEAT too, and `journeys.add` refers to them by id.
+3. **Base governs, and head may only tighten.**
+   - The default branch's `neat.json` decides.
+   - A pull request may add a step, a case, a journey or a `block`, or lower a budget, and those run on that pull request.
+   - Anything it removes or loosens waits until it's on the default branch, and the run says so.
+   - A pull request can't weaken its own test.
+4. **NEAT keeps the last good copy as a backup.**
+   - Before the pull request that adds `neat.json` merges, NEAT runs from its own copy, so nothing waits on a person.
+   - If the file is deleted, NEAT runs from the copy and says so on every run.
+5. **A broken file doesn't block.** A malformed `neat.json` on the default branch isn't proof that a change is bad (ADR-332).
+   - NEAT runs from the last good copy, or from what it detects when there is none.
+   - Every run says in plain words that the file is broken and where, by key path.
+   - A fix pull request is opened.
+   - Because it's said on every run, it isn't a quiet fallback.
+6. **NEAT moves a repo over.**
+   - Both are read for at least two releases: `neat.json` if present, otherwise the old files as today.
+   - With both present, `neat.json` wins and every run names the old files as no longer read.
+   - One pure function converts the old files to `neat.json`. NEAT stores the result as its copy and opens one pull request that adds `neat.json` and removes the old files.
+   - Removing the old readers needs a separate decision.
+
+### Consequences
+
+- The MCP settings tools (`recon_suite_get`, `recon_suite_configure`, `recon_suite_propose`, `recon_cases_propose`) become one tool, named after this file. `check_conditions` saves to NEAT instead of writing `.neat/conditions.json`.
+- A repo's first run after the move gives the same verdicts as before, because NEAT's copy is converted from the same files.
+- Storing traffic, conditions and journeys in NEAT is new data kept outside the repo. It is built behind a switch that stays off until the published wording about what NEAT keeps says so.
+- The build comes in small pieces, each tested as it lands:
+  1. the schema and the converter
+  2. one resolver that every reader moves to, with golden tests showing no change in behaviour
+  3. reading from the default branch, and the backup
+  4. the stores
+  5. the migration pull request
+  6. the contract
+- Not decided here: Sniper fix modes other than `branch`, and where a project records permission to undo a live change.
