@@ -8,7 +8,7 @@ import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type Ga
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { APP_START_AFTER_MERGE, readQaConfig } from './sandbox/qa-config.js'
-import { brokenNeatJsonNote, settingsSourceNotes } from './sandbox/neat-json-read.js'
+import { brokenNeatJsonNote, brokenSettingsDetail, neatJsonState, settingsSourceNotes } from './sandbox/neat-json-read.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
@@ -226,14 +226,20 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   const said = base.ok && head.ok && base.config.app?.start !== head.config.app?.start ? providers.map(sayStartWaits) : providers
   // A broken neat.json on either side is said on every check of every run (ADR-333 decision 5), and blocks nothing.
   // Where the settings came from, when neat.json and an old file are both there (ADR-333 decision 6).
+  const baseValid = (await neatJsonState(baseDir)).state === 'ok'
   const brokenSettings = [
     await brokenNeatJsonNote(baseDir, 'base'),
-    await brokenNeatJsonNote(headDir, 'head'),
+    await brokenNeatJsonNote(headDir, 'head', baseValid),
     ...(await settingsSourceNotes(baseDir, await gitRootOf(baseDir), 'base')),
     ...(await settingsSourceNotes(headDir, await gitRootOf(headDir), 'head')),
   ].filter((n): n is string => n !== undefined)
   const told = brokenSettings.length > 0 ? said.map((p) => sayAlways(p, brokenSettings.join('; '))) : said
-  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...withSuiteChecks(told, resolved.suite.checks)]
+  // A pull request that breaks a valid neat.json reads unknown (ADR-333 decision 5, as amended).
+  const settingsBroken = await brokenSettingsDetail(baseDir, headDir)
+  const settingsCheck: GateConditionProvider[] = settingsBroken
+    ? [{ name: 'neat-json', required: true, run: async () => ({ name: 'neat-json', status: 'unknown', detail: settingsBroken }) }]
+    : []
+  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...settingsCheck, ...withSuiteChecks(told, resolved.suite.checks)]
 }
 
 // The checks that start no app of the repo's, so a changed `app.start` says nothing about them.

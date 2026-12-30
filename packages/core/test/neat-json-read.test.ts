@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { convertToNeatJson } from '../src/sandbox/neat-json-convert.js'
-import { brokenNeatJsonNote, keepsNeatJson, neatJsonState, settingsSourceNotes } from '../src/sandbox/neat-json-read.js'
+import { brokenNeatJsonNote, brokenSettingsDetail, keepsNeatJson, NEAT_JSON_MAX_BYTES, neatJsonState, settingsSourceNotes } from '../src/sandbox/neat-json-read.js'
 import { sayAlways } from '../src/gate-cli.js'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../src/gate-providers.js'
 import { readQaConfig } from '../src/sandbox/qa-config.js'
@@ -115,7 +115,7 @@ describe('reading settings through neat.json', () => {
   it('falls back to the old files when neat.json is broken, and says where it is broken', async () => {
     const dir = await repo({ ...oldFiles, 'neat.json': JSON.stringify({ app: { port: 'sk_live_secret' } }) })
     const state = await neatJsonState(dir)
-    expect(state).toEqual({ state: 'broken', reason: 'neat.json: app.port: invalid_type' })
+    expect(state).toEqual({ state: 'broken', reason: 'neat.json: app: invalid_type' })
     expect(JSON.stringify(state)).not.toContain('sk_live_secret')
     const fromBroken = await readAll(dir)
     const fromOld = await readAll(await repo(oldFiles))
@@ -148,7 +148,7 @@ describe('reading settings through neat.json', () => {
     expect(await brokenNeatJsonNote(none, 'head')).toBeUndefined()
     const base = await brokenNeatJsonNote(broken, 'base')
     const head = await brokenNeatJsonNote(broken, 'head')
-    expect(base).toMatch(/^neat\.json on the base branch is broken \(neat\.json: steps\.0\.request\.path: /)
+    expect(base).toMatch(/^neat\.json on the base branch is broken \(neat\.json: steps: /)
     expect(head).toMatch(/^this pull request's neat\.json is broken .*this alone doesn't block$/)
     expect(`${base}${head}`).not.toContain('sk_live_x')
 
@@ -195,5 +195,41 @@ describe('reading settings through neat.json', () => {
     const dir = await repo({ 'neat.json': JSON.stringify(tie) })
     const read = await readStubFixtures(dir, dir)
     expect(read).toEqual({ ok: false, reason: 'neat.json has two stub fixtures that tie for one request', from: 'base' })
+  })
+
+  it("names only the top-level part of a broken neat.json, never the repo's own keys or values", async () => {
+    const envKey = 'MY_PRIVATE_SETTING_NAME'
+    const dir = await repo({ 'neat.json': JSON.stringify({ app: { env: { [envKey]: 42 } }, steps: [{ name: 'x', request: { path: '/a', headers: { 'X-Secret-Header-Name': 1 } } }] }) })
+    const state = await neatJsonState(dir)
+    expect(state.state).toBe('broken')
+    const reason = (state as { reason: string }).reason
+    expect(reason).toMatch(/^neat\.json: (app|steps): /)
+    expect(reason).not.toContain(envKey)
+    expect(reason).not.toContain('X-Secret-Header-Name')
+    const unknownKey = await neatJsonState(await repo({ 'neat.json': JSON.stringify({ myOwnKeyName: 1 }) }))
+    expect(unknownKey).toEqual({ state: 'broken', reason: 'neat.json: (top level): unknown key' })
+  })
+
+  it('reports a neat.json over the size cap as broken without parsing it', async () => {
+    const dir = await repo({ 'neat.json': ' '.repeat(NEAT_JSON_MAX_BYTES + 1) })
+    expect(await neatJsonState(dir)).toEqual({ state: 'broken', reason: `neat.json is larger than ${NEAT_JSON_MAX_BYTES / 1024} KB` })
+  })
+
+  it('reads unknown when a pull request breaks a valid neat.json, and only then', async () => {
+    const valid = await repo({ 'neat.json': JSON.stringify({ version: 1, app: { port: 3000 } }) })
+    const broken = await repo({ ...oldFiles, 'neat.json': '{ not json' })
+    const none = await repo(oldFiles)
+
+    // Base valid, head broken: the run's neat-json condition says so, and the head note stands aside.
+    expect(await brokenSettingsDetail(valid, broken)).toMatch(/^this pull request's neat\.json can't be read \(neat\.json is not valid JSON\), and the base branch's can/)
+    expect(await brokenNeatJsonNote(broken, 'head', true)).toBeUndefined()
+
+    // A first neat.json that is broken (base has none) keeps today's behaviour: a note that it doesn't block.
+    expect(await brokenSettingsDetail(none, broken)).toBeUndefined()
+    expect(await brokenNeatJsonNote(broken, 'head', false)).toMatch(/this alone doesn't block$/)
+
+    // Both broken, or head fine: no condition.
+    expect(await brokenSettingsDetail(broken, broken)).toBeUndefined()
+    expect(await brokenSettingsDetail(valid, valid)).toBeUndefined()
   })
 })

@@ -8486,6 +8486,8 @@ A repo tunes NEAT through up to six files today: `.neat/qa.json`, `.neat/recon.y
    - Every run says in plain words that the file is broken and where, by key path.
    - For the default branch, a fix pull request is opened.
    - Because it's said on every run, it isn't a quiet fallback.
+   - **Amended (orchestrator, 2026-12-30, for Deniz; neat#2648):** a pull request that turns the default branch's valid `neat.json` into a broken one reads `unknown` (a required `neat-json` condition, which no `warn` can lower), with a plain line saying the file can't be read and which part, until it's fixed or the stored backup exists. Without this, one merge would switch every setting off, since later runs fall back to the old files or NEAT's defaults. A repository adding its first `neat.json`, broken, keeps the rule above: the notice, and no block.
+   - **What a run says about a broken file** names only the top-level part and the kind of problem (`neat.json: steps: invalid_type`), never a deeper key, since those can be the repo's own (`app.env`, `headers`), and never a value. A file over 4 MB is reported as broken and never parsed.
 6. **NEAT moves a repo over.**
    - Both are read for at least two releases: `neat.json` if present, otherwise the old files as today.
    - With both present, `neat.json` wins and every run names the old files as no longer read.

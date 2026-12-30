@@ -9,15 +9,39 @@
 import path from 'node:path'
 import { NEAT_JSON_PATH, NeatJsonSchema, type NeatJson, type QaConfig, type ReconSuite, type StubFixture } from '@neat.is/types'
 import { promises as fs } from 'node:fs'
-import { readRepoJson } from './repo-json.js'
+import { leavesRepository, notReadText } from '../copy-links.js'
 
 export type NeatJsonState = { state: 'absent' } | { state: 'ok'; value: NeatJson } | { state: 'broken'; reason: string }
 
-/** `neat.json` at the root of `dir`: absent, valid, or broken with a reason that names a key path, never a value. */
+// Larger than every part's own limits together (steps, cases and stubs at their caps come to under 4 MB), so a file
+// over it is never a real settings file. It is reported as broken and never parsed.
+export const NEAT_JSON_MAX_BYTES = 4 * 1024 * 1024
+
+/**
+ * `neat.json` at the root of `dir`: absent, valid, or broken. A broken file's reason names only the top-level part and
+ * the kind of problem (`neat.json: steps: invalid_type`): deeper keys can be the repo's own (`app.env`, `headers`), so
+ * they never reach a run's notes, and neither does any value.
+ */
 export async function neatJsonState(dir: string): Promise<NeatJsonState> {
-  const read = await readRepoJson(dir, NEAT_JSON_PATH, NeatJsonSchema)
-  if (!read.found) return { state: 'absent' }
-  return read.ok ? { state: 'ok', value: read.value } : { state: 'broken', reason: read.reason }
+  const file = path.join(dir, NEAT_JSON_PATH)
+  if (await leavesRepository(dir, file)) return { state: 'broken', reason: notReadText(NEAT_JSON_PATH) }
+  const st = await fs.stat(file).catch(() => null)
+  if (!st) return { state: 'absent' }
+  if (!st.isFile()) return { state: 'broken', reason: `${NEAT_JSON_PATH} is not a file` }
+  if (st.size > NEAT_JSON_MAX_BYTES) return { state: 'broken', reason: `${NEAT_JSON_PATH} is larger than ${NEAT_JSON_MAX_BYTES / 1024} KB` }
+  let raw: unknown
+  try {
+    raw = JSON.parse(await fs.readFile(file, 'utf8'))
+  } catch {
+    return { state: 'broken', reason: `${NEAT_JSON_PATH} is not valid JSON` }
+  }
+  const parsed = NeatJsonSchema.safeParse(raw)
+  if (parsed.success) return { state: 'ok', value: parsed.data }
+  const issue = parsed.error.issues[0]!
+  const part = typeof issue.path[0] === 'string' ? issue.path[0] : '(top level)'
+  // An unknown top-level key is the repo's own text too: say so without naming it.
+  const what = issue.code === 'unrecognized_keys' ? 'unknown key' : issue.code
+  return { state: 'broken', reason: `${NEAT_JSON_PATH}: ${issue.code === 'unrecognized_keys' ? '(top level)' : part}: ${what}` }
 }
 
 // Which part of neat.json stands for which old file. A part neat.json leaves out entirely is still read from the old
@@ -83,12 +107,27 @@ export async function settingsSourceNotes(dir: string, root: string, side: 'base
  * check's result carries it, so it is said on every run until the file is fixed, and it never blocks by itself.
  * The reason names the key path, never a value.
  */
-export async function brokenNeatJsonNote(dir: string, side: 'base' | 'head'): Promise<string | undefined> {
+export async function brokenNeatJsonNote(dir: string, side: 'base' | 'head', baseValid = false): Promise<string | undefined> {
   const settings = await neatJsonState(dir)
   if (settings.state !== 'broken') return undefined
+  // When base's is valid, the run's `neat-json` condition says it instead, and it does block (brokenSettingsProvider).
+  if (side === 'head' && baseValid) return undefined
   return side === 'base'
     ? `neat.json on the base branch is broken (${settings.reason}), so this run used the .neat/ files or NEAT's defaults instead; fix neat.json`
     : `this pull request's neat.json is broken (${settings.reason}), so its settings weren't used and the base branch's decide; this alone doesn't block`
+}
+
+/**
+ * A pull request that turns the base branch's valid `neat.json` into a broken one (ADR-333 decision 5, as amended):
+ * the run reads `unknown` until it's fixed, since once merged every later run would fall back to the old files or
+ * NEAT's defaults. A first `neat.json` that is broken (base has none) doesn't block; the notes say so instead.
+ */
+export async function brokenSettingsDetail(baseDir: string, headDir: string): Promise<string | undefined> {
+  const base = await neatJsonState(baseDir)
+  if (base.state !== 'ok') return undefined
+  const head = await neatJsonState(headDir)
+  if (head.state !== 'broken') return undefined
+  return `this pull request's neat.json can't be read (${head.reason}), and the base branch's can; fix it before merging, or every run after the merge falls back to the old files or NEAT's defaults`
 }
 
 /**
