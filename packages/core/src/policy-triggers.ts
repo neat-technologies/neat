@@ -21,7 +21,8 @@
  * stamps `observedAt`, so the result would be the same.
  */
 
-import { promises as fs, unwatchFile, watchFile, type Stats } from 'node:fs'
+import { neatJsonBeside, readPolicyText } from './policy-text.js'
+import { unwatchFile, watchFile, type Stats } from 'node:fs'
 import path from 'node:path'
 import type { Policy } from '@neat.is/types'
 import { PolicyFileSchema } from '@neat.is/types'
@@ -104,11 +105,11 @@ export interface PolicyTriggersHandle {
 async function readPolicySource(policyPath: string): Promise<{ raw: string | null; state: PolicySourceState }> {
   let raw: string
   try {
-    raw = await fs.readFile(policyPath, 'utf8')
+    // A valid neat.json beside it holds the policies instead (ADR-333, policy-text.ts).
+    const text = await readPolicyText(policyPath)
+    if (text === null) return { raw: null, state: { status: 'loaded', policies: [] } }
+    raw = text
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { raw: null, state: { status: 'loaded', policies: [] } }
-    }
     return { raw: null, state: { status: 'invalid', error: `${policyPath} could not be read: ${(err as Error).message}` } }
   }
   try {
@@ -316,6 +317,8 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
     // By mtime, so a file that does not exist yet is picked up when it appears.
     const watcher = watchFile(input.policyPath, { interval: pollMs, persistent: false }, onStat)
     watcher.unref?.()
+    // neat.json beside it can hold the policies (ADR-333), so a change there reloads them too.
+    watchFile(neatJsonBeside(input.policyPath), { interval: pollMs, persistent: false }, onStat).unref?.()
     watching = true
   }
 
@@ -335,6 +338,7 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
       cancel()
       if (watching && input.policyPath) {
         unwatchFile(input.policyPath, onStat)
+        unwatchFile(neatJsonBeside(input.policyPath), onStat)
         watching = false
       }
       for (const [f, listener] of specWatches) unwatchFile(f, listener)

@@ -1,4 +1,5 @@
 import fsSync, { promises as fs } from 'node:fs'
+import { neatJsonHoldsPolicies } from '../policy-text.js'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { Policy, PolicyViolation } from '@neat.is/types'
@@ -302,7 +303,8 @@ export async function formalGateProviders(opts: FormalProviderOptions): Promise<
   const providers: GateConditionProvider[] = []
   // One that leads outside is not read, and never taken for a repo with no policy.
   const policyFile = path.join(opts.headDir, 'policy.json')
-  if ((await isFile(policyFile)) || (await leavesRepository(opts.headDir, policyFile))) providers.push(policyProofProvider(opts.prove, opts.sandbox))
+  // Policies in neat.json are proven the same way (ADR-333).
+  if ((await isFile(policyFile)) || (await neatJsonHoldsPolicies(opts.headDir)) || (await leavesRepository(opts.headDir, policyFile))) providers.push(policyProofProvider(opts.prove, opts.sandbox))
   const head = opts.headConditions === undefined ? await defaultHeadConditions(opts.headDir) : opts.headConditions
   if (head || opts.conditionsFile) {
     providers.push(

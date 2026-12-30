@@ -17,6 +17,8 @@ The first of four policy contracts. Sibling contracts: [`policy-evaluation.md`](
 
 `policy.json` at the **project root**: not under `neat-out/`. Version-controlled in the user's repo. Declares the policies the project asserts about its own architecture.
 
+**`neat.json` (ADR-333).** When a valid `neat.json` sits beside `policy.json`, its `policies` are the project's policies, in the same `Policy` shape with strict keys, and `policy.json` isn't read. A valid `neat.json` with no `policies` means no policies. A broken `neat.json`, or one that is a symbolic link, leaves `policy.json` read as before. Every reader goes through `readPolicyText` (`packages/core/src/policy-text.ts`): the daemon's policy loop, which also watches `neat.json`; the policy routes; the hosted repo sync; and the gate, where `proven-policies` is registered when `neat.json` holds policies.
+
 ## Top-level shape
 
 ```ts

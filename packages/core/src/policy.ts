@@ -1,4 +1,5 @@
 import { ENV_UNKNOWN } from '@neat.is/types'
+import { readPolicyText } from './policy-text.js'
 import { runtimeEnvironments } from './runtime-env.js'
 import { staticView, viewForEnvironment } from './runtime-view.js'
 import { promises as fs } from 'node:fs'
@@ -934,13 +935,9 @@ function matchPolicyToNode(
 // throw with the Zod error so the daemon surfaces malformed files loudly
 // instead of silently dropping rules.
 export async function loadPolicyFile(policyPath: string): Promise<Policy[]> {
-  let raw: string
-  try {
-    raw = await fs.readFile(policyPath, 'utf8')
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw err
-  }
+  // A valid neat.json beside it holds the policies instead (ADR-333, policy-text.ts).
+  const raw = await readPolicyText(policyPath)
+  if (raw === null) return []
   const json = JSON.parse(raw) as unknown
   const file: PolicyFile = PolicyFileSchema.parse(json)
   return file.policies

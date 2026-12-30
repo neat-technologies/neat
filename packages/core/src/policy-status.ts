@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { readPolicyText } from './policy-text.js'
 import {
   PolicyFileSchema,
   type GateRunRecord,
@@ -81,9 +81,11 @@ async function readPolicyJson(
   if (!policyPath) return { ok: true, policies: [], raw: '' }
   let raw: string
   try {
-    raw = await fs.readFile(policyPath, 'utf8')
+    // A valid neat.json beside it holds the policies instead (ADR-333, policy-text.ts).
+    const text = await readPolicyText(policyPath)
+    if (text === null) return { ok: true, policies: [], raw: '' }
+    raw = text
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, policies: [], raw: '' }
     return { ok: false, error: 'policy.json could not be read', details: (err as Error).message }
   }
   let json: unknown
