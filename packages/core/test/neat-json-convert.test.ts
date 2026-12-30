@@ -128,9 +128,10 @@ describe('convertToNeatJson', () => {
       ],
     }
     const out = convertToNeatJson({ policy: JSON.stringify(written) })
+    // In the order zod reports them: the rule's own key comes before the policy's.
     expect(out.problems).toEqual([
-      'policy.json: policies.0.sevrity: not a neat.json key, left out',
       'policy.json: policies.0.rule.maxAfected: not a neat.json key, left out',
+      'policy.json: policies.0.sevrity: not a neat.json key, left out',
     ])
     expect(out.carried).toEqual(['policy.json'])
     const text = JSON.parse(out.text) as { policies: Record<string, unknown>[] }
