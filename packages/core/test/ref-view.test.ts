@@ -409,8 +409,8 @@ describe('freshness', () => {
     const after = await get(`/graph?ref=${ref}`)
     expect((before.body.edges as GraphEdge[]).some((e) => e.id === added)).toBe(false)
     expect((after.body.edges as GraphEdge[]).some((e) => e.id === added)).toBe(true)
-    // The live graph moved, so the next request composed a new view.
-    expect('entry' in found ? found.entry.view?.graph : undefined).not.toBe(composedOnce)
+    // The live graph moved and no request held the view, so it was brought up to date, not composed again.
+    expect('entry' in found ? found.entry.view?.graph : undefined).toBe(composedOnce)
 
     const blast = await get(`/graph/blast-radius/${encodeURIComponent(A)}?ref=${ref}`)
     expect(JSON.stringify(blast.body)).toContain(B_INDEX)
