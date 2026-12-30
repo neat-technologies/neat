@@ -221,6 +221,9 @@
                         "connectionType": {
                           "_optional": "_string"
                         },
+                        "dataApi": {
+                          "_optional": "_boolean"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -332,6 +335,13 @@
                             }
                           }
                         },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
+                        },
                         "grain": {
                           "_optional": {
                             "_enum": [
@@ -346,6 +356,22 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
                           }
                         },
                         "outputIndex": {
@@ -419,6 +445,9 @@
                             "STALE"
                           ]
                         },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
+                        },
                         "signal": {
                           "_optional": {
                             "_object": {
@@ -459,6 +488,9 @@
                                   }
                                 }
                               },
+                              "lastErrorAt": {
+                                "_optional": "_string"
+                              },
                               "lastObservedAgeMs": {
                                 "_optional": {
                                   "_number": [
@@ -492,6 +524,17 @@
                                   }
                                 }
                               },
+                              "okSinceError": {
+                                "_optional": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              },
+                              "pairCountedSince": {
+                                "_optional": "_string"
+                              },
                               "spanCount": {
                                 "_number": [
                                   "int",
@@ -502,6 +545,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -587,6 +640,9 @@
                         "connectionType": {
                           "_optional": "_string"
                         },
+                        "dataApi": {
+                          "_optional": "_boolean"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -698,6 +754,13 @@
                             }
                           }
                         },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
+                        },
                         "grain": {
                           "_optional": {
                             "_enum": [
@@ -712,6 +775,22 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
                           }
                         },
                         "outputIndex": {
@@ -785,6 +864,9 @@
                             "STALE"
                           ]
                         },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
+                        },
                         "signal": {
                           "_optional": {
                             "_object": {
@@ -825,6 +907,9 @@
                                   }
                                 }
                               },
+                              "lastErrorAt": {
+                                "_optional": "_string"
+                              },
                               "lastObservedAgeMs": {
                                 "_optional": {
                                   "_number": [
@@ -858,6 +943,17 @@
                                   }
                                 }
                               },
+                              "okSinceError": {
+                                "_optional": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              },
+                              "pairCountedSince": {
+                                "_optional": "_string"
+                              },
                               "spanCount": {
                                 "_number": [
                                   "int",
@@ -868,6 +964,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -989,6 +1095,9 @@
                         "connectionType": {
                           "_optional": "_string"
                         },
+                        "dataApi": {
+                          "_optional": "_boolean"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -1100,6 +1209,13 @@
                             }
                           }
                         },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
+                        },
                         "grain": {
                           "_optional": {
                             "_enum": [
@@ -1114,6 +1230,22 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
                           }
                         },
                         "outputIndex": {
@@ -1187,6 +1319,9 @@
                             "STALE"
                           ]
                         },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
+                        },
                         "signal": {
                           "_optional": {
                             "_object": {
@@ -1227,6 +1362,9 @@
                                   }
                                 }
                               },
+                              "lastErrorAt": {
+                                "_optional": "_string"
+                              },
                               "lastObservedAgeMs": {
                                 "_optional": {
                                   "_number": [
@@ -1260,6 +1398,17 @@
                                   }
                                 }
                               },
+                              "okSinceError": {
+                                "_optional": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              },
+                              "pairCountedSince": {
+                                "_optional": "_string"
+                              },
                               "spanCount": {
                                 "_number": [
                                   "int",
@@ -1270,6 +1419,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -1416,6 +1575,9 @@
                       "connectionType": {
                         "_optional": "_string"
                       },
+                      "dataApi": {
+                        "_optional": "_boolean"
+                      },
                       "declaredBy": {
                         "_optional": {
                           "_array": {
@@ -1527,6 +1689,13 @@
                           }
                         }
                       },
+                      "firstObserved": {
+                        "_optional": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      },
                       "grain": {
                         "_optional": {
                           "_enum": [
@@ -1541,6 +1710,22 @@
                           "_string": [
                             "datetime"
                           ]
+                        }
+                      },
+                      "observedVia": {
+                        "_optional": {
+                          "_array": {
+                            "_union": [
+                              {
+                                "_literal": "otel"
+                              },
+                              {
+                                "_string": [
+                                  "regex"
+                                ]
+                              }
+                            ]
+                          }
                         }
                       },
                       "outputIndex": {
@@ -1614,6 +1799,9 @@
                           "STALE"
                         ]
                       },
+                      "routeUnverified": {
+                        "_optional": "_boolean"
+                      },
                       "signal": {
                         "_optional": {
                           "_object": {
@@ -1654,6 +1842,9 @@
                                 }
                               }
                             },
+                            "lastErrorAt": {
+                              "_optional": "_string"
+                            },
                             "lastObservedAgeMs": {
                               "_optional": {
                                 "_number": [
@@ -1687,6 +1878,17 @@
                                 }
                               }
                             },
+                            "okSinceError": {
+                              "_optional": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              }
+                            },
+                            "pairCountedSince": {
+                              "_optional": "_string"
+                            },
                             "spanCount": {
                               "_number": [
                                 "int",
@@ -1697,6 +1899,16 @@
                         }
                       },
                       "source": "_string",
+                      "statusCodes": {
+                        "_optional": {
+                          "_record": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        }
+                      },
                       "target": "_string",
                       "type": {
                         "_enum": [
@@ -1950,6 +2162,9 @@
                         "connectionType": {
                           "_optional": "_string"
                         },
+                        "dataApi": {
+                          "_optional": "_boolean"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -2061,6 +2276,13 @@
                             }
                           }
                         },
+                        "firstObserved": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
+                        },
                         "grain": {
                           "_optional": {
                             "_enum": [
@@ -2075,6 +2297,22 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
                           }
                         },
                         "outputIndex": {
@@ -2148,6 +2386,9 @@
                             "STALE"
                           ]
                         },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
+                        },
                         "signal": {
                           "_optional": {
                             "_object": {
@@ -2188,6 +2429,9 @@
                                   }
                                 }
                               },
+                              "lastErrorAt": {
+                                "_optional": "_string"
+                              },
                               "lastObservedAgeMs": {
                                 "_optional": {
                                   "_number": [
@@ -2221,6 +2465,17 @@
                                   }
                                 }
                               },
+                              "okSinceError": {
+                                "_optional": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              },
+                              "pairCountedSince": {
+                                "_optional": "_string"
+                              },
                               "spanCount": {
                                 "_number": [
                                   "int",
@@ -2231,6 +2486,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -2390,6 +2655,137 @@
                   "target": "_string",
                   "type": {
                     "_literal": "config-mismatch"
+                  }
+                }
+              },
+              "spec-unimplemented": {
+                "_object": {
+                  "confidence": {
+                    "_number": [
+                      "max",
+                      "min"
+                    ]
+                  },
+                  "operation": {
+                    "_object": {
+                      "method": "_string",
+                      "operationId": {
+                        "_optional": "_string"
+                      },
+                      "template": "_string"
+                    }
+                  },
+                  "reason": "_string",
+                  "recommendation": "_string",
+                  "source": "_string",
+                  "specFile": "_string",
+                  "specLine": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "specProvenance": {
+                    "_literal": "declared"
+                  },
+                  "target": "_string",
+                  "type": {
+                    "_literal": "spec-unimplemented"
+                  }
+                }
+              },
+              "spec-undeclared": {
+                "_object": {
+                  "confidence": {
+                    "_number": [
+                      "max",
+                      "min"
+                    ]
+                  },
+                  "operation": {
+                    "_object": {
+                      "method": "_string",
+                      "operationId": {
+                        "_optional": "_string"
+                      },
+                      "template": "_string"
+                    }
+                  },
+                  "reason": "_string",
+                  "recommendation": "_string",
+                  "routeProvenance": {
+                    "_enum": [
+                      "EXTRACTED",
+                      "OBSERVED"
+                    ]
+                  },
+                  "source": "_string",
+                  "specFile": "_string",
+                  "specLine": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "specProvenance": {
+                    "_literal": "declared"
+                  },
+                  "target": "_string",
+                  "type": {
+                    "_literal": "spec-undeclared"
+                  }
+                }
+              },
+              "spec-violated": {
+                "_object": {
+                  "confidence": {
+                    "_number": [
+                      "max",
+                      "min"
+                    ]
+                  },
+                  "count": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "operation": {
+                    "_object": {
+                      "method": "_string",
+                      "operationId": {
+                        "_optional": "_string"
+                      },
+                      "template": "_string"
+                    }
+                  },
+                  "reason": "_string",
+                  "recommendation": "_string",
+                  "routeProvenance": {
+                    "_enum": [
+                      "EXTRACTED",
+                      "OBSERVED"
+                    ]
+                  },
+                  "source": "_string",
+                  "specFile": "_string",
+                  "specLine": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "specProvenance": {
+                    "_literal": "declared"
+                  },
+                  "statusCode": {
+                    "_number": [
+                      "int"
+                    ]
+                  },
+                  "target": "_string",
+                  "type": {
+                    "_literal": "spec-violated"
                   }
                 }
               }
@@ -2585,6 +2981,9 @@
                   "connectionType": {
                     "_optional": "_string"
                   },
+                  "dataApi": {
+                    "_optional": "_boolean"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -2696,6 +3095,13 @@
                       }
                     }
                   },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
+                  },
                   "grain": {
                     "_optional": {
                       "_enum": [
@@ -2710,6 +3116,22 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
                     }
                   },
                   "outputIndex": {
@@ -2783,6 +3205,9 @@
                       "STALE"
                     ]
                   },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
+                  },
                   "signal": {
                     "_optional": {
                       "_object": {
@@ -2823,6 +3248,9 @@
                             }
                           }
                         },
+                        "lastErrorAt": {
+                          "_optional": "_string"
+                        },
                         "lastObservedAgeMs": {
                           "_optional": {
                             "_number": [
@@ -2856,6 +3284,17 @@
                             }
                           }
                         },
+                        "okSinceError": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "pairCountedSince": {
+                          "_optional": "_string"
+                        },
                         "spanCount": {
                           "_number": [
                             "int",
@@ -2866,6 +3305,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -2951,6 +3400,9 @@
                   "connectionType": {
                     "_optional": "_string"
                   },
+                  "dataApi": {
+                    "_optional": "_boolean"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -3062,6 +3514,13 @@
                       }
                     }
                   },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
+                  },
                   "grain": {
                     "_optional": {
                       "_enum": [
@@ -3076,6 +3535,22 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
                     }
                   },
                   "outputIndex": {
@@ -3149,6 +3624,9 @@
                       "STALE"
                     ]
                   },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
+                  },
                   "signal": {
                     "_optional": {
                       "_object": {
@@ -3189,6 +3667,9 @@
                             }
                           }
                         },
+                        "lastErrorAt": {
+                          "_optional": "_string"
+                        },
                         "lastObservedAgeMs": {
                           "_optional": {
                             "_number": [
@@ -3222,6 +3703,17 @@
                             }
                           }
                         },
+                        "okSinceError": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "pairCountedSince": {
+                          "_optional": "_string"
+                        },
                         "spanCount": {
                           "_number": [
                             "int",
@@ -3232,6 +3724,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -3353,6 +3855,9 @@
                   "connectionType": {
                     "_optional": "_string"
                   },
+                  "dataApi": {
+                    "_optional": "_boolean"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -3464,6 +3969,13 @@
                       }
                     }
                   },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
+                  },
                   "grain": {
                     "_optional": {
                       "_enum": [
@@ -3478,6 +3990,22 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
                     }
                   },
                   "outputIndex": {
@@ -3551,6 +4079,9 @@
                       "STALE"
                     ]
                   },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
+                  },
                   "signal": {
                     "_optional": {
                       "_object": {
@@ -3591,6 +4122,9 @@
                             }
                           }
                         },
+                        "lastErrorAt": {
+                          "_optional": "_string"
+                        },
                         "lastObservedAgeMs": {
                           "_optional": {
                             "_number": [
@@ -3624,6 +4158,17 @@
                             }
                           }
                         },
+                        "okSinceError": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "pairCountedSince": {
+                          "_optional": "_string"
+                        },
                         "spanCount": {
                           "_number": [
                             "int",
@@ -3634,6 +4179,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -3780,6 +4335,9 @@
                 "connectionType": {
                   "_optional": "_string"
                 },
+                "dataApi": {
+                  "_optional": "_boolean"
+                },
                 "declaredBy": {
                   "_optional": {
                     "_array": {
@@ -3891,6 +4449,13 @@
                     }
                   }
                 },
+                "firstObserved": {
+                  "_optional": {
+                    "_string": [
+                      "datetime"
+                    ]
+                  }
+                },
                 "grain": {
                   "_optional": {
                     "_enum": [
@@ -3905,6 +4470,22 @@
                     "_string": [
                       "datetime"
                     ]
+                  }
+                },
+                "observedVia": {
+                  "_optional": {
+                    "_array": {
+                      "_union": [
+                        {
+                          "_literal": "otel"
+                        },
+                        {
+                          "_string": [
+                            "regex"
+                          ]
+                        }
+                      ]
+                    }
                   }
                 },
                 "outputIndex": {
@@ -3978,6 +4559,9 @@
                     "STALE"
                   ]
                 },
+                "routeUnverified": {
+                  "_optional": "_boolean"
+                },
                 "signal": {
                   "_optional": {
                     "_object": {
@@ -4018,6 +4602,9 @@
                           }
                         }
                       },
+                      "lastErrorAt": {
+                        "_optional": "_string"
+                      },
                       "lastObservedAgeMs": {
                         "_optional": {
                           "_number": [
@@ -4051,6 +4638,17 @@
                           }
                         }
                       },
+                      "okSinceError": {
+                        "_optional": {
+                          "_number": [
+                            "int",
+                            "min"
+                          ]
+                        }
+                      },
+                      "pairCountedSince": {
+                        "_optional": "_string"
+                      },
                       "spanCount": {
                         "_number": [
                           "int",
@@ -4061,6 +4659,16 @@
                   }
                 },
                 "source": "_string",
+                "statusCodes": {
+                  "_optional": {
+                    "_record": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  }
+                },
                 "target": "_string",
                 "type": {
                   "_enum": [
@@ -4314,6 +4922,9 @@
                   "connectionType": {
                     "_optional": "_string"
                   },
+                  "dataApi": {
+                    "_optional": "_boolean"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -4425,6 +5036,13 @@
                       }
                     }
                   },
+                  "firstObserved": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
+                  },
                   "grain": {
                     "_optional": {
                       "_enum": [
@@ -4439,6 +5057,22 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
                     }
                   },
                   "outputIndex": {
@@ -4512,6 +5146,9 @@
                       "STALE"
                     ]
                   },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
+                  },
                   "signal": {
                     "_optional": {
                       "_object": {
@@ -4552,6 +5189,9 @@
                             }
                           }
                         },
+                        "lastErrorAt": {
+                          "_optional": "_string"
+                        },
                         "lastObservedAgeMs": {
                           "_optional": {
                             "_number": [
@@ -4585,6 +5225,17 @@
                             }
                           }
                         },
+                        "okSinceError": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "pairCountedSince": {
+                          "_optional": "_string"
+                        },
                         "spanCount": {
                           "_number": [
                             "int",
@@ -4595,6 +5246,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -4756,6 +5417,137 @@
               "_literal": "config-mismatch"
             }
           }
+        },
+        "spec-unimplemented": {
+          "_object": {
+            "confidence": {
+              "_number": [
+                "max",
+                "min"
+              ]
+            },
+            "operation": {
+              "_object": {
+                "method": "_string",
+                "operationId": {
+                  "_optional": "_string"
+                },
+                "template": "_string"
+              }
+            },
+            "reason": "_string",
+            "recommendation": "_string",
+            "source": "_string",
+            "specFile": "_string",
+            "specLine": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "specProvenance": {
+              "_literal": "declared"
+            },
+            "target": "_string",
+            "type": {
+              "_literal": "spec-unimplemented"
+            }
+          }
+        },
+        "spec-undeclared": {
+          "_object": {
+            "confidence": {
+              "_number": [
+                "max",
+                "min"
+              ]
+            },
+            "operation": {
+              "_object": {
+                "method": "_string",
+                "operationId": {
+                  "_optional": "_string"
+                },
+                "template": "_string"
+              }
+            },
+            "reason": "_string",
+            "recommendation": "_string",
+            "routeProvenance": {
+              "_enum": [
+                "EXTRACTED",
+                "OBSERVED"
+              ]
+            },
+            "source": "_string",
+            "specFile": "_string",
+            "specLine": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "specProvenance": {
+              "_literal": "declared"
+            },
+            "target": "_string",
+            "type": {
+              "_literal": "spec-undeclared"
+            }
+          }
+        },
+        "spec-violated": {
+          "_object": {
+            "confidence": {
+              "_number": [
+                "max",
+                "min"
+              ]
+            },
+            "count": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "operation": {
+              "_object": {
+                "method": "_string",
+                "operationId": {
+                  "_optional": "_string"
+                },
+                "template": "_string"
+              }
+            },
+            "reason": "_string",
+            "recommendation": "_string",
+            "routeProvenance": {
+              "_enum": [
+                "EXTRACTED",
+                "OBSERVED"
+              ]
+            },
+            "source": "_string",
+            "specFile": "_string",
+            "specLine": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "specProvenance": {
+              "_literal": "declared"
+            },
+            "statusCode": {
+              "_number": [
+                "int"
+              ]
+            },
+            "target": "_string",
+            "type": {
+              "_literal": "spec-violated"
+            }
+          }
         }
       }
     }
@@ -4807,6 +5599,9 @@
         "_optional": "_string"
       },
       "env": {
+        "_optional": "_string"
+      },
+      "errorDetail": {
         "_optional": "_string"
       },
       "errorMessage": "_string",
@@ -4919,6 +5714,9 @@
       "connectionType": {
         "_optional": "_string"
       },
+      "dataApi": {
+        "_optional": "_boolean"
+      },
       "declaredBy": {
         "_optional": {
           "_array": {
@@ -5030,6 +5828,13 @@
           }
         }
       },
+      "firstObserved": {
+        "_optional": {
+          "_string": [
+            "datetime"
+          ]
+        }
+      },
       "grain": {
         "_optional": {
           "_enum": [
@@ -5044,6 +5849,22 @@
           "_string": [
             "datetime"
           ]
+        }
+      },
+      "observedVia": {
+        "_optional": {
+          "_array": {
+            "_union": [
+              {
+                "_literal": "otel"
+              },
+              {
+                "_string": [
+                  "regex"
+                ]
+              }
+            ]
+          }
         }
       },
       "outputIndex": {
@@ -5117,6 +5938,9 @@
           "STALE"
         ]
       },
+      "routeUnverified": {
+        "_optional": "_boolean"
+      },
       "signal": {
         "_optional": {
           "_object": {
@@ -5157,6 +5981,9 @@
                 }
               }
             },
+            "lastErrorAt": {
+              "_optional": "_string"
+            },
             "lastObservedAgeMs": {
               "_optional": {
                 "_number": [
@@ -5190,6 +6017,17 @@
                 }
               }
             },
+            "okSinceError": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            },
+            "pairCountedSince": {
+              "_optional": "_string"
+            },
             "spanCount": {
               "_number": [
                 "int",
@@ -5200,6 +6038,16 @@
         }
       },
       "source": "_string",
+      "statusCodes": {
+        "_optional": {
+          "_record": {
+            "_number": [
+              "int",
+              "min"
+            ]
+          }
+        }
+      },
       "target": "_string",
       "type": {
         "_enum": [
@@ -5230,6 +6078,9 @@
               "_optional": {
                 "_array": "_string"
               }
+            },
+            "androidPackage": {
+              "_optional": "_string"
             },
             "dbConnectionTarget": {
               "_optional": "_string"
@@ -5349,6 +6200,9 @@
                 }
               }
             },
+            "iosBundleId": {
+              "_optional": "_string"
+            },
             "language": "_string",
             "name": "_string",
             "nodeEngine": {
@@ -5413,6 +6267,22 @@
             "observedReadyReplicas": {
               "_optional": "_number"
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "owner": {
               "_optional": "_string"
             },
@@ -5427,6 +6297,40 @@
             },
             "type": {
               "_literal": "ServiceNode"
+            },
+            "unknownVersions": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "file": {
+                      "_optional": "_string"
+                    },
+                    "image": {
+                      "_optional": "_string"
+                    },
+                    "line": {
+                      "_optional": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    },
+                    "package": "_string",
+                    "reason": {
+                      "_enum": [
+                        "digest-only",
+                        "env-interpolated",
+                        "no-image-found",
+                        "unpinned-tag"
+                      ]
+                    },
+                    "side": {
+                      "_literal": "repo"
+                    }
+                  }
+                }
+              }
             },
             "version": {
               "_optional": "_string"
@@ -5468,6 +6372,22 @@
             },
             "id": "_string",
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "port": {
               "_optional": "_number"
             },
@@ -5727,6 +6647,22 @@
             "language": {
               "_optional": "_string"
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "originalPath": {
               "_optional": "_string"
             },
@@ -5780,10 +6716,46 @@
             },
             "method": "_string",
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            "page": {
+              "_optional": {
+                "_literal": true
+              }
+            },
             "path": {
               "_optional": "_string"
             },
             "pathTemplate": "_string",
+            "prefixSettings": {
+              "_optional": {
+                "_array": "_string"
+              }
+            },
+            "prefixSource": {
+              "_optional": {
+                "_literal": "settings-default"
+              }
+            },
+            "prefixUnresolved": {
+              "_optional": {
+                "_literal": true
+              }
+            },
             "service": "_string",
             "type": {
               "_literal": "RouteNode"
@@ -5820,6 +6792,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "operationName": "_string",
             "operationType": "_string",
             "path": {
@@ -5861,6 +6849,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -5905,6 +6909,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -5916,6 +6936,16 @@
         },
         "SymbolNode": {
           "_object": {
+            "credentials": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "id": "_string",
+                    "type": "_string"
+                  }
+                }
+              }
+            },
             "crmAccess": {
               "_optional": {
                 "_object": {
@@ -5981,6 +7011,22 @@
                 }
               }
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "outbound": {
               "_optional": {
                 "_object": {
@@ -6033,8 +7079,95 @@
                 }
               }
             },
+            "step": {
+              "_optional": "_string"
+            },
             "stepType": {
               "_optional": "_string"
+            },
+            "subWorkflow": {
+              "_optional": {
+                "_object": {
+                  "reason": {
+                    "_enum": [
+                      "ambiguous",
+                      "expression",
+                      "no-id",
+                      "not-in-scan",
+                      "source"
+                    ]
+                  },
+                  "target": {
+                    "_literal": "unknown"
+                  }
+                }
+              }
+            },
+            "trigger": {
+              "_optional": {
+                "_object": {
+                  "kind": {
+                    "_enum": [
+                      "app",
+                      "chat",
+                      "error",
+                      "form",
+                      "manual",
+                      "schedule",
+                      "sub-workflow",
+                      "webhook"
+                    ]
+                  },
+                  "rules": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "expression": {
+                            "_optional": "_string"
+                          },
+                          "field": {
+                            "_enum": [
+                              "cronExpression",
+                              "days",
+                              "hours",
+                              "minutes",
+                              "months",
+                              "seconds",
+                              "weeks"
+                            ]
+                          },
+                          "interval": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtDay": {
+                            "_optional": {
+                              "_array": "_number"
+                            }
+                          },
+                          "triggerAtDayOfMonth": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtHour": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtMinute": {
+                            "_optional": "_number"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "unknown": {
+                    "_optional": {
+                      "_enum": [
+                        "expression",
+                        "shape",
+                        "version"
+                      ]
+                    }
+                  }
+                }
+              }
             },
             "type": {
               "_literal": "SymbolNode"
@@ -6172,6 +7305,11 @@
           "_object": {
             "active": {
               "_optional": "_boolean"
+            },
+            "communityPackages": {
+              "_optional": {
+                "_array": "_string"
+              }
             },
             "declaredBy": {
               "_optional": {
@@ -6400,6 +7538,9 @@
           }
         }
       },
+      "detail": {
+        "_optional": "_string"
+      },
       "divergence": {
         "_optional": {
           "_array": {
@@ -6415,6 +7556,54 @@
       },
       "exceptionType": {
         "_optional": "_string"
+      },
+      "externalChecks": {
+        "_optional": {
+          "_object": {
+            "failing": {
+              "_array": {
+                "_object": {
+                  "build": {
+                    "_object": {
+                      "app": {
+                        "_optional": "_string"
+                      },
+                      "commit": {
+                        "_optional": "_string"
+                      },
+                      "id": "_string",
+                      "platform": {
+                        "_optional": "_string"
+                      }
+                    }
+                  },
+                  "check": "_string",
+                  "log": {
+                    "_optional": "_string"
+                  },
+                  "node": "_string",
+                  "note": {
+                    "_optional": "_string"
+                  },
+                  "ranAt": "_string",
+                  "runId": "_string",
+                  "screenshot": {
+                    "_optional": "_string"
+                  },
+                  "source": "_string"
+                }
+              }
+            },
+            "more": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            }
+          }
+        }
       },
       "grade": {
         "_optional": {
@@ -6930,6 +8119,11 @@
       "traceId": {
         "_optional": "_string"
       },
+      "unverifiedRoutes": {
+        "_optional": {
+          "_array": "_string"
+        }
+      },
       "window": {
         "_optional": {
           "_object": {
@@ -7224,6 +8418,233 @@
                           "_literal": "field-guard"
                         }
                       }
+                    },
+                    "openapi": {
+                      "_object": {
+                        "checks": {
+                          "_optional": {
+                            "_array": {
+                              "_enum": [
+                                "undeclared",
+                                "unimplemented",
+                                "violated"
+                              ]
+                            }
+                          }
+                        },
+                        "service": {
+                          "_optional": {
+                            "_string": [
+                              "min"
+                            ]
+                          }
+                        },
+                        "spec": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "type": {
+                          "_literal": "openapi"
+                        }
+                      }
+                    },
+                    "condition": {
+                      "_object": {
+                        "condition": {
+                          "_discriminated": {
+                            "discriminator": "kind",
+                            "options": {
+                              "no-path": {
+                                "_object": {
+                                  "edgeTypes": {
+                                    "_optional": {
+                                      "_array": {
+                                        "_enum": [
+                                          "CALLS",
+                                          "CONFIGURED_BY",
+                                          "CONNECTS_TO",
+                                          "CONSUMES_FROM",
+                                          "CONTAINS",
+                                          "DEPENDS_ON",
+                                          "IMPLEMENTS",
+                                          "IMPORTS",
+                                          "INHERITS",
+                                          "PUBLISHES_TO",
+                                          "REFERENCES",
+                                          "RUNS_ON",
+                                          "TOUCHED"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "from": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  },
+                                  "kind": {
+                                    "_literal": "no-path"
+                                  },
+                                  "to": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              },
+                              "no-path-avoiding": {
+                                "_object": {
+                                  "edgeTypes": {
+                                    "_optional": {
+                                      "_array": {
+                                        "_enum": [
+                                          "CALLS",
+                                          "CONFIGURED_BY",
+                                          "CONNECTS_TO",
+                                          "CONSUMES_FROM",
+                                          "CONTAINS",
+                                          "DEPENDS_ON",
+                                          "IMPLEMENTS",
+                                          "IMPORTS",
+                                          "INHERITS",
+                                          "PUBLISHES_TO",
+                                          "REFERENCES",
+                                          "RUNS_ON",
+                                          "TOUCHED"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "from": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  },
+                                  "kind": {
+                                    "_literal": "no-path-avoiding"
+                                  },
+                                  "through": {
+                                    "_array": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  },
+                                  "to": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              },
+                              "no-new-edge": {
+                                "_object": {
+                                  "edgeType": {
+                                    "_optional": {
+                                      "_enum": [
+                                        "CALLS",
+                                        "CONFIGURED_BY",
+                                        "CONNECTS_TO",
+                                        "CONSUMES_FROM",
+                                        "CONTAINS",
+                                        "DEPENDS_ON",
+                                        "IMPLEMENTS",
+                                        "IMPORTS",
+                                        "INHERITS",
+                                        "PUBLISHES_TO",
+                                        "REFERENCES",
+                                        "RUNS_ON",
+                                        "TOUCHED"
+                                      ]
+                                    }
+                                  },
+                                  "from": {
+                                    "_optional": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  },
+                                  "kind": {
+                                    "_literal": "no-new-edge"
+                                  },
+                                  "to": {
+                                    "_optional": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "keeps-edge": {
+                                "_object": {
+                                  "edgeType": {
+                                    "_enum": [
+                                      "CALLS",
+                                      "CONFIGURED_BY",
+                                      "CONNECTS_TO",
+                                      "CONSUMES_FROM",
+                                      "CONTAINS",
+                                      "DEPENDS_ON",
+                                      "IMPLEMENTS",
+                                      "IMPORTS",
+                                      "INHERITS",
+                                      "PUBLISHES_TO",
+                                      "REFERENCES",
+                                      "RUNS_ON",
+                                      "TOUCHED"
+                                    ]
+                                  },
+                                  "from": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  },
+                                  "kind": {
+                                    "_literal": "keeps-edge"
+                                  },
+                                  "to": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              },
+                              "no-new-node-of-type": {
+                                "_object": {
+                                  "kind": {
+                                    "_literal": "no-new-node-of-type"
+                                  },
+                                  "nodeType": {
+                                    "_enum": [
+                                      "AgentSessionNode",
+                                      "ConfigNode",
+                                      "DatabaseNode",
+                                      "DependencyNode",
+                                      "FileNode",
+                                      "FrontierNode",
+                                      "GraphQLOperationNode",
+                                      "GrpcMethodNode",
+                                      "InfraNode",
+                                      "RouteNode",
+                                      "ServerActionNode",
+                                      "ServiceNode",
+                                      "SymbolNode",
+                                      "WebSocketChannelNode",
+                                      "WorkflowNode"
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "type": {
+                          "_literal": "condition"
+                        }
+                      }
                     }
                   }
                 }
@@ -7286,7 +8707,9 @@
         "_enum": [
           "blast-radius",
           "compatibility",
+          "condition",
           "field-guard",
+          "openapi",
           "ownership",
           "provenance",
           "structural"

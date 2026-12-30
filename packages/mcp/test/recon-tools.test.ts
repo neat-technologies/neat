@@ -64,6 +64,23 @@ describe('renderRun', () => {
     expect(text(renderRun(view({ verdict: 'cancelled', blocks: true, reason: 'superseded' })))).toMatch(/cancelled .*blocks/)
   })
 
+  it('names a pass that checked nothing instead of counting it as passed (neat-infra#757)', () => {
+    const out = text(renderRun(view({
+      conditions: [
+        { name: 'ui', status: 'pass', source: 'oracle', empty: 'nothing-to-check' },
+        { name: 'recon-observed-breaks', status: 'pass', source: 'oracle', empty: 'no-production-graph' },
+        { name: 'routes', status: 'pass', source: 'oracle' },
+      ],
+    })))
+    expect(out).toContain('nothing to check  ui: no pages were opened')
+    expect(out).toContain('nothing to check  recon-observed-breaks: production edges not checked: no production graph')
+    expect(out).toContain('1 condition(s) passed.')
+    // A condition whose words are just "nothing to check" says it once.
+    const once = text(renderRun(view({ conditions: [{ name: 'openapi', status: 'pass', source: 'oracle', empty: 'nothing-to-check' }] })))
+    expect(once).toContain('nothing to check  openapi')
+    expect(once).not.toContain('openapi: nothing to check')
+  })
+
   it('renders each directive from its fixed template, with its graph ids and locus', () => {
     const out = text(renderRun(view({ verdict: 'failed', blocks: true, directives: [{ code: 'dns', nodes: ['service:api'], locus: { file: 'src/api.ts', lineStart: 12, provenance: 'OBSERVED' } }] })))
     expect(out).toContain("For the user to fix on the repo's side")
@@ -124,7 +141,7 @@ describe('recon_run', () => {
   })
 
   it('tells a hosted project with no credentials how to log in', async () => {
-    const r = await reconStatus({ env: {}, binding: 'hosted' }, {})
+    const r = await reconStatus(clientFor({}).client, { env: {}, binding: 'hosted' }, {})
     expect(r.isError).toBe(true)
     expect(text(r)).toMatch(/neat login/)
   })
@@ -133,7 +150,38 @@ describe('recon_run', () => {
 describe('recon_status', () => {
   it('says there is no run yet, and blocks', async () => {
     const { fetchImpl } = fakeFetch(() => ({ status: 404, body: { error: 'no Recon run yet' } }))
-    expect(text(await reconStatus({ env: {}, daemon: { endpoint: 'http://x' }, fetchImpl }, {}))).toMatch(/No Recon run yet.*call recon_run/)
+    expect(text(await reconStatus(clientFor({}).client, { env: {}, daemon: { endpoint: 'http://x' }, fetchImpl }, {}))).toMatch(/No Recon run yet.*call recon_run/)
+  })
+
+  // Hosted /mcp (INFRA-ADR-039): the control plane names the project's repository and the caller holds a project key,
+  // which reaches the run, the start and the verdict routes, never the run list.
+  it('over HTTP with a project key, reads the run for a commit through the verdict route', async () => {
+    const { calls, fetchImpl } = fakeFetch((url) => {
+      if (url === 'https://cp.test/me/projects/p1/recon') return { status: 403, body: { error: 'refused' } }
+      if (url.includes('/recon/verdict?')) return { status: 200, body: { verdict: 'passed', blocks: false, runId: 'rcn_7' } }
+      return { status: 200, body: { id: 'rcn_7', status: 'completed', verdict: 'passed', conditions: [{ name: 'routes', status: 'pass', source: 'oracle' }] } }
+    })
+    const deps: ReconToolDeps = { env: { NEAT_API_KEY: 'neat_pk_x', NEAT_CP_URL: 'https://cp.test', NEAT_CP_PROJECT_ID: 'p1' }, binding: 'hosted', repo: { owner: 'acme', name: 'shop' }, fetchImpl }
+    const { client, paths } = clientFor({})
+    expect(text(await reconStatus(client, deps, { remote: true, commit: SHA }))).toMatch(/Recon passed \(hosted run rcn_7/)
+    expect(new URL(calls[1]!.url).searchParams.get('owner')).toBe('acme')
+    expect(paths).toEqual([])
+    // Without a run id or a commit, it says what to pass.
+    expect(text(await reconStatus(client, deps, { remote: true }))).toMatch(/pass the run id/)
+  })
+})
+
+describe('recon_run on hosted /mcp', () => {
+  it("starts on the host-named repository and the caller's commit, and reads no checkout", async () => {
+    const { calls, fetchImpl } = fakeFetch(() => ({ status: 201, body: { id: 'rcn_7', status: 'queued', scope: 'blast-radius' } }))
+    const deps: ReconToolDeps = { env: { NEAT_API_KEY: 'neat_pk_x', NEAT_CP_URL: 'https://cp.test', NEAT_CP_PROJECT_ID: 'p1' }, binding: 'hosted', repo: { owner: 'acme', name: 'shop' }, fetchImpl }
+    const { client, paths } = clientFor({})
+    const out = text(await reconRun(client, deps, { remote: true, commit: SHA }))
+    expect(out).toMatch(/Started a hosted Recon run/)
+    expect(out).toContain('rcn_7')
+    expect(calls[0]!.url).toBe('https://cp.test/me/projects/p1/recon/runs')
+    expect(JSON.parse(calls[0]!.init.body as string)).toMatchObject({ owner: 'acme', name: 'shop', commit: SHA, trigger: { kind: 'agent' } })
+    expect(paths).toEqual([])
   })
 })
 

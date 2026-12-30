@@ -7,6 +7,7 @@ import {
   NodeType,
   Provenance,
   confidenceForExtracted,
+  isPageRoute,
   passesExtractedFloor,
   serviceId,
 } from '@neat.is/types'
@@ -172,15 +173,22 @@ function reconstructUrl(
   return null
 }
 
-// Read the `method` string off an options / config object (`{ method: 'POST' }`).
-function methodFromOptions(objNode: Parser.SyntaxNode): string | undefined {
+// The values an object literal gives `key`, quoted or bare, in source order.
+function valuesOfKey(objNode: Parser.SyntaxNode, key: string): Array<Parser.SyntaxNode | null> {
+  const out: Array<Parser.SyntaxNode | null> = []
   for (let i = 0; i < objNode.namedChildCount; i++) {
     const pair = objNode.namedChild(i)
     if (!pair || pair.type !== 'pair') continue
     const k = pair.childForFieldName('key')
     const kText = k ? (k.type === 'string' ? stringText(k) : k.text) : null
-    if (kText !== 'method') continue
-    const v = pair.childForFieldName('value')
+    if (kText === key) out.push(pair.childForFieldName('value'))
+  }
+  return out
+}
+
+// Read the `method` string off an options / config object (`{ method: 'POST' }`).
+function methodFromOptions(objNode: Parser.SyntaxNode): string | undefined {
+  for (const v of valuesOfKey(objNode, 'method')) {
     if (v && (v.type === 'string' || v.type === 'template_string')) {
       const s = stringText(v)
       return s ? s.toUpperCase() : undefined
@@ -202,14 +210,7 @@ function stringText(node: Parser.SyntaxNode): string | null {
 
 // The URL string a config object names (`axios({ url: '…', method })`).
 function urlNodeFromConfig(objNode: Parser.SyntaxNode): Parser.SyntaxNode | null {
-  for (let i = 0; i < objNode.namedChildCount; i++) {
-    const pair = objNode.namedChild(i)
-    if (!pair || pair.type !== 'pair') continue
-    const k = pair.childForFieldName('key')
-    const kText = k ? (k.type === 'string' ? stringText(k) : k.text) : null
-    if (kText === 'url') return pair.childForFieldName('value')
-  }
-  return null
+  return valuesOfKey(objNode, 'url')[0] ?? null
 }
 
 // Whether a reconstructed path carries at least one literal segment to anchor
@@ -334,7 +335,8 @@ function buildRouteIndex(graph: NeatGraph): Map<string, RouteEntry[]> {
   const index = new Map<string, RouteEntry[]>()
   graph.forEachNode((_id, attrs) => {
     const node = attrs as unknown as { type?: string }
-    if (node.type !== NodeType.RouteNode) return
+    // A declared page is no API client's target (static-extraction.md, neat#2452).
+    if (node.type !== NodeType.RouteNode || isPageRoute(attrs)) return
     const route = attrs as unknown as RouteNode
     const owner = serviceId(route.service)
     const entry: RouteEntry = {

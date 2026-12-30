@@ -1,14 +1,17 @@
 import {
   EdgeType,
   NodeType,
+  ROUTE_STATUS_CODES_LIMIT,
+  isPageRoute,
   routeId,
   serviceId,
+  type GraphEdge,
   type RouteNode,
 } from '@neat.is/types'
-import { normalizePathTemplate, observedRouteTemplate } from '../identity/route.js'
+import { normalizePathTemplate, observedRouteTemplate, templateProducesPath } from '../identity/route.js'
 import type { NeatGraph } from '../graph.js'
 import type { ParsedSpan } from '../otel.js'
-import { pickAttr, pickAttrFrom, type AttrBag } from './span.js'
+import { httpResponseStatus, pickAttr, pickAttrFrom, spanServesHttpRoute, type AttrBag } from './span.js'
 import type { SpanIngest } from './context.js'
 import { upsertObservedEdge } from './edges.js'
 
@@ -47,16 +50,31 @@ export function findRouteNodeByHttpRoute(
   httpRoute: string,
 ): string | undefined {
   const target = normalizePathTemplate(httpRoute)
-  const m = method?.toUpperCase()
   let found: string | undefined
   graph.forEachNode((id, attrs) => {
     if (found) return
     const a = attrs as RouteNode & { type?: string }
-    if (a.type !== NodeType.RouteNode || a.service !== serviceName) return
-    if (m && a.method !== 'ALL' && a.method !== m) return
-    if (normalizePathTemplate(a.pathTemplate) === target) found = id
+    if (a.type !== NodeType.RouteNode) return
+    if (routeMatchesTemplate(a, serviceName, method, target)) found = id
   })
   return found
+}
+
+// The one rule a (service, method, template) matches a RouteNode by: the same
+// service, the same method or a route method of `ALL` (any method when `method`
+// is undefined), and the same normalizePathTemplate key. `normalisedTemplate` is
+// already reduced. SERVER spans fuse by it (above), and an OpenAPI operation
+// matches a route by it (ADR-297 decision 2, divergence-query.md §5k).
+export function routeMatchesTemplate(
+  route: RouteNode,
+  serviceName: string,
+  method: string | undefined,
+  normalisedTemplate: string,
+): boolean {
+  if (route.service !== serviceName) return false
+  const m = method?.toUpperCase()
+  if (m && route.method !== 'ALL' && route.method !== m) return false
+  return normalizePathTemplate(route.pathTemplate) === normalisedTemplate
 }
 
 // The request path of a SERVER span that names no route template (ADR-253, #1420):
@@ -141,17 +159,23 @@ export function findRouteNodeByRequestPath(
   serviceName: string,
   method: string | undefined,
   requestPath: string,
+  // A call from another service never reaches a page, so it leaves pages out (neat#2452).
+  options: { pages?: boolean } = {},
 ): string | undefined {
   const segs = requestPath.split('/').filter((x) => x.length > 0)
   const m = method?.toUpperCase()
   const matches: string[] = []
+  // Declared pages are looked at only when no other route matches, so `/:slug` never makes an
+  // API route's match ambiguous (otel-ingest.md, ADR-253's join).
+  const pages: string[] = []
   graph.forEachNode((id, attrs) => {
     const a = attrs as RouteNode & { type?: string }
     if (a.type !== NodeType.RouteNode || a.service !== serviceName) return
     if (m && a.method !== 'ALL' && a.method !== m) return
-    if (templateSegmentsMatch(a.pathTemplate, segs)) matches.push(id)
+    if (templateSegmentsMatch(a.pathTemplate, segs)) (isPageRoute(a) ? pages : matches).push(id)
   })
-  return matches.length === 1 ? matches[0] : undefined
+  const from = matches.length > 0 || options.pages === false ? matches : pages
+  return from.length === 1 ? from[0] : undefined
 }
 
 // The HTTP methods a route can be keyed on. A span whose method falls outside
@@ -185,9 +209,104 @@ export function ensureObservedRouteNode(
     ...(callSite ? { path: callSite.file } : {}),
     ...(callSite?.line !== undefined ? { line: callSite.line } : {}),
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id
+}
+
+// An observed RouteNode minted from a span with no call site takes `path` /
+// `line` from the first later span for the route that has one; a node that has
+// a location keeps it (otel-ingest.md, ADR-275 rules, #2380). Fastify's own
+// INTERNAL request span names the route but carries no `code.*`, and it is
+// ingested before the http SERVER span that does.
+export function fillObservedRouteLocation(
+  graph: NeatGraph,
+  id: string,
+  callSite: { file: string; line?: number } | undefined,
+): void {
+  if (!callSite || !graph.hasNode(id)) return
+  const node = graph.getNodeAttributes(id) as RouteNode
+  if (node.discoveredVia !== 'otel' || node.path !== undefined) return
+  graph.mergeNodeAttributes(id, {
+    path: callSite.file,
+    ...(callSite.line !== undefined && node.line === undefined ? { line: callSite.line } : {}),
+  } as Partial<RouteNode>)
+}
+
+/**
+ * Count one response status code on a route edge (ADR-297, otel-ingest.md). Keeps at
+ * most ROUTE_STATUS_CODES_LIMIT distinct codes and counts any further one under
+ * `other`. Returns undefined for a value that isn't an HTTP status code, which leaves
+ * the edge as it was.
+ */
+export function countStatusCode(
+  prior: Record<string, number> | undefined,
+  status: number,
+): Record<string, number> | undefined {
+  if (!Number.isInteger(status) || status < 100 || status > 999) return undefined
+  const counts = { ...(prior ?? {}) }
+  const code = String(status)
+  if (counts[code] !== undefined) counts[code] += 1
+  else if (Object.keys(counts).filter((k) => k !== 'other').length < ROUTE_STATUS_CODES_LIMIT) counts[code] = 1
+  else counts.other = (counts.other ?? 0) + 1
+  return counts
+}
+
+// One request counts once on its route (otel-ingest.md). Next.js reports one request with several spans that each
+// name its route: behind proxy.ts an outer SERVER span with the concrete path, an inner SERVER span with the
+// template, and a middleware span with the method and path; and once `http` is required after the SDK starts, the
+// http instrumentation wraps Next's SERVER span in one of its own. They are joined, per trace and route, only where
+// Next is involved, so two real requests are never merged:
+//  - parent and child, when either is a Next span (`next.span_type`);
+//  - two children of one parent, only when one is Next's middleware span (`Middleware.execute`), which never
+//    stands for a request of its own.
+// Two requests that share a parent and neither is middleware (a client retrying inside one span) both count.
+// Kept per graph and bounded; the order spans arrive in doesn't matter.
+const COUNTED_REQUEST_IDS_LIMIT = 20_000
+
+interface CountedSpan {
+  next: boolean
+  middleware: boolean
+}
+interface CountedRequests {
+  // trace+route+spanId of each counted span.
+  spans: Map<string, CountedSpan>
+  // trace+route+parentSpanId to the counted spans under it.
+  children: Map<string, CountedSpan[]>
+}
+const countedRequests = new WeakMap<NeatGraph, CountedRequests>()
+
+function bounded<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > COUNTED_REQUEST_IDS_LIMIT) map.delete(map.keys().next().value!)
+}
+
+export function firstSpanOfRequest(
+  graph: NeatGraph,
+  span: Pick<ParsedSpan, 'traceId' | 'spanId' | 'parentSpanId' | 'attributes'>,
+  routeNodeId: string,
+): boolean {
+  if (!span.traceId || !span.spanId) return true
+  let seen = countedRequests.get(graph)
+  if (!seen) {
+    seen = { spans: new Map(), children: new Map() }
+    countedRequests.set(graph, seen)
+  }
+  const key = (id: string): string => `${span.traceId}\u0000${routeNodeId}\u0000${id}`
+  const type = span.attributes['next.span_type']
+  const me: CountedSpan = { next: typeof type === 'string', middleware: type === 'Middleware.execute' }
+  const parent = span.parentSpanId ? seen.spans.get(key(span.parentSpanId)) : undefined
+  const children = seen.children.get(key(span.spanId)) ?? []
+  const siblings = span.parentSpanId ? (seen.children.get(key(span.parentSpanId)) ?? []) : []
+  const repeat =
+    (parent !== undefined && (me.next || parent.next)) ||
+    children.some((c) => me.next || c.next) ||
+    siblings.some((c) => me.middleware || c.middleware)
+  bounded(seen.spans, key(span.spanId), me)
+  if (span.parentSpanId) bounded(seen.children, key(span.parentSpanId), [...siblings, me])
+  return !repeat
 }
 
 /** Returns the route the served request matched, for the sequence ledger (recon-flows.md section 2). */
@@ -204,11 +323,19 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
   // when exactly one route of this service matches it (ADR-253).
   // A template that matches no declared route mints an observed-first RouteNode
   // (ADR-275), like a gRPC method or GraphQL operation; a bare path never does.
-  const fusionRoute = nextApiRouteTemplate(span) ?? span.httpRoute
-  const requestPath = fusionRoute ? undefined : serverRequestPath(span)
+  // A template that can't produce the span's own request path isn't the route
+  // the request was served by (a mount prefix the instrumentation lost, a 404
+  // carrying a middleware's path). It is set aside and the span joins by its
+  // path, never minting, and the edge says so (otel-ingest.md, #2271).
+  const spanTemplate = nextApiRouteTemplate(span) ?? span.httpRoute
+  const concretePath = serverRequestPath(span)
+  const routeUnverified =
+    spanTemplate !== undefined && concretePath !== undefined && templateProducesPath(spanTemplate, concretePath) === false
+  const fusionRoute = routeUnverified ? undefined : spanTemplate
+  const requestPath = fusionRoute ? undefined : concretePath
   if (
     (fusionRoute || requestPath) &&
-    (span.kind === 2 || span.kind === 1 || span.kind === 0 || span.kind === undefined)
+    spanServesHttpRoute(span.kind, span.httpMethod)
   ) {
     let routeNodeId = fusionRoute
       ? findRouteNodeByHttpRoute(ctx.graph, span.service, span.httpMethod, fusionRoute)
@@ -221,10 +348,24 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
     const template = fusionRoute ? observedRouteTemplate(fusionRoute) : undefined
     if (!routeNodeId && template && method && ROUTE_METHODS.has(method) && !span.rpcService) {
       routeNodeId = ensureObservedRouteNode(ctx.graph, span.service, method, template, callSiteEvidence)
+    } else if (routeNodeId) {
+      fillObservedRouteLocation(ctx.graph, routeNodeId, callSiteEvidence)
     }
+    // A second span of a request already counted on this route adds nothing (one request counts once).
+    if (routeNodeId && !firstSpanOfRequest(ctx.graph, span, routeNodeId)) return undefined
     if (routeNodeId) {
       const routeSvc = (ctx.graph.getNodeAttributes(routeNodeId) as RouteNode).service
-      upsertObservedEdge(ctx.graph, EdgeType.CONTAINS, serviceId(routeSvc), routeNodeId, ts, isError, undefined, durationMs, errorDetail, s.env)
+      const up = upsertObservedEdge(ctx.graph, EdgeType.CONTAINS, serviceId(routeSvc), routeNodeId, ts, isError, { durationMs, errorDetail, env: s.env })
+      if (up) {
+        if (routeUnverified) ctx.graph.setEdgeAttribute(up.edge.id, 'routeUnverified', true)
+        else if (fusionRoute && (ctx.graph.getEdgeAttributes(up.edge.id) as GraphEdge).routeUnverified)
+          ctx.graph.removeEdgeAttribute(up.edge.id, 'routeUnverified')
+      }
+      const status = httpResponseStatus(span)
+      if (up && status !== undefined) {
+        const statusCodes = countStatusCode((ctx.graph.getEdgeAttributes(up.edge.id) as GraphEdge).statusCodes, status)
+        if (statusCodes) ctx.graph.setEdgeAttribute(up.edge.id, 'statusCodes', statusCodes)
+      }
     }
     return routeNodeId
   }

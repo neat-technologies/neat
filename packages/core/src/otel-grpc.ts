@@ -4,6 +4,7 @@ import { bearerMatches, previousTokenBuffer, type PreviousToken } from './auth.j
 import * as grpc from '@grpc/grpc-js'
 import * as protoLoader from '@grpc/proto-loader'
 import { parseOtlpRequest, type ParsedSpan, type SpanHandler } from './otel.js'
+import { refusedMessage } from './otlp-limits.js'
 import { reshapeGrpcRequest, type GrpcExportRequest } from './otlp-wire.js'
 
 export { reshapeGrpcRequest } from './otlp-wire.js'
@@ -107,12 +108,13 @@ export async function startOtelGrpcReceiver(
       }
       void (async () => {
         try {
+          let refused = 0
           const reshaped = reshapeGrpcRequest(call.request ?? {})
-          const spans: ParsedSpan[] = parseOtlpRequest(reshaped)
+          const spans: ParsedSpan[] = parseOtlpRequest(reshaped, { onRefused: (n) => (refused = n) })
           for (const span of spans) {
             await opts.onSpan(span)
           }
-          callback(null, { partial_success: {} })
+          callback(null, { partial_success: refused > 0 ? { rejected_spans: refused, error_message: refusedMessage(refused) } : {} })
         } catch (err) {
           callback({
             code: grpc.status.INTERNAL,

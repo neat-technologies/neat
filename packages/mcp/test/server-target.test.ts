@@ -105,7 +105,7 @@ describe('resolveServerTarget (ADR-273)', () => {
       writeFileSync(join(cwd, '.neat', 'binding.json'), JSON.stringify({ schemaVersion: 1, binding: 'hosted', org: 'org_acme' }))
       const t = resolveServerTarget(env(), cwd)
       expect(t.source).toBe('unresolved')
-      expect(t.error).toMatch(/hosted \(in org_acme\)[\s\S]*neat login/)
+      expect(t.error).toMatch(/hosted \(in org_acme\)[\s\S]*(?:npx neat\.is|neat) login/)
       expect(t.line).toBe(`project=newdryve (${identity.projectId}) · binding=hosted@org_acme · daemon=(your hosted login)`)
     } finally {
       if (prev === undefined) delete process.env.NEAT_HOME

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "policies": [
+    {
+      "id": "users-api-spec",
+      "name": "users-api implements its OpenAPI spec",
+      "severity": "error",
+      "rule": { "type": "openapi", "spec": "users-api/openapi.yaml" }
+    }
+  ]
+}

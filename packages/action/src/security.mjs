@@ -22,6 +22,10 @@ const LEVEL_TEXT = {
   present: 'in the lockfile only',
 }
 
+// A package name or path in a sentence, as code: `@scope/name` on its own is read as a mention.
+export const codeNames = (text) =>
+  String(text).replace(/`[^`]*`|[^\s():,;`]*[@/][^\s():,;`]*[^\s():,;.`]/g, (m) => (m.startsWith('`') ? m : `\`${m}\``))
+
 const MAX_LISTED = 15
 const MAX_IMPORTERS = 3
 
@@ -119,6 +123,19 @@ function importersText(card) {
   return ` Imported at ${shown.join(', ')}${more}.`
 }
 
+// Workflow and step names come from the PR's own files: in backticks, with nothing that
+// could close them or start a new line.
+const name = (v) => '`' + String(v).replace(/[`\s]+/g, ' ').trim().slice(0, 80) + '`'
+
+// The n8n workflow steps that use the node an advisory is about (security-card.md §2f).
+function workflowStepsText(card) {
+  const w = card.reachability?.workflowSteps
+  if (!w?.steps?.length) return ''
+  const shown = w.steps.slice(0, MAX_IMPORTERS).map((s) => `${name(s.step)} in workflow ${name(s.workflow)} (${name(`${s.file}:${s.line}`)})`)
+  const more = w.steps.length - shown.length + (w.more || 0)
+  return ` The affected node is used by step ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}. Its mode and options are not checked.`
+}
+
 /** One finding as a markdown list item: severity, advisory, package, how exposed, the fix, where. */
 export function cardLine(card, covered = false) {
   const sev = card.advisory.severity?.label || 'unknown'
@@ -132,12 +149,13 @@ export function cardLine(card, covered = false) {
       ? `; ${p.goos.join('/')} only, not counted: this service builds for ${p.target.os}`
       : `; ${p.goos.join('/')} only`
     : ''
-  const level = reached + os
+  const byStep = (card.reachability?.workflowSteps?.steps?.length || 0) > 0
+  const level = (byStep ? 'affected node used by a workflow step' : reached) + os
   const text = (card.advisory.summary || '').trim().replace(/\s+/g, ' ').replace(/\.+$/, '')
   const summary = text ? ` ${text}.` : ''
   return (
     `- **${sev}** ${advisoryLabel(card.advisory)} in \`${dep.name}@${dep.version}\` (${scope}, ${level}, service \`${card.service}\`).` +
-    `${summary} ${covered ? fixedFact(card) : `Fix: ${fixText(card)}.`}${importersText(card)}`
+    `${summary} ${covered ? fixedFact(card) : `Fix: ${fixText(card)}.`}${importersText(card)}${workflowStepsText(card)}`
   )
 }
 
@@ -172,9 +190,37 @@ function sourceNote(result) {
 function countText(cards) {
   const n = cards.length
   const reachable = cards.filter((c) => /^reachable-/.test(c.reachability?.level || '')).length
-  const base = `${n} known vulnerabilit${n === 1 ? 'y' : 'ies'} in imported dependencies`
+  const byStep = cards.some((c) => c.reachability?.workflowSteps?.steps?.length)
+  const base = `${n} known vulnerabilit${n === 1 ? 'y' : 'ies'} in imported dependencies${byStep ? ' or n8n nodes a workflow uses' : ''}`
   if (!reachable) return base
   return reachable === n ? `${base}, ${n === 1 ? 'it is' : 'all'} reachable from your code` : `${base}, ${reachable} reachable from your code`
+}
+
+// A version the repo doesn't pin can't be matched to advisories (dependency-inventory.md
+// §3). When nothing was found and the result carries one, the comment leads with that
+// rather than "no known vulnerabilities", which would read as a clean bill.
+const UNKNOWN_WORDS = {
+  'unpinned-tag': 'its image tag pins no version',
+  'env-interpolated': 'its image tag is a variable',
+  'digest-only': 'its image is pinned by digest only',
+  'no-image-found': 'no container file names its image',
+}
+function unknownHeadline(result) {
+  const unknown = Array.isArray(result?.unknownVersions) ? result.unknownVersions : []
+  if (!unknown.length) return null
+  const pkgs = [...new Set(unknown.map((u) => u.package))]
+  return `### NEAT security: ${pkgs.join(', ')} version unknown, so advisories can't be matched`
+}
+function unknownSection(L, result) {
+  const unknown = Array.isArray(result?.unknownVersions) ? result.unknownVersions : []
+  if (!unknown.length) return
+  L.push('NEAT could not tell which version of these runs, so their known vulnerabilities were not checked:')
+  for (const u of unknown) {
+    const where = u.file ? ` (\`${u.file}${u.line ? `:${u.line}` : ''}\`)` : ''
+    L.push(`- \`${u.package}\` in ${u.service}: ${UNKNOWN_WORDS[u.reason] || u.reason}${where}`)
+  }
+  L.push('Pin a full version (`x.y.z`) to have it checked.')
+  L.push('')
 }
 
 const isDiff = (r) => Array.isArray(r?.introduced) && Array.isArray(r?.stillPresent)
@@ -200,12 +246,16 @@ export function renderSecurity(result) {
 
     if (introduced.length) {
       L.push(`### NEAT security: this PR introduces ${countText(introduced)}`)
+    } else if (result.packagesUnknown) {
+      L.push('### NEAT security: not every dependency could be checked')
     } else if (still.length) {
       L.push('### NEAT security: no new known vulnerabilities in imported dependencies')
     } else {
-      L.push('### NEAT security: no known vulnerabilities in imported dependencies')
+      L.push(unknownHeadline(result) ?? '### NEAT security: no known vulnerabilities in imported dependencies')
     }
     L.push('')
+    if (result.packagesUnknown) L.push(`${codeNames(result.packagesUnknown)} Zero findings says nothing of what was not looked up.`, '')
+    unknownSection(L, result)
     // One upgrade per package for everything still open at head, introduced or not.
     const covered = fixSection(L, [...introduced, ...still])
     if (introduced.length) {
@@ -236,7 +286,7 @@ export function renderSecurity(result) {
     // advisory is limited to an OS this service doesn't build for (§2e), is listed but
     // never fails the check.
     const gating = introduced.filter((c) => c.reachability?.level !== 'precondition-unmet' && c.reachability?.platform?.applies !== false).length
-    return { marker: SECURITY_MARKER, body: L.join('\n'), introduced: gating, present: still.length, checked: true }
+    return { marker: SECURITY_MARKER, body: L.join('\n'), introduced: gating, present: still.length, checked: true, unknown: Boolean(result.packagesUnknown) }
   }
 
   // Head-only scan: what the code pulls in now, new or not.
@@ -244,9 +294,10 @@ export function renderSecurity(result) {
   L.push(
     findings.length
       ? `### NEAT security: ${countText(findings)} at this PR's head`
-      : "### NEAT security: no known vulnerabilities in imported dependencies at this PR's head",
+      : (unknownHeadline(result) ?? "### NEAT security: no known vulnerabilities in imported dependencies at this PR's head"),
   )
   L.push('')
+  unknownSection(L, result)
   if (findings.length) {
     const covered = fixSection(L, findings)
     list(L, findings, covered)
@@ -265,9 +316,10 @@ export function renderSecurity(result) {
 
 /**
  * Whether the gate fails the check. Only `fail` mode ever does, and only on a
- * reachable vulnerability this PR introduced: a head-only scan can't attribute
+ * reachable vulnerability this PR introduced, or when the engine couldn't tell which
+ * packages the PR uses: a head-only scan can't attribute
  * anything to the PR, so it never fails a check on its own.
  */
 export function securityGateFails(rendered, mode) {
-  return mode === 'fail' && rendered.checked && typeof rendered.introduced === 'number' && rendered.introduced > 0
+  return mode === 'fail' && rendered.checked && typeof rendered.introduced === 'number' && (rendered.introduced > 0 || rendered.unknown === true)
 }

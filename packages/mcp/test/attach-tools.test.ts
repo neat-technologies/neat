@@ -106,12 +106,15 @@ describe('attach tools (ADR-305)', () => {
     const applied = await neatAttachApply({ path: root, planId: id }, deps(root))
     expect(applied.isError).toBeUndefined()
     const out = text(applied)
-    expect(out).toContain('no source was edited')
+    expect(out).toContain('no other source was edited')
+    expect(out).toContain('these start commands carry the preload')
 
     const pkg = JSON.parse(await fs.readFile(path.join(root, 'api', 'package.json'), 'utf8'))
     expect(pkg.dependencies['@neat.is/otel-node']).toBeDefined()
     const env = await fs.readFile(path.join(root, 'api', '.env.neat'), 'utf8')
-    expect(env).toContain('NODE_OPTIONS="--require @neat.is/otel-node/register"')
+    // The start command carries the preload, so .env.neat has no NODE_OPTIONS (ADR-322).
+    expect(pkg.scripts.start).toBe('node --require @neat.is/otel-node/register index.js')
+    expect(env).not.toMatch(/^NODE_OPTIONS=/m)
     expect(env).toContain(`NEAT_PROJECT=${path.basename(root)}`)
     expect(await fs.readFile(path.join(root, 'worker', 'requirements.txt'), 'utf8')).toContain('neat-otel')
     // No source file changed.
@@ -171,7 +174,8 @@ describe('attach tools (ADR-305)', () => {
     const id = planIdOf(text(await neatAttachDryRun({ path: root }, deps(root))))
     await neatAttachApply({ path: root, planId: id }, deps(root))
     const out = text(await neatAttachDryRun({ path: root }, deps(root)))
-    expect(out).not.toContain('api/package.json')
+    expect(out).toContain('no change planned: api')
+    expect(out).not.toContain('modify  api/package.json')
   })
 
   it('refuses a relative path and the home directory', async () => {
@@ -191,6 +195,21 @@ describe('attach tools (ADR-305)', () => {
     )
     const out = text(await neatAttachDryRun({}, deps(path.join(root, 'api'))))
     expect(out).toContain(`Dry run for ${root} (project shop)`)
+  })
+
+  it('without an installed core it writes nothing and names the two ways to attach', async () => {
+    const before = await snapshot(root)
+    const none = { ...deps(root), load: async () => undefined }
+    for (const res of [
+      await neatAttachDryRun({ path: root }, none),
+      await neatAttachApply({ path: root, planId: 'x' }, none),
+      await neatAttachRollback({ path: root }, none),
+    ]) {
+      expect(res.isError).toBe(true)
+      expect(text(res)).toContain('npx neat.is <path>')
+      expect(text(res)).toContain('npx -y -p neat.is neat-mcp')
+    }
+    expect(await snapshot(root)).toEqual(before)
   })
 
   it('refuses to run when the server is served over HTTP', async () => {

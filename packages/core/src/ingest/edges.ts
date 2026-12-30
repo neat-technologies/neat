@@ -1,6 +1,8 @@
 import { hasObservedIn } from '../runtime-env.js'
 import type {
+  EdgeSignal,
   GraphEdge,
+  ObservedVia,
 } from '@neat.is/types'
 import {
   ENV_UNKNOWN,
@@ -134,6 +136,112 @@ export function edgeErrorDetailFromSpan(
   }
 }
 
+/**
+ * The union of two plane lists, sorted and de-duplicated, capped at the schema's 16
+ * (#1979). Over the cap, `otel` always stays, since losing it would misreport the
+ * plane, and the connectors fill the rest in order.
+ */
+export function mergeObservedVia(
+  a: readonly ObservedVia[] | undefined,
+  b: readonly ObservedVia[] | undefined,
+): ObservedVia[] {
+  const all = [...new Set([...(a ?? []), ...(b ?? [])])].filter((v) => v.length > 0).sort()
+  if (all.length <= 16) return all
+  if (!all.includes('otel')) return all.slice(0, 16)
+  return [...all.filter((v) => v !== 'otel').slice(0, 15), 'otel' as const].sort()
+}
+
+/**
+ * Note that `via` reached a node it didn't mint (#2084, otel-ingest.md): only while the node is still
+ * runtime-only (`discoveredVia: 'otel'`). A static or merged node is left alone, since its OBSERVED
+ * edges already say which plane watched it. Writes nothing when the plane is already listed.
+ */
+export function addRuntimePlane(graph: NeatGraph, nodeId: string, via: ObservedVia): void {
+  if (!graph.hasNode(nodeId)) return
+  const attrs = graph.getNodeAttributes(nodeId) as { discoveredVia?: string; observedVia?: ObservedVia[] }
+  if (attrs.discoveredVia !== 'otel' || attrs.observedVia?.includes(via)) return
+  graph.mergeNodeAttributes(nodeId, { observedVia: mergeObservedVia(attrs.observedVia, [via]) } as never)
+}
+
+/**
+ * What an observation carries beyond its endpoints (#1979 moved these out of
+ * positional arguments). Every field is optional; an OTel span passes what it
+ * has, a connector signal usually only `via`.
+ */
+export interface ObservedEdgeOptions {
+  // Call-site evidence from span code.* semconv (file-awareness.md §4 + §6).
+  evidence?: { file: string; line?: number }
+  // Span duration in ms (ADR-190). Present on span-derived edges; absent on a
+  // connector edge with no provider latency, which then carries no latency.
+  durationMs?: number
+  // The failing observation's exception detail (ADR-236). When `isError` and
+  // this is present, it is written/overwritten onto `signal.lastError` as a
+  // bounded exemplar (last-write-wins, no history) so the edge carries WHAT
+  // failed. A non-error call, or an error without detail, leaves any prior
+  // exemplar untouched — mirrors the latency "absent leaves prior untouched"
+  // rule above. The caller trims `message` before passing it.
+  errorDetail?: { exceptionType?: string; message?: string; httpStatusCode?: number }
+  // The environment the observation came from (ADR-280 decision 2). The edge id
+  // includes it, so each environment's evidence is its own edge. Omitted (a
+  // connector signal, which names no environment) means `unknown`.
+  env?: string
+  // Which plane is observing (#1979): `otel` for span ingest, the default so the
+  // OTel callers pass nothing, or `connector:<provider>` from a connector poll.
+  via?: ObservedVia
+  // This observation is a cross-service call counted under the one-count-per-pair rule
+  // (otel-ingest.md, neat#2408): the edge records when its counts started following it.
+  pairCounted?: boolean
+}
+
+// Incident mitigation (ADR-317, otel-ingest.md): when the edge last failed, on the
+// span clock, and how many healthy observations came after it. A failure older
+// than the one held changes nothing, and a healthy observation older than the
+// last failure doesn't count toward recovery. O(1).
+function recoveryAfter(
+  prev: EdgeSignal | undefined,
+  ts: string,
+  isError: boolean,
+): { lastErrorAt?: string; okSinceError?: number } {
+  const at = prev?.lastErrorAt
+  if (isError) {
+    if (at === undefined || Date.parse(ts) >= Date.parse(at)) return { lastErrorAt: ts, okSinceError: 0 }
+    return { lastErrorAt: at, okSinceError: prev?.okSinceError ?? 0 }
+  }
+  if (at === undefined) return {}
+  const ok = prev?.okSinceError ?? 0
+  return { lastErrorAt: at, okSinceError: Date.parse(ts) > Date.parse(at) ? ok + 1 : ok }
+}
+
+// One failure on an OBSERVED edge whose call was already counted: the second
+// span of a nested database pair (otel-ingest.md, #2270) errored where the
+// counted span did not. errorCount, the last-error exemplar and lastErrorAt move
+// as upsertObservedEdge would move them on a failing span; the call count does not.
+export function addErrorToObservedEdge(
+  graph: NeatGraph,
+  id: string,
+  ts: string,
+  errorDetail?: ReturnType<typeof edgeErrorDetailFromSpan>,
+): void {
+  if (!graph.hasEdge(id)) return
+  const existing = graph.getEdgeAttributes(id) as GraphEdge
+  const lastError = errorDetail ? buildEdgeErrorExemplar(errorDetail, ts) : existing.signal?.lastError
+  const signal = {
+    ...(existing.signal ?? { spanCount: existing.callCount ?? 0, lastObservedAgeMs: 0 }),
+    errorCount: (existing.signal?.errorCount ?? 0) + 1,
+    ...(lastError ? { lastError } : {}),
+    ...recoveryAfter(existing.signal, ts, true),
+  } as EdgeSignal
+  graph.replaceEdgeAttributes(id, { ...existing, signal, confidence: confidenceForObservedSignal(signal) })
+}
+
+// When an edge's counts started following the one-count-per-pair rule: kept once set, set on
+// the first pair-counted observation (the earlier span time wins if a held child lands late).
+function pairSince(prev: string | undefined, pairCounted: boolean, ts: string): { pairCountedSince?: string } {
+  if (!pairCounted) return prev ? { pairCountedSince: prev } : {}
+  if (!prev || Date.parse(ts) < Date.parse(prev)) return { pairCountedSince: ts }
+  return { pairCountedSince: prev }
+}
+
 export function upsertObservedEdge(
   graph: NeatGraph,
   type: EdgeTypeValue,
@@ -141,21 +249,7 @@ export function upsertObservedEdge(
   target: string,
   ts: string,
   isError = false,
-  evidence?: { file: string; line?: number },
-  // Span duration in ms (ADR-190). Present on span-derived edges; absent on a
-  // connector edge with no provider latency, which then carries no latency.
-  durationMs?: number,
-  // The failing observation's exception detail (ADR-236). When `isError` and
-  // this is present, it is written/overwritten onto `signal.lastError` as a
-  // bounded exemplar (last-write-wins, no history) so the edge carries WHAT
-  // failed. A non-error call, or an error without detail, leaves any prior
-  // exemplar untouched — mirrors the latency "absent leaves prior untouched"
-  // rule above. The caller trims `message` before passing it.
-  errorDetail?: { exceptionType?: string; message?: string; httpStatusCode?: number },
-  // The environment the observation came from (ADR-280 decision 2). The edge id
-  // includes it, so each environment's evidence is its own edge. Omitted (a
-  // connector signal, which names no environment) means `unknown`.
-  env?: string,
+  { evidence, durationMs, errorDetail, env, via = 'otel', pairCounted = false }: ObservedEdgeOptions = {},
 ): UpsertResult | null {
   if (!graph.hasNode(source) || !graph.hasNode(target)) return null
 
@@ -190,6 +284,7 @@ export function upsertObservedEdge(
       isError && errorDetail
         ? buildEdgeErrorExemplar(errorDetail, ts)
         : existing.signal?.lastError
+    const recovery = recoveryAfter(existing.signal, ts, isError)
     const newSignal = {
       spanCount: newSpanCount,
       errorCount: newErrorCount,
@@ -200,6 +295,8 @@ export function upsertObservedEdge(
         ? { anomalous: existing.signal.anomalous }
         : {}),
       ...(lastError ? { lastError } : {}),
+      ...recovery,
+      ...pairSince(existing.signal?.pairCountedSince, pairCounted, ts),
     }
     // ADR-066 §2 — confidence grades from the signal block. PROV_RANK stays;
     // the grade reflects volume + recency + error ratio within the OBSERVED
@@ -212,6 +309,7 @@ export function upsertObservedEdge(
       signal: newSignal,
       confidence: confidenceForObservedSignal(newSignal),
       grain, // backfills legacy edges that predate ADR-142
+      observedVia: mergeObservedVia(existing.observedVia, [via]),
     }
     graph.replaceEdgeAttributes(id, updated)
     return { edge: updated, created: false }
@@ -227,6 +325,8 @@ export function upsertObservedEdge(
     ...(latencyHist ? { latencyHist } : {}),
     ...(latencyMs ? { latencyMs } : {}),
     ...(lastError ? { lastError } : {}),
+    ...recoveryAfter(undefined, ts, isError),
+    ...pairSince(undefined, pairCounted, ts),
   }
   const edge: GraphEdge = {
     id,
@@ -236,8 +336,10 @@ export function upsertObservedEdge(
     provenance: Provenance.OBSERVED,
     confidence: confidenceForObservedSignal(signal),
     lastObserved: ts,
+    firstObserved: ts,
     callCount: 1,
     signal,
+    observedVia: [via],
     grain,
     ...envField(env),
     // Call-site evidence from span code.* semconv (file-awareness.md §4 + §6).

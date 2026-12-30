@@ -19,6 +19,8 @@ import {
   uiRunNote,
   uiFlowSteps,
   openForReading,
+  electronDockerfile,
+  ELECTRON_COMMAND,
   UI_PROVEN_ENGINES,
   runEngineKeys,
   privateShotsDir,
@@ -183,6 +185,21 @@ describe('the shared run with a fake driver', () => {
     expect(byName.get('visual')!.condition).toMatchObject({ status: 'pass', detail: '2 pages within 0.1% (not required in this run)' })
     expect(byName.get('visual')!.required).toBe(false)
   })
+
+  it("carries the boot's own reason when head's app can't be booted, never no reason (neat#2375)", async () => {
+    const driver: UiDriver = {
+      async visit() { throw new Error('not reached') },
+      async compare() { throw new Error('not reached') },
+    }
+    const g = graph([['site', { framework: 'next' }]])
+    g.addNode('route:site:GET /', { id: 'route:site:GET /', type: NodeType.RouteNode, name: '/', service: 'site', method: 'GET', pathTemplate: '/' } as unknown as GraphNode)
+    const failingBuild: Exec = async (cmd, args, o) => (args[0] === 'build' ? ok({ code: 1 }) : fakeDocker()(cmd, args, o))
+    const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec: failingBuild, limits: DEFAULT_LIMITS, scope: 'blast-radius' })
+    const { evaluated } = await evaluateGateProviders(providers, ctxOf(g, g, { baseDir: base, headDir: head }))
+    for (const name of ['ui', 'visual']) {
+      expect(evaluated.find((e) => e.condition.name === name)!.condition).toMatchObject({ status: 'unknown', reason: 'build-failed' })
+    }
+  })
 })
 
 describe('the Docker-backed driver', () => {
@@ -209,6 +226,8 @@ describe('the Docker-backed driver', () => {
     for (const banned of ['-v', '--volume', '--mount', '-p', '--publish', '--privileged']) expect(flat).not.toContain(banned)
     const create = calls.find((c) => c[1] === 'create')!
     expect(create).toEqual(expect.arrayContaining(['--network', 'neat-sandbox-net-1', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges']))
+    // A real PID 1, or xvfb-run hangs as PID 1 in an Electron run.
+    expect(create).toContain('--init')
     expect(calls.map((c) => c[1])).toEqual(['create', 'cp', 'start', 'cp', 'rm'])
   })
 
@@ -329,6 +348,42 @@ describe('a page broken on head is planned from base (recon-ui.md section 3)', (
     expect(ui.status).toBe('fail')
     expect(ui.detail).toContain('route /about')
     expect(ui.coverage).toMatchObject({ total: 2 })
+  })
+
+  it.each([['new', false], ['on both sides', true]] as const)("never calls a handler that serves every method, so one that takes the app down hides no page: %s (neat#2527)", async (_name, onBase) => {
+    let down = false
+    const asked: string[] = []
+    const exec: Exec = async (_cmd, args) => {
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      if (args[0] === 'run' && args.includes('--detach')) down = false
+      else if (args[0] === 'run') {
+        const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
+        return ok({ stdout: JSON.stringify(requests.map((r) => {
+          asked.push(r.path)
+          if (r.path === '/about-hook') down = true
+          return down ? { status: null, type: null } : { status: 200, type: 'text/html' }
+        })) + '\n' })
+      }
+      return ok()
+    }
+    const driver: UiDriver = {
+      async visit(_app, plan): Promise<UiSideResult> {
+        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p, i) => ({ page: p.page, outcome: down ? ('broke' as const) : ('loaded' as const), statusClass: down ? null : ('2xx' as const), consoleErrors: 0, captured: true, shot: `${plan.platform}-${e.engine}-${String(i).padStart(3, '0')}.png` })) })) }
+      },
+      async compare(entries) { return entries.map((e) => ({ platform: e.platform, engine: e.engine, page: e.page, ratio: 0 })) },
+    }
+    const site = (...routes: Array<[string, string]>) => {
+      const g = graph([['site', { framework: 'next' }]])
+      for (const [method, t] of routes) g.addNode(`route:site:${method} ${t}`, { id: `route:site:${method} ${t}`, type: NodeType.RouteNode, name: t, service: 'site', method, pathTemplate: t } as unknown as GraphNode)
+      return g
+    }
+    const old: Array<[string, string]> = [['GET', '/zoo']]
+    const hook: [string, string] = ['ALL', '/about-hook']
+    const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'blast-radius' })
+    const { evaluated } = await evaluateGateProviders(providers, ctxOf(site(...old, ...(onBase ? [hook] : [])), site(...old, hook), { baseDir, headDir }))
+    expect(evaluated.find((e) => e.condition.name === 'ui')!.condition).toMatchObject({ status: 'pass', coverage: { covered: 1, total: 1 } })
+    expect(asked).toContain('/zoo')
+    expect(asked).not.toContain('/about-hook')
   })
 })
 
@@ -538,3 +593,48 @@ describe('compare entries match pages, not positions (recon-ui.md section 3)', (
     expect(compareEntries(head, base)[0]!.baseFile).toMatch(/^missing-/)
   })
 })
+
+describe('Electron runs (recon-ui.md section 3)', () => {
+  it('builds each side in two stages: install on the pinned builder, the app copied into the driver image', () => {
+    const d = electronDockerfile('neat-ui-driver:abc')
+    expect(d).toMatch(/^FROM node:20-slim@sha256:[0-9a-f]{64} AS install$/m)
+    expect(d).toMatch(/npm ci --no-audit --no-fund; else npm install --no-audit --no-fund/)
+    expect(d).toMatch(/^FROM neat-ui-driver:abc$/m)
+    expect(d).toMatch(/^COPY --from=install --chown=pwuser:pwuser \/app \/app$/m)
+    expect(d).not.toMatch(/VOLUME|--mount/)
+    expect(ELECTRON_COMMAND.slice(0, 2)).toEqual(['xvfb-run', '-a'])
+  })
+
+  it('runs an Electron-only app without booting a server, and judges its windows', async () => {
+    const calls: string[][] = []
+    const exec: Exec = async (_cmd, args) => {
+      calls.push(args)
+      return ok()
+    }
+    const win = (n: number) => ({ page: { kind: 'window' as const, n }, outcome: 'loaded' as const, statusClass: null, consoleErrors: 0, captured: true, shot: `electron-electron-${String(n - 1).padStart(3, '0')}.png` })
+    const seen: string[] = []
+    const driver: UiDriver = {
+      visit: async () => { throw new Error('not reached: Electron never boots a server') },
+      visitElectron: async (dir) => {
+        seen.push(dir)
+        return { runs: [{ platform: 'electron', engine: 'electron', pages: [win(1), win(2)] }] }
+      },
+      compare: async (entries) => entries.map((e) => ({ platform: e.platform, engine: e.engine, page: e.page, ratio: 0 })),
+    }
+    const desk = graph([['desk', { dependencies: { electron: '33.2.1' } }]])
+    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'blast-radius' }), ctxOf(desk, desk))
+    expect(seen).toEqual(['/h', '/b'])
+    expect(calls.some((a) => a[0] === 'build')).toBe(false)
+    const ui = evaluated.find((e) => e.condition.name === 'ui')!.condition
+    expect(ui).toMatchObject({ status: 'pass', coverage: { covered: 2, total: 2 } })
+    // Electron isn't proven, so visual is judged unproven, never blocking.
+    expect(evaluated.find((e) => e.condition.name === 'visual')!.condition).toMatchObject({ status: 'unknown', reason: 'visual-unproven' })
+  })
+
+  it('reports Electron unavailable, never skipped, on a driver that cannot run it', async () => {
+    const desk = graph([['desk', { dependencies: { electron: '33.2.1' } }]])
+    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: true, driver: unreachableDriver(), exec: async () => ok(), limits: DEFAULT_LIMITS }), ctxOf(desk, desk))
+    expect(evaluated.find((e) => e.condition.name === 'ui')!.condition).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+  })
+})
+

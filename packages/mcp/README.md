@@ -143,7 +143,7 @@ It serves `/mcp` on `127.0.0.1` unless you set `NEAT_MCP_HTTP_HOST` (a container
 
 **Find drift and policy**
 - `get_divergences`: where declared code/config and observed reality disagree: missing edges, version/host mismatches, compatibility violations, symbol/field mismatches, observed failures. The broad audit before you pick a failing node.
-- `check_policies`: the architectural policies that apply where you're working (advisory, surfaced as context), the current violations, or a dry-run of a proposed action. It informs; it does not block.
+- `check_policies`: the architectural policies that apply where you're working (advisory, surfaced as context), the current violations, a dry-run of a proposed action, or, with `authored: true`, the authored policy set and its sources. It informs; it does not block.
 
 **Fill instrumentation gaps** (`/neat extend`, ADR-081/086, your agent reasons, NEAT operates; NEAT never calls an LLM)
 - `neat_list_uninstrumented`: libraries the runtime layer can't yet see.
@@ -153,7 +153,7 @@ It serves `/mcp` on `127.0.0.1` unless you set `NEAT_MCP_HTTP_HOST` (a container
 
 **Instrument the repo** (the base attach, ADR-305; runs in this server's process on your machine, never over HTTP)
 - `neat_attach_dry_run`: what attaching NEAT's OpenTelemetry would change (the register dependency, `.env.neat`, the package-manager command) and a plan id. Writes nothing.
-- `neat_attach_apply`: apply exactly that plan, by attachment; no source is edited.
+- `neat_attach_apply`: apply exactly that plan, by attachment; each start command it changes was in the dry run. Needs the installers, which `npx -y -p neat.is neat-mcp` has and `@neat.is/mcp` alone does not.
 - `neat_attach_rollback`: put the files back as they were and let the package manager restore the lockfile.
 
 **Hosted connectors** (the only tools that call the control plane, not the daemon; need `NEAT_CP_URL` + a `NEAT_API_KEY`)

@@ -14,9 +14,14 @@
 // Plan, visit mode:
 //   { mode: 'visit', baseUrl, platform, engines: [{ engine, device? }],
 //     pages: [{ page: UiPage, path }], loadTimeoutMs, idleTimeoutMs,
-//     electron?: { args: string[] } }
+//     electron?: { args: string[] }, report?: { budgetMs, deny: string[] } }
+//   `report` is for declared pages, reported and never judged (section 3): no screenshot, each page
+//   says when it ended on another path, and no page is started past the budget.
 // Plan, compare mode:
 //   { mode: 'compare', baseDir, headDir, threshold, entries: [{ platform, engine, page, baseFile, headFile }] }
+// Plan, replay mode (recon-ui-flows.md section 3):
+//   { mode: 'replay', baseUrl, engine, device?, stepTimeoutMs, flows: [{ name, path, inputs, steps, anchors }] }
+//   Output: { replays: [{ name, result }] }, each result passed / step-missing / anchor-failed / not-run.
 
 import { fileURLToPath } from 'node:url'
 
@@ -44,6 +49,75 @@ export function statusClass(status) {
 /** The screenshot file for one page: by platform, engine and index, never by path or title. */
 export function shotName(platform, engine, index) {
   return `${platform}-${engine}-${String(index).padStart(3, '0')}.png`
+}
+
+// The same sign-in words and deny rule core reads (sandbox/ui-app-pages.ts, destructive-get.ts). This
+// file imports nothing of core's, so a test holds the two to the same answers.
+const SIGN_IN = /(^|[^a-z0-9])(log-?in|sign-?in|log_in|sign_in|auth|authorize|oauth2?|sso|saml)([^a-z0-9]|$)/i
+
+/** Where a page ended up, when that isn't the path it was opened at: `sign-in` or `redirect`, never the path. */
+export function landedAt(baseUrl, wanted, url) {
+  let to
+  try {
+    to = new URL(url)
+  } catch {
+    return 'redirect'
+  }
+  const bare = (p) => p.replace(/\/+$/, '') || '/'
+  const from = new URL(wanted, baseUrl)
+  const home = to.origin === from.origin
+  if (home && bare(to.pathname) === bare(from.pathname)) return null
+  return SIGN_IN.test(home ? to.pathname : to.hostname + to.pathname) ? 'sign-in' : 'redirect'
+}
+
+/** True when a request to `url` holds a denied word as a whole word in its path; one that won't decode counts. */
+export function deniedUrl(url, words) {
+  let path
+  try {
+    path = new URL(url).pathname
+    for (let i = 0; i < 4 && path.includes('%'); i++) path = decodeURIComponent(path)
+  } catch {
+    return true
+  }
+  // In the same forms core judges (destructive-get.ts).
+  const forms = [path, path.replace(/[\t\r\n]/g, '')].map((f) => f.toLowerCase())
+  return words.some((w) => {
+    const match = new RegExp(`(^|[^a-z0-9])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`)
+    return forms.some((f) => match.test(f))
+  })
+}
+
+/** Stop a declared page's own navigations to a denied path at once. Everything else is `guardProxy`'s. */
+export async function guardRequests(context, deny) {
+  await context.route('**/*', (route) => {
+    const request = route.request()
+    return request.resourceType() === 'document' && deniedUrl(request.url(), deny) ? route.abort() : route.continue()
+  })
+}
+
+/**
+ * A proxy inside the driver's container that every request of a declared page's browser goes through.
+ * One to a denied path is answered 204 and never sent: a redirect's next hop, a beacon, a prefetch and
+ * an image included, none of which Playwright's `route` sees. 204 leaves a navigation where it was and
+ * throws nothing in the page, so NEAT's own guard never makes a page read as broken.
+ */
+export async function guardProxy(deny, http) {
+  const server = http.createServer((req, res) => {
+    if (deniedUrl(req.url, deny)) return void res.writeHead(204).end()
+    const up = http.request(req.url, { method: req.method, headers: req.headers }, (from) => {
+      res.writeHead(from.statusCode, from.headers)
+      from.pipe(res)
+    })
+    // No answer upstream is no answer here, as it is without the proxy.
+    up.on('error', () => res.destroy())
+    res.on('close', () => up.destroy())
+    req.pipe(up)
+  })
+  // TLS and web sockets: the sandbox network has no route out, and a path in a tunnel can't be read.
+  server.on('connect', (_req, socket) => socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'))
+  server.on('clientError', (_err, socket) => socket.destroy())
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { url: `http://127.0.0.1:${server.address().port}`, close: () => (server.closeAllConnections(), server.close()) }
 }
 
 /**
@@ -74,7 +148,8 @@ export async function visitPage(page, entry, opts) {
   }
   const broke = !navigated || status === null || status >= 500 || threw
   let captured = false
-  if (!broke) {
+  const landed = opts.report && !broke ? landedAt(opts.baseUrl, entry.path, page.url()) : null
+  if (!broke && !opts.report) {
     try {
       await page.screenshot({ ...SCREENSHOT_OPTIONS, path: opts.shotPath })
       captured = true
@@ -84,7 +159,7 @@ export async function visitPage(page, entry, opts) {
   }
   page.off('console', onConsole)
   page.off('pageerror', onPageError)
-  return { page: entry.page, outcome: broke ? 'broke' : 'loaded', statusClass: statusClass(status), consoleErrors, captured }
+  return { page: entry.page, outcome: broke ? 'broke' : 'loaded', statusClass: statusClass(status), consoleErrors, captured, ...(landed ? { landed } : {}) }
 }
 
 /**
@@ -94,15 +169,24 @@ export async function visitPage(page, entry, opts) {
 export async function visitAll(browser, plan, run, outDir, join) {
   const context = await browser.newContext(contextOptions(run.deviceDescriptor))
   const results = []
+  const until = plan.report ? Date.now() + plan.report.budgetMs : Infinity
   try {
-    const page = await context.newPage()
+    if (plan.report) await guardRequests(context, plan.report.deny)
+    let page = await context.newPage()
     for (let i = 0; i < plan.pages.length; i++) {
+      if (Date.now() >= until) break
+      // A page of its own per declared page, so one that redirects late can't move the next.
+      if (plan.report && i > 0) {
+        await page.close().catch(() => {})
+        page = await context.newPage()
+      }
       const shot = shotName(plan.platform, run.engine, i)
       const result = await visitPage(page, plan.pages[i], {
         baseUrl: plan.baseUrl,
         loadTimeoutMs: plan.loadTimeoutMs,
         idleTimeoutMs: plan.idleTimeoutMs,
         shotPath: join(outDir, shot),
+        report: plan.report !== undefined,
       })
       // Each captured result names its own screenshot, so pairing never depends on position.
       results.push(result.captured ? { ...result, shot } : result)
@@ -114,6 +198,39 @@ export async function visitAll(browser, plan, run, outDir, join) {
 }
 
 /**
+ * An Electron app's windows in the order they opened, from Playwright's `window` event over the
+ * whole load bound (recon-ui.md section 3): a window that opens late still counts, which reading
+ * `windows()` once would miss. `app` is Playwright's ElectronApplication or a fake with on/windows.
+ */
+export async function collectWindows(app, boundMs, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  const seen = []
+  const health = new Map()
+  // Each window is watched from the moment it appears: an error it throws while loading happens long before the
+  // visit below, so listening only then would miss it (seen on a real run, #2181).
+  const add = (w) => {
+    if (seen.includes(w)) return
+    seen.push(w)
+    const h = { threw: false, consoleErrors: 0 }
+    health.set(w, h)
+    w.on?.('pageerror', () => {
+      h.threw = true
+    })
+    w.on?.('console', (msg) => {
+      if (msg.type() === 'error') h.consoleErrors++
+    })
+  }
+  app.on('window', add)
+  const open = app.windows()
+  for (const w of open) add(w)
+  // A window already open when watching began may have loaded, and thrown, before anyone listened: the app's first
+  // window does, as it opens while Electron starts (seen on a real run, #2181). Load it again, now watched. Base and
+  // head are reloaded the same way, so the comparison stays like for like.
+  for (const w of open) await w.reload?.({ timeout: boundMs }).catch(() => undefined)
+  await wait(boundMs)
+  return { windows: () => [...seen], health: (w) => health.get(w) }
+}
+
+/**
  * Report an Electron app's windows by open order (recon-ui.md section 3). `app` is Playwright's
  * ElectronApplication or a fake with windows().
  */
@@ -122,31 +239,38 @@ export async function visitWindows(app, plan, outDir, join) {
   const windows = app.windows()
   for (let i = 0; i < windows.length; i++) {
     const win = windows[i]
-    let threw = false
-    let consoleErrors = 0
+    // The health collectWindows has kept since the window appeared; a window from elsewhere is watched from now.
+    let h = app.health?.(win)
     const onPageError = () => {
-      threw = true
+      h.threw = true
     }
     const onConsole = (msg) => {
-      if (msg.type() === 'error') consoleErrors++
+      if (msg.type() === 'error') h.consoleErrors++
     }
-    win.on?.('pageerror', onPageError)
-    win.on?.('console', onConsole)
+    const own = !h
+    if (own) {
+      h = { threw: false, consoleErrors: 0 }
+      win.on?.('pageerror', onPageError)
+      win.on?.('console', onConsole)
+    }
     let captured = false
     let loaded = false
     try {
       await win.waitForLoadState('load', { timeout: plan.loadTimeoutMs })
       loaded = true
-      if (!threw) {
+      if (!h.threw) {
         await win.screenshot({ ...SCREENSHOT_OPTIONS, path: join(outDir, shotName('electron', 'electron', i)) })
         captured = true
       }
     } catch {
       captured = false
     }
-    win.off?.('pageerror', onPageError)
-    win.off?.('console', onConsole)
-    const broke = !loaded || threw
+    if (own) {
+      win.off?.('pageerror', onPageError)
+      win.off?.('console', onConsole)
+    }
+    const broke = !loaded || h.threw
+    const consoleErrors = h.consoleErrors
     results.push({ page: { kind: 'window', n: i + 1 }, outcome: broke ? 'broke' : 'loaded', statusClass: null, consoleErrors, captured, ...(captured ? { shot: shotName('electron', 'electron', i) } : {}) })
   }
   return { platform: 'electron', engine: 'electron', pages: results }
@@ -215,6 +339,89 @@ export async function loadComparator(load = (s) => import(s)) {
   return utils.getComparator
 }
 
+/**
+ * Replay one recorded flow on an open page (recon-ui-flows.md section 3), with no model. Elements are
+ * found by exact role and name; a step whose element doesn't show within the bound is step-missing at
+ * its 1-based number. At the end every present anchor must show and every absent one must not.
+ * `page` is Playwright's Page, or a fake with getByRole, goto, goBack, keyboard, mouse,
+ * waitForLoadState and waitForTimeout.
+ */
+export async function replayFlow(page, flow, opts) {
+  const timeout = opts.stepTimeoutMs
+  const settle = async () => {
+    await page.waitForLoadState('networkidle', { timeout: 2_000 }).catch(() => {})
+  }
+  const find = async (role, label) => {
+    const loc = page.getByRole(role, { name: label, exact: true }).first()
+    try {
+      await loc.waitFor({ state: 'visible', timeout })
+      return loc
+    } catch {
+      return null
+    }
+  }
+  try {
+    await page.goto(opts.baseUrl + flow.path, { waitUntil: 'load', timeout: opts.loadTimeoutMs ?? 30_000 })
+  } catch {
+    // The app booted but its start page didn't load: the app's, not the driver's (neat-c7's review of #2279).
+    return { status: 'not-run', reason: 'repo-timeout' }
+  }
+  await settle()
+  for (let i = 0; i < flow.steps.length; i++) {
+    const step = flow.steps[i]
+    if (step.op === 'press' || step.op === 'fill') {
+      const loc = await find(step.role, step.label)
+      if (!loc) return { status: 'step-missing', step: i + 1 }
+      try {
+        if (step.op === 'press') await loc.click({ timeout })
+        else await loc.fill(String(flow.inputs[step.input] ?? ''), { timeout })
+      } catch {
+        // Found but couldn't be acted on (covered, disabled, not editable): that step doesn't work.
+        return { status: 'step-missing', step: i + 1 }
+      }
+    } else if (step.op === 'type') await page.keyboard.type(String(flow.inputs[step.input] ?? ''))
+    else if (step.op === 'enter') await page.keyboard.press('Enter')
+    else if (step.op === 'back') await page.goBack({ timeout }).catch(() => {})
+    else if (step.op === 'scroll-down') await page.mouse.wheel(0, 600)
+    else if (step.op === 'scroll-up') await page.mouse.wheel(0, -600)
+    else if (step.op === 'wait') await page.waitForTimeout(500)
+    // hide-keyboard has nothing to do in a browser.
+    await settle()
+  }
+  const failed = []
+  for (let i = 0; i < flow.anchors.present.length; i++) {
+    const a = flow.anchors.present[i]
+    if (!(await find(a.role, a.label))) failed.push({ index: i, kind: 'present' })
+  }
+  for (let i = 0; i < flow.anchors.absent.length; i++) {
+    const a = flow.anchors.absent[i]
+    const count = await page.getByRole(a.role, { name: a.label, exact: true }).count()
+    if (count > 0) failed.push({ index: i, kind: 'absent' })
+  }
+  return failed.length > 0 ? { status: 'anchor-failed', anchors: failed } : { status: 'passed' }
+}
+
+/** Replay every flow of a plan, each in a fresh context, so one flow's state never leaks into the next. */
+export async function replayAll(browser, plan, deviceDescriptor) {
+  const replays = []
+  for (const flow of plan.flows) {
+    const context = await browser.newContext(contextOptions(deviceDescriptor))
+    try {
+      const page = await context.newPage()
+      let result
+      try {
+        result = await replayFlow(page, flow, plan)
+      } catch (err) {
+        result = { status: 'not-run', reason: `driver: ${String(err?.name ?? 'error').slice(0, 40)}` }
+      }
+      replays.push({ name: flow.name, result })
+    } finally {
+      await context.close()
+    }
+  }
+  return { replays }
+}
+
 async function main() {
   const [planPath, outDir] = process.argv.slice(2)
   const fs = await import('node:fs/promises')
@@ -222,24 +429,40 @@ async function main() {
   const plan = JSON.parse(await fs.readFile(planPath, 'utf8'))
   if (outDir) await fs.mkdir(outDir, { recursive: true })
   let out
-  if (plan.mode === 'compare') {
+  if (plan.mode === 'replay') {
+    const pw = await import('playwright')
+    const browser = await pw[plan.engine ?? 'chromium'].launch()
+    try {
+      out = await replayAll(browser, plan, plan.device ? pw.devices[plan.device] : undefined)
+    } finally {
+      await browser.close()
+    }
+  } else if (plan.mode === 'compare') {
     out = await compareAll(plan, (f) => fs.readFile(f), ratioFromComparator((await loadComparator())('image/png')))
   } else if (plan.platform === 'electron') {
     const { _electron } = await import('playwright')
-    const app = await _electron.launch({ args: plan.electron?.args ?? ['.'], timeout: plan.loadTimeoutMs })
+    // The app's own Electron, from its install (recon-ui.md section 3). The container is the
+    // sandbox, so Electron's Chromium sandbox is off, as Playwright's Chromium has it in a container.
+    const appDir = plan.electron?.appDir ?? '/app'
+    const rel = (await fs.readFile(`${appDir}/node_modules/electron/path.txt`, 'utf8').catch(() => '')).trim()
+    const app = await _electron.launch({
+      ...(rel ? { executablePath: `${appDir}/node_modules/electron/dist/${rel}` } : {}),
+      args: ['--no-sandbox', appDir],
+      cwd: appDir,
+      timeout: plan.loadTimeoutMs,
+    })
     try {
-      await app.firstWindow({ timeout: plan.loadTimeoutMs }).catch(() => {})
-      // Windows opened within the settle bound after the first count too (recon-ui.md section 3).
-      await new Promise((resolve) => setTimeout(resolve, plan.windowSettleMs ?? 2000))
-      out = { runs: [await visitWindows(app, plan, outDir, path.join)] }
+      out = { runs: [await visitWindows(await collectWindows(app, plan.loadTimeoutMs), plan, outDir, path.join)] }
     } finally {
       await app.close()
     }
   } else {
     const pw = await import('playwright')
     const runs = []
+    const guard = plan.report ? await guardProxy(plan.report.deny, await import('node:http')) : null
     for (const e of plan.engines) {
-      const browser = await pw[e.engine].launch()
+      // `<-loopback>`: the browser's own loopback goes through the guard too.
+      const browser = await pw[e.engine].launch(guard ? { proxy: { server: guard.url, bypass: '<-loopback>' } } : {})
       try {
         const deviceDescriptor = e.device ? pw.devices[e.device] : undefined
         runs.push(await visitAll(browser, plan, { ...e, deviceDescriptor }, outDir, path.join))
@@ -247,6 +470,7 @@ async function main() {
         await browser.close()
       }
     }
+    guard?.close()
     out = { runs }
   }
   process.stdout.write(JSON.stringify(out) + '\n')

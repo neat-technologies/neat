@@ -6,8 +6,9 @@ import path from 'node:path'
 import { makeGraph } from '../src/graph.js'
 import type { Exec } from '../src/sandbox/docker.js'
 import { readSink, sinkRunArgs, SINK_ALIAS, SINK_SCRIPT } from '../src/sandbox/sink.js'
-import { attachDockerfile, oracleTraffic, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
-import { readSinkBodies } from '../src/sandbox/recon-scratch.js'
+import { attachDockerfile, oracleTraffic, reconOracleProviders, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
+import { buildScratchGraph, readSinkBodies } from '../src/sandbox/recon-scratch.js'
+import { reconErrors } from '../src/sandbox/recon-oracles.js'
 
 // neat-sink (recon-oracles.md section 2): the real script, run with the local Node, and the
 // pieces that put it beside a booted app.
@@ -22,19 +23,20 @@ afterEach(async () => {
 async function sink(cap: number): Promise<{ dir: string; url: string }> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sink-test-'))
   dirs.push(dir)
-  const port = 40000 + Math.floor(Math.random() * 20000)
-  const p = spawn(process.execPath, ['-e', SINK_SCRIPT, dir, String(cap), String(port)], { stdio: 'ignore' })
+  // Port 0: the sink binds a free port and names it once it listens, so the test never
+  // races its startup or another process for a port it guessed.
+  const p = spawn(process.execPath, ['-e', SINK_SCRIPT, dir, String(cap), '0'], { stdio: ['ignore', 'pipe', 'ignore'] })
   procs.push(p)
-  const url = `http://127.0.0.1:${port}`
-  for (let i = 0; i < 50; i++) {
-    try {
-      await fetch(`${url}/`)
-      break
-    } catch {
-      await new Promise((r) => setTimeout(r, 50))
-    }
-  }
-  return { dir, url }
+  const port = await new Promise<number>((resolve, reject) => {
+    let out = ''
+    p.stdout!.on('data', (c: Buffer) => {
+      out += c.toString('utf8')
+      const m = /neat-sink listening on (\d+)\n/.exec(out)
+      if (m) resolve(Number(m[1]))
+    })
+    p.once('exit', (code) => reject(new Error(`sink exited (${code}) before it listened`)))
+  })
+  return { dir, url: `http://127.0.0.1:${port}` }
 }
 const post = (url: string, body: string) => fetch(`${url}/v1/traces`, { method: 'POST', body, headers: { 'content-type': 'application/json' } })
 
@@ -107,16 +109,81 @@ describe('the sink container', () => {
 })
 
 describe('attaching a planned Node image', () => {
-  it('installs the pinned otel-node in a layer FROM the planned image, and sets only the section 2 variables', () => {
-    expect(attachDockerfile('img:1')).toBe(`FROM img:1\nRUN npm install --no-save --no-audit --no-fund @neat.is/otel-node@${OTEL_NODE_VERSION}\n`)
+  it('installs the pinned otel-node as node in its own directory FROM the planned image, never the app tree and never as root, and sets only the section 2 variables', () => {
+    expect(attachDockerfile('img:1')).toBe(
+      `FROM img:1\nRUN test ! -e /home/node/.neat-otel && mkdir -m 0755 /home/node/.neat-otel && cd /home/node/.neat-otel && : > /home/node/.neat-otel/.npm-globalconfig && npm install --no-save --no-package-lock --no-audit --no-fund --prefix /home/node/.neat-otel --userconfig=/dev/null --globalconfig=/home/node/.neat-otel/.npm-globalconfig --registry=https://registry.npmjs.org/ --@neat.is:registry=https://registry.npmjs.org/ --strict-ssl=true --proxy=null --https-proxy=null @neat.is/otel-node@${OTEL_NODE_VERSION}\n`,
+    )
+    expect(attachDockerfile('img:1')).not.toContain('USER root')
     expect(otlpEnv('shop')).toEqual({
-      NODE_OPTIONS: '--require @neat.is/otel-node/register',
+      NODE_OPTIONS: '--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs',
       OTEL_EXPORTER_OTLP_ENDPOINT: 'http://neat-sink:4318',
       OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
       OTEL_SERVICE_NAME: 'shop',
       OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment.name=recon',
       OTEL_BSP_SCHEDULE_DELAY: '200',
     })
+  })
+
+  it("keeps the otel-node contract the sandbox loads by path: ./register.mjs published, an endpoint always set (neat#2375, neat#2397)", async () => {
+    // The attach layer requires register.cjs by its path inside the package, so the package must
+    // keep publishing it there, and must start its SDK when it is given an endpoint, which the
+    // sandbox always gives. A change to either breaks every Recon run's runtime conditions.
+    const pkg = JSON.parse(await fs.readFile(path.resolve(__dirname, '../../otel-node/package.json'), 'utf8')) as { exports: Record<string, { require?: string; import?: string }>; files: string[] }
+    // The sandbox loads register.mjs by file path, which Node resolves without reading `exports`; the export only
+    // has to keep pointing at the same file, whether it is a string or a { types, default } condition.
+    const imp = (pkg.exports['./register'] as { import?: string | { default?: string } } | undefined)?.import
+    expect(typeof imp === 'string' ? imp : imp?.default).toBe('./register.mjs')
+    expect(pkg.files).toContain('register.mjs')
+    const env = otlpEnv(null)
+    expect(env.NODE_OPTIONS).toBe('--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs')
+    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toMatch(/^http:\/\/\S+:\d+$/)
+    expect(attachDockerfile('img')).toContain(`@neat.is/otel-node@${OTEL_NODE_VERSION}`)
+  })
+
+  it('always preloads, also for an app whose own start loads otel-node (neat#2448)', () => {
+    expect(otlpEnv('svc').NODE_OPTIONS).toBe('--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs')
+  })
+
+  it('knows when a checkout may load its own otel-node: any package.json, an npm alias, or a preload by path (neat#2448)', async () => {
+    const { declaresOtelNode } = await import('../src/sandbox/recon-oracle-run.js')
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-declares-'))
+    try {
+      const write = async (rel: string, pkg: unknown) => {
+        await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true })
+        await fs.writeFile(path.join(dir, rel), typeof pkg === 'string' ? pkg : JSON.stringify(pkg))
+      }
+      await write('package.json', { name: 'shop', scripts: { start: 'node server.js' }, dependencies: { express: '4' } })
+      expect(await declaresOtelNode(dir)).toBe(false)
+      // A nested app or compose context, at any depth outside node_modules.
+      await write('services/api/package.json', { name: 'api', dependencies: { '@neat.is/otel-node': '^0.13.10' } })
+      expect(await declaresOtelNode(dir)).toBe(true)
+      await fs.rm(path.join(dir, 'services'), { recursive: true })
+      // node_modules never counts: every app that installed it would.
+      await write('node_modules/x/package.json', { name: 'x', dependencies: { '@neat.is/otel-node': '1' } })
+      expect(await declaresOtelNode(dir)).toBe(false)
+      // An npm alias, under any name.
+      await write('package.json', { name: 'shop', devDependencies: { tracing: 'npm:@neat.is/otel-node@0.13.10' } })
+      expect(await declaresOtelNode(dir)).toBe(true)
+      // A script that loads a vendored copy by path.
+      await write('package.json', { name: 'shop', scripts: { start: 'node --import ./vendor/otel-node/register.mjs server.js' } })
+      expect(await declaresOtelNode(dir)).toBe(true)
+      // The start that runs, or its NODE_OPTIONS.
+      await write('package.json', { name: 'shop' })
+      expect(await declaresOtelNode(dir, ['node --require @neat.is/otel-node/register app.js'])).toBe(true)
+      expect(await declaresOtelNode(dir, ['', '--import /opt/otel-node/register.mjs'])).toBe(true)
+      expect(await declaresOtelNode(dir, ['node app.js', ''])).toBe(false)
+      // A symlink is never followed, out of the checkout or anywhere.
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-declares-out-'))
+      await fs.writeFile(path.join(outside, 'package.json'), JSON.stringify({ dependencies: { '@neat.is/otel-node': '1' } }))
+      await fs.symlink(outside, path.join(dir, 'linked'))
+      expect(await declaresOtelNode(dir)).toBe(false)
+      await fs.rm(outside, { recursive: true, force: true })
+      // A manifest too big to read counts as declared.
+      await write('big/package.json', 'x'.repeat(1024 * 1024 + 1))
+      expect(await declaresOtelNode(dir)).toBe(true)
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('names the root service, else the only one', () => {
@@ -141,5 +208,58 @@ describe('the traffic', () => {
     // A step naming a compose service carries it, so the compose path sends it there.
     await fs.writeFile(path.join(head, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'charge', service: 'billing', request: { path: '/charge' } }] }))
     expect(await oracleTraffic(ctx, {})).toEqual([{ method: 'GET', path: '/charge', service: 'billing' }])
+  })
+
+  describe('and handlers that serve every method (neat#2527)', () => {
+    const setup = async (base: string[], head: string[]) => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-oracle-every-'))
+      dirs.push(dir)
+      const graph = (routes: string[]) => {
+        const g = makeGraph()
+        g.addNode('service:web', { id: 'service:web', type: 'ServiceNode', name: 'web', language: 'javascript' } as never)
+        for (const r of routes) {
+          const [method, pathTemplate] = r.split(' ')
+          g.addNode(`route:web:${r}`, { id: `route:web:${r}`, type: 'RouteNode', name: r, service: 'web', method, pathTemplate, path: 'server.js' } as never)
+        }
+        return g
+      }
+      return { baseDir: dir, headDir: dir, baseGraph: graph(base), headGraph: graph(head), changedPaths: [] }
+    }
+    const paths = async (ctx: Awaited<ReturnType<typeof setup>>) => (await oracleTraffic(ctx, {}) as Array<{ path: string }>).map((r) => r.path)
+    const joins = async (ctx: Awaited<ReturnType<typeof setup>>) => Promise.all(reconOracleProviders().map((p) => p.applies!(ctx)))
+
+    it('leaves them out, so on their own they bring no Recon check into a run', async () => {
+      const mixed = await setup(['ALL /hook', 'GET /orders'], ['ALL /hook', 'ALL /new', 'GET /orders'])
+      expect(await paths(mixed)).toEqual(['/orders'])
+      expect(await joins(mixed)).toEqual([true, true, true])
+      const alone = await setup(['ALL /hook'], ['ALL /hook'])
+      expect(await joins(alone)).toEqual([false, false, false])
+      await fs.mkdir(path.join(alone.baseDir, '.neat'))
+      await fs.writeFile(path.join(alone.baseDir, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'home', request: { path: '/' } }] }))
+      expect(await paths(alone)).toEqual(['/'])
+      expect(await joins(alone)).toEqual([true, true, true])
+    })
+
+    it("so one that errors on both sides can't hide a declared route's new error", async () => {
+      const routes = ['ALL /hook', 'GET /orders']
+      const ctx = await setup(routes, routes)
+      const sent = await paths(ctx)
+      const side = (orders: number) => {
+        const status: Record<string, number> = { '/hook': 500, '/orders': orders }
+        const spans = sent.map((p, i) => ({
+          traceId: String(orders + i).padStart(32, '0'), spanId: String(orders + i).padStart(16, '0'), name: `GET ${p}`, kind: 2,
+          startTimeUnixNano: '1767225600000000000', endTimeUnixNano: '1767225600001000000', status: { code: status[p]! >= 500 ? 2 : 0 },
+          attributes: [
+            { key: 'http.request.method', value: { stringValue: 'GET' } },
+            { key: 'http.route', value: { stringValue: p } },
+            { key: 'url.path', value: { stringValue: p } },
+            { key: 'http.response.status_code', value: { intValue: String(status[p]) } },
+          ],
+        }))
+        const resource = { attributes: [{ key: 'service.name', value: { stringValue: 'web' } }] }
+        return buildScratchGraph({ extracted: ctx.headGraph, bodies: [{ resourceSpans: [{ resource, scopeSpans: [{ scope: { name: 't' }, spans }] }] }] as never, scanPath: ctx.headDir, errorsPath: path.join(ctx.headDir, `${orders}.ndjson`) })
+      }
+      expect(reconErrors(await side(200), await side(500))).toMatchObject({ status: 'fail', detail: expect.stringContaining('1 new error') })
+    })
   })
 })

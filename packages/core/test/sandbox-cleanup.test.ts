@@ -22,7 +22,16 @@ const FAKE_DOCKER = `#!/bin/sh
 echo "$@" >> "$FAKE_DOCKER_LOG"
 case "$1" in
   version) echo 29.0.0 ;;
-  build) (sleep 4; echo "late tag" >> "$FAKE_DOCKER_LOG") & echo $$ > "$FAKE_DOCKER_PID"; sleep 60 ;;
+  build)
+    # With FAKE_HANG_ON set, only the build whose Dockerfile holds that text hangs; the rest pass.
+    if [ -n "$FAKE_HANG_ON" ]; then
+      file=""; tag=""; prev=""
+      for a in "$@"; do [ "$prev" = "--file" ] && file="$a"; [ "$prev" = "--tag" ] && tag="$a"; prev="$a"; done
+      grep -q -- "$FAKE_HANG_ON" "$file" || exit 0
+      echo "hang $tag" >> "$FAKE_DOCKER_LOG"
+    fi
+    (sleep 4; echo "late tag" >> "$FAKE_DOCKER_LOG") & echo $$ > "$FAKE_DOCKER_PID"; sleep 60 ;;
+  run) case "$*" in *--detach*) ;; *) echo '[{"status":200}]' ;; esac ;;
   images) [ -e "$FAKE_DOCKER_LOG.gone" ] || echo abc123def456 ;;
   rmi) sleep 1; case "$*" in *abc123def456*) touch "$FAKE_DOCKER_LOG.gone" ;; esac; echo "done $@" >> "$FAKE_DOCKER_LOG" ;;
 esac
@@ -129,5 +138,36 @@ describe.skipIf(!existsSync(CLI) || process.platform === 'win32')('a sandboxed g
       const sinceBuild = after.slice(after.findIndex((c) => c.startsWith('build ')) + 1)
       expect(sinceBuild.filter((c) => !/^(done rmi|rm|rmi|network rm|ps --all --quiet --filter|images --all --quiet --filter) /.test(c))).toEqual([])
     }, 120_000)
+  }
+
+  // Each stage that builds an image of its own registers it before the build starts, so a stop
+  // mid-build removes it (neat#2375): the browser base, the app image with its build step, and
+  // the attach layer.
+  for (const [stage, marker, setup] of [
+    ['the browser base', 'install-deps', async () => {
+      await fs.writeFile(path.join(root, 'repo', 'package.json'), JSON.stringify({ name: 'app', scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } }))
+      await fs.writeFile(path.join(root, 'repo', 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n\npackages:\n\n  playwright-core@1.50.0:\n    resolution: {integrity: sha512-x}\n")
+    }],
+    ['the app image with its build step', 'run build', async () => {
+      await fs.writeFile(path.join(root, 'repo', 'package.json'), JSON.stringify({ name: 'app', dependencies: { express: '4.21.2' }, scripts: { start: 'node server.js', build: 'node build.js' } }))
+      await fs.writeFile(path.join(root, 'repo', 'server.js'), "const express = require('express')\nconst app = express()\napp.get('/health', (req, res) => res.send('ok'))\napp.listen(process.env.PORT)\n")
+    }],
+    ['the attach layer', 'neat-otel', async () => {
+      await fs.writeFile(path.join(root, 'repo', 'package.json'), JSON.stringify({ name: 'app', dependencies: { express: '4.21.2' }, scripts: { start: 'node server.js' } }))
+      await fs.writeFile(path.join(root, 'repo', 'server.js'), "const express = require('express')\nconst app = express()\napp.get('/health', (req, res) => res.send('ok'))\napp.listen(process.env.PORT)\n")
+    }],
+  ] as const) {
+    it(`removes ${stage}'s image when stopped mid-build`, async () => {
+      await setup()
+      const child = run({ NEAT_SCAN_SUPERVISE: '0', FAKE_HANG_ON: marker })
+      const exited = new Promise<NodeJS.Signals | null>((resolve) => child.on('exit', (_code, sig) => resolve(sig)))
+      await until(async () => existsSync(pidFile), 90_000)
+      const hung = (await calls()).find((c) => c.startsWith('hang '))!.slice('hang '.length)
+      child.kill('SIGTERM')
+      expect(await exited).toBe('SIGTERM')
+      const removed = (await calls()).filter((c) => c.startsWith('done rmi --force ')).join(' ')
+      expect(removed.split(' ')).toContain(hung)
+      expect(await sandboxDirs(path.join(root, 'tmp'))).toEqual([])
+    }, 150_000)
   }
 })

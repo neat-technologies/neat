@@ -279,7 +279,7 @@ On main, there is no `@neat.is/instrumenter` package; `@neat.is/core` holds the 
 
 ## ADR-084 — LLM usage policy: validator + offline curator, not author
 
-**Status:** Accepted. Lands in v0.5.0. Use case 1 is superseded by ADR-086 §3.
+**Status:** Accepted. Lands in v0.5.0. Use case 1 is superseded by ADR-086 §3. The ban on LLMs on user-facing and daemon paths is superseded by ADR-332.
 **Contract:** `docs/contracts/llm-policy.md`.
 
 ### Context
@@ -335,7 +335,7 @@ NEAT's engineering attention concentrates on the OTel substrate. Specifically:
 
 ## ADR-086 — Agent-driven extension: NEAT exposes surgical tools, the agent reasons
 
-**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. The dashboard named in §5 was removed with the local web UI (ADR-289).
+**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. §1 (NEAT holds no LLM key) is superseded by ADR-332. The dashboard named in §5 was removed with the local web UI (ADR-289).
 **Contracts:** `docs/contracts/extend-skill.md`, `docs/contracts/llm-policy.md`, `docs/contracts/package-split.md`.
 
 ### Context
@@ -2511,7 +2511,7 @@ The materials for both already exist. `neat skill`/`neat hooks` already write ex
 
 ## ADR-160 — Cross-file Express mount prefixes compose onto routes, so declared and observed routes fuse
 
-**Status:** Accepted, implementation pending. Refs #924. Amends [`static-extraction.md`](contracts/static-extraction.md) (supersedes the "Mount-prefix resolution … out of scope" clause for Express). Follows the cross-file resolution pattern of ADR-149 (`mongooseCrossFileEndpoints`).
+**Status:** Accepted, implementation pending. Refs #924. Amends [`static-extraction.md`](contracts/static-extraction.md) (supersedes the "Mount-prefix resolution … out of scope" clause for Express). Follows the cross-file resolution pattern of ADR-149 (`mongooseCrossFileEndpoints`). Amended by ADR-331: a router mounted at several paths has its routes at each.
 
 On main, the pass is built: `expressMountPrefixes` (`packages/core/src/extract/routes.ts:2680`).
 
@@ -4420,7 +4420,7 @@ Nothing was found that depends on the automatic pause. Ports are separated by al
 
 ## ADR-232 — NEAT instruments by runtime attachment, not by editing the user's source
 
-**Status:** Accepted. Ruled by Deniz, 2026-09-30. Amends ADR-046 §5 and ADR-047 §3. Refs #1197, #1201, #1202, #1198, #1233. §1-2 amended for Go by ADR-290: Go's default is eBPF attach, and the generated `neat_otel.go` moved behind `--source-edit`.
+**Status:** Accepted. Ruled by Deniz, 2026-09-30. Amends ADR-046 §5 and ADR-047 §3. Refs #1197, #1201, #1202, #1198, #1233. §1-2 amended for Go by ADR-290: Go's default is eBPF attach, and the generated `neat_otel.go` moved behind `--source-edit`. §1 amended by ADR-322: NEAT writes the start path, so only the app process loads the SDK.
 **Contract:** `docs/contracts/sdk-install.md`, `docs/contracts/one-command-cli.md`
 
 ### Context
@@ -5446,7 +5446,7 @@ Measured on the bench, on SREGym `update_incompatible_correlated`: the neat arm'
 
 ## ADR-259 — The MCP server resolves the sole running daemon too, and the installers write the address they resolve
 
-**Status:** Accepted. Ruled by Deniz through the orchestrator on 2026-10-17. Refs #1401, #1397. The first decision (MCP takes level 4b) is superseded by ADR-273, which removed the "sole running daemon" guess: in `packages/mcp/src/base-url.ts` it runs only under `NEAT_LEGACY_ROUTING=1`. The installer and error decisions stand. Amends [ADR-241](#adr-241--a-bare-cli-verb-resolves-the-sole-running-daemon-before-falling-to-loopback). **Contracts:** amends [`client-profiles.md`](contracts/client-profiles.md) §3 and [`mcp-tools.md`](contracts/mcp-tools.md), the unreachable clause.
+**Status:** Accepted. Ruled by Deniz through the orchestrator on 2026-10-17. Refs #1401, #1397. The first decision (MCP takes level 4b) is superseded by ADR-273, which removed the "sole running daemon" guess: in `packages/mcp/src/base-url.ts` it runs only under `NEAT_LEGACY_ROUTING=1`. The installer decision is superseded by [ADR-321](#adr-321-an-mcp-server-serves-the-project-its-session-starts-in-and-no-installer-pins-a-daemon-address): installers no longer write a daemon address. The error decision stands, with its fix rewritten by ADR-321. Amends [ADR-241](#adr-241--a-bare-cli-verb-resolves-the-sole-running-daemon-before-falling-to-loopback). **Contracts:** amends [`client-profiles.md`](contracts/client-profiles.md) §3 and [`mcp-tools.md`](contracts/mcp-tools.md), the unreachable clause.
 
 ### Context
 
@@ -6792,6 +6792,8 @@ Proposed. Deniz's rulings of 2026-11-30, relayed by the orchestrator: Go at JS/T
 
 **Amends ADR-232 §1-2 for Go.** ADR-232 made attachment the default and counted Go's generated `neat_otel.go` (with its `go.mod` edit) as attachment. For Go that file instruments nothing on its own and is an edit to the module, so under this ADR Go's default is eBPF attach, which writes only `.env.neat`, and the generated file moves behind `--source-edit` with the rest of Go's in-source instrumentation.
 
+**Amended by ADR-322 for Go (2026-12-23).** Where NEAT finds the `go build` that produces a service's binary, the start path rewrites it to build with OpenTelemetry's compile-time instrumentation, which needs no root and runs on any OS (`sdk-install.md`, Go start path). eBPF attach stays for a binary NEAT can't rebuild.
+
 What is built where: decisions 1 to 3 in #1831, 4 and 5 in #1832, 6 in the stdlib follow-up on #1827, 7 in #1828.
 
 ### Contracts
@@ -7653,7 +7655,7 @@ n8n's HubSpot node (`n8n-nodes-base.hubspot`) picks what it touches with two par
 
 ### Status
 
-Proposed. Step 3 of #1961, from Deniz's direction on that issue: "have the MCP flow use auto-instrumentation". The open points below that touch the extend family or the hosted relay are Deniz's to rule. Builds on ADR-232 (attachment), ADR-047 and ADR-186 (installers, lockfiles), ADR-290 (Go by eBPF), ADR-296 (the HTTP transport) and ADR-081 (the extend tools), and on neat-infra's INFRA-ADR-026 (the agent relay, extend family off).
+Accepted. Ruled on 2026-12-09 by the orchestrator for Deniz (neat#1962): yes to the three tools, and the recommendation on all five open points. Step 3 of #1961, from Deniz's direction on that issue: "have the MCP flow use auto-instrumentation". One point raised since is open, below. Builds on ADR-232 (attachment), ADR-047 and ADR-186 (installers, lockfiles), ADR-290 (Go by eBPF), ADR-296 (the HTTP transport) and ADR-081 (the extend tools), and on neat-infra's INFRA-ADR-026 (the agent relay, extend family off).
 
 ### Contracts
 
@@ -7700,7 +7702,7 @@ What the CLI's attach does, run on 2026-12-08 against a scratch copy of `demo/se
 
 **The hosted case.** The agent's stdio server talks to hosted NEAT for the graph (INFRA-ADR-026's relay) and runs the attach locally on the developer's checkout. The tools never handle the OTLP token or the ingest URL; the answer tells the developer to set `OTEL_EXPORTER_OTLP_ENDPOINT` and `NEAT_OTEL_TOKEN` in the app's environment, which the preload reads ahead of `.env.neat`. No relay or control-plane change is needed.
 
-### Decision (recommended)
+### Decision
 
 1. Three tools in a new `attach` family, on by default on the stdio server, run in the server's process through `@neat.is/core/installers/attach`.
 2. `applyInstallersOver` moves from `orchestrator.ts` to `installers/apply.ts`, unchanged except for an optional logger, and the orchestrator re-exports it. `installers/attach.ts` adds `planAttach`, `applyAttach` and `rollbackAttach` on top of it and of the installers' own `plan` and `renderPatch`.
@@ -7720,7 +7722,7 @@ Run on 2026-12-08 through the built stdio server (`node packages/mcp/dist/index.
 - `neat_attach_rollback` restored the three manifests, removed the two `.env.neat` files and re-ran `npm install` (exit 0). `git status` and `git diff` were then empty, `package-lock.json` included, and `node_modules/@neat.is` was empty. A second rollback answered that there was nothing to undo.
 - `packages/mcp/test/attach-tools.test.ts` and `packages/core/test/installers-attach.test.ts` hold the same rules on fixtures with a stubbed package manager.
 
-### Open for Deniz
+### Ruled (2026-12-09), each as recommended
 
 1. **The relay (INFRA-ADR-026).** Nothing here changes it, and the recommendation is that it never carries a repo write. Confirming that as a rule in neat-infra's onboarding contract is a relay ruling.
 2. **The extend family.** Left as it is: its own family, daemon-routed, off the relay, off over HTTP unless named. Whether extension should later move into the MCP process the same way, so it works on hosted too, is an extend-family change and is not made here.
@@ -7734,6 +7736,15 @@ Run on 2026-12-08 through the built stdio server (`node packages/mcp/dist/index.
 - The same works with a hosted binding: graph reads go through the relay, the attach stays on the laptop, and the relay keeps its no-write rule.
 - The MCP server gains a local write path beside `check_conditions`' one file: manifests, `.env.neat`, installer-generated files and the package manager's own lockfile update. `mcp-tools.md` records it as the second exception to the REST-only path.
 - `NEAT_HOME` gains an `attach/` directory of small records holding prior manifest bytes. They hold no `.env` contents: the installers never overwrite an existing `.env.neat`, so a `.env.neat` only ever appears there as a file the apply created.
+
+### Since the ruling (2026-12-30)
+
+Two later decisions changed what the attach is and how it ships. The code follows both, and the second leaves a question.
+
+- **The attach grew (ADR-322, ADR-335).** The installers now also edit start commands, Dockerfiles, framework hooks and `.neat/services.json`, run `uv lock` or `poetry lock`, and count a failed service instead of throwing. The plan id, the record and the rollback cover all of it. "Editing no source" above means what those ADRs allow: the listed start-path and hook edits, and no other source.
+- **`@neat.is/mcp` installs no engine (#2110).** The attach needs `@neat.is/core`, with its native parsers. Bundling it stopped the server from loading, and depending on it would break that rule. So the tools load core from beside the server when called. Through the `neat.is` package's `neat-mcp` command they work; through `npx -y @neat.is/mcp`, which the client configs name today, they write nothing and name the command that attaches.
+
+**Open:** which command the client configs (`neat skill --apply`, Codex, the editors) should name. Keeping `npx -y @neat.is/mcp` leaves the attach a pointer to the CLI there. Naming `npx -y -p neat.is neat-mcp` gives every agent the attach, at the cost of installing core for the MCP server.
 
 ## ADR-306: A failing call carries the dependency it was reaching, and root cause takes that dependency as evidence
 
@@ -8053,3 +8064,577 @@ Many repos ship QA automations rather than pages: n8n workflows, webhooks and AP
 - The work goes in order: n8n outbound-host and trigger edges in extraction (the ADR-293 rules already written), then `n8n-workflows`, then n8n as a case target with both triggers, then the packs, then Postgres. Each is contract first, then code, with a reviewer.
 - Electron and the other UI work stay live and resume after this.
 - A pack can be wrong about a vendor's shape. Then the node errors on base and head alike, which reads as no coverage, never as a regression or a pass.
+
+## ADR-314: A hosted PlanetScale connection reads Insights with the customer's OAuth grant, scoped to organization `read_databases`
+
+### Status
+
+Accepted. Deniz ruled on 2026-12-08, through the orchestrator, on neat#1403's review: allow org-wide OAuth for hosted PlanetScale. It amends ADR-175 for the hosted profile only. The self-hosted credential ADR-175 chose is unchanged.
+
+### Contracts
+
+`connectors.md` (the PlanetScale paragraph, and §3b for the hosted target ref), and `docs/connectors/planetscale.md`.
+
+### Context
+
+ADR-175 chose a per-database `read_database` service token sent as `id:token`. That suits self-hosted NEAT, where the user creates the token for the one database they want watched. Hosted NEAT connects providers through the control plane's OAuth broker (INFRA-ADR-011), and its picker has to list the customer's databases before any one is chosen. A grant scoped to a single database can't do that.
+
+PlanetScale's API reference, read on 2026-12-14 (`planetscale.com/docs/api/reference/`: `list_branch_queries`, `list_databases`, `list_branches`, `oauth`, `service-tokens`), says:
+
+- **Insights:** the branch endpoint, `GET /v1/organizations/{organization}/databases/{database}/branches/{branch}/insights`, takes any of four OAuth scopes:
+  - `database:read_database`;
+  - `database:read_insights`;
+  - `organization:read_databases`;
+  - `organization:read_insights`.
+
+  For service tokens it takes `read_database` or `read_databases`.
+- **Listing databases:** `GET /v1/organizations/{organization}/databases` takes `database:read_database` or `organization:read_databases`. Each database it returns carries a `default_branch`.
+- **Listing branches:** that endpoint takes `database:read_branches` or `organization:read_branches`. Neither of the `read_databases` scopes is enough.
+- **OAuth tokens:** "Use this in the `Authorization: Bearer <access_token>` header". The token type is Bearer unless the client asks for a DPoP-bound token by sending a proof. The documented example expires in 2,592,000 seconds and comes with a refresh token.
+- **Service tokens:** the documented form is now Bearer, and the API "also accepts the service token ID and the token together, with no scheme". Older tokens work only in that `id:token` form. So ADR-175's header is still valid.
+
+This is what the documentation says, not a live call. NEAT has no PlanetScale account, and ADR-175's caveat about confirming the payload against a real branch still applies.
+
+### Decision
+
+1. **Credential:** hosted uses the customer's OAuth grant. The control plane delivers its access token, the daemon's credential record is `{ accessToken }`, and the connector sends it as `Authorization: Bearer <token>`.
+2. **Scope:** hosted requests exactly one scope, organization `read_databases`, and nothing that writes. This is org-wide, which is wider than ADR-175's one database; that's the ruling, because the picker needs it. One read-only scope does both jobs: it lists the databases and reads their Insights.
+3. **Branch:** hosted binds the database's `default_branch`, taken from the database listing. Choosing any other branch would need organization `read_branches` as well. That would be a new decision, so hosted doesn't request it.
+4. **Self-hosted is unchanged:** a per-database `read_database` service token in the `id:token` form, as ADR-175 says. Where a delivered credential has an access token, it wins, so the two paths never mix inside one connection.
+5. **Target ref:** the connection's `projectRef` is the base64url of `JSON.stringify({ organization, database, branch })`. The daemon decodes it into the connector's options (`planetscale/target-ref.ts`). A ref that isn't base64url, isn't JSON, or lacks any of the three non-empty names decodes to null, and the connection is skipped (connectors §4). The control plane encodes it the same way, and connectors §3b records the shape both sides hold.
+6. **Live check first:** hosted PlanetScale isn't offered to customers until one live poll against a real branch has confirmed that the Bearer header is accepted and that the payload matches what `map.ts` reads (ADR-150, ADR-152, ADR-175).
+
+### Consequences
+
+- **Control plane:** neat-infra's PlanetScale connect driver, not built yet, requests only `read_databases`, lists databases, binds each one's `default_branch`, and encodes the ref per §3b.
+- **Token refresh:** an OAuth token expires. The broker refreshes it like any other `RefreshableDriver` grant, and the daemon fetches the current token on each poll through the existing `refreshCredentials` path.
+- **Rejected tokens:** if a customer revokes the grant, or the token lacks the scope, the poll fails and the connection reads as failing. It never falls back to a service token.
+- **Branches:** a customer who wants a non-default branch watched can't pick it on hosted until a later decision adds `read_branches`.
+
+## ADR-315: Every unknown condition carries a reason and a side, the built-in conditions included
+
+### Status
+
+Accepted. Deniz's standing rule is that an unknown always carries a reason and a side. The orchestrator ruled on 2026-12-18, relaying Deniz, on the four reasons below and their sides, after neat#2238.
+
+### Contracts
+
+`no-regression-gate.md` section 5 (the reason list and its sides), `sandbox-qa.md` section 5 (the tests check), and neat-infra's mirror of the list (`GATE_UNKNOWN_REASONS` and the console's wording and sides).
+
+### Context
+
+The first Recon run on prod with 0.13.3 reached the console with five unknown checks and no reason for any. neat#2238 made the worker send each unknown condition's reason, and closed the sandbox checks' gaps. The built-in conditions were still unknown with no reason in four cases, and no reason in the closed list fit any of them:
+
+- `blast-radius`, when changed source files aren't in NEAT's graph, so their reach can't be counted;
+- `security`, when the advisory lookup fails;
+- `security`, when advisories are disabled for the repo;
+- the built-in `tests`, when no test outcome is given to the gate. This is the one the hosted pull-request check fails on when it runs without the sandbox.
+
+Without a reason, a host can't say whose the unknown is, so it can't offer a re-run or say what the repo should change. The rule that a reason never changes `passed` stays: each condition is still unknown.
+
+### Decision
+
+1. Four reasons join the closed list, with these sides: `graph-uncovered` (NEAT), `advisories-unavailable` (NEAT), `advisories-off` (the repo), `tests-not-run` (NEAT).
+2. `buildGateVerdict` sets them: `blast-radius` unknown carries `graph-uncovered`, `security` unknown carries `advisories-off` when advisories are disabled and `advisories-unavailable` otherwise, and `tests` with no outcome carries `tests-not-run`.
+3. A build context NEAT couldn't copy (its own git listing of the checkout failed) is NEAT's `sandbox-unavailable`, not the repo's `build-failed` (neat-c7's review of neat#2239).
+4. neat-infra mirrors the list as for every reason before it, with the console's plain-words text and side for each.
+5. Amended 2026-12-20 (neat#2229, ruled by the orchestrator): `spec-unreadable` (the repo) joins the list for the `openapi` sandbox check, when a spec an `openapi` rule names can't be read on head, or on base when base has it. neat-infra mirrors it (neat-infra#650), deployed before a core release that sets it.
+
+### Consequences
+
+Every unknown the gate makes now carries a reason and a side. The sandbox checks that #2238 didn't cover (`steps`, `cases`, `replay`) are the next gap; a test extended to them holds the rule there too.
+
+## ADR-316: The daemon counts the OBSERVED spans it ingests per project and UTC day, and a reader sums its boots
+
+### Status
+
+Accepted. Deniz gave the go on 2026-12-20 through the orchestrator, for the hosted console's "Spans a day" stat and as the basis for hosted metering (neat#2260). Billing from it is a separate decision.
+
+### Contracts
+
+`otel-ingest.md` §Span meter, `rest-api.md` (`GET /usage/spans`), `persistence.md` (the meter file).
+
+### Context
+
+Nothing counts ingested spans today. `EdgeSignal.spanCount` is per edge and cumulative, so it can't give a day and it can't be summed without double counting spans that land on more than one edge. The hosted control plane has a usage store and a route for a span count, and its metering design reads the count from the daemon, but no daemon produces one.
+
+The count has to be cheap: it sits on the ingest hot path. It has to be bounded and keep no span content, since it leaves the tenant. And it has to survive a restart, because a hosted instance's disk doesn't persist.
+
+Experiment on the real otel-node shop capture (`test/fixtures/otel-node-shop`, 55 spans a replay, 200 replays):
+
+- `handleSpan` took 7.0 to 7.6 µs a span, and the meter's increment 31.8 to 32.7 ns a span. That is 0.43% to 0.47% of ingest, over three runs at load 18 to 26.
+- A restart in the middle of a day: 700 spans were counted and read, 300 more counted and flushed, 40 counted after the last flush, then the daemon "crashed". A new boot counted 520 more, 20 of them after midnight. A reader that kept the highest count it saw per (day, boot) and summed the boots got 1,520 of the true 1,560. The 40 it missed are exactly the ones counted after the last flush, and nothing was counted twice.
+
+### Decision
+
+1. The daemon counts a span once it has been accepted for a project, at the two places it hands spans to ingest (the one routed by `service.name` and the project-scoped one), after the namespace check. A span dropped for no project or a foreign namespace isn't counted.
+2. The meter keys on the UTC day of ingest, not span time, so a backdated or skewed span counts on the day it arrived. It holds counts only: no span content, attribute, service name or id.
+3. Counts belong to a boot. Each daemon start gets a new `bootId`. The meter file `<neat-out>/span-meter[.<project>].json` holds the current boot's days and the earlier boots' days. It is written every 60 seconds and at shutdown, through a temp file and a rename, and read back at slot start.
+4. Bounded: 35 days per boot and 16 boots per project. Older days and empty boots drop out.
+5. `GET /usage/spans` returns `{ days, boots }`: `days` is the sum over boots per day, oldest first, and `boots` is each boot's own days, current first. A reader that stores counts keeps the highest it has seen per (project, day, bootId), so a restart never lowers a day and an earlier boot's flushed counts can still be collected.
+6. A crash loses at most what the current boot counted since its last flush. That only ever undercounts.
+
+### Consequences
+
+The hosted control plane can read the meter through its tenant relay and store a per-day series for the console and for metering (neat-infra#648). The meter adds under half a percent to ingest. A day's count is exact for a daemon that shuts down cleanly. After a crash it can be short by up to a minute of spans, and never over.
+
+## ADR-317: An incident is mitigated when its failing edges carry healthy traffic again, never because a fix merged
+
+### Status
+
+Accepted. Deniz gave the go on 2026-12-20 through the orchestrator, for the hosted console's "Incidents mitigated" count and an incident's lifecycle from detected to mitigated (neat#2261). Mitigation is defined from evidence, not from a PR merging. The orchestrator ruled on grouping by episode, and on giving an unconfirmed mitigation a reason and a side.
+
+### Contracts
+
+`incident-mitigation.md` (new), `otel-ingest.md` (two `EdgeSignal` fields), `rest-api.md` (`GET /incidents/episodes`).
+
+### Context
+
+Nothing decides that an incident is over. `recoveryNote` says a cause "has since recovered" after one call observed past its last failure, with no hold and no minimum traffic. `isRecoveredK8sIncident` reads a Ready workload as a deploy fault cleared at read time. The durable "resolved" state the connectors contract points at was never written. A count of mitigated incidents needs a definition that holds up.
+
+The ledger isn't one row per incident. Replaying the real otel-node shop capture (`test/fixtures/otel-node-shop`) with Postgres stopped for three one-minute rounds wrote 84 rows under four failure keys on three nodes. Every row of one request's cascade shares its trace.
+
+To pin K (healthy spans each errored edge needs since its last failure) and H (time with no new failure), the experiment replayed that capture a minute at a time through five scenarios, each under five settings:
+- **Steady recovery:** three failing minutes, then healthy traffic. Every setting calls it mitigated. H sets how soon: 1, 2, 5 or 10 minutes after the last failure.
+- **One request, then silence:** one healthy request burst (5 requests, so 5 to 10 spans per edge), then no traffic. K=5 calls it mitigated on that one burst. K=10 holds it as quiet, so this is the case that sets K.
+- **Flapping:** failing, healthy and failing again a minute apart. Each failure reopens the episode, and K=10 with H=10m calls it only after ten quiet minutes.
+- **A failure every 6 minutes, healthy between:** H=5m calls it mitigated and is wrong every time. H=10m never calls it.
+- **A failure every 12 minutes:** H=10m calls it after 10 minutes, and the next failure proves it wrong. No H short enough to be useful avoids that, so a recurrence has to reopen the same episode rather than start a new one.
+
+### Decision
+
+1. **An episode is the unit.** Ledger rows join one episode when they share a trace, or when they share a failure key (`affectedNode` and `dependencyNode`) and the second comes within 60 minutes of the first. The episode's id is its earliest row's id. A failure that comes back within the hour reopens its episode.
+2. **Two edge fields.** `EdgeSignal` gains `lastErrorAt` (the span time of the edge's latest failure) and `okSinceError` (healthy observations with a later span time). A failure resets `okSinceError` to 0. Both are O(1), additive, and absent on an edge that has never failed since they shipped.
+3. **The evidence edges.** An episode's evidence edges are the OBSERVED edges whose `lastErrorAt` falls within the episode and that touch its nodes: each row's `affectedNode`, its `dependencyNode`, and its service's node.
+4. **States, with defaults K = 10, H = 10 minutes and a 60-minute reopen window:**
+   - `open`: the episode's last failure is under H old, or a connector fault is still standing.
+   - `mitigated` (spans): no failure for H, and every evidence edge has at least K healthy spans since its last failure.
+   - `mitigated` (connector): a k8s deploy fault whose workload the poll observes Ready, the condition #1488 reads.
+   - `unconfirmed`, with a reason and a side. `quiet` (the repo's side): no failure for H, but an evidence edge has had fewer than K healthy spans, so nothing shows the path works again. `no-runtime-evidence` (NEAT's side): no edge carries the failure. `connector-cannot-confirm` (NEAT's side): a connector fault other than a k8s deploy fault, whose clearing the connector can't observe.
+5. **Connector rows** are the ones the connector path writes with `traceId` equal to `spanId` equal to `id`.
+6. **`GET /incidents/episodes`** serves the newest episodes first, with state, reason, side and evidence (the quiet time, and each evidence edge's `okSinceError`, `lastErrorAt` and `lastObserved`). It carries no time of mitigation: core can't know when the K-th healthy span arrived, so a reader that keeps one records when it first saw `mitigated`. The read is pure, computed from the ledger and the graph.
+7. **No other module decides.** A merge, a deploy or a closed issue never sets `mitigated`. A reader that joins fix PRs and deploys to an episode states them beside the evidence.
+
+### Consequences
+
+The hosted control plane can count mitigated episodes, and show an incident's lifecycle with each stage evidenced (neat-infra#649). An intermittent fault that comes back less often than every 10 minutes reads as mitigated between occurrences, then reopens. A count that drops a reopened episode stays honest. The evidence lasts as long as the edge does: a later failure on the same edge resets it, so a reader that wants a durable record stores the state it saw.
+
+## ADR-318: A hosted daemon pushes its span meter to the control plane
+
+### Status
+
+Accepted. The orchestrator ruled on 2026-12-20 that the hosted control plane receives the span meter by push, not by pull (neat#2260). The control plane's side is its own decision record.
+
+### Contracts
+
+`otel-ingest.md` §Span meter.
+
+### Context
+
+ADR-316 serves the span meter on `GET /usage/spans`, for a reader that keeps the highest count per (day, bootId). On the hosted platform that reader is the control plane, and pulling doesn't fit how tenants run:
+- A tenant scales to zero. A pull every few minutes would wake every tenant and keep it warm.
+- The meter's file is on the instance's local disk, which goes with the instance. Everything counted since the last pull would be lost at every scale-down.
+
+A hosted daemon already holds the control plane's URL, its project id and its daemon token. The hosted connectors and repo sync use them to reach the control plane's `/internal` routes.
+
+### Decision
+
+1. **When it pushes.** A daemon with `NEAT_CP_URL`, `NEAT_CP_PROJECT_ID` and `NEAT_AUTH_TOKEN` set, serving one project, pushes that project's meter after each 60-second flush and once more at shutdown. A local daemon never pushes.
+2. **What it sends.** `POST <NEAT_CP_URL>/internal/projects/<NEAT_CP_PROJECT_ID>/usage/spans`, with the daemon token as bearer and body `{ boots: [{ bootId, days: [{ day, spans }] }] }`: every boot the meter holds, current first. The push is idempotent on the receiving side, so sending the same counts again is harmless.
+3. **Failure.**
+   - A failed push is skipped for a while, then retried, with the wait doubling from one minute up to 15.
+   - A 404 means the control plane doesn't serve the route yet. It is logged once and backed off the same way.
+   - A 401 is logged and backed off. Nothing else fails loudly.
+   - Counting never stops.
+4. **Shutdown.** The shutdown push ignores the backoff and gives up after 3 seconds, so it never holds shutdown past the platform's grace.
+
+### Consequences
+
+The control plane's count is behind by at most a minute while a tenant is up. A clean scale-down loses nothing. A hard kill loses at most the last minute, so the count can only be under. A tenant that pushes before its control plane serves the route keeps its counts in the meter, and the first push after the route ships carries every boot the meter still holds.
+
+## ADR-319: A hosted daemon pushes the incident episodes whose state changed, on the span meter's tick
+
+### Status
+
+Accepted. The orchestrator ruled on 2026-12-20 that episode changes ride the same push as the span meter (ADR-318), bounded, and that the control plane keeps the first time it saw an episode mitigated (neat#2261).
+
+### Contracts
+
+`incident-mitigation.md` §4 and §6.
+
+### Context
+
+ADR-317 decides an episode's state from evidence and serves it on `GET /incidents/episodes`. That read is computed from the live graph, and the evidence lasts only as long as the edges do. The control plane can't pull it, for the reasons ADR-318 gives. Its record of when an episode was first seen mitigated is only as good as how soon it hears.
+
+### Decision
+
+1. **Same tick, its own route.** After each 60-second meter flush, and once at shutdown, a hosted daemon serving one project computes that project's episodes (ADR-317, the newest 200). It posts the ones that changed since they were last accepted to `POST <NEAT_CP_URL>/internal/projects/<NEAT_CP_PROJECT_ID>/incidents/episodes` under the daemon token.
+2. **Changed** means new, or a different `state`, `reason`, `side`, `lastAt` or `rows`. The first push of a boot sends all 200, so a restart never leaves the control plane behind.
+3. **Batches.** The changed episodes go in batches whose encoded body stays under 200 KB, under the control plane's 256 KiB limit. 200 full episodes, 20 row ids each, encode to about 290 KB, so one body would be refused on every tick (neat-c7's review). Each batch counts as accepted when it lands. The first batch that doesn't land stops the push, and what's left goes on a later tick.
+4. **What goes.** Per episode: `id`, `firstAt`, `lastAt`, `rows`, `source`, `state`, and `reason` and `side` when unconfirmed. Also `services` (at most 20), `nodes` (at most 50) and `rowIds` (at most 20), so a fix named by a ledger row id, as a Sniper run's is, can be found in its episode. No evidence edges, messages or attributes.
+5. **Failure.** The same backoff as the meter (ADR-318 decision 3), kept separately, so one route failing doesn't hold the other back. The shutdown push ignores the backoff and keeps all its batches within one 3-second deadline.
+6. **`rowIds`.** `IncidentEpisode` carries the episode's first 20 ledger row ids, oldest first, on `GET /incidents/episodes` too.
+
+### Consequences
+
+The control plane hears of a mitigation within a minute while a tenant is up, or at its next wake when it scaled down meanwhile. A push carries only what changed, so a quiet tenant sends almost nothing after its first push of a boot.
+
+## ADR-320: Recon replays recorded UI flows with no model, judged by anchors on base and head, and a changed anchor needs a person
+
+### Status
+
+Accepted. Deniz asked on 2026-12-22, through the orchestrator, to integrate Sinan's mobile QA work into Recon under its rules ("integrate sinans recon stuff"; "no more blocker for Recon"). The orchestrator set the pieces and the bar: closed candidate lists (#2244), record and replay as the deterministic path, and a changed `expect` approved by a person (neat#2269).
+
+### Contracts
+
+`recon-ui-flows.md` (new), `no-regression-gate.md` §5 (three reasons), `recon-suite.md` §5 (by reference).
+
+### Context
+
+An external experiment ran a small decision model that picks one action from a closed menu of what's on screen, with a separate model judging the final screen. As reported by its author, and not reproduced here:
+- on a design partner's staging app, 50 of 53 tests passed once the tests used the app's real labels;
+- on an app it hadn't seen, 8 of 12 passed on two runs in a row;
+- most failures were taps the driver refused, not the model's choices.
+
+It saves a passing run's actions and can replay them without a model. Reading the replay code shows it re-finds each element by its label and acts, and **checks nothing at the end**. A replay that reaches the wrong screen passes, so on its own it can't be a verdict. Recon's rules don't change:
+- only a deterministic pass unblocks;
+- NEAT calls no model and holds no key;
+- a model's judgement is an agent check (`recon-findings.md` §2), advisory;
+- every unknown carries a reason and a side (ADR-315).
+
+### Decision
+
+1. **A closed candidate list** is the result of a UI step: on-screen elements by role and label, plus fixed operations. Covered and hidden elements, keyboard keys, and destructive labels are left out unless the flow allows that class. The explorer answers with an id. Any model that picks is the customer's.
+2. **A recording is the flow's choices plus anchors,** the final-screen elements that must be present or absent. The anchors turn a replay into a check of the expectation. Recordings live in the repo at `.neat/recon/ui-flows/`, reviewed like code. Elements are keyed by role and label, so a recording survives a run.
+3. **`ui-replay` judges base against head,** the `recon-repro` rule:
+   - a flow fails the condition only when it passed on base and not on head;
+   - base's recordings always run, so deleting one can't drop it;
+   - a flow head adds runs on both sides.
+4. **A changed anchor is a changed expectation.** It's unknown, `expectation-changed`, the repo's side, until a person's Recon override clears it. Steps may change without one, since a moved label is a repair.
+5. **Three reasons** join the closed list: `expectation-changed` (repo), `recording-stale` (repo), `platform-unavailable` (NEAT). A replay failing at its anchors on base reuses `failing-on-base`.
+6. **Platforms.** `web` and `mobile-web` replay in the existing Playwright driver image (`recon-ui.md` §2). `android` and `ios` recordings parse, and are `platform-unavailable` until their runners exist (neat-infra#665).
+
+### Consequences
+
+A UI flow that a model found once becomes a free, repeatable check on every PR. The model only matters again when a recording needs repair, and the expectation itself can't drift without a person. The experiment's judge model never decides a verdict.
+
+**The gate,** before contracting the replay in the driver: a recorded flow on a real app on staging GCP must replay
+- green on an unchanged head, three times the same;
+- red on a head with a seeded UI regression;
+- with no model call.
+
+This PR carries the pure core (candidate list, recording, verdict) that the gate exercises. The driver's replay mode and its wiring into the run follow it, with that e2e.
+
+## ADR-321: An MCP server serves the project its session starts in, and no installer pins a daemon address
+
+### Status
+
+Accepted. Ruled for Deniz by the orchestrator on 2026-12-22, as ADR-259 was, on the reproduction in neat#2278. It supersedes ADR-259's installer decision ("the installers write the address they resolve"). ADR-259's error decision stands, with its fix rewritten here.
+
+### Contracts
+
+[`client-profiles.md`](contracts/client-profiles.md) §3, [`mcp-tools.md`](contracts/mcp-tools.md) (base URL and the per-request error), [`cli-surface.md`](contracts/cli-surface.md) (`neat codex` and the search hook).
+
+### Context
+
+ADR-259 had `neat skill --apply` and `neat claude install` write the installing directory's daemon address into `mcpServers.neat.env.NEAT_CORE_URL`, because an agent harness started the MCP server outside the project and fell to loopback. `neat codex` wrote a fixed `NEAT_CORE_URL = "http://localhost:8080"`. Both configs are user-level, so the address applies to every repository on the machine. Under ADR-273 an env pin is resolution level 1, so the server never looks at where the session is.
+
+The first-hour audit (neat#2271) and neat#2278 reproduced the result with `neat.is` and `@neat.is/mcp` 0.13.6 from npm, on one machine with two projects: `app` (daemon `:8080`) and `boiler` (daemon `:8082`). `skill --apply` was run in `app`, then the MCP server was started from inside `boiler` with the env Claude Code passes from `~/.claude.json`:
+
+```
+semantic_search {"query":"auth"}
+Found 18 matches for "auth"
+  • file:@api/source:src/app/routes/auth/auth.controller.ts   ← app's graph
+project=pinned (no id yet) · binding=pinned · daemon=http://localhost:8080
+```
+
+An agent working in `boiler` read `app`'s graph, and the footer couldn't say so. The same server from the same directories, with no pin:
+
+```
+cwd=boiler → Found 25 matches … file:create-nodejs-express-app:src/controllers/auth.controller.js
+cwd=app    → Found 18 matches … file:@api/source:src/app/routes/auth/auth.controller.ts
+cwd=~      → no NEAT project here — run `neat init`, or pass --project <name>.
+```
+
+Claude Code sets `CLAUDE_PROJECT_DIR` in the environment of every MCP server it spawns ("Claude Code sets [CLAUDE_PROJECT_DIR] in the spawned server's environment", code.claude.com/docs/en/mcp.md), so a server registered once at user scope can still know the session's project. Codex documents a per-server `cwd` key but not the default.
+
+### Decision
+
+1. **The MCP server serves the project its session starts in.** It resolves (ADR-273) from `CLAUDE_PROJECT_DIR` when the client sets it, else from its own working directory. One user-level entry then serves every repository, each with its own graph, and every answer's footer names the real project.
+2. **No installer writes a daemon address.** `neat skill --apply`, `neat claude install` and `neat codex` write `mcpServers.neat` (Codex: `[mcp_servers.neat]`) with no `NEAT_CORE_URL`. A bearer the installing shell carries still rides along as `NEAT_AUTH_TOKEN`, as before. `NEAT_CORE_URL` stays an explicit override the user sets, and NEAT never writes it.
+3. **A marker says the entry is NEAT's.** The installers write `NEAT_MCP_ENV=installer` into the entry's env. A `NEAT_CORE_URL` beside the marker is the user's.
+4. **Migration on re-run.** An installer run over an existing entry keeps every env key the user added. It removes a `NEAT_CORE_URL` (or `NEAT_API_URL`) that an earlier NEAT wrote and keeps one the user set, saying which. An entry without the marker predates this decision; its pin counts as NEAT's only when it is an address an earlier installer could have written: loopback `http`, no path, on `8080` or on a REST port a NEAT daemon has recorded on this machine. Anything else is the user's.
+5. **Outside any project, a named error, never a silent route.** A server that resolves no project answers every tool with ADR-273's error, the projects whose daemons are running, and the fix: start the agent session from the project's directory, or set `NEAT_PROJECT=<name>` in `mcpServers.neat.env`. An unreachable local daemon names the same fix. Neither suggests pinning an address.
+6. **The search hook** keeps mirroring the server: an env `NEAT_CORE_URL`, then one the user set in `mcpServers.neat.env`, then the session's project.
+
+### Consequences
+
+ADR-259's harness case (an MCP server started outside the project) now gets the named error and its fix rather than a pinned daemon that may be another project's. A user who wants one daemon from everywhere sets `NEAT_CORE_URL` themselves, and NEAT leaves it alone. A machine with several projects gives each agent session its own.
+
+## ADR-322: NEAT writes the start path, so only the app process loads the SDK
+
+**Status:** Accepted. Ruled by Deniz, 2026-12-22 ("make autoinstrumentation / onboarding easy asf ... neat adds them itself deterministically with one final agent pass"; in session: NEAT may write the start path). Amends ADR-232 §1. Refs #2270, #2271. §1-2 amended 2026-12-23 (Deniz, in session, relayed by the orchestrator): for a compiled language with no preload, the start path is the build command, so a Go `go build` NEAT rewrites to build with OpenTelemetry's compile-time instrumentation is a start-path edit.
+**Contract:** `docs/contracts/sdk-install.md` (Start path, ADR-322)
+
+### Context
+
+ADR-232 made attachment the default and kept the repo diff to dependencies and `.env.neat`. The preload reached the app through `NODE_OPTIONS` in `.env.neat`, which the user had to load before the start command. Two things go wrong with that.
+
+- **Nothing loads `.env.neat`.** An app started the usual way (`npm start`, a Dockerfile `CMD`, a platform's start command) runs uninstrumented. A deployed service needs the same variables copied into each platform's environment by hand. Most of the friction in #2270 comes from here.
+- **When it is loaded, it reaches every process, not only the app.** `NODE_OPTIONS` is inherited by npm, by task runners and by their helper processes. On an Express + Prisma + Nx app (#2271), `set -a; . ./.env.neat; set +a; npm start` preloaded the SDK into npm and Nx's daemon client. Each process took the app's `OTEL_SERVICE_NAME`, and Nx's failed connects to its own unix socket became 80 errors on the app's service in one run, which `investigate` then blamed.
+
+### Experiment (2026-12-22, a temporary VM in neat-is-stg)
+
+App: gothinkster/node-express-realworld-example-app at 30b68e1, Node 20.20.2, Postgres 15, `npx neat.is@0.13.6`, then 60 requests across three routes.
+
+| Start | Processes carrying the preload | Errors on the app's service | Routes observed during the run |
+|---|---|---|---|
+| `set -a; . ./.env.neat; set +a; npm start` (today) | npm, nx, the app | 80, all `connection to /tmp/<id>/d.sock failed` | 5 |
+| `npm start` with no `NODE_OPTIONS`, and `--require @neat.is/otel-node/register` in the Nx serve target's `runtimeArgs` | the app only | 0 | 5, each refreshed during the run |
+
+### Decision
+
+1. **NEAT writes the start path.** The build or launch command of the app process carries the instrumentation itself. Depending on the stack that's a `package.json` script, a task runner's target (such as Nx's `runtimeArgs`), a Dockerfile `CMD`, `ENTRYPOINT` or `ENV`, a Procfile line, a Python launch command, or, for Go, which has no preload, the `go build` that produces the binary (a Dockerfile `RUN`, a Makefile recipe or a build script). No application source file is edited: the SDK arrives as a preload, or for Go is compiled in by the build. ADR-232's source-edit fallback is unchanged.
+2. **Only the app process.** The flag goes on the build or launch command of the app itself: the runtime invocation that runs it, or the build invocation that compiles it. It never goes into an environment that package managers and task runners inherit. `NODE_OPTIONS` in `.env.neat` stays only as the fallback for a start NEAT can't rewrite. Then the preload skips the processes a data list names as tooling (package managers, task runners), read from data, not hard-coded.
+3. **Deterministic.**
+   - The same repo gives the same patch every time, and no prompt changes what it contains.
+   - Every start-path edit is listed with its file and what changed.
+   - A second run changes nothing, and each start-path edit can be reversed (the restore is built with the writer; `neat init` has no rollback verb on main yet).
+4. **Reviewed, never silent.**
+   - `neat init` writes the patch, and `--apply` (and the bare `neat` run) applies it and prints each start-path edit.
+   - On a hosted project the change arrives as a pull request the gate checks.
+   - NEAT doesn't write a deployed environment's start command directly; deploy-target settings go through a connector's gated write (ADR-295) or a pull request (#2270 step 3).
+5. **The endpoint is never committed.** Locally the preload finds the daemon from `neat-out/daemon.json`. A deployed service gets its endpoint and token from the platform's environment.
+6. **What the rules can't settle** (an unusual entrypoint, a custom framework) goes to one final agent pass on the customer's own model, which produces a pull request the gate checks. That pass is specified in its own ADR when #2270 step 5 is built. It is never a guess written by the deterministic installer.
+
+### Consequences
+
+- An app started the way its owner already starts it is instrumented, locally and once deployed.
+- Tooling processes no longer report as the app, so the #2271 class of false incidents goes away at the source.
+- The repo diff grows from dependencies and `.env.neat` to include the start path. That is the trade #2270 asked for, and it arrives as a reviewed change.
+- The rules for each stack (which scripts, runners and image forms NEAT rewrites) live in `sdk-install.md`, one subsection per language, each filled by the PR that builds it.
+
+## ADR-323: Blast radius picks recorded UI flows the way it picks HTTP flows, and a new route with no flow is a draft, never a verdict
+
+### Status
+
+Accepted. This is piece 3 of neat#2269, which the orchestrator set on 2026-12-22 relaying Deniz: blast radius picks the tests to run or repair, and graph diffs draft tests for new screens.
+
+### Contracts
+
+`recon-ui-flows.md` §4b, `recon-selection.md` §2 (by reference).
+
+### Context
+
+`selectFlows` already picks HTTP flows by the change radius, walked inbound to a fixed point. It runs the full suite for any change it can't map, and always runs a flow with no footprint. A recorded UI flow names its start route, but nothing about the routes its page then calls. A second selector for UI flows would be a second definition of "affected".
+
+### Decision
+
+1. **UI flows are more flows for `selectFlows`.** Each recording becomes `ui:<name>`, with its start route and an optional `reach` (route templates) as its steps. There's no second selector, and the soundness rules hold unchanged: full on what can't be mapped, and always run with no footprint.
+2. **`reach` lives in the recording,** written when the flow is recorded or repaired, so the footprint is reviewed like the flow.
+3. **A flow not picked is named as not selected, never counted as passing.**
+4. **Drafts from the graph diff:** a `GET` route head adds that no recording reaches is listed for the customer's side to record. It never changes a verdict, and NEAT writes no recording.
+
+### Consequences
+
+A PR replays only the UI flows its change can reach, and the run says which it skipped and why. A new page without a flow shows up as a draft in the run, not as a silent gap. Selection reaches UI flows when it reaches the gate (D4).
+
+## ADR-325: Blast radius over the default limit warns, and only a limit the repo sets blocks
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-24 (neat#2445): "over the default limit only warns, unless the customer has set their own limit." The orchestrator settled the two choices left open, the same day: `unknown` with `graph-uncovered` still blocks, and the check concludes `success` with the warning in its title, not `neutral`.
+
+### Contracts
+
+`no-regression-gate.md` sections 3, 3a, 4 and 5, `recon-worker.md` rules 1, 6 and 7, `rest-api.md` (`POST /pr-verdict`).
+
+### Context
+
+The gate's `blast-radius` condition counts changed files plus one hop of EXTRACTED dependents, and the services they belong to (ADR-291). When a repo sets no ceiling, the gate uses 50 files and 10 services, and over either one fails the verdict. In a repo with shared modules, an ordinary change goes over 50 files because of files that only import what changed, so the check goes red with every other condition passing. The default was a proposal, never a limit anyone chose for their repo.
+
+The verdict already has a way to show a condition without letting it decide: a non-required provider's condition is listed and never affects `passed`, and the stored run record names those conditions in `advisory` (no-regression-gate.md section 5).
+
+### Decision
+
+1. **Each ceiling is set or not set, on its own.** `neat gate --max-files` / `--max-services`, the action's `gate-max-files` / `gate-max-services`, and `gate.blastRadius` on `POST /pr-verdict` (and a Recon dispatch's `blastRadius`) carry only what the repo set. No caller fills in a default.
+2. **The count and the status don't change.** An unset ceiling is measured at its default. Over a ceiling is `fail`, with the same detail as before.
+3. **Whether it counts does.** Blast radius is listed in the verdict's `advisory`, and never affects `passed`, when it is not `unknown` and no ceiling it exceeds was set. With nothing set, it never blocks. With both set, it blocks as before. With one set, it blocks only on that one.
+4. **`unknown` still blocks.** A change that reaches files NEAT has no node for has a reach NEAT can't count (`graph-uncovered`). That is a coverage gap, not a size, and it fails closed as before.
+5. **The verdict carries `advisory`.** The list moves onto `NoRegressionGateVerdict` (the stored run record keeps its copy), so every reader of a verdict (the action, the hosted check, `neat gate`, the MCP tool) tells a warning from a block from the verdict alone. A reader that doesn't know the field gets the same `passed`.
+6. **Every surface says it.** It shows the count, the default, that it doesn't block, and how to set a limit. The action's check concludes `success` with the warning in its title. The hosted Recon worker marks the condition `advisory: true`, so the control plane never fails a run on it.
+
+### Consequences
+
+- A repo that never chose a limit stops getting red checks for size alone, and still sees the count on every pull request.
+- A repo that wants size to block sets a limit, and gets today's behaviour for the limits it set.
+- Merge on pass can merge a pull request whose blast radius went over the default, since that verdict passed.
+- A connector write still requires every condition to be `pass` (ADR-295 decision 2), so an advisory blast radius that failed still refuses a gated write.
+- An older daemon ignores `gate` in a `POST /pr-verdict` body and fails over the default as before. An older control plane refuses a callback condition carrying `advisory`, and the worker's resend sends that condition as `agent`, which it already never fails a run on.
+
+## ADR-331: An Express router's routes are declared at every path it is mounted at
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-29: yes, a router mounted at two paths has its routes listed at both. Amends ADR-160. Refs #2392, #2590.
+
+### Contracts
+
+`static-extraction.md`, "Express mounts".
+
+### Context
+
+ADR-160 joins a mount path onto a router's routes when it is written as plain text, and leaves the short path from the router's own file when the router resolves to no file or to many, so that NEAT never makes up a path. It doesn't mention one router mounted at two paths. The code kept one path per file, so it treated that as ambiguous too: the routes stayed at a short path the app doesn't serve, and the paths it does serve were missing.
+
+Two mounts written as plain text are not a guess. The app serves the router at both. NEAT already declares a Django module's routes under every prefix that includes it.
+
+### Decision
+
+1. **A router's routes are declared once under every path that can be read,** however it is mounted there: by name, in place, in a list, at a list of paths, below another router, or from a second app.
+2. **A path that can't be read never takes away one that can.** The gap is recorded. A route with no path that can be read keeps the one from its own file and carries `prefixUnresolved`. When the first value could be a path or a middleware (`app.use(config.prefix, router)`), the gap is recorded and the routes stay as declared, unmarked.
+3. **The path belongs to the router, not to its file.** Two routers in one file each have their own.
+4. **An app that another app mounts is served under that mount.**
+5. **There are limits,** and past one the paths already found stand and the gap is recorded: 32 paths for one router, 1,000 extra ones in a service, and 24 mounts below an app. Routers that mount each other, or themselves, are followed for one lap.
+
+FastAPI and Flask are not decided here. A router reached at two prefixes there keeps the path of its own file, as before.
+
+### Consequences
+
+- The declared route and the one production reports are the same node at each path the app serves.
+- Route ids change for an app with a router mounted where it is required (`app.use('/orders', require('./orders'))`, #2590), a router mounted twice, two routers in one file, a router in the app's own file, or an app inside an app. The old id is retired. One that production was seen calling stays, without its source location.
+- A router mounted twice is called at both paths in the sandbox, so those runs take longer, and one bug in it can be reported once per path.
+- A path the app serves and its OpenAPI file doesn't list is now reported as undeclared, which can block a repo that has that rule on.
+- Two routers built under one name in one file can't be told apart, so mounted at two paths their routes stay as declared and the gap is recorded.
+
+## ADR-332: AI may block a pull request on the gate's result or on proof it shows
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-29. Supersedes ADR-086 §1 and the part of ADR-084 that keeps LLMs off user-facing and daemon paths. The offline registry refresh (ADR-084) and the confirmation step of the extend tools (ADR-086) stay.
+
+### Contracts
+
+`llm-policy.md`.
+
+### Context
+
+README, `direction.md` and `llm-policy.md` said there was no LLM anywhere in the product: NEAT held no model key, and no model took part in a verdict. An agent that sets up and runs a customer's app is a model inside the product, so the rule and the product disagreed.
+
+Asked whether AI alone may block, Deniz answered:
+
+> ai can block a pull request / but itll use the neat harness's decisions to block it. / for example: an agent is running thru recon, the code doesnt pass the gate, itll block the pr. / or, for example, only an AI finds a weird edge case and it finds proof for it via CVE, docs or wtv then itll block it itself.
+
+### Decision
+
+1. **The no-LLM rule is dropped.** AI may take part in NEAT, including in deciding whether a change passes, and NEAT may run a model itself.
+2. **AI may block a pull request on the gate's own result.** An agent runs Recon, the change doesn't pass the gate, and the pull request is blocked.
+3. **AI may block by itself only with proof:** a CVE or other advisory, documentation, or a reproduction. The proof is shown on the pull request.
+4. **No proof, no block.**
+
+### Consequences
+
+- The sentence "No LLM anywhere in the product" leaves README and `direction.md`, and `llm-policy.md` states the rule above.
+- No code changes with this ADR. Blocking by an agent, and showing its proof on the pull request, still have to be built.
+- `ask` and the other queries that are deterministic today stay as they are. This ADR doesn't require a model in them.
+
+## ADR-333: One settings file, neat.json, read from main, with NEAT's copy as the backup
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-30: "B, but we keep a backup. call it a neat.json". The orchestrator ruled the rest on 2026-12-30, speaking for Deniz: a broken file doesn't block, and head may only tighten. Refs #2633.
+
+### Contracts
+
+A new `neat-json.md` replaces the file sections of `recon-suite.md` (sections 1 to 7), `sandbox-qa.md` section 4, `formal-proofs.md` section 6 and `policy-schema.md` ("File location", "Top-level shape", "Loading"), when the resolver lands. Until then those sections stand.
+
+### Context
+
+A repo tunes NEAT through up to six files today: `.neat/qa.json`, `.neat/recon.yml` (YAML), `.neat/traffic.json`, `.neat/conditions.json`, `.neat/stubs.json`, and `policy.json` at the root. Each has its own reader, base-and-head rule and error text, and 42 files in core, mcp and action name one of them.
+
+`neat.json` is free as a name: nothing in NEAT uses it, there is no npm package by that name, and editors have no schema for it.
+
+### Decision
+
+1. **One file, `neat.json`, at the repository root.** It's JSON, every key is optional, and keys are strict at every level. It holds what four of the six files hold, in the shapes they have today:
+   - `app`, `routes`, `steps` and `cases`, from `qa.json`
+   - `stubs`, the fixtures from `stubs.json`
+   - `journeys` (`add`, `skip`, `deny`), from `recon.yml`'s `flows`
+   - `recon`, the rest of `recon.yml`
+   - `policies`, from `policy.json`
+
+   It also holds `behaviour`: `training.pullRequests` (how many pull requests are reported before NEAT blocks, default 10), `flaky` (`fix-pr` by default, or `note`) and `sniperFixes` (`branch` by default). Limits, the rule that values never appear in an error, and the single hash of the resolved settings carry over.
+2. **Two files don't move into it.**
+   - Recorded traffic (`traffic.json`) is stored by NEAT.
+   - Stated conditions (`conditions.json`) belong to one change, so NEAT stores them against that pull request's head.
+   - Journeys NEAT saves are stored by NEAT too, and `journeys.add` refers to them by id.
+3. **Base governs, and head may only tighten.**
+   - The default branch's `neat.json` decides.
+   - A pull request may add a step, a case, a journey or a `block`, or lower a budget, and those run on that pull request.
+   - Anything it removes or loosens waits until it's on the default branch, and the run says so.
+   - A pull request can't weaken its own test.
+4. **NEAT keeps the last good copy as a backup,** once storing it is switched on (see Consequences).
+   - Before the pull request that adds `neat.json` merges, NEAT runs from its own copy, so nothing waits on a person. Until the switch is on, it reads the old files from the default branch, which gives the same result.
+   - If the file is deleted, NEAT runs from the copy and says so on every run. Until the switch is on, it runs from what it detects, and every run says so.
+5. **A broken file doesn't block.** A malformed `neat.json` isn't proof that a change is bad (ADR-332).
+   - On the default branch: NEAT runs from the last good copy, or from what it detects when there is none or the switch is off.
+   - In a pull request: the run uses the default branch's settings, says the pull request's file is broken and where by key path, and doesn't block on that alone.
+   - Every run says in plain words that the file is broken and where, by key path.
+   - For the default branch, a fix pull request is opened.
+   - Because it's said on every run, it isn't a quiet fallback.
+   - **Amended (orchestrator, 2026-12-30, for Deniz; neat#2648):** a pull request that turns the default branch's valid `neat.json` into a broken one reads `unknown` (a required `neat-json` condition, which no `warn` can lower), with a plain line saying the file can't be read and which part, until it's fixed or the stored backup exists. Without this, one merge would switch every setting off, since later runs fall back to the old files or NEAT's defaults. A repository adding its first `neat.json`, broken, keeps the rule above: the notice, and no block.
+   - **What a run says about a broken file** names only the top-level part and the kind of problem (`neat.json: steps: invalid_type`), never a deeper key, since those can be the repo's own (`app.env`, `headers`), and never a value. A file over 4 MB is reported as broken and never parsed.
+6. **NEAT moves a repo over.**
+   - Both are read for at least two releases: `neat.json` if present, otherwise the old files as today.
+   - With both present, `neat.json` wins and every run names the old files as no longer read.
+   - One pure function converts the old files to `neat.json`, and NEAT opens one pull request that adds `neat.json` and removes the old files. Once the switch is on, NEAT also stores the result as its copy. Before then, the converter only writes the pull request.
+   - Removing the old readers needs a separate decision.
+
+### Consequences
+
+- The MCP settings tools (`recon_suite_get`, `recon_suite_configure`, `recon_suite_propose`, `recon_cases_propose`) become one tool, named after this file. `check_conditions` saves to NEAT instead of writing `.neat/conditions.json`.
+- A repo's first run after the move gives the same verdicts as before, because NEAT's copy is converted from the same files.
+- Storing traffic, conditions, journeys and NEAT's backup copy of `neat.json` is new data kept outside the repo. All four are built behind one switch that stays off until the published wording about what NEAT keeps says so.
+- The build comes in small pieces, each tested as it lands:
+  1. the schema and the converter
+  2. one resolver that every reader moves to, with golden tests showing no change in behaviour
+  3. reading from the default branch, and the backup
+  4. the stores
+  5. the migration pull request
+  6. the contract
+- Not decided here: Sniper fix modes other than `branch`, and where a project records permission to undo a live change.
+
+## ADR-335: A Next.js app gets its own instrumentation hook and a serverExternalPackages entry
+
+### Status
+
+Accepted. Decided by Deniz on 2026-12-30: OpenTelemetry comes with onboarding and NEAT adds it itself ("having neat on your codebase without otel is impossible, as a rule please"); the `serverExternalPackages` edit chosen over a bundler-ignored import on the same day. Amends ADR-322 (a Next.js app was unplaced) and ADR-232 (no source edit). Refs #2390, #2373.
+
+### Contracts
+
+`sdk-install.md`, "Framework hooks".
+
+### Context
+
+Since #2373 a package whose every start is unplaced gets no dependency and no `.env.neat`. `next`, `nuxt`, `remix`, `react-router`, `astro` and `vite` own their server process, so their apps got nothing by default, and `--source-edit`'s generated files never ran. Next.js has its own documented hook for this: an `instrumentation` file whose `register()` runs once per server start.
+
+Measured on Next 16.5.3 (Turbopack, App Router, strict TypeScript), `next build` then `next start`, with a real request and a local OTLP receiver:
+
+- A hook that imports `@neat.is/otel-node` with nothing else builds and starts, and Next's server spans carry the route. But Turbopack bundles the package into `.next/server/chunks`, and the call-site processor then stamps its own bundled code as the caller: a client span's `code.file.path` was a chunk, its function NEAT's own processor.
+- With `serverExternalPackages: ['@neat.is/otel-node']` the package stays external and the processor no longer stamps itself. With `output: 'standalone'`, Next's file tracing copies the package and 80 `@opentelemetry` packages into the output.
+- A bundler-ignored import (`webpackIgnore`/`turbopackIgnore`) behaves the same on `next start`, but the standalone output doesn't carry the package, so a deployed app would run untraced.
+
+### Decision
+
+1. **NEAT writes the framework's documented hook as a new file,** `instrumentation.js` (TypeScript doesn't check it, so a missing package can't fail the build, and a `try` keeps the app serving untraced), never a merge into an existing one, listed in the plan with `(none)` as before, idempotent, removed by deleting it. An existing hook that doesn't start NEAT is listed as unplaced with the lines to add.
+2. **For Next.js it also adds `@neat.is/otel-node` to `serverExternalPackages`** in `next.config`, keeping every entry there. A config whose shape NEAT doesn't recognise is left alone, and then nothing is written for the app; the plan prints the line to add.
+3. **`@neat.is/otel-node/next`** names the service from the hook (explicit env wins) and starts the SDK through the preload's own `register.cjs`, so the gate, the one-copy claim and the span processors are shared. It ships its own types.
+4. **An app that declares `@vercel/otel` gets no second SDK.** Next 13.4 to 14 need two `experimental` settings, which NEAT lists rather than edits.
+5. **Next.js first.** Nuxt, Remix and React Router, Astro and Vite follow in order of use, each verified against the framework's docs and a real app.
+
+### Consequences
+
+- A Next.js 15+ app is traced after `neat init --apply` and an install: its routes land in NEAT.
+- The exact source file of a span isn't known in a production build, because the app's own code is bundled and minified (#2632).
+- Middleware and edge routes stay untraced; the Node SDK doesn't run in the edge runtime.
+- Vercel is not claimed until measured on a real deployment, since a function can freeze before the batch exporter flushes.
+- `next.config` joins the files the installer may edit.

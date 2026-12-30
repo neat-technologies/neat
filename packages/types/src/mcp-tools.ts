@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 // Single source of truth for the MCP tool surface (ADR-091).
 // Adding or renaming a tool means editing this tuple; the MCP server
 // registration and the contracts audit both derive from it, so they
@@ -17,6 +19,8 @@ export const MCP_TOOL_NAMES = [
   // pull side), so the entry point does not require a node id in hand.
   'investigate',
   'semantic_search',
+  // What the graph holds, by kind: its services by default (neat#2218).
+  'list_nodes',
   'get_graph_diff',
   'get_recent_stale_edges',
   'check_policies',
@@ -48,6 +52,17 @@ export const MCP_TOOL_NAMES = [
   'recon_status',
   'recon_suite_get',
   'recon_suite_propose',
+  // A person configuring recon.yml through their own agent (recon-suite.md section 10).
+  'recon_suite_configure',
+  // The n8n and cases evidence of a run (sandbox-qa.md section 5), and cases an agent proposes
+  // through the suite proposal path (recon-suite.md section 9, qa.cases).
+  'recon_evidence',
+  'recon_cases_propose',
+  // The QA agent explore pass, local path (recon-explore.md, neat-infra#502): a bounded sandboxed
+  // session on the checkout app, one typed HTTP action at a time, ended with findings.
+  'recon_explore_start',
+  'recon_explore_http',
+  'recon_explore_end',
   // Six /neat extend tools (ADR-081, ADR-086, #387).
   'neat_list_uninstrumented',
   'neat_lookup_instrumentation',
@@ -64,14 +79,13 @@ export const MCP_TOOL_NAMES = [
   'neat_disconnect',
   // Read-only operational tools (#1694). The six below form the opt-in `ops`
   // family (session-surface.ts), hidden by default so the per-turn surface stays
-  // flat; policy_read joins the default-on policy family.
+  // flat. The authored policy set is check_policies with authored (ADR-297).
   'get_logs',
   'get_changes',
   'graph_trust',
   'get_incident_lead',
   'get_edges',
   'connector_health',
-  'policy_read',
   // Agent sessions as a graph source (ADR-287, agent-sessions.md §8). The opt-in
   // `sessions` family: a read-only tool for which recorded sessions touched a file,
   // and a submit tool through which an agent hands the daemon its own session (the
@@ -88,3 +102,9 @@ export const MCP_TOOL_NAMES = [
 ] as const
 
 export type MCPToolName = (typeof MCP_TOOL_NAMES)[number]
+
+// The parser for a tool's input, from the raw shape a tool declares (neat#2630). The MCP server checks an old
+// tool name's mapped arguments with the new tool's parser, and builds it here so the schema stays in this package.
+export function toolInputParser<Shape extends z.ZodRawShape>(shape: Shape): z.ZodObject<Shape> {
+  return z.object(shape)
+}

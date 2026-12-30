@@ -3,10 +3,10 @@ import { EdgeType, NodeType } from './constants.js'
 
 // The conditions an agent states about its change (ADR-281 target 4,
 // formal-proofs.md section 6), as `check_conditions` and `POST /gate/conditions/check`
-// take them. The shape is the `--conditions` one. `from`, `to` and an edge pattern's
-// ends name a node by id or by its exact name; the daemon resolves names to ids before
-// anything is written. Node and edge types are checked against the schema, so a typo is
-// an error rather than a condition that holds vacuously.
+// take them. The shape is the `--conditions` one. `from`, `to`, each `through` entry and
+// an edge pattern's ends name a node by id or by its exact name; the daemon resolves names
+// to ids before anything is written. Node and edge types are checked against the schema,
+// so a typo is an error rather than a condition that holds vacuously.
 
 export const MAX_STATED_CONDITIONS = 50
 
@@ -23,6 +23,15 @@ export const StatedConditionSchema = z.discriminatedUnion('kind', [
       kind: z.literal('no-path'),
       from: NodeRef,
       to: NodeRef,
+      edgeTypes: z.array(EdgeTypeName).min(1).optional().describe('Edge types the path may use. Defaults to ["CALLS"].'),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('no-path-avoiding'),
+      from: NodeRef,
+      to: NodeRef,
+      through: z.array(NodeRef).min(1).describe('Nodes every path from `from` to `to` must visit, by id.'),
       edgeTypes: z.array(EdgeTypeName).min(1).optional().describe('Edge types the path may use. Defaults to ["CALLS"].'),
     })
     .strict(),
@@ -88,8 +97,8 @@ export const ConditionWitnessEdgeSchema = z.object({
 export type ConditionWitnessEdge = z.infer<typeof ConditionWitnessEdgeSchema>
 
 // The preview of one resolved condition over the daemon's current graph, without
-// Lean. `holds` and `fails` are for `no-path` and `keeps-edge`; the base-relative
-// kinds are `gate`, decided only by `neat gate` against the change's base.
+// Lean. `holds` and `fails` are for `no-path`, `no-path-avoiding` and `keeps-edge`; the
+// base-relative kinds are `gate`, decided only by `neat gate` against the change's base.
 export const ConditionPreviewSchema = z.object({
   index: z.number().int().nonnegative(),
   condition: StatedConditionSchema,

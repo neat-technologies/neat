@@ -61,13 +61,27 @@ export interface EngineAlias {
   reason: string
 }
 
+// How a span's `db.namespace` gives the database name a local DatabaseNode is
+// keyed on, for an engine whose namespace isn't the bare database name (#2379).
+export interface DbNamespaceRule {
+  engine: string
+  use: 'ignore' | 'last-segment'
+  separator?: string
+  reason: string
+}
+
 export interface CompatMatrix {
   pairs: CompatPair[]
   nodeEngineConstraints?: NodeEngineConstraint[]
   packageConflicts?: PackageConflict[]
   deprecatedApis?: DeprecatedApi[]
   flagStores?: FlagStoreProvider[]
+  // Client package -> data store engine (null for an ORM over another client), #2645. `_comment` is not a package.
+  dataClients?: Record<string, string | null>
+  // HTTP data client -> what identifies one of its database calls (#2645).
+  dataClientCalls?: Record<string, DataClientCall | string>
   engineAliases?: EngineAlias[]
+  dbNamespaceRules?: DbNamespaceRule[]
 }
 
 const bundledMatrix = compatData as CompatMatrix
@@ -245,6 +259,7 @@ function mergeMatrices(a: CompatMatrix, b: CompatMatrix): CompatMatrix {
     deprecatedApis: [...(a.deprecatedApis ?? []), ...(b.deprecatedApis ?? [])],
     flagStores: [...(a.flagStores ?? []), ...(b.flagStores ?? [])],
     engineAliases: [...(a.engineAliases ?? []), ...(b.engineAliases ?? [])],
+    dbNamespaceRules: [...(a.dbNamespaceRules ?? []), ...(b.dbNamespaceRules ?? [])],
   }
 }
 
@@ -343,6 +358,56 @@ export function deprecatedApis(): readonly DeprecatedApi[] {
   return currentMatrix().deprecatedApis ?? []
 }
 
+/**
+ * The data store engine a client package talks to (postgresql, redis...), null for an ORM or query builder that
+ * talks through another client, undefined for a package that is no data client (#2645).
+ */
+export function dataClientEngine(pkg: string): string | null | undefined {
+  if (pkg === '_comment') return undefined
+  const clients = currentMatrix().dataClients
+  if (!clients || !(pkg in clients)) return undefined
+  return clients[pkg] ?? null
+}
+
+/** What identifies an HTTP data client's database call (#2645). */
+export interface DataClientCall {
+  // Provider host suffixes.
+  hosts: string[]
+  // Database API path prefixes, when the provider serves other products from the same hosts.
+  paths?: string[]
+  // Host labels that are another product of the provider (Upstash QStash, Vector): never a database call.
+  excludeHosts?: string[]
+}
+
+/** How an HTTP data client's database calls are told apart, or undefined for one that isn't HTTP (#2645). */
+export function dataClientCall(pkg: string): DataClientCall | undefined {
+  if (pkg === '_comment') return undefined
+  const c = currentMatrix().dataClientCalls?.[pkg]
+  return c && typeof c === 'object' && Array.isArray(c.hosts) ? c : undefined
+}
+
+const hostUnder = (h: string, suffixes: readonly string[]): boolean => suffixes.some((s) => h === s || h.endsWith(`.${s}`))
+
+/** Whether a call to `host` at `path` is this client's database call. */
+export function isClientDatabaseCall(call: DataClientCall, host: string, path: string | undefined): boolean {
+  const h = host.toLowerCase()
+  if (!hostUnder(h, call.hosts)) return false
+  const first = h.split('.')[0] ?? ''
+  if ((call.excludeHosts ?? []).some((x) => first === x || first.startsWith(`${x}-`) || first.endsWith(`-${x}`) || first.includes(`-${x}-`))) return false
+  if (!call.paths) return true
+  if (!path) return false
+  return call.paths.some((p) => (p.endsWith('/') ? path.startsWith(p) : path === p || path.startsWith(`${p}/`)))
+}
+
+/** Whether an HTTP call to `host` at `path` is any known data client's database call (#2645). */
+export function isDataApiCall(host: string, path: string | undefined): boolean {
+  for (const [pkg, c] of Object.entries(currentMatrix().dataClientCalls ?? {})) {
+    if (pkg === '_comment' || !c || typeof c !== 'object') continue
+    if (isClientDatabaseCall(c, host, path)) return true
+  }
+  return false
+}
+
 export function flagStoreProviders(): readonly FlagStoreProvider[] {
   return currentMatrix().flagStores ?? []
 }
@@ -359,4 +424,22 @@ export function canonicalEngine(engine: string | undefined): string {
   if (e.length === 0) return 'unknown'
   const hit = (currentMatrix().engineAliases ?? []).find((a) => a.alias === e)
   return hit ? hit.engine : e
+}
+
+/**
+ * The database name a span's `db.namespace` gives, for the engine it names
+ * (#2379). Most engines put the bare database name there, the same value
+ * `db.name` carried before semconv 1.26; `dbNamespaceRules` covers the ones
+ * that don't (SQL Server's `<instance>|<database>`, Redis's index). Undefined
+ * when there is no namespace or the engine's rule ignores it.
+ */
+export function databaseNameFromNamespace(engine: string | undefined, namespace: string | undefined): string | undefined {
+  if (namespace === undefined || namespace.length === 0) return undefined
+  const canonical = canonicalEngine(engine)
+  const rule = (currentMatrix().dbNamespaceRules ?? []).find((r) => r.engine === canonical)
+  if (!rule) return namespace
+  if (rule.use === 'ignore') return undefined
+  const parts = namespace.split(rule.separator ?? '|')
+  const last = parts[parts.length - 1]
+  return last && last.length > 0 ? last : undefined
 }

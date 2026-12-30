@@ -22,6 +22,7 @@
 //      local context, every fact provenance-tagged + confidence-scored
 //      (docs/contracts/provenance.md).
 
+import { formatGraphSize, graphSize } from './graph-size.js'
 import { EnvironmentRequiredError } from './runtime-env.js'
 import type {
   AskFact,
@@ -64,6 +65,9 @@ export interface AskOptions {
   now?: number
   // Cap on how many entities the question resolves to (default 3).
   maxNodes?: number
+  // The project the graph is, so the size line can say whether its dependency
+  // code is still being read (#2327).
+  project?: string
 }
 
 const DEFAULT_MAX_NODES = 3
@@ -140,6 +144,12 @@ const STOPWORDS = new Set([
   'there', 'system', 'code', 'service', 'node', 'graph',
 ])
 
+// Words that mean the whole project ("what does this app depend on?"). They name
+// no node: a file under `src/app/` must not answer for "the app" (#2271). When the
+// question names nothing else and the project has one service, that service is
+// the subject; with several, the question is graph-wide.
+const SYSTEM_WORDS = new Set(['app', 'apps', 'application', 'project', 'codebase', 'repo', 'repository', 'whole'])
+
 // The routing words also carry no entity signal — strip them so "why is checkout
 // failing" resolves on "checkout", not "why"/"failing".
 const INTENT_WORDS = new Set([
@@ -168,12 +178,17 @@ function queryTokens(question: string): string[] {
   const seen = new Set<string>()
   const out: string[] = []
   for (const t of tokens(question)) {
-    if (STOPWORDS.has(t) || INTENT_WORDS.has(t)) continue
+    if (STOPWORDS.has(t) || INTENT_WORDS.has(t) || SYSTEM_WORDS.has(t)) continue
     if (seen.has(t)) continue
     seen.add(t)
     out.push(t)
   }
   return out
+}
+
+// A node inside a third-party package's code, as the dependency-code loop mints it.
+function isDependencyInternal(id: string): boolean {
+  return id.startsWith('symbol:dep:') || id.startsWith('file:dep:')
 }
 
 function nodeName(node: GraphNode): string {
@@ -205,6 +220,8 @@ const TYPE_NOUNS: ReadonlyArray<{ nouns: readonly string[]; type: NodeTypeValue 
 interface EntityResolution {
   matched: AskMatch[]
   ambiguousType?: { noun: string; ids: string[] }
+  /** The kind noun the question asked about when the graph holds none of that kind ("what database…" with no database). */
+  absentType?: string
 }
 
 // Only an embedder match this similar (or better) is trusted on its own; below
@@ -248,6 +265,10 @@ async function resolveEntities(
   graph.forEachNode((id, attrs) => {
     const node = attrs as GraphNode
     if (node.type === NodeType.FrontierNode) return
+    // A symbol inside a third-party package (the dependency-code loop's `symbol:dep:…`)
+    // is never the subject of a question about the app unless named by id (handled
+    // above): "what database does the app use" must not land on a driver's internals (#2271).
+    if (isDependencyInternal(id)) return
     const name = nodeName(node)
     const body = idBody(id)
     const labelTokens = new Set([...tokens(body), ...tokens(name)])
@@ -278,6 +299,7 @@ async function resolveEntities(
       if (res.provider !== 'substring') {
         for (const m of res.matches) {
           if (m.node.type === NodeType.FrontierNode) continue
+          if (isDependencyInternal(m.node.id)) continue
           if (!graph.hasNode(m.node.id)) continue
           const already = best.get(m.node.id)
           if (!already && m.score < EMBED_MIN_SCORE) continue
@@ -309,7 +331,16 @@ async function resolveEntities(
         const id = ids[0]!
         return { matched: [{ nodeId: id, label: nodeName(graph.getNodeAttributes(id) as GraphNode), via: 'type' as const, score: 0.6 }].slice(0, maxNodes) }
       }
-      return { matched: [] }
+      return { matched: [], absentType: kind.nouns.find((noun) => words.has(noun))! }
+    }
+    // "this app", "the project": the whole system. A project with one service
+    // means that service; with several, the question is graph-wide (no subject).
+    if ([...words].some((w) => SYSTEM_WORDS.has(w))) {
+      const services = graph.filterNodes((_id, attrs) => (attrs as GraphNode).type === NodeType.ServiceNode)
+      if (services.length === 1) {
+        const id = services[0]!
+        return { matched: [{ nodeId: id, label: nodeName(graph.getNodeAttributes(id) as GraphNode), via: 'type' as const, score: 0.6 }].slice(0, maxNodes) }
+      }
     }
   }
 
@@ -689,6 +720,7 @@ function buildGlobalIncidentsSection(graph: NeatGraph, incidents: ErrorEvent[] |
 function buildOverviewSections(
   graph: NeatGraph,
   incidents: ErrorEvent[] | undefined,
+  project?: string,
 ): AskSection[] {
   const nodeByType = new Map<string, number>()
   const services: string[] = []
@@ -710,7 +742,7 @@ function buildOverviewSections(
   // System shape: node + edge counts, each provenance tally tagged with its own
   // provenance so the footer reflects how much of the graph is OBSERVED.
   const shapeFacts: AskFact[] = [
-    { text: `${graph.order} nodes, ${graph.size} edges` },
+    { text: `${formatGraphSize(graphSize(graph, { project }))}; ${graph.size} edges` },
     {
       text: `${count(NodeType.ServiceNode)} services, ${count(NodeType.FileNode)} files, ${count(NodeType.SymbolNode)} symbols, ${count(NodeType.DatabaseNode)} databases`,
     },
@@ -779,6 +811,7 @@ function buildGlobalSections(
   intent: AskIntent,
   graph: NeatGraph,
   incidents: ErrorEvent[] | undefined,
+  project?: string,
 ): AskSection[] | null {
   switch (intent) {
     case 'divergence':
@@ -794,7 +827,7 @@ function buildGlobalSections(
     case 'root-cause':
       return [buildGlobalIncidentsSection(graph, incidents)]
     case 'overview':
-      return buildOverviewSections(graph, incidents)
+      return buildOverviewSections(graph, incidents, project)
     default:
       return null
   }
@@ -884,6 +917,8 @@ function summarize(
   sections: AskSection[],
   scope: 'global' | 'node' | undefined,
   ambiguousType?: EntityResolution['ambiguousType'],
+  ownLed = true,
+  absentType?: string,
 ): string {
   // Entity-less GLOBAL answer — the graph-wide orient (overview / divergences /
   // incidents). The lead section already carries a headline; name the scope.
@@ -895,6 +930,9 @@ function summarize(
       const shown = ambiguousType.ids.slice(0, 10)
       const more = ambiguousType.ids.length - shown.length
       return `"${ambiguousType.noun}" matches ${ambiguousType.ids.length} nodes. Name one by ID: ${shown.join(', ')}${more > 0 ? `, and ${more} more` : ''}.`
+    }
+    if (absentType) {
+      return `NEAT found no ${absentType} in this project's graph: none is declared in the code it read, and none has been seen in runtime traffic. If the app uses one, start the app with NEAT attached so its calls are observed.`
     }
     // An entity-required intent (dependencies / blast-radius / root-cause /
     // observed) with nothing named — keep the naming guidance, and point at the
@@ -930,12 +968,14 @@ function summarize(
       break
     }
     case 'blast-radius':
-      core = lead ? `${lead.heading} of ${primary}.` : `${primary} has no dependents — nothing else would break if it failed.`
+      core = lead && ownLed ? `${lead.heading} of ${primary}.` : `${primary} has no dependents — nothing else would break if it failed.${lead ? ' Other context about it below.' : ''}`
       break
     case 'dependencies':
       core = lead?.heading.startsWith('Services calling')
         ? `${lead.heading}.`
-        : lead ? `${primary}: ${lead.heading.toLowerCase()} listed below.` : `${primary} has no declared dependencies in the graph.`
+        : lead && ownLed
+          ? `${primary}: ${lead.heading.toLowerCase()} listed below.`
+          : `${primary} has no dependencies in the graph.${lead ? ' Other context about it below.' : ''}`
       break
     case 'observed':
       {
@@ -946,10 +986,10 @@ function summarize(
       }
       break
     case 'incidents':
-      core = lead ? `${primary}: ${lead.heading.toLowerCase()}.` : `No incidents recorded against ${primary}.`
+      core = lead && ownLed ? `${primary}: ${lead.heading.toLowerCase()}.` : `No incidents recorded against ${primary}.${lead ? ' Other context about it below.' : ''}`
       break
     case 'divergence':
-      core = lead ? `${lead.heading} involving ${primary}.` : `No divergences involve ${primary} — declared and observed agree here.`
+      core = lead && ownLed ? `${lead.heading} involving ${primary}.` : `No divergences involve ${primary} — declared and observed agree here.${lead ? ' Other context about it below.' : ''}`
       break
     default:
       core = `${primary}: ${sections.length} view${sections.length === 1 ? '' : 's'} of its fused local context below.`
@@ -975,6 +1015,10 @@ export async function askGraph(
 
   const sections: AskSection[] = []
   let scope: 'global' | 'node' | undefined
+  // Whether the first section is the intent's own answer. When it isn't, the
+  // summary says the intent's answer is empty and the rest is context, never
+  // passes another section off as the answer (#2271).
+  let ownLed = false
   if (primary) {
     scope = 'node'
     const callersQuestion =
@@ -985,20 +1029,24 @@ export async function askGraph(
     for (const kind of SECTION_ORDER[intent]) {
       if (callersQuestion && kind === 'blast') continue
       const s = buildSection(kind, graph, primary, opts.incidents, now)
-      if (s && s.facts.length > 0) sections.push(s)
+      if (s && s.facts.length > 0) {
+        if (sections.length === 0 && kind === SECTION_ORDER[intent][0]) ownLed = true
+        sections.push(s)
+      }
     }
+    if (callersQuestion) ownLed = true
   } else {
     // No entity named. The graph-wide intents (overview / divergences /
     // incidents) answer across the whole graph instead of dead-ending; the
     // entity-required intents fall through to naming guidance (scope stays unset).
-    const global = resolution.ambiguousType ? null : buildGlobalSections(intent, graph, opts.incidents)
+    const global = resolution.ambiguousType ? null : buildGlobalSections(intent, graph, opts.incidents, opts.project)
     if (global) {
       scope = 'global'
       for (const s of global) if (s.facts.length > 0) sections.push(s)
     }
   }
 
-  const answer = summarize(question, intent, matched, primary, sections, scope, resolution.ambiguousType)
+  const answer = summarize(question, intent, matched, primary, sections, scope, resolution.ambiguousType, ownLed, resolution.absentType)
   const provSet = new Set<ProvenanceValue>()
   for (const s of sections) for (const f of s.facts) if (f.provenance) provSet.add(f.provenance)
   const confidence = sections[0]?.facts[0]?.confidence

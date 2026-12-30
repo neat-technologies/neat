@@ -17,9 +17,23 @@ opentelemetry-bootstrap -a install          # instrumentations for your librarie
 opentelemetry-instrument python app.py      # or: opentelemetry-instrument uvicorn app:app
 ```
 
-That's it, no import, no edit to your entry point. Point NEAT's OTLP endpoint
-at your app the usual way (`OTEL_EXPORTER_OTLP_ENDPOINT`), run it, and the
-spans arrive already carrying their call site.
+That's it, no import, no edit to your entry point. Run it, and the spans
+arrive at NEAT already carrying their call site.
+
+With no `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
+set, `neat-otel` finds the local NEAT daemon itself: it walks up from the
+working directory (at most 8 levels) to the nearest `neat-out/daemon.json` and
+sends traces to that project's route over OTLP/HTTP protobuf. `NEAT_OTEL_TOKEN`,
+when set, becomes the bearer header. Logs and metrics exporters default to
+`none`, since NEAT reads traces. An endpoint you set always wins; a deployed
+service sets its endpoint and token in its environment. Set
+`NEAT_OTEL_DISCOVERY_DISABLED=1` to turn discovery off.
+
+When nothing names the service (`OTEL_SERVICE_NAME`, a `service.name` in
+`OTEL_RESOURCE_ATTRIBUTES`), the name comes from the nearest
+`.neat/services.json`, which `neat init` writes as
+`{"<service dir>": {"name": "<name>"}}` with the name NEAT gave each service
+directory, so the spans land on that service.
 
 ## If you configure OpenTelemetry yourself
 
@@ -44,6 +58,11 @@ neat_otel.register()
   honest; the outbound CLIENT/PRODUCER spans your code issues carry the call
   site.
 - Turn it off with `NEAT_CALLSITE_DISABLED=1`.
+- **Database error text is redacted.** A database error that quotes a bound
+  value (`invalid input syntax for type integer: "<value>"`) loses its message
+  in every exported span: the status message, the exception message and the
+  message lines of the stack. The exception type and every stack frame stay.
+  `NEAT_OTEL_STRIP_DB_ERRORS=0` keeps the text.
 
 ## Grain
 

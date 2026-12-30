@@ -68,9 +68,6 @@ export function ingestMessagingSpan(s: SpanIngest): void {
     targetId,
     ts,
     isError,
-    callSiteEvidence,
-    durationMs,
-    errorDetail,
-    s.env,
+    { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
   )
 }

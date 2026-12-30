@@ -46,7 +46,11 @@ A successful `vX.Y.Z` push lights up three publish surfaces in one workflow run:
 
 The README's release badge and the GitHub repo header reflect the new tag the moment all three land.
 
-They land in that order, as separate jobs: `publish` (npm), then `image` (the reusable `container-image.yml`: amd64 and arm64 each built on its own native runner, then the multi-arch manifest and the auth smoke), then `release`, then `mcp_registry` (the reusable `mcp-registry.yml`). If the image fails, npm is already out and the Release has not been created. Re-run the failed jobs from the same run: `gh run rerun <run-id> --failed`. The npm step skips versions already on the registry, so a re-run only redoes what failed. Both reusable workflows take a `tag` input, so a recovery workflow can run them for an existing tag.
+Before any of them, `image_build` (the reusable `image-build.yml`) builds the image for amd64 and arm64, each on its own native runner, and checks it. If that fails, nothing has been published: fix it and tag again.
+
+They then land in that order, as separate jobs: `publish` (npm), then `image` (the reusable `container-image.yml`: the multi-arch manifest and the auth smoke), then `release`, then `mcp_registry` (the reusable `mcp-registry.yml`). If one of them fails after npm is out, re-run the failed jobs from the same run within 7 days, while the checked images are still recorded: `gh run rerun <run-id> --failed`. The npm step skips versions already on the registry, so a re-run only redoes what failed.
+
+To check the image without releasing, run `gh workflow run image-build.yml --ref <branch>`. A pull request that changes the Dockerfile or the lockfile runs it by itself.
 
 ## Cold-boot budget for the container smoke gate
 

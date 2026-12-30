@@ -57,7 +57,7 @@ describe('GET /connectors (connector status)', () => {
   it('returns an empty wrapped list when no connectors.json exists', async () => {
     const res = await app.inject({ method: 'GET', url: '/connectors' })
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toEqual({ connectors: [] })
+    expect(res.json()).toEqual({ connectors: [], hosted: [] })
   })
 
   it('lists a configured connector, credential redacted to its env-ref pointer, idle before any poll', async () => {
@@ -76,6 +76,7 @@ describe('GET /connectors (connector status)', () => {
           status: { state: 'idle', lastPollAt: null, lastOutcome: null, lastError: null, signalsLastPoll: 0 },
         },
       ],
+      hosted: [],
     })
     const parsed = ConnectorsStatusResponseSchema.safeParse(body)
     expect(parsed.success, parsed.success ? '' : JSON.stringify(parsed.error.format())).toBe(true)

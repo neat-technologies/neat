@@ -8,6 +8,7 @@ import { addCloudflareWorkers } from './cloudflare.js'
 import { addVercelServices } from './vercel.js'
 import { addRailwayServices } from './railway.js'
 import { addSupabaseProjects } from './supabase.js'
+import { addExpoAppIds } from './expo.js'
 import { addNginxProxies } from './nginx.js'
 
 export interface InfraExtractResult {
@@ -34,6 +35,7 @@ export async function addInfra(
   const vercel = await addVercelServices(graph, services, scanPath)
   const railway = await addRailwayServices(graph, services, scanPath)
   const supabase = await addSupabaseProjects(graph, services, scanPath)
+  await addExpoAppIds(graph, services, scanPath)
   const nginx = await addNginxProxies(graph, services)
 
   return {

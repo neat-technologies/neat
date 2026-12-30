@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { killGroup, sandboxStopping, watchChild } from './cleanup.js'
+import { reportStep } from '../gate-progress.js'
 
 // The Docker calls the gate's sandbox makes (#1777). Everything goes through one `Exec`
 // so a test can stand in for the docker binary; the runtime path always spawns the real
@@ -18,12 +19,16 @@ export interface ExecResult {
 
 // `input`, when given, is written to the process's stdin and then closed: how a value that must never
 // sit on a command line (a case's expected recipients) reaches a container. Otherwise stdin is closed.
-export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string }) => Promise<ExecResult>
+// `outputCap` raises how much of stdout and stderr is kept, for a caller that reads data back (the
+// request container's `json` answers, app.ts).
+// `keepTail`: past the cap, keep the last `outputCap` characters as well as the first, joined by a
+// marker line, so a run's closing summary survives a chatty run (the tests check reads it).
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string; outputCap?: number; keepTail?: boolean }) => Promise<ExecResult>
 
 // Enough to read an exit summary, small enough that a chatty test run cannot fill memory.
 const OUTPUT_CAP = 64 * 1024
 
-export const spawnExec: Exec = (cmd, args, { timeoutMs, input }) =>
+export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPUT_CAP, keepTail = false }) =>
   new Promise((resolve) => {
     // Once a stop signal has arrived nothing new is started and no call returns (cleanup.ts):
     // the run stays where it is while everything it made is removed, and the process then
@@ -33,6 +38,9 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input }) =>
     const started = Date.now()
     let stdout = ''
     let stderr = ''
+    // With keepTail, what came past the cap, cut to its last `outputCap` characters.
+    let stdoutTail = ''
+    let stderrTail = ''
     let timedOut = false
     let settled = false
     const finish = (code: number | null): void => {
@@ -40,7 +48,8 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input }) =>
       settled = true
       clearTimeout(timer)
       if (sandboxStopping()) return
-      resolve({ code, timedOut, stdout, stderr, durationMs: Date.now() - started })
+      const joined = (head: string, tail: string): string => (tail ? `${head}\n[... output cut ...]\n${tail}` : head)
+      resolve({ code, timedOut, stdout: joined(stdout, stdoutTail), stderr: joined(stderr, stderrTail), durationMs: Date.now() - started })
     }
     // Its own process group, so that ending it ends what it started too. `docker build` hands
     // the work to a separate plugin process, which outlives a client killed on its own and
@@ -57,10 +66,16 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input }) =>
     }, timeoutMs)
     // Both are pipes (stdio: [..., 'pipe', 'pipe']), so they're never null here.
     child.stdout!.on('data', (chunk: Buffer) => {
-      if (stdout.length < OUTPUT_CAP) stdout += chunk.toString('utf8').slice(0, OUTPUT_CAP - stdout.length)
+      const text = chunk.toString('utf8')
+      const room = outputCap - stdout.length
+      if (room > 0) stdout += text.slice(0, room)
+      if (keepTail && text.length > Math.max(room, 0)) stdoutTail = (stdoutTail + text.slice(Math.max(room, 0))).slice(-outputCap)
     })
     child.stderr!.on('data', (chunk: Buffer) => {
-      if (stderr.length < OUTPUT_CAP) stderr += chunk.toString('utf8').slice(0, OUTPUT_CAP - stderr.length)
+      const text = chunk.toString('utf8')
+      const room = outputCap - stderr.length
+      if (room > 0) stderr += text.slice(0, room)
+      if (keepTail && text.length > Math.max(room, 0)) stderrTail = (stderrTail + text.slice(Math.max(room, 0))).slice(-outputCap)
     })
     child.on('error', () => finish(null))
     child.on('close', (code) => finish(code))
@@ -85,6 +100,52 @@ export const DEFAULT_LIMITS: SandboxLimits = {
 }
 
 const HOUSEKEEPING_TIMEOUT_MS = 30_000
+
+// What the machine keeps back from a test run, and what one test worker is counted at.
+const RESERVED_MB = 2048
+const WORKER_MB = 1024
+
+/**
+ * A test run's memory and CPUs (sandbox-qa.md section 1): the machine Docker runs on, less what the
+ * gate's own process needs, since checks run one at a time and nothing else of the run is up. The
+ * defaults when Docker can't say.
+ */
+export async function testRunSize(exec: Exec): Promise<Pick<SandboxLimits, 'memoryMb' | 'cpus'>> {
+  const info = await exec('docker', ['info', '--format', '{{.MemTotal}} {{.NCPU}}'], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  const m = info.code === 0 ? /^(\d+) (\d+)$/.exec(info.stdout.trim()) : null
+  const totalMb = m ? Math.floor(Number(m[1]) / (1024 * 1024)) : 0
+  const cpus = m ? Number(m[2]) : 0
+  if (totalMb <= 0 || cpus <= 0) return { memoryMb: DEFAULT_LIMITS.memoryMb, cpus: DEFAULT_LIMITS.cpus }
+  return { memoryMb: Math.max(DEFAULT_LIMITS.memoryMb, totalMb - Math.max(RESERVED_MB, Math.ceil(totalMb / 4))), cpus }
+}
+
+// The app's share of the test run's memory: its bounds, and what the containers beside it may take.
+const APP_MEMORY = { floorMb: DEFAULT_LIMITS.memoryMb, ceilingMb: 4096, browserMb: 2048, driverMb: 256 } as const
+
+/**
+ * The app container's memory (sandbox-qa.md section 1): the test run's, less a browser or a database, the driver
+ * and what else the caller starts beside it.
+ */
+export async function appMemoryMb(exec: Exec, besideMb = 0): Promise<number> {
+  const { memoryMb } = await testRunSize(exec)
+  return Math.max(APP_MEMORY.floorMb, Math.min(APP_MEMORY.ceilingMb, memoryMb - APP_MEMORY.browserMb - APP_MEMORY.driverMb - besideMb))
+}
+
+/** How many test workers fit: one per WORKER_MB, never more than the CPUs. */
+export function testWorkers(limits: Pick<SandboxLimits, 'memoryMb' | 'cpus'>): number {
+  return Math.max(1, Math.min(Math.floor(limits.cpus), Math.floor(limits.memoryMb / WORKER_MB)))
+}
+
+/**
+ * The variables that go with a worker cap. The cap itself is the CPUs the container sees (`pinCpus`),
+ * which every runner sizes itself by, because Vitest's maximum is an override: it would raise a repo
+ * that asks for one worker. Its minimum is lowered to 1, since a minimum above the maximum makes
+ * Vitest 2 run nothing. pytest-xdist's applies only to `-n auto`, which may count the
+ * machine's CPUs instead.
+ */
+export function workerEnv(workers: number): Record<string, string> {
+  return { VITEST_MIN_THREADS: '1', VITEST_MIN_FORKS: '1', PYTEST_XDIST_AUTO_NUM_WORKERS: String(workers) }
+}
 
 export async function dockerAvailable(exec: Exec): Promise<boolean> {
   // Asking for the server version fails when the CLI is installed but the daemon is down.
@@ -179,6 +240,7 @@ export function buildImage(
   exec: Exec,
   opts: { contextDir: string; dockerfile: string; tag: string; id: string; timeoutMs: number },
 ): Promise<ExecResult> {
+  reportStep('build')
   return exec(
     'docker',
     ['build', '--quiet', '--label', `${SANDBOX_LABEL}=${opts.id}`, '--file', opts.dockerfile, '--tag', opts.tag, opts.contextDir],
@@ -186,11 +248,44 @@ export function buildImage(
   )
 }
 
+/**
+ * Which command of an image NEAT planned failed its build, with the exit code, or '' when docker's error
+ * names none of them. The text is `planned`'s own line, never the build's log, which can hold the
+ * repo's code or a secret (sandbox-qa.md section 2). Never call it with the repo's own Dockerfile.
+ */
+export function failedPlannedStep(build: { stdout: string; stderr: string }, planned: string): string {
+  const said = `${build.stderr}\n${build.stdout}`.split('\n').flatMap((line) => {
+    // A line can hold the opening many times; the first one decides.
+    const at = line.indexOf('/bin/sh -c ')
+    const m = at === -1 ? null : /^\/bin\/sh -c (.*)["'] (?:did not complete successfully: exit code|returned a non-zero code): (\d+)/.exec(line.slice(at))
+    return m ? [{ command: m[1]!.replaceAll('\\"', '"'), code: m[2]! }] : []
+  })
+  for (const line of planned.split('\n')) {
+    const hit = line.startsWith('RUN ') ? said.find((s) => s.command === line.slice(4)) : undefined
+    if (hit) return `\`${hit.command}\` exited ${hit.code}`
+  }
+  return ''
+}
+
+// A build that failed fetching from a registry, its only network step (an attach layer's npm install).
+const FETCH_FAILURE = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|network (?:is )?unreachable|fetch failed|ERR_SOCKET_TIMEOUT/i
+
+/** buildImage, once more when the first build failed on a network fetch (neat#2448). Any other failure stands. */
+export async function buildImageRetryingFetch(
+  exec: Exec,
+  opts: { contextDir: string; dockerfile: string; tag: string; id: string; timeoutMs: number },
+): Promise<ExecResult & { retried: boolean }> {
+  const first = await buildImage(exec, opts)
+  if (first.code === 0 || first.timedOut || !FETCH_FAILURE.test(`${first.stderr}\n${first.stdout}`)) return { ...first, retried: false }
+  return { ...(await buildImage(exec, opts)), retried: true }
+}
+
 // The flags every sandboxed run gets. No network, no added capabilities, no volumes and no
-// host environment: the container sees the image and nothing else. The file system stays
+// host environment: the container sees the image and nothing else, but for `env`, which NEAT sets
+// (workerEnv). `pinCpus` shows it only that many CPUs, for a runner that counts them. The file system stays
 // writable because test runners write caches and snapshots; it is thrown away with the
 // container.
-export function runArgs(opts: { image: string; name: string; command: string[]; limits: SandboxLimits }): string[] {
+export function runArgs(opts: { image: string; name: string; command: string[]; limits: SandboxLimits; env?: Record<string, string>; pinCpus?: number }): string[] {
   const { limits } = opts
   return [
     'run',
@@ -210,6 +305,8 @@ export function runArgs(opts: { image: string; name: string; command: string[]; 
     'ALL',
     '--security-opt',
     'no-new-privileges',
+    ...(opts.pinCpus ? ['--cpuset-cpus', `0-${opts.pinCpus - 1}`] : []),
+    ...Object.entries(opts.env ?? {}).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
     opts.image,
     ...opts.command,
   ]
@@ -226,10 +323,11 @@ export interface SandboxRunResult extends ExecResult {
  */
 export async function runInSandbox(
   exec: Exec,
-  opts: { image: string; name: string; command: string[]; limits: SandboxLimits },
+  opts: { image: string; name: string; command: string[]; limits: SandboxLimits; env?: Record<string, string>; pinCpus?: number; keepTail?: boolean },
 ): Promise<SandboxRunResult> {
+  reportStep('run')
   try {
-    const result = await exec('docker', runArgs(opts), { timeoutMs: opts.limits.runTimeoutMs })
+    const result = await exec('docker', runArgs(opts), { timeoutMs: opts.limits.runTimeoutMs, ...(opts.keepTail ? { keepTail: true } : {}) })
     let outOfMemory = false
     if (!result.timedOut) {
       const inspect = await exec('docker', ['inspect', '--format', '{{.State.OOMKilled}}', opts.name], {
@@ -339,4 +437,54 @@ export async function imageRunsAsRoot(exec: Exec, image: string): Promise<boolea
   } catch {
     return true
   }
+}
+
+/** How long the question below may take. */
+const IMAGE_USER_TIMEOUT_MS = 20_000
+
+/**
+ * The user an image runs as, by number (`uid:gid`), for `--user` (sandbox-qa.md section 1). Null when either
+ * is 0 or isn't one plain number. The container that answers has no network and the sandbox's lockdown.
+ * A caller starts the image with these numbers, never with the image's own user.
+ */
+export async function imageUser(exec: Exec, image: string, name: string, id: string): Promise<string | null> {
+  const numbers: string[] = []
+  for (const flag of ['-u', '-g']) {
+    const container = `${name}${flag}`
+    const r = await exec(
+      'docker',
+      ['run', '--rm', '--name', container, '--label', `${SANDBOX_LABEL}=${id}`, '--network', 'none', '--memory', '128m', '--memory-swap', '128m', '--cpus', '1', '--pids-limit', '64', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', '/usr/bin/id', image, flag],
+      { timeoutMs: IMAGE_USER_TIMEOUT_MS },
+    )
+    if (r.timedOut) await removeContainer(exec, container)
+    const answer = r.stdout.trim()
+    if (r.code !== 0 || !/^[1-9]\d{0,9}$/.test(answer)) return null
+    numbers.push(answer)
+  }
+  return numbers.join(':')
+}
+
+// What a program says when it was refused something root would have been allowed.
+const REFUSED = /\bEACCES\b|\bEPERM\b|permission denied|operation not permitted|must be (?:run|started|executed) (?:as|by) root/i
+
+/**
+ * Whether a container NEAT forced to UNPRIVILEGED_USER exited over that (sandbox-qa.md section 3):
+ * its output shows a refused permission. Read here, never kept.
+ */
+export async function exitedOverForcedUser(exec: Exec, container: string): Promise<boolean> {
+  // 126: the command can't be executed, almost always a script without its executable bit, which root
+  // couldn't run either. The repo's (sandbox-qa.md section 3).
+  const exit = await exec('docker', ['inspect', '--format', '{{.State.ExitCode}}', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  if (exit.stdout.trim() === '126') return false
+  const logs = await exec('docker', ['logs', '--tail', '200', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  return REFUSED.test(`${logs.stdout}\n${logs.stderr}`)
+}
+
+/**
+ * Whether a container with NEAT's own files in `folder` exited because one of them wasn't there
+ * (sandbox-qa.md section 3). Read here, never kept.
+ */
+export async function exitedOverNeatFiles(exec: Exec, container: string, folder: string): Promise<boolean> {
+  const logs = await exec('docker', ['logs', '--tail', '200', container], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  return `${logs.stdout}\n${logs.stderr}`.includes(`Cannot find module '${folder}/`)
 }

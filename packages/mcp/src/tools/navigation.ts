@@ -17,7 +17,7 @@ import type {
   RelateResult,
   TransitiveDependenciesResult,
 } from '@neat.is/types'
-import { DivergenceTypeSchema, Provenance } from '@neat.is/types'
+import { DivergenceTypeSchema, NodeTypeSchema, Provenance } from '@neat.is/types'
 import { ProjectNotFoundError, HttpError, type HttpClient } from '../client.js'
 import {
   formatEmptyResponse,
@@ -25,7 +25,7 @@ import {
   formatToolResponse,
   type ToolResponse,
 } from '../format.js'
-import { flagMismatchPhrase, configMismatchPhrase } from '@neat.is/core/incidents-render'
+import { flagMismatchPhrase, configMismatchPhrase, specDivergencePhrase } from '@neat.is/core/incidents-render'
 import {
   emptyWithReadiness,
   projectPath,
@@ -688,6 +688,12 @@ function formatDivergenceLine(d: Divergence): string {
       // Config drift (ADR-265): every side with its source; NEAT does not say
       // which one is wrong.
       return `  • [${d.type}] ${d.source} → ${d.target} (${d.kind}) — ${configMismatchPhrase(d)} — confidence ${d.confidence.toFixed(2)}`
+    case 'spec-unimplemented':
+    case 'spec-undeclared':
+    case 'spec-violated':
+      // OpenAPI divergence (ADR-297): the policy-named spec against the routes,
+      // with each side's provenance, the same phrase the CLI uses.
+      return `  • [${d.type}] ${d.source} — ${specDivergencePhrase(d)} — confidence ${d.confidence.toFixed(2)}`
     default: {
       // A divergence type added to the union but not given a case above still
       // reaches the agent named, rather than as the blank line this switch
@@ -754,6 +760,69 @@ export async function getDivergences(
   } catch (err) {
     return formatErrorResponse(`Error talking to neat-core: ${(err as Error).message}`)
   }
+}
+
+// ── list_nodes (neat#2218) ─────────────────────────────────────────────────────
+
+export interface ListNodesInput {
+  kind?: string
+  limit?: number
+  project?: string
+}
+
+interface ListedNode {
+  id: string
+  type: string
+  name?: string
+  discoveredVia?: string
+  language?: string
+  env?: string
+}
+
+const DISCOVERED: Record<string, string> = {
+  static: Provenance.EXTRACTED,
+  otel: Provenance.OBSERVED,
+  merged: `${Provenance.EXTRACTED} and ${Provenance.OBSERVED}`,
+}
+
+/**
+ * The graph's nodes of one kind (services unless asked), with each one's provenance, and how many nodes of
+ * every kind the graph holds. Reads GET /graph, the read the neat://node resource makes, so it answers on any
+ * daemon and through the agent relay.
+ */
+export async function listNodes(client: HttpClient, input: ListNodesInput): Promise<ToolResponse> {
+  const kind = input.kind ?? 'ServiceNode'
+  const limit = input.limit ?? 100
+  let nodes: ListedNode[]
+  try {
+    nodes = (await client.get<{ nodes: ListedNode[] }>(projectPath(input.project, '/graph'))).nodes ?? []
+  } catch (err) {
+    if (err instanceof ProjectNotFoundError) return formatErrorResponse(err.message)
+    return formatErrorResponse(`Could not read the graph (${(err as Error).message}).`)
+  }
+  const counts = new Map<string, number>()
+  for (const n of nodes) counts.set(n.type, (counts.get(n.type) ?? 0) + 1)
+  const countLine = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t, c]) => `${c} ${t}`).join(', ')
+  const matching = nodes.filter((n) => n.type === kind).sort((a, b) => (a.name ?? a.id).localeCompare(b.name ?? b.id))
+  if (matching.length === 0) {
+    return formatEmptyResponse(
+      nodes.length === 0
+        ? 'The graph is empty: nothing has been extracted or observed for this project yet.'
+        : `The graph holds no ${kind}. It holds ${nodes.length} node${nodes.length === 1 ? '' : 's'}: ${countLine}.`,
+    )
+  }
+  const shown = matching.slice(0, limit)
+  const lines = shown.map((n) => {
+    const via = n.discoveredVia ? (DISCOVERED[n.discoveredVia] ?? n.discoveredVia) : Provenance.EXTRACTED
+    const extra = [n.language && n.language !== 'unknown' ? n.language : null, n.env ? `env ${n.env}` : null].filter(Boolean).join(', ')
+    return `  ${n.name ?? n.id}  (${n.id}) · ${via}${extra ? ` · ${extra}` : ''}`
+  })
+  if (matching.length > shown.length) lines.push(`  …and ${matching.length - shown.length} more; raise limit to see them.`)
+  return formatToolResponse({
+    summary: `${matching.length} ${kind}${matching.length === 1 ? '' : 's'} in the graph. All of it: ${countLine}. This is the whole list of what the graph holds, not a search.`,
+    block: lines.join('\n'),
+    provenance: 'per node: EXTRACTED from source, OBSERVED from runtime, or both (discoveredVia)',
+  })
 }
 
 export const navigationTools = [
@@ -869,6 +938,17 @@ export const navigationTools = [
       project: projectField,
     },
     build: (ctx) => async (input) => getGraphDiff(ctx.client, { ...input, project: ctx.projectFor(input) }),
+  }),
+  defineTool({
+    name: 'list_nodes',
+    description:
+      "What's in this system? List the graph's services (or the nodes of another kind) with how each was found, EXTRACTED from source, OBSERVED at runtime, or both, and how many nodes of every kind the graph holds. The whole list, not a search: use it for \"what services does this project have\" before semantic_search or blast radius.",
+    schema: {
+      kind: NodeTypeSchema.optional().describe('The node type to list: ServiceNode (the default), DatabaseNode, RouteNode, InfraNode, FileNode, and the rest.'),
+      limit: z.number().int().positive().max(500).optional().describe('Most nodes to list (default 100). The count is always the full one.'),
+      project: projectField,
+    },
+    build: (ctx) => async (input) => listNodes(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
   defineTool({
     name: 'get_recent_stale_edges',

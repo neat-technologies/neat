@@ -17,13 +17,17 @@ import os from 'node:os'
 import path from 'node:path'
 import { discoverServices } from '../extract/services.js'
 import { findProjectRoot, readProjectBinding, readProjectIdentity } from '../project-identity.js'
-import { applyInstallersOver, type ApplyInstallersTally, type ApplyLogger } from './apply.js'
+import { applyInstallersOver, planOptionsOver, type ApplyInstallersTally, type ApplyLogger } from './apply.js'
 import { goAttachMessage } from './go.js'
-import { isEmptyPlan, pickInstaller, renderPatch, type PatchSection } from './index.js'
+import { isEmptyPlan, pickInstaller, renderPatch, unservedReason, type PatchSection } from './index.js'
+import { startPathNextSteps } from './node-start-path.js'
+import { followUpInstallFor } from './python.js'
 import {
   detectPackageManager,
   lockfilesIn,
+  runCommand,
   runPackageManagerInstall,
+  type CommandResult,
   type PackageManagerCommand,
   type PackageManagerInvocation,
 } from './package-manager.js'
@@ -96,6 +100,14 @@ export interface AttachInstruction {
   command: string
 }
 
+// A Python project's own lock tool (`uv lock`, `poetry lock`), which the
+// installer runs between the manifest edit and the start edits (ADR-322).
+export interface AttachLock {
+  cwd: string
+  argv: string[]
+  lockfile: string
+}
+
 export interface AttachPlan extends AttachTarget {
   planId: string
   services: AttachServicePlan[]
@@ -105,16 +117,24 @@ export interface AttachPlan extends AttachTarget {
   patch: string
   // Package-manager runs the apply would make, one per lockfile root.
   installs: PackageManagerCommand[]
+  // Python lock runs the apply would make.
+  locks: AttachLock[]
+  // What the installers want said and will not fix themselves, such as an
+  // older `.env.neat` they keep.
+  warnings: string[]
   // Commands the apply names and never runs.
   instructions: AttachInstruction[]
   // Services the installers plan no change for: already attached, or a shape
-  // the installer does not plan (a Python project with only pyproject.toml).
+  // the installer does not plan.
   unchanged: string[]
 }
 
 function isSkipped(plan: InstallPlan): string | undefined {
   if (plan.libOnly) return 'no resolvable entry point (lib-only)'
   if (plan.runtimeKind) return `${plan.runtimeKind} runtime; the installer leaves it to your own OTel setup`
+  // An installer that would write nothing says why on the plan itself.
+  if (plan.unserved && plan.unserved.length > 0) return plan.unserved.map(unservedReason).join(' ')
+  if (plan.startUnplaced) return 'no start command NEAT can put the preload on; the plan names each one and why'
   if (plan.attach === 'go-ebpf') return 'Go is attached at runtime by eBPF; only .env.neat is written'
   return undefined
 }
@@ -132,7 +152,7 @@ async function filesOf(plan: InstallPlan): Promise<AttachFileChange[]> {
   const add = async (file: string): Promise<void> => {
     out.push({ path: file, action: (await fileExists(file)) ? 'modify' : 'create' })
   }
-  if (plan.libOnly || plan.runtimeKind) return out
+  if (plan.libOnly || plan.runtimeKind || plan.startUnplaced || (plan.unserved?.length ?? 0) > 0) return out
   for (const dep of plan.dependencyEdits) await add(dep.file)
   for (const edit of plan.entrypointEdits) await add(edit.file)
   for (const gen of plan.generatedFiles ?? []) {
@@ -141,6 +161,10 @@ async function filesOf(plan: InstallPlan): Promise<AttachFileChange[]> {
     await add(gen.file)
   }
   if (plan.nextConfigEdit) await add(plan.nextConfigEdit.file)
+  // ADR-322, ADR-335: the start commands and framework hooks, and the service
+  // map a start without a name of its own is read from.
+  for (const edit of plan.startPath?.edits ?? []) await add(edit.file)
+  if (plan.serviceNameEntry) await add(plan.serviceNameEntry.file)
   const seen = new Set<string>()
   return out.filter((f) => (seen.has(f.path) ? false : (seen.add(f.path), true)))
 }
@@ -149,7 +173,6 @@ const NATIVE_INSTALL: Record<string, string> = {
   Gemfile: 'bundle install',
   'composer.json': 'composer install',
   'go.mod': 'go mod tidy',
-  'requirements.txt': 'pip install -r requirements.txt',
 }
 
 async function sha256OfFile(p: string): Promise<string | null> {
@@ -172,17 +195,30 @@ export async function planAttach(target: AttachTarget): Promise<AttachPlan> {
   const installs = new Map<string, PackageManagerCommand>()
   const instructions: AttachInstruction[] = []
   const unchanged: string[] = []
+  const locks = new Map<string, AttachLock>()
+  const warnings: string[] = []
+  const planOptions = planOptionsOver(services, target.project, { repoRoot: target.root })
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
-    const plan = await installer.plan(svc.dir, { project: target.project })
+    const plan = await installer.plan(svc.dir, planOptions(svc))
+    warnings.push(...(plan.warnings ?? []))
     if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {
       unchanged.push(svc.dir)
       continue
     }
-    sections.push({ installer: installer.name, plan })
-    const reason = isSkipped(plan)
     const files = await filesOf(plan)
+    const lock = plan.lockCommand
+    // Already attached: every start it has carries the preload, and nothing is left to write.
+    const leftAlone = (plan.unplaced?.length ?? 0) + (plan.startPath?.unplaced.length ?? 0)
+    if (files.length === 0 && !lock && !isSkipped(plan) && leftAlone === 0) {
+      unchanged.push(svc.dir)
+      continue
+    }
+    sections.push({ installer: installer.name, plan })
+    const reason =
+      isSkipped(plan) ?? (files.length === 0 && !lock ? 'nothing to write; the plan names each start left alone and why' : undefined)
+    if (lock && !reason) locks.set(lock.lockfile, { cwd: lock.cwd, argv: [...lock.argv], lockfile: lock.lockfile })
     planned.push({
       installer: installer.name,
       language: plan.language,
@@ -200,8 +236,9 @@ export async function planAttach(target: AttachTarget): Promise<AttachPlan> {
         const cmd = await detectPackageManager(svc.dir)
         const key = `${cmd.pm}:${cmd.cwd}`
         if (!installs.has(key)) installs.set(key, cmd)
-      } else if (NATIVE_INSTALL[manifest]) {
-        instructions.push({ dir: path.dirname(plan.dependencyEdits[0]!.file), command: NATIVE_INSTALL[manifest]! })
+      } else {
+        const command = plan.language === 'python' ? followUpInstallFor(plan) : NATIVE_INSTALL[manifest]
+        if (command) instructions.push({ dir: path.dirname(plan.dependencyEdits[0]!.file), command })
       }
     }
   }
@@ -218,6 +255,9 @@ export async function planAttach(target: AttachTarget): Promise<AttachPlan> {
   for (const f of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
     fileStates.push([f.path, await sha256OfFile(f.path)])
   }
+  for (const l of [...locks.values()].sort((a, b) => a.lockfile.localeCompare(b.lockfile))) {
+    fileStates.push([l.lockfile, await sha256OfFile(l.lockfile)])
+  }
   const planId = createHash('sha256')
     .update(JSON.stringify({ root: target.root, project: target.project, plans: sections, fileStates }))
     .digest('hex')
@@ -229,6 +269,8 @@ export async function planAttach(target: AttachTarget): Promise<AttachPlan> {
     files,
     patch: renderPatch(sections),
     installs: [...installs.values()],
+    locks: [...locks.values()],
+    warnings,
     instructions,
     unchanged,
   }
@@ -264,6 +306,10 @@ export interface AttachRecord {
   // Directories the apply created (a generated initializer's parent), deepest last.
   createdDirs: string[]
   installs: RecordedInstall[]
+  // The Python lock runs, each with its lockfile's sha256 before the apply, so
+  // a rollback can say whether re-locking brought it back. Absent on a record
+  // written before the installers ran a lock.
+  locks?: Array<AttachLock & { before: string | null }>
   rolledBackAt?: string
 }
 
@@ -337,6 +383,8 @@ export type ApplyAttachResult =
       recordPath: string
       written: string[]
       tally?: ApplyInstallersTally
+      // How to start the Node services so the attach is loaded (ADR-322).
+      nextSteps: string[]
       error?: string
     }
 
@@ -353,7 +401,7 @@ export async function applyAttach(
   const plan = await planAttach(target)
   if (plan.planId !== planId) return { status: 'stale', plan }
   const toInstrument = plan.services.filter((s) => s.status === 'instrument')
-  if (toInstrument.length === 0 || plan.files.length === 0) return { status: 'nothing', plan }
+  if (toInstrument.length === 0 || (plan.files.length === 0 && plan.locks.length === 0)) return { status: 'nothing', plan }
 
   // The record never holds .env contents; the installers never overwrite an
   // existing .env.neat, so a pre-existing .env file in the plan is not ours to touch.
@@ -374,6 +422,8 @@ export async function applyAttach(
   for (const cmd of plan.installs) {
     installs.push({ pm: cmd.pm, cwd: cmd.cwd, args: cmd.args, lockfilesBefore: await lockfilesIn(cmd.cwd) })
   }
+  const locks: NonNullable<AttachRecord['locks']> = []
+  for (const l of plan.locks) locks.push({ ...l, before: await sha256OfFile(l.lockfile) })
   const record: AttachRecord = {
     version: 1,
     applyId: `att_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`,
@@ -385,14 +435,19 @@ export async function applyAttach(
     files,
     createdDirs,
     installs,
+    locks,
   }
   const recordPath = await writeRecord(record)
 
-  const services = (await discoverServices(target.root)).filter((s) => toInstrument.some((t) => t.serviceDir === s.dir))
+  // Every service, as the dry-run planned them: a plan can name its neighbours
+  // (an Nx target, the shared service map), and the installers write nothing
+  // for the ones shown as skipped.
+  const services = await discoverServices(target.root)
   let tally: ApplyInstallersTally | undefined
   let error: string | undefined
   try {
     tally = await applyInstallersOver(services, target.project, {
+      repoRoot: target.root,
       ...(options.log ? { log: options.log } : {}),
       ...(options.runInstall ? { runInstall: options.runInstall } : {}),
       ...(options.resolveManager ? { resolveManager: options.resolveManager } : {}),
@@ -402,6 +457,11 @@ export async function applyAttach(
   }
   for (const f of record.files) f.after = await sha256OfFile(f.path)
   const written = record.files.filter((f) => f.after !== (f.before ? createHash('sha256').update(Buffer.from(f.before, 'base64')).digest('hex') : null)).map((f) => f.path)
+  // An installer that fails restores its own files and is counted, not thrown.
+  // With nothing written by any service, the whole apply failed.
+  if (!error && tally && tally.failed > 0 && tally.instrumented === 0 && tally.goAttach === 0) {
+    error = `${tally.failed} service${tally.failed === 1 ? '' : 's'} could not be attached`
+  }
   record.status = error ? 'failed' : 'applied'
   await writeRecord(record)
   if (error) {
@@ -410,9 +470,17 @@ export async function applyAttach(
     record.status = 'rolled-back'
     record.rolledBackAt = new Date().toISOString()
     await writeRecord(record)
-    return { status: 'failed', plan, applyId: record.applyId, recordPath, written: [], error }
+    return { status: 'failed', plan, applyId: record.applyId, recordPath, written: [], nextSteps: [], error }
   }
-  return { status: 'applied', plan, applyId: record.applyId, recordPath, written, ...(tally ? { tally } : {}) }
+  return {
+    status: 'applied',
+    plan,
+    applyId: record.applyId,
+    recordPath,
+    written,
+    nextSteps: tally && tally.startPaths.length > 0 ? startPathNextSteps(tally.startPaths).map((l) => l.replace(/^ {6}/, '')) : [],
+    ...(tally ? { tally } : {}),
+  }
 }
 
 // ── Rollback ──────────────────────────────────────────────────────────
@@ -449,6 +517,14 @@ async function removeEmptyDirs(dir: string): Promise<void> {
 export interface RollbackAttachOptions {
   applyId?: string
   runInstall?: (cmd: PackageManagerCommand) => Promise<PackageManagerInvocation>
+  runLock?: (argv: readonly string[], cwd: string) => Promise<CommandResult>
+}
+
+export interface RollbackLock extends AttachLock {
+  exitCode: number
+  stderr: string
+  // Whether the lockfile is byte-identical to the one before the apply.
+  restored: boolean
 }
 
 export type RollbackAttachResult =
@@ -460,6 +536,7 @@ export type RollbackAttachResult =
       restored: string[]
       removed: string[]
       installs: PackageManagerInvocation[]
+      locks: RollbackLock[]
       // Lockfiles the apply's install created where none existed. NEAT never
       // writes or removes a lockfile, so these are named for the developer.
       lockfilesCreated: string[]
@@ -495,8 +572,16 @@ export async function rollbackAttach(root: string, options: RollbackAttachOption
     // it again, and NEAT never removes a lockfile (ADR-046), so name it instead.
     for (const lf of await lockfilesIn(inst.cwd)) lockfilesCreated.push(path.join(inst.cwd, lf))
   }
+  // The same rule for Python: the project's own tool re-locks the restored
+  // manifest, and the answer says whether the lockfile came back to its bytes.
+  const runLock = options.runLock ?? runCommand
+  const locks: RollbackLock[] = []
+  for (const { before, ...lock } of record.locks ?? []) {
+    const res = await runLock(lock.argv, lock.cwd)
+    locks.push({ ...lock, exitCode: res.exitCode, stderr: res.stderr, restored: (await sha256OfFile(lock.lockfile)) === before })
+  }
   record.status = 'rolled-back'
   record.rolledBackAt = new Date().toISOString()
   await writeRecord(record)
-  return { status: 'rolled-back', applyId: record.applyId, restored, removed, installs, lockfilesCreated }
+  return { status: 'rolled-back', applyId: record.applyId, restored, removed, installs, locks, lockfilesCreated }
 }

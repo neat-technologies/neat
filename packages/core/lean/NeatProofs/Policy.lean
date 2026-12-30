@@ -2,9 +2,10 @@
 A change creates no new policy violation (ADR-281, target 2).
 
 The base graph and the head graph of a change are encoded over one numbering, with
-node types, the FrontierNode set, the dependency-node set and each node field as
-bitmasks. The rules are the policy rule types whose meaning is a property of the
-graph's shape: structural, provenance and ownership (docs/contracts/policies.md).
+node types, the FrontierNode set, the dependency-node set, the agent-session set and
+each node field as bitmasks. The rules are the policy rule types whose meaning is a
+property of the graph's shape: structural, provenance and ownership
+(docs/contracts/formal-proofs.md, sections 3 and 7).
 `spec*` says what a violation is, plainly, as `policy.ts` evaluates it. `check`
 decides "every violation in head was already a violation in base" with masks, and
 `check_sound` proves it implies the plain statement. Field-guard, blast-radius and
@@ -27,6 +28,8 @@ structure G where
   types : List (Nat × Nat)
   frontier : Nat
   dep : Nat
+  /-- Agent-session nodes (ADR-287). `policy.ts` leaves their edges out, so `spec*` does too. -/
+  session : Nat
   /-- `(field, mask of nodes carrying it non-empty)`. -/
   fields : List (Nat × Nat)
   edges : List PEdge
@@ -60,7 +63,8 @@ def specNode (g : G) : Rule → Nat → Bool
 def specEdge (g : G) : Rule → PEdge → Bool
   | .provenance kind target req, e =>
       g.edges.contains e && e.kind == kind && target.all (· == e.dst) &&
-        !mem g.dep e.src && !mem g.dep e.dst && !req.contains e.prov
+        !mem g.dep e.src && !mem g.dep e.dst && !mem g.session e.src && !mem g.session e.dst &&
+        !req.contains e.prov
   | _, _ => false
 
 /-! ### Deciding it fast -/
@@ -160,7 +164,7 @@ theorem check_sound (base head : G) (bound : Nat) (rules : List Rule)
       cases r with
       | provenance =>
         simp only [specEdge, Bool.and_eq_true, List.contains_iff_mem] at hv
-        exact hv.1.1.1.1.1
+        exact hv.1.1.1.1.1.1.1
       | _ => simp [specEdge] at hv
     rcases he e hmem with h1 | h1
     · rw [h1] at hv; contradiction

@@ -41,6 +41,7 @@ export function ensureGraphqlOperationNode(
     operationType: operationType.toLowerCase(),
     operationName,
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id
@@ -65,6 +66,7 @@ export function ensureGrpcMethodNode(
     rpcService,
     rpcMethod,
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id
@@ -90,6 +92,7 @@ export function ensureWebsocketChannelNode(
     service: serviceName,
     channel,
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id
@@ -127,10 +130,7 @@ export function ingestGraphqlOperationSpan(s: SpanIngest): void {
     targetId,
     ts,
     isError,
-    callSiteEvidence,
-    durationMs,
-    errorDetail,
-    s.env,
+    { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
   )
 }
 
@@ -165,10 +165,7 @@ export function ingestGrpcMethodSpan(s: SpanIngest): void {
     targetId,
     ts,
     isError,
-    callSiteEvidence,
-    durationMs,
-    errorDetail,
-    s.env,
+    { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
   )
 }
 
@@ -210,9 +207,6 @@ export function ingestWebsocketChannelSpan(s: SpanIngest): void {
     targetId,
     ts,
     isError,
-    callSiteEvidence,
-    durationMs,
-    errorDetail,
-    s.env,
+    { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
   )
 }

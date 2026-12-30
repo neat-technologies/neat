@@ -1,0 +1,48 @@
+openapi: 3.0.3
+info:
+  title: Users API
+  version: 1.0.0
+servers:
+  - url: http://localhost:3000/api
+paths:
+  /users/{id}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      operationId: getUser
+      responses:
+        '200':
+          $ref: '#/components/responses/User'
+        '404':
+          description: No such user
+    delete:
+      operationId: deleteUser
+      responses:
+        '204':
+          description: Deleted
+  /users:
+    post:
+      operationId: createUser
+      responses:
+        '201':
+          $ref: '#/components/responses/User'
+        4XX:
+          description: Bad request
+components:
+  parameters:
+    UserId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    User:
+      description: A user
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              id:
+                type: string

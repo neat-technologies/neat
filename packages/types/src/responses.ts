@@ -39,6 +39,9 @@ export type LogsResponse = z.infer<typeof LogsResponseSchema>
 
 export const PoliciesViolationsResponseSchema = z.object({
   violations: z.array(PolicyViolationSchema),
+  // When the current violations were evaluated (ADR-297). Absent on the ledger read
+  // (`?history=1`), which is history rather than an evaluation.
+  evaluatedAt: z.string().datetime().optional(),
 })
 export type PoliciesViolationsResponse = z.infer<typeof PoliciesViolationsResponseSchema>
 
@@ -72,8 +75,49 @@ export const ExtractionCoverageSchema = z.object({
   // Up to a bounded sample of the files that failed to parse this pass.
   files: z.array(z.string()),
   updatedAt: z.string(),
+  // Route mount prefixes the pass could not resolve statically (#2270): the
+  // routes under them keep a shorter template and won't fuse with their spans.
+  // Absent when there are none. `items` is a bounded sample; `count` is exact.
+  unresolvedRoutePrefixes: z
+    .object({
+      count: z.number().int().nonnegative(),
+      items: z.array(
+        z.object({
+          service: z.string(),
+          file: z.string(),
+          line: z.number().int(),
+          expression: z.string(),
+          reason: z.string(),
+        }),
+      ),
+    })
+    .optional(),
 })
 export type ExtractionCoverage = z.infer<typeof ExtractionCoverageSchema>
+
+// A graph's size as one breakdown (#2327, rest-api.md): every surface reports the
+// same parts, so the same project gives the same numbers everywhere. The parts
+// don't overlap; agent-session nodes are in none of them, so they need not sum to
+// nodeCount, which stays the whole graph.
+export const GraphSizeSchema = z.object({
+  // First-party nodes, extracted from the repo (and anything extraction also saw).
+  yourCode: z.number().int().nonnegative(),
+  // The dependency layer: lockfile packages and the code read from matched ones.
+  dependencyCode: z.number().int().nonnegative(),
+  // Nodes known only from runtime evidence, with no EXTRACTED edge.
+  runtime: z.number().int().nonnegative(),
+  // True until the dependency-code loop's first pass for the project finishes.
+  dependencyCodeReading: z.boolean(),
+})
+export type GraphSize = z.infer<typeof GraphSizeSchema>
+
+const countText = (v: number): string => v.toLocaleString('en-US')
+
+/** A graph's size in one line, the same wording on every surface (#2327). */
+export function formatGraphSize(size: GraphSize): string {
+  const dep = `dependency code ${countText(size.dependencyCode)}${size.dependencyCodeReading ? ' (still reading)' : ''}`
+  return `your code ${countText(size.yourCode)} nodes · ${dep} · seen at runtime ${countText(size.runtime)}`
+}
 
 export const HealthResponseSchema = z
   .object({
@@ -82,6 +126,8 @@ export const HealthResponseSchema = z
     uptimeMs: z.number().int().nonnegative(),
     // Present when the most recent extraction pass recorded its coverage (#883).
     coverage: ExtractionCoverageSchema.optional(),
+    // The graph's size as the shared breakdown (#2327).
+    size: GraphSizeSchema.optional(),
   })
   .passthrough()
 export type HealthResponse = z.infer<typeof HealthResponseSchema>
@@ -100,6 +146,7 @@ export const DaemonHealthResponseSchema = z
         name: z.string(),
         nodeCount: z.number().int().nonnegative(),
         edgeCount: z.number().int().nonnegative(),
+        size: GraphSizeSchema.optional(),
       }).passthrough(),
     ),
   })
@@ -160,6 +207,9 @@ export const ConnectorStatusSchema = z.object({
   lastOutcome: z.enum(['ok', 'error']).nullable(),
   lastError: z.string().nullable(),
   signalsLastPoll: z.number().int().nonnegative(),
+  // A successful tick that could read only part of what it reads (Google Play's releases when its vitals still
+  // came back, connectors.md §8): short and secret-free like `lastError`. Optional growth; absent otherwise.
+  lastWarning: z.string().nullable().optional(),
 })
 export type ConnectorStatus = z.infer<typeof ConnectorStatusSchema>
 
@@ -175,8 +225,28 @@ export const ConnectorStatusEntrySchema = z.object({
 })
 export type ConnectorStatusEntry = z.infer<typeof ConnectorStatusEntrySchema>
 
+// A connector a hosted daemon runs for one of the connections the control plane
+// brokers (connectors.md §8.2, #2105). `provider` is the control plane's
+// connection (`gcp`), `connector` the connector it drives (`cloud-run`), or the
+// provider itself when it drives one. A push drain never goes `stale`. No
+// credential, project ref or account label rides here.
+export const HostedConnectorStatusEntrySchema = z.object({
+  provider: z.string(),
+  connector: z.string(),
+  kind: z.enum(['pull', 'push']),
+  // Which of the provider's connections drives it, and that connection's environment (connectors.md §3c). Absent
+  // from a control plane that lists neither. Optional growth.
+  connectionId: z.string().optional(),
+  environment: z.string().optional(),
+  status: ConnectorStatusSchema,
+})
+export type HostedConnectorStatusEntry = z.infer<typeof HostedConnectorStatusEntrySchema>
+
 export const ConnectorsStatusResponseSchema = z.object({
   connectors: z.array(ConnectorStatusEntrySchema),
+  // Always sent, empty on a local daemon; optional so an answer from a daemon
+  // older than #2105 still parses.
+  hosted: z.array(HostedConnectorStatusEntrySchema).optional(),
 })
 export type ConnectorsStatusResponse = z.infer<typeof ConnectorsStatusResponseSchema>
 

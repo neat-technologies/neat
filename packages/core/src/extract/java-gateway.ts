@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parseAllDocuments, isMap, isSeq, isScalar, type Node as YamlNode } from 'yaml'
+import { parseAllYamlDocuments, isMap, isSeq, isScalar, type Node as YamlNode } from '../safe-parse.js'
 import type { GraphEdge, RouteNode } from '@neat.is/types'
 import {
   EdgeType,
@@ -17,6 +17,7 @@ import { resolveEnvVar } from './databases/shared.js'
 import { buildServiceHostIndex, ensureFileNode, snippet, toPosix } from './calls/shared.js'
 import { upsertRouteNode } from './route-node.js'
 import { declared } from './declare.js'
+import { closedSpans, lineAt } from './linear-scan.js'
 
 // Spring Cloud Gateway routes — config as a source. A gateway service declares
 // its whole routing table in application.yml:
@@ -78,9 +79,6 @@ function scalarString(node: unknown): string | undefined {
   return isScalar(node) && node.value !== null && node.value !== undefined ? String(node.value) : undefined
 }
 
-function lineAt(text: string, offset: number): number {
-  return text.slice(0, offset).split('\n').length
-}
 
 // A predicate as (name, values): `Path=/a/**,/b/**` or the expanded map form.
 function predicate(node: unknown): { name: string; values: string[]; offset: number } | null {
@@ -115,14 +113,14 @@ function predicate(node: unknown): { name: string; values: string[]; offset: num
 async function resolvePlaceholders(serviceDir: string, value: string): Promise<string | null> {
   let out = ''
   let last = 0
-  const re = /\$\{([^}:]+)(?::([^}]*))?\}/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(value)) !== null) {
-    out += value.slice(last, m.index)
-    const resolved = (await resolveEnvVar(serviceDir, m[1]!)) ?? m[2]
+  for (const { body, start, end } of closedSpans(value, /\$\{(?=[^}:])/g, '}')) {
+    out += value.slice(last, start)
+    const colon = body.indexOf(':')
+    const fromEnv = await resolveEnvVar(serviceDir, colon === -1 ? body : body.slice(0, colon))
+    const resolved = fromEnv ?? (colon === -1 ? undefined : body.slice(colon + 1))
     if (resolved === undefined) return null
     out += resolved
-    last = m.index + m[0].length
+    last = end
   }
   return out + value.slice(last)
 }
@@ -136,7 +134,7 @@ function hostOf(uri: string): string | null {
 /** The Spring Cloud Gateway routes one application.yml declares (default profile). */
 export async function gatewayRoutesFromYaml(text: string, serviceDir: string): Promise<GatewayRoute[]> {
   const out: GatewayRoute[] = []
-  for (const doc of parseAllDocuments(text)) {
+  for (const doc of parseAllYamlDocuments(text)) {
     if (doc.errors.length > 0) continue
     const root = doc.contents
     if (mapGet(root, 'spring.config.activate.on-profile') !== undefined || mapGet(root, 'spring.profiles') !== undefined) {

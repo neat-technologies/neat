@@ -109,6 +109,42 @@ describe('route extraction + client↔route matching (ADR-119)', () => {
     expect(graph.hasNode(routeId('mount-aggregator', 'GET', '/health'))).toBe(true)
   })
 
+  it('composes a mount prefix past middleware between the path and the router', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, FIXTURES)
+
+    // `app.use('/api', requireAuth, usersRouter)`: Express hands every handler
+    // after the path the same mount, so the router is served under /api.
+    const getUser = routeId('mount-middleware', 'GET', '/api/users/:id')
+    expect(graph.hasNode(getUser)).toBe(true)
+    expect((graph.getNodeAttributes(getUser) as RouteNode).path).toBe('src/users-router.ts')
+    expect(graph.hasNode(routeId('mount-middleware', 'POST', '/api/users'))).toBe(true)
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/users/:id'))).toBe(false)
+    expect(graph.hasNode(routeId('mount-middleware', 'POST', '/users'))).toBe(false)
+
+    // `app.use('/v2', cors(), rateLimit, ordersRouter)`: a factory call and a
+    // local middleware in front of the router.
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/v2/orders'))).toBe(true)
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/orders'))).toBe(false)
+
+    // `app.use('/admin', adminRouter, notFound)`: router first, trailing
+    // middleware after. Composed before this change; the id must not move.
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/admin/stats'))).toBe(true)
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/stats'))).toBe(false)
+
+    // The app's own route stays at root.
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/health'))).toBe(true)
+
+    // A client calling the served path now lands on the route, not on nothing.
+    const client = fileId('mount-middleware-client', 'index.js')
+    expect(graph.hasEdge(extractedEdgeId(client, getUser, EdgeType.CALLS))).toBe(true)
+    expect(
+      graph.hasEdge(
+        extractedEdgeId(client, routeId('mount-middleware', 'GET', '/v2/orders'), EdgeType.CALLS),
+      ),
+    ).toBe(true)
+  })
+
   it('extracts Fastify routes (method call + fastify.route object form)', async () => {
     const graph = getGraph()
     await extractFromDirectory(graph, FIXTURES)
@@ -148,6 +184,41 @@ describe('route extraction + client↔route matching (ADR-119)', () => {
     const legacy = routeId('next-app', 'ALL', '/api/legacy/:id')
     expect(graph.hasNode(legacy)).toBe(true)
     expect((graph.getNodeAttributes(legacy) as RouteNode).framework).toBe('next')
+  })
+
+  it('reads a Next.js handler through TypeScript syntax, and one exported under method names (neat#2368)', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, FIXTURES)
+
+    // A `.ts` route file is parsed as TypeScript: a return type and an `as` cast no longer hide the handler.
+    const invoice = routeId('next-app', 'GET', '/invoices/:invoiceId')
+    expect(graph.hasNode(invoice)).toBe(true)
+    expect((graph.getNodeAttributes(invoice) as RouteNode).line).toBe(3)
+    // `export { answer as GET, answer as POST }`: the exported names are the methods.
+    expect(graph.hasNode(routeId('next-app', 'GET', '/proxy/:segments'))).toBe(true)
+    expect(graph.hasNode(routeId('next-app', 'POST', '/proxy/:segments'))).toBe(true)
+    expect(graph.hasNode(routeId('next-app', 'DELETE', '/proxy/:segments'))).toBe(false)
+    // A type-only export serves nothing: only the value export is a route.
+    expect(graph.hasNode(routeId('next-app', 'POST', '/webhooks'))).toBe(true)
+    expect(graph.hasNode(routeId('next-app', 'GET', '/webhooks'))).toBe(false)
+    expect(graph.hasNode(routeId('next-app', 'HEAD', '/webhooks'))).toBe(false)
+  })
+
+  it('reads Fastify routes written with TypeScript casts as the literal inside (neat#2368)', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, FIXTURES)
+    for (const [method, template] of [
+      ['GET', '/typed/:id'],
+      ['GET', '/as-const'],
+      ['POST', '/as-options'],
+      ['PUT', '/as-options'],
+      ['DELETE', '/satisfies'],
+      ['POST', '/literal-as-const'],
+    ] as const) {
+      expect(graph.hasNode(routeId('fastify-server', method, template)), `${method} ${template}`).toBe(true)
+    }
+    // `method: 'GET' as const` is GET, never the method-agnostic ALL.
+    expect(graph.hasNode(routeId('fastify-server', 'ALL', '/as-const'))).toBe(false)
   })
 
   it('extracts FastAPI routes with in-file APIRouter prefix composition (Python)', async () => {

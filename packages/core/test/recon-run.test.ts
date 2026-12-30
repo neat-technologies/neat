@@ -5,6 +5,7 @@ import {
   ReconSetupError,
   TransportError,
   isFinished,
+  readHostedSubjectRun,
   readReconRun,
   reconTarget,
   startReconRun,
@@ -79,6 +80,34 @@ describe('verdicts', () => {
     expect(unknown.conditions[1]).toEqual({ name: 'c1', status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' })
   })
 
+  it('keeps coverage.empty on a pass that checked nothing, local and hosted, and nowhere else (neat-infra#757)', () => {
+    const local = viewOfGateRun({
+      verdict: {
+        conditions: [
+          { name: 'ui', status: 'pass', detail: 'no pages to visit', coverage: { note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' } },
+          { name: 'routes', status: 'pass', detail: 'called 3 routes', coverage: { note: 'routes called', covered: 3, total: 3 } },
+        ],
+        findings: [],
+        passed: true,
+      },
+    })
+    expect(local.conditions).toEqual([
+      { name: 'ui', status: 'pass', source: 'oracle', empty: 'nothing-to-check' },
+      { name: 'routes', status: 'pass', source: 'oracle' },
+    ])
+    const hosted = viewOfHostedRun({
+      id: 'run_2',
+      status: 'completed',
+      verdict: 'passed',
+      conditions: [
+        { name: 'recon-observed-breaks', status: 'pass', source: 'oracle', coverage: { note: 'x', empty: 'no-production-graph' } },
+        { name: 'steps', status: 'unknown', source: 'oracle', coverage: { note: 'x', empty: 'nothing-to-check' } },
+        { name: 'cases', status: 'pass', source: 'oracle', coverage: { note: 'x', empty: 'made-up' } },
+      ],
+    } as never)
+    expect(hosted.conditions.map((c) => c.empty)).toEqual(['no-production-graph', undefined, undefined])
+  })
+
   it("maps K1's run, and keeps only the fields the view carries", () => {
     const v = viewOfHostedRun({
       id: 'run_1',
@@ -150,6 +179,68 @@ describe('startReconRun and readReconRun, hosted', () => {
     const several = fakeFetch(() => ({ status: 200, body: { projects: [{ id: 'a' }, { id: 'b' }] } }))
     await expect(readReconRun(hosted(), undefined, { fetchImpl: several.fetchImpl })).rejects.toBeInstanceOf(ReconSetupError)
     await expect(readReconRun({ kind: 'hosted', via: 'binding', creds: null })).rejects.toBeInstanceOf(ReconSetupError)
+  })
+
+  it('a personal key with no NEAT_CP_PROJECT_ID, on a hosted binding, still finds its project through GET /me', async () => {
+    // The binding's own id (.neat/project.json) is NEAT's ULID, not the control plane's prj_ id, so it is never sent.
+    const target = reconTarget({ NEAT_API_KEY: 'neat_pat_x', NEAT_CP_URL: CP }, { binding: 'hosted' })
+    expect(target).toEqual({ kind: 'hosted', via: 'credentials', creds: { cpUrl: CP, apiKey: 'neat_pat_x' } })
+    const { calls, fetchImpl } = fakeFetch((url) => (url.endsWith('/me') ? { status: 200, body: { projects: [{ id: 'prj_0123456789abcdef0123' }] } } : { status: 200, body: { id: 'rcn_1', status: 'queued' } }))
+    await readReconRun(target, 'rcn_1', { fetchImpl })
+    expect(calls.map((c) => c.url)).toEqual([`${CP}/me`, `${CP}/me/projects/prj_0123456789abcdef0123/recon/runs/rcn_1`])
+  })
+
+  it('says to set NEAT_CP_PROJECT_ID when the key cannot list projects (a project key)', async () => {
+    const { fetchImpl } = fakeFetch(() => ({ status: 403, body: { error: 'a project key reaches only ...' } }))
+    const err = await readReconRun(hosted(), 'run_1', { fetchImpl }).catch((e) => e)
+    expect(err).toBeInstanceOf(ReconSetupError)
+    expect(err.message).toContain('NEAT_CP_PROJECT_ID')
+  })
+
+  it("reads the subject's run through the verdict route when a project key can't list runs (recon-runs rule 12)", async () => {
+    const { calls, fetchImpl } = fakeFetch((url) => {
+      if (url === `${CP}/me/projects/p1/recon`) return { status: 403, body: { error: 'refused' } }
+      if (url.startsWith(`${CP}/me/projects/p1/recon/verdict?`)) return { status: 200, body: { verdict: 'failed', blocks: true, runId: 'rcn_1' } }
+      if (url === `${CP}/me/projects/p1/recon/runs/rcn_1`) return { status: 200, body: { id: 'rcn_1', status: 'completed', verdict: 'failed', conditions: [] } }
+      return { status: 500 }
+    })
+    const v = await readReconRun(hosted('p1'), undefined, { fetchImpl }, { subject })
+    expect(v).toMatchObject({ runId: 'rcn_1', verdict: 'failed', blocks: true })
+    const q = new URL(calls[1]!.url).searchParams
+    expect(Object.fromEntries(q)).toEqual({ owner: 'acme', name: 'shop', commit: SHA, scope: 'blast-radius' })
+
+    // No run for the subject yet: none, never a pass.
+    const none = fakeFetch((url) => (url.endsWith('/recon') ? { status: 403 } : { status: 200, body: { verdict: 'none', blocks: true } }))
+    expect(await readReconRun(hosted('p1'), undefined, { fetchImpl: none.fetchImpl }, { subject })).toBeNull()
+
+    // No subject either: a set-up error that says what to pass.
+    const bare = fakeFetch(() => ({ status: 403 }))
+    const err = await readReconRun(hosted('p1'), undefined, { fetchImpl: bare.fetchImpl }).catch((e) => e)
+    expect(err).toBeInstanceOf(ReconSetupError)
+    expect(err.message).toContain('run id')
+  })
+
+  it("reads one subject's hosted run, never the newest, and tells no run from no answer (cli-surface.md, the ship gate)", async () => {
+    const target = hosted('p1') as Extract<ReconTarget, { kind: 'hosted' }>
+    const { calls, fetchImpl } = fakeFetch((url) => {
+      if (url.startsWith(`${CP}/me/projects/p1/recon/verdict?`)) return { status: 200, body: { verdict: 'failed', blocks: true, runId: 'rcn_1' } }
+      if (url === `${CP}/me/projects/p1/recon/runs/rcn_1`) return { status: 200, body: { id: 'rcn_1', commit: SHA, status: 'completed', verdict: 'failed', conditions: [] } }
+      return { status: 500 }
+    })
+    expect(await readHostedSubjectRun(target, subject, 'full', { fetchImpl })).toMatchObject({ run: { runId: 'rcn_1', verdict: 'failed' } })
+    expect(calls.map((c) => c.url.split('?')[0])).toEqual([`${CP}/me/projects/p1/recon/verdict`, `${CP}/me/projects/p1/recon/runs/rcn_1`])
+    expect(new URL(calls[0]!.url).searchParams.get('scope')).toBe('full')
+
+    const none = fakeFetch(() => ({ status: 200, body: { verdict: 'none', blocks: true } }))
+    expect(await readHostedSubjectRun(target, subject, 'blast-radius', { fetchImpl: none.fetchImpl })).toEqual({ run: null })
+    const noRoute = fakeFetch(() => ({ status: 404, body: { message: 'Route GET:/me/projects/p1/recon/verdict not found' } }))
+    expect(await readHostedSubjectRun(target, subject, 'blast-radius', { fetchImpl: noRoute.fetchImpl })).toEqual({ unavailable: [] })
+    const down = fakeFetch(() => ({ status: 503, body: { capabilities: { blockers: ['no runner'] } } }))
+    expect(await readHostedSubjectRun(target, subject, 'blast-radius', { fetchImpl: down.fetchImpl })).toEqual({ unavailable: ['no runner'] })
+    // A 404 for this repository (not a missing route) is a refusal, never "no run".
+    const unbound = fakeFetch(() => ({ status: 404, body: { error: 'repository not bound' } }))
+    await expect(readHostedSubjectRun(target, subject, 'blast-radius', { fetchImpl: unbound.fetchImpl })).rejects.toBeInstanceOf(HttpError)
+    await expect(readHostedSubjectRun(target, { ...subject, owner: null, name: null }, 'blast-radius', { fetchImpl })).rejects.toBeInstanceOf(ReconSetupError)
   })
 
   it('needs a GitHub repository and a full commit to start', async () => {

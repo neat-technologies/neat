@@ -1,6 +1,8 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { minimatch } from 'minimatch'
+import { recordRefusedPatterns } from './errors.js'
+import { globMatcher, RefusedPatternError } from './repo-globs.js'
+import { displayPath } from './scan-guard.js'
 import { exists, readJson } from './shared.js'
 
 export interface CodeownersRule {
@@ -26,7 +28,7 @@ export async function loadCodeowners(scanPath: string): Promise<CodeownersFile |
   for (const file of candidates) {
     if (await exists(file)) {
       const raw = await fs.readFile(file, 'utf8')
-      return parseCodeowners(raw)
+      return readable(parseCodeowners(raw), file)
     }
   }
   return null
@@ -41,6 +43,23 @@ function parseCodeowners(raw: string): CodeownersFile {
     if (!match) continue
     rules.push({ pattern: match[1]!, owners: match[2]!.trim() })
   }
+  return { rules }
+}
+
+// The rules whose pattern can be read. The others are reported.
+function readable(codeowners: CodeownersFile, file: string): CodeownersFile {
+  const refused: RefusedPatternError[] = []
+  const rules = codeowners.rules.filter((rule) => {
+    try {
+      matchesPattern(rule.pattern, '')
+      return true
+    } catch (err) {
+      if (!(err instanceof RefusedPatternError)) throw err
+      refused.push(err)
+      return false
+    }
+  })
+  recordRefusedPatterns(displayPath(file), refused)
   return { rules }
 }
 
@@ -61,9 +80,9 @@ function matchesPattern(rawPattern: string, repoPath: string): boolean {
   if (pattern === '**' || pattern === '') return true
   // Trailing slash means "everything in this directory".
   if (pattern.endsWith('/')) pattern = pattern + '**'
-  if (minimatch(repoPath, pattern, { dot: true })) return true
+  if (globMatcher(pattern, { dot: true })(repoPath)) return true
   // A pattern that names a directory should match files beneath it too.
-  if (!pattern.includes('*') && minimatch(repoPath, pattern + '/**', { dot: true })) return true
+  if (!pattern.includes('*') && globMatcher(pattern + '/**', { dot: true })(repoPath)) return true
   return false
 }
 

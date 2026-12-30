@@ -25,6 +25,16 @@ export const RECON_UNWARNABLE_CONDITIONS: readonly string[] = [
   'stated-conditions',
 ]
 
+/**
+ * A seed file's path: relative to the repository root, segments of letters, digits, dots, dashes
+ * and underscores, no `.` or `..` segment, ending in `.sql`.
+ */
+export const ReconSeedPathSchema = z
+  .string()
+  .max(200)
+  .regex(/^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.sql$/)
+  .refine((p) => !p.split('/').some((seg) => seg === '.' || seg === '..'), { message: 'no . or .. segment' })
+
 export const ReconSuiteSchema = z
   .object({
     version: z.literal(1).optional(),
@@ -60,8 +70,15 @@ export const ReconSuiteSchema = z
         accounts: z.array(ReconNameSchema).optional(),
         seeds: z.array(ReconNameSchema).optional(),
         database: z.enum(['branch', 'seeded', 'staging']).optional(),
+        // The repo-relative path of one `.sql` file that fills a `seeded` database
+        // (sandbox-qa.md section 10). A path, never SQL.
+        seed: ReconSeedPathSchema.optional(),
       })
       .strict()
+      .refine((t) => t.seed === undefined || t.database === 'seeded', {
+        message: 'seed is only for database: seeded',
+        path: ['seed'],
+      })
       .optional(),
     autoMerge: z.object({ classes: z.array(GateChangeClassSchema) }).strict().optional(),
   })
@@ -83,7 +100,7 @@ export interface ResolvedReconSuite {
   platforms: string[]
   flows: { add: string[]; skip: string[]; deny: string[] }
   checks: Record<string, 'block' | 'warn'>
-  testData: { accounts: string[]; seeds: string[]; database?: 'branch' | 'seeded' | 'staging' }
+  testData: { accounts: string[]; seeds: string[]; database?: 'branch' | 'seeded' | 'staging'; seed?: string }
   autoMerge: { classes: z.infer<typeof GateChangeClassSchema>[] }
 }
 

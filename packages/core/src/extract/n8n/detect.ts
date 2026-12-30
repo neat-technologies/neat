@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { DiscoveredService } from '../shared.js'
+import { isTestOrFixturePath, type DiscoveredService } from '../shared.js'
 import { walkSourceFiles } from '../calls/shared.js'
 
 // Where n8n workflow exports can live (ADR-293 decision 12). There is no manifest
@@ -23,6 +23,15 @@ export interface WorkflowCandidate {
   relPath: string
 }
 
+/**
+ * Whether a workflow file is test material: a test path (`isTestPath`), or a file under a
+ * `test`, `tests`, `fixtures` or `__fixtures__` directory. Read on the path relative to its
+ * owner, so a scan rooted inside such a directory still reads what it holds.
+ */
+export function isWorkflowFixturePath(relPath: string): boolean {
+  return isTestOrFixturePath(relPath)
+}
+
 export async function findWorkflowCandidates(
   services: DiscoveredService[],
   scanPath: string,
@@ -33,7 +42,11 @@ export async function findWorkflowCandidates(
     const key = path.resolve(absPath)
     if (seen.has(key)) return
     seen.add(key)
-    out.push({ absPath, service, relPath: toPosix(path.relative(base, absPath)) })
+    const relPath = toPosix(path.relative(base, absPath))
+    // A workflow under a test or fixture directory is something a test reads, not one the
+    // repo runs (static-extraction.md): it would be judged, and fail, as if it were live.
+    if (isWorkflowFixturePath(relPath)) return
+    out.push({ absPath, service, relPath })
   }
 
   for (const service of services) {

@@ -10,10 +10,11 @@ import {
   grpcMethodId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { IGNORED_DIRS, isPythonVenvDir, isTestPath, type DiscoveredService } from './shared.js'
+import { IGNORED_DIRS, isPythonVenvDir, isTestOrFixturePath, type DiscoveredService } from './shared.js'
 import { recordExtractionError } from './errors.js'
 import { snippet, toPosix } from './calls/shared.js'
 import { declared } from './declare.js'
+import { lineAt } from './linear-scan.js'
 
 // gRPC `.proto` service/method extraction (ADR-123). gRPC used to engage only at
 // service grain — the client-stub detector in calls/grpc.ts maps a
@@ -50,13 +51,8 @@ export interface ExtractedGrpcMethod {
 // `rpc.service` as `<package>.<Service>`, so the package prefixes every service
 // name in the file. proto2/proto3 both use this single-line form.
 function packageOf(content: string): string | null {
-  const m = content.match(/^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/m)
+  const m = content.match(/^[^\S\r\n\u2028\u2029]*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/m)
   return m ? m[1]! : null
-}
-
-// The 1-indexed line an absolute character offset falls on.
-function lineAt(content: string, offset: number): number {
-  return content.slice(0, offset).split('\n').length
 }
 
 // Scan a `.proto` file's `service X { rpc M(Req) returns (Res); }` blocks and
@@ -84,6 +80,8 @@ export function grpcMethodsFromProto(content: string, fqPackage: string | null):
       else if (ch === '}') depth--
     }
     const body = content.slice(bodyStart, i - 1)
+    const signatureEnd = /[;{]/g
+    let end: number | undefined
     const rpcRe = /\brpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/g
     let rm: RegExpExecArray | null
     while ((rm = rpcRe.exec(body)) !== null) {
@@ -91,9 +89,11 @@ export function grpcMethodsFromProto(content: string, fqPackage: string | null):
       const line = lineAt(content, bodyStart + rm.index)
       // The signature runs to the `;` or `{` that ends the rpc; a `stream`
       // qualifier on either side makes it a streaming method (ADR-272).
-      const rest = body.slice(rm.index)
-      const end = rest.search(/[;{]/)
-      const streaming = /\bstream\b/.test(end === -1 ? rest : rest.slice(0, end))
+      if (end === undefined || end < rm.index) {
+        signatureEnd.lastIndex = rm.index
+        end = signatureEnd.exec(body)?.index ?? body.length
+      }
+      const streaming = /\bstream\b/.test(body.slice(rm.index, end))
       out.push({ rpcService, rpcMethod, line, ...(streaming ? { streaming: true } : {}) })
     }
     // Continue the outer scan past this service body.
@@ -230,7 +230,7 @@ export async function addGrpcMethods(
     for (const protoPath of protoPaths) {
       // ADR-065 #1 — test-scope exclusion. A `.proto` under a test tree isn't the
       // service's declared contract surface.
-      if (isTestPath(protoPath)) continue
+      if (isTestOrFixturePath(path.relative(service.dir, protoPath))) continue
       claimed.add(path.resolve(protoPath))
       await mintMethodsFromProto(
         graph,
@@ -253,7 +253,7 @@ export async function addGrpcMethods(
   // one id).
   const rootProtos = await walkProtoFiles(scanPath)
   for (const protoPath of rootProtos) {
-    if (isTestPath(protoPath)) continue
+    if (isTestOrFixturePath(path.relative(scanPath, protoPath))) continue
     if (claimed.has(path.resolve(protoPath))) continue
     await mintMethodsFromProto(
       graph,

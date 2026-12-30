@@ -8,13 +8,14 @@ import { buildApi } from './api.js'
 import { assertBindAuthority, readAuthEnv } from './auth.js'
 import { ensureCompatLoaded } from './compat.js'
 import { discoverServices, addServiceNodes } from './extract/services.js'
-import { isComposeFileName } from './extract/shared.js'
+import { isComposeFileName, isContainerFile } from './extract/shared.js'
 import { addServiceAliases } from './extract/aliases.js'
+import { withSharedManifests } from './extract/k8s-manifests.js'
 import { addFiles } from './extract/files.js'
 import { addSymbols } from './extract/symbols.js'
 import { addImports } from './extract/imports.js'
 import { extractFromDirectory } from './extract/index.js'
-import { addDependencies } from './extract/dependencies/index.js'
+import { addDependencies, hasN8nVersionEdges } from './extract/dependencies/index.js'
 import { addDependencyImports } from './extract/dependencies/imports-to-deps.js'
 import { addDatabasesAndCompat } from './extract/databases/index.js'
 import { addConfigNodes } from './extract/configs.js'
@@ -25,6 +26,9 @@ import { addCallEdges } from './extract/calls/index.js'
 import { addInfra } from './extract/infra/index.js'
 import { retireEdgesByFile } from './extract/retire.js'
 import { addN8nWorkflows } from './extract/n8n/index.js'
+import { discoverOpenApiSpecs } from './extract/openapi.js'
+import { isSpecFileName, mayBeSpecFile } from './openapi.js'
+import { discoveredSpecsUnder } from './spec-sources.js'
 import { countGraphDrops } from './extract/drop-count.js'
 import {
   makeErrorSpanWriter,
@@ -34,12 +38,7 @@ import {
 } from './ingest.js'
 import { reconcileFrontierSurfaces } from './hang-sensor.js'
 import { sessionSaltPath, trimSessionLedger } from './ingest/session-sequence.js'
-import {
-  evaluateAllPolicies,
-  loadPolicyFile,
-  PolicyViolationsLog,
-} from './policy.js'
-import type { Policy } from '@neat.is/types'
+import { startPolicyTriggers, type PolicyTriggersHandle } from './policy-triggers.js'
 import { buildOtelReceiver, listenSteppingOtlp } from './otel.js'
 import { startConnectorPolling } from './connectors/registry.js'
 import { startK8sSubstratePolling } from './connectors/kubernetes/index.js'
@@ -74,6 +73,11 @@ export type ExtractPhase =
   | 'calls'
   | 'infra'
   | 'dependencies'
+  // OpenAPI spec discovery (ADR-297): re-walks for specs into the policy-source
+  // state, then the policy loop reloads. Writes nothing to the graph.
+  | 'openapi'
+  // policy.json changed: no extractor runs, the policy loop reloads.
+  | 'policies'
 
 // Phase order mirrors extractFromDirectory (extract/index.ts). Load-bearing
 // ordering: symbols runs after files (the FileNodes it hangs SymbolNodes off
@@ -94,6 +98,8 @@ const ALL_PHASES: ExtractPhase[] = [
   'calls',
   'infra',
   'dependencies',
+  'openapi',
+  'policies',
 ]
 
 // Map a changed path to the phases that need re-running. Anything not matched
@@ -109,6 +115,7 @@ const ALL_PHASES: ExtractPhase[] = [
 //   .env / *.env.* / prisma / knex / ormconfig → databases + configs
 //   docker-compose / Dockerfile / *.tf / k8s yaml → infra + aliases
 //     (compose labels and Dockerfile labels feed alias discovery)
+//   docker-compose / Dockerfile → dependencies too (an n8n image tag is a version)
 //   *.js / *.ts / *.tsx / *.py / *.jsx / *.mjs / *.cjs → files + symbols +
 //     imports + routes + calls
 //     (a source edit can shift its IMPORTS, CALLS, SymbolNodes and RouteNodes;
@@ -128,6 +135,12 @@ const ALL_PHASES: ExtractPhase[] = [
 //   *.json but manifests and tool configs → n8n (ADR-293: any of them can be a
 //     workflow export. Retiring the edit's edges by file orphans the workflow
 //     and its steps, so the phase re-mints them from the file as it is now)
+//   policy.json at the scan root → policies alone (policy-schema.md: no
+//     extractor runs; the policy loop reloads)
+//   openapi.yaml / .yml / .json, or a file the discovered spec set holds →
+//     openapi alone (discovery re-runs, the policy loop reloads)
+//   any other *.yaml / *.yml / *.json but manifests and lockfiles → its phases
+//     plus openapi (an edit can make it a spec)
 // The manifests and lockfiles the dependency inventory resolves from
 // (extract/dependencies/index.ts). A change to one re-runs that phase.
 const DEPENDENCY_INVENTORY_FILES = new Set([
@@ -143,10 +156,17 @@ const DEPENDENCY_INVENTORY_FILES = new Set([
   'go.sum',
 ])
 
-export function classifyChange(relPath: string): Set<ExtractPhase> {
+export function classifyChange(relPath: string, specFiles?: ReadonlySet<string>): Set<ExtractPhase> {
   const phases = new Set<ExtractPhase>()
   const base = path.basename(relPath).toLowerCase()
   const segments = relPath.split(path.sep).map((s) => s.toLowerCase())
+  const posix = relPath.split(path.sep).join('/')
+
+  // Policy sources (ADR-297 decision 6). The project's policy.json is no
+  // extractor's input, so it re-runs no graph phase. A spec is read into the
+  // policy-source state, not the graph, but the phases that already read the file
+  // (configs records a YAML file's existence) still run, below, with openapi added.
+  if (posix === 'policy.json') return new Set(['policies'])
 
   if (
     base === 'package.json' ||
@@ -164,7 +184,8 @@ export function classifyChange(relPath: string): Set<ExtractPhase> {
   if (
     base === '.env' ||
     base.startsWith('.env.') ||
-    base === 'schema.prisma' ||
+    base.endsWith('.prisma') ||
+    /^prisma\.config\.(?:ts|mts|cts|js|mjs|cjs)$/.test(base) ||
     /^knexfile\.(?:js|ts|cjs|mjs)$/.test(base) ||
     /^ormconfig\.(?:js|ts|json|ya?ml)$/.test(base)
   ) {
@@ -182,6 +203,8 @@ export function classifyChange(relPath: string): Set<ExtractPhase> {
   ) {
     phases.add('infra')
     phases.add('aliases')
+    // An n8n image tag or a package installed in one is a resolved version (dependency-inventory.md §3).
+    if (isContainerFile(posix)) phases.add('dependencies')
   }
 
   if (/\.(?:js|jsx|mjs|cjs|ts|tsx|py)$/.test(base)) {
@@ -206,6 +229,10 @@ export function classifyChange(relPath: string): Set<ExtractPhase> {
   // manifests and tool configs never are.
   if (isFlagFileCandidate) phases.add('n8n')
 
+  // An .mdx file can be a Next.js page (static-extraction.md, "Next.js pages"). It is no source
+  // file to any other phase.
+  if (base.endsWith('.mdx')) phases.add('routes')
+
   if (/\.ya?ml$/.test(base) && !isComposeFileName(base)) {
     // Generic yaml — could be an ORM file, k8s manifest, or random config.
     // Cheap to run databases + configs; if it was infra, the dir-name check
@@ -213,6 +240,8 @@ export function classifyChange(relPath: string): Set<ExtractPhase> {
     phases.add('databases')
     phases.add('configs')
   }
+
+  if ((isSpecFileName(base) || specFiles?.has(posix) || mayBeSpecFile(base)) && !isComposeFileName(base)) phases.add('openapi')
 
   return phases
 }
@@ -225,7 +254,12 @@ interface RunPhasesResult {
   durationMs: number
 }
 
-export async function runExtractPhases(
+/** Re-run the given extraction phases, as one pass. */
+export function runExtractPhases(...args: Parameters<typeof runPhases>): Promise<RunPhasesResult> {
+  return withSharedManifests(() => runPhases(...args))
+}
+
+async function runPhases(
   graph: NeatGraph,
   scanPath: string,
   phases: Set<ExtractPhase>,
@@ -271,7 +305,7 @@ export async function runExtractPhases(
     edgesAdded += r.edgesAdded
   }
   if (phases.has('imports')) {
-    const r = await addImports(graph, services)
+    const r = await addImports(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
     // The edited file's package imports were retired with its other edges.
@@ -305,10 +339,18 @@ export async function runExtractPhases(
   }
   // n8n workflow exports (ADR-293), after routes and before calls as in
   // extractFromDirectory.
+  let n8nVersions = false
   if (phases.has('n8n')) {
     const r = await addN8nWorkflows(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
+    // An export decides which service runs n8n and which community packages it needs.
+    n8nVersions = r.workflows > 0 || graph.someNode((id) => hasN8nVersionEdges(graph, id))
+    // The edited export's package imports were retired with its other edges. The
+    // dependencies phase below re-matches them itself.
+    if (r.workflows > 0 && !phases.has('dependencies')) {
+      edgesAdded += (await addDependencyImports(graph, services, scanPath)).edgesAdded
+    }
   }
   if (phases.has('calls')) {
     const r = await addCallEdges(graph, services)
@@ -323,12 +365,14 @@ export async function runExtractPhases(
   // Dependency inventory (ADR-274), after infra as in extractFromDirectory. The
   // package imports are re-matched against the DependencyNodes it just wrote: a
   // version bump mints a new node, and the imports of that package move to it.
-  if (phases.has('dependencies')) {
+  if (phases.has('dependencies') || n8nVersions) {
     const r = await addDependencies(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
     edgesAdded += (await addDependencyImports(graph, services, scanPath)).edgesAdded
   }
+  // OpenAPI spec discovery (ADR-297): replaces the discovered spec set; adds nothing.
+  if (phases.has('openapi')) await discoverOpenApiSpecs(graph, services, scanPath)
   const frontiersPromoted = promoteFrontierNodes(graph)
 
   return {
@@ -484,46 +528,43 @@ export async function startWatch(
   // so the initial pass also produces node/edge events. Detached on stop().
   const detachEventBus = attachGraphToEventBus(graph, { project: projectName })
 
-  // Load policies + open the violations log once at startup. policy.json
-  // lives at the project root per ADR-042 §File location; absent file is
-  // a perfectly fine state (loadPolicyFile returns []). Reload-on-change
-  // is queued for v0.2.5 — the kickoff doc tracks it.
+  // The policy loop (policy-triggers.ts, policy-evaluation.md Triggers), the same
+  // one each neatd slot runs. policy.json lives at the project root per ADR-042
+  // §File location; an absent file is no policies. It starts after the initial
+  // pass so its first evaluation is that pass's post-extract trigger, and it
+  // reloads policy.json when the file changes. Failures warn and never stop
+  // ingest: a malformed evaluator shouldn't take down the watch.
   const policyFilePath = path.join(opts.scanPath, 'policy.json')
   const policyViolationsPath = path.join(path.dirname(opts.outPath), 'policy-violations.ndjson')
-  let policies: Policy[] = []
-  try {
-    policies = await loadPolicyFile(policyFilePath)
-    if (policies.length > 0) {
-      console.log(`policies: loaded ${policies.length} from ${policyFilePath}`)
-    }
-  } catch (err) {
-    console.warn(`policies: failed to load ${policyFilePath} — ${(err as Error).message}`)
+  let policyLoop: PolicyTriggersHandle | null = null
+  const onPolicyTrigger = async (): Promise<void> => {
+    await policyLoop?.trigger()
   }
-  const policyLog = new PolicyViolationsLog(policyViolationsPath, projectName)
-
-  // Single shared trigger callback wired into post-ingest, post-extract, and
-  // post-stale per ADR-043. Failures append to console.warn but don't kill
-  // the daemon — a malformed evaluator shouldn't take down ingest.
-  const onPolicyTrigger = async (g: NeatGraph): Promise<void> => {
-    if (policies.length === 0) return
-    try {
-      const violations = evaluateAllPolicies(g, policies, { now: () => Date.now() })
-      for (const v of violations) await policyLog.append(v)
-    } catch (err) {
-      console.warn(`policies: evaluation failed — ${(err as Error).message}`)
-    }
+  const onPolicySpan = (): void => {
+    policyLoop?.schedule()
   }
 
   // The initial pass is the full pipeline, the one `neat init` and the daemon
   // run, so a watch daemon's graph holds every layer they build, the dependency
   // inventory among them (#1725). It writes the coverage sidecar /health reads,
-  // emits extraction-complete, and fires the policy trigger, so violations land
-  // on startup before the receiver opens. Watch-driven re-extracts go through
+  // emits extraction-complete, and the policy loop's first evaluation follows it,
+  // so violations land on startup before the receiver opens. Watch-driven re-extracts go through
   // runExtractPhases, which re-runs only the phases a changed path maps to.
   const initial = await extractFromDirectory(graph, opts.scanPath, {
     project: projectName,
     errorsPath: opts.errorsPath,
-    onPolicyTrigger,
+  })
+  policyLoop = await startPolicyTriggers({
+    project: projectName,
+    graph,
+    policyPath: policyFilePath,
+    violationsPath: policyViolationsPath,
+    onLoaded: (state) => {
+      if (state.status === 'loaded' && state.policies.length > 0) {
+        console.log(`policies: loaded ${state.policies.length} from ${policyFilePath}`)
+      }
+    },
+    onError: (err) => console.warn(`policies: ${err.message}`),
   })
   console.log(
     `extract: ${initial.nodesAdded} new nodes, ${initial.edgesAdded} new edges (graph total ${graph.order}/${graph.size})`,
@@ -650,7 +691,8 @@ export async function startWatch(
     scanPath: opts.scanPath,
     project: projectName,
     writeErrorEventInline: false,
-    onPolicyTrigger,
+    // Post-ingest: coalesced, so a burst of spans evaluates once.
+    onPolicyTrigger: onPolicySpan,
   })
   const onErrorSpanSync = makeErrorSpanWriter(opts.errorsPath, graph, opts.scanPath, projectName)
   const otelHttp = await buildOtelReceiver({ onSpan, onErrorSpanSync })
@@ -708,7 +750,7 @@ export async function startWatch(
       errorsPath: opts.errorsPath,
       scanPath: opts.scanPath,
       project: projectName,
-      onPolicyTrigger,
+      onPolicyTrigger: onPolicySpan,
     })
     const r = await startOtelGrpcReceiver({ onSpan: onSpanGrpc, host, port: grpcPort })
     console.log(`neat-core OTLP/gRPC receiver on ${r.address}`)
@@ -729,6 +771,19 @@ export async function startWatch(
     const paths = new Set(pendingPaths)
     pending.clear()
     pendingPaths.clear()
+    // A policy source changed (policy-schema.md, `neat watch`): the policy loop
+    // re-reads policy.json and the named specs and re-evaluates if they moved.
+    const reloadPolicies = phases.has('policies') || phases.has('openapi')
+    // policy.json alone moved: nothing in the graph changes, so no extractor runs.
+    if ([...phases].every((p) => p === 'policies')) {
+      try {
+        await policyLoop?.reload()
+        console.log('[watch] policy.json changed: policies reloaded')
+      } catch (err) {
+        console.error('[watch] policy reload failed', err)
+      }
+      return
+    }
     try {
       // Drop EXTRACTED edges keyed to changed paths first, so the producer's
       // idempotent re-extract recreates only the edges that still apply.
@@ -773,8 +828,9 @@ export async function startWatch(
       // doesn't take the hook directly — it runs through promoteFrontierNodes
       // for FRONTIER → OBSERVED upgrades but doesn't load policies itself.
       // Firing the evaluator here keeps the trigger surface symmetric across
-      // ingest / extract / stale paths.
-      await onPolicyTrigger(graph)
+      // ingest / extract / stale paths. A pass a policy source drove reloads first.
+      if (reloadPolicies) await policyLoop?.reload()
+      await onPolicyTrigger()
     } catch (err) {
       console.error('[watch] re-extract failed', err)
     }
@@ -794,7 +850,8 @@ export async function startWatch(
     const rel = path.relative(opts.scanPath, absPath)
     if (!rel || rel.startsWith('..')) return
     pendingPaths.add(rel.split(path.sep).join('/'))
-    const phases = classifyChange(rel)
+    // The specs discovery holds: an edit to one re-reads the policy sources, not the graph.
+    const phases = classifyChange(rel, new Set(discoveredSpecsUnder(graph, opts.scanPath).map((d) => d.file)))
     if (phases.size === 0) {
       // Unknown file kind — fall back to full re-extract rather than silently
       // miss it. Cheaper than the user wondering why their change didn't show.
@@ -848,6 +905,7 @@ export async function startWatch(
     stopFlagStores()
     stopDependencyCode()
     stopStaleness()
+    policyLoop?.stop()
     stopPersist()
     detachEventBus()
     await api.close()

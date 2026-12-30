@@ -199,7 +199,8 @@ describe('ask — entity resolution and provenance-tagged context', () => {
     const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
     const result = await askGraph(g, 'what does the database depend on?')
     expect(result.primaryNode).toBeUndefined()
-    expect(result.answer).toContain('resolved to a node')
+    // Names the absent kind rather than a generic "nothing resolved" (#2271).
+    expect(result.answer).toContain("NEAT found no database in this project's graph")
   })
 
   it('resolves a verbatim node id to that node and never to a service (#1051)', async () => {
@@ -425,7 +426,8 @@ describe('ask — graph-wide answers when no entity is named', () => {
     // The system-shape section names node/edge counts.
     const shape = result.sections.find((s) => s.heading === 'System shape')
     expect(shape).toBeDefined()
-    expect(shape!.facts.some((f) => /\d+ nodes, \d+ edges/.test(f.text))).toBe(true)
+    // The shared size breakdown (#2327): your code, dependency code, runtime, then edges.
+    expect(shape!.facts.some((f) => /^your code \d+ nodes · dependency code \d+.* · seen at runtime \d+; \d+ edges$/.test(f.text))).toBe(true)
     // Edge-provenance tallies are provenance-tagged, so the answer isn't bare.
     expect(shape!.facts.some((f) => f.provenance === Provenance.OBSERVED)).toBe(true)
     expect(result.provenance).toContain(Provenance.OBSERVED)

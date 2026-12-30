@@ -78,7 +78,8 @@ export function buildRailwayRouteIndex(graph: NeatGraph, serviceName: string): R
       method: route.method.toUpperCase(),
       normalizedPath: normalizePathTemplate(route.pathTemplate),
       routeNodeId: route.id,
-      path: route.path,
+      // Typed optional on RouteNode; passed on as it was (no runtime change).
+      path: route.path!,
       line: route.line,
     })
   })
@@ -306,8 +307,10 @@ export function createRailwayResolveTarget(config: RailwayConnectorConfig): Reso
 // extract/calls/route-match.ts already has to the graph for the identical
 // purpose on the static-extraction side.
 export function createRailwayConnector(graph: NeatGraph, config: RailwayConnectorConfig): ObservedConnector {
+  let warning: string | undefined
   return {
     provider: 'railway',
+    pollWarning: () => warning,
     async poll(ctx: ConnectorContext): Promise<ObservedSignal[]> {
       const token = readRailwayToken(ctx.credentials)
       const now = new Date()
@@ -323,22 +326,20 @@ export function createRailwayConnector(graph: NeatGraph, config: RailwayConnecto
       // not a failure" treatment an empty startDate..endDate range gets.
       const deploymentId = await resolveLatestRailwayDeploymentId(config, token)
       // allSettled, not all: httpLogs and networkFlowLogs are independent
-      // surfaces (docs/connectors/railway.md §Surfaces) — a transient failure
-      // on one (a flaky upstream 400, a timeout) shouldn't discard a
-      // perfectly good result from the other. Each failure is reported
-      // through ctx's own onError path (connectors/index.ts's
-      // startConnectorPollLoop), not swallowed — it just doesn't cost the
-      // other surface's signals too.
+      // surfaces (docs/connectors/railway.md §Surfaces), so one failing doesn't
+      // discard a good result from the other. A failed one is the poll's warning,
+      // and when every surface tried fails the poll does (connectors.md §8).
       const [httpLogsResult, flowLogsResult] = await Promise.allSettled([
         deploymentId ? fetchRailwayHttpLogs(config, token, deploymentId, startDate, endDate) : Promise.resolve([]),
         fetchRailwayNetworkFlowLogs(config, token),
       ])
-      if (httpLogsResult.status === 'rejected') {
-        console.error('[neat connector] railway httpLogs poll failed', httpLogsResult.reason)
-      }
-      if (flowLogsResult.status === 'rejected') {
-        console.error('[neat connector] railway networkFlowLogs poll failed', flowLogsResult.reason)
-      }
+      const unread: string[] = []
+      if (httpLogsResult.status === 'rejected') unread.push(`request logs not read: ${(httpLogsResult.reason as Error).message}`)
+      if (flowLogsResult.status === 'rejected') unread.push(`network flow logs not read: ${(flowLogsResult.reason as Error).message}`)
+      warning = unread.length > 0 ? unread.join('; ') : undefined
+      // With no deployment the request logs weren't tried, so they don't count as read.
+      if (unread.length === (deploymentId ? 2 : 1)) throw new Error(warning)
+      if (warning) console.warn(`[neat connector] railway: ${warning}`)
       const httpLogs = httpLogsResult.status === 'fulfilled' ? httpLogsResult.value : []
       const flowLogs = flowLogsResult.status === 'fulfilled' ? flowLogsResult.value : []
 

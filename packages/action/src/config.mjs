@@ -23,9 +23,11 @@ export const SECURITY_GATE = env.INPUT_SECURITY_GATE === 'fail' ? 'fail' : 'repo
 // the verdict does not pass. The ceiling and the test outcome feed the gate verb.
 export const NO_REGRESSION_GATE =
   env.INPUT_NO_REGRESSION_GATE === 'fail' ? 'fail' : env.INPUT_NO_REGRESSION_GATE === 'report' ? 'report' : 'off'
-export const GATE_MAX_FILES = Number(env.INPUT_GATE_MAX_FILES) >= 1 ? Math.floor(Number(env.INPUT_GATE_MAX_FILES)) : 50
-export const GATE_MAX_SERVICES =
-  Number(env.INPUT_GATE_MAX_SERVICES) >= 1 ? Math.floor(Number(env.INPUT_GATE_MAX_SERVICES)) : 10
+// The blast-radius limits the repo set, or undefined (ADR-325). Unset, the gate measures against its
+// default and going over it only warns; a limit set here blocks.
+export const ceilingInput = (raw) => (Number(raw) >= 1 ? Math.floor(Number(raw)) : undefined)
+export const GATE_MAX_FILES = ceilingInput(env.INPUT_GATE_MAX_FILES)
+export const GATE_MAX_SERVICES = ceilingInput(env.INPUT_GATE_MAX_SERVICES)
 export const GATE_TESTS = mapTestsResult(env.INPUT_GATE_TESTS)
 // Merge on pass (Deniz 2026-11-29). Off by default; `auto` turns on GitHub auto-merge
 // for the PR when the gate verdict passed, and turns it off when it did not.

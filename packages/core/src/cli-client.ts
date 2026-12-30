@@ -31,7 +31,7 @@ import type {
 import { Provenance } from '@neat.is/types'
 import { gzipSync } from 'node:zlib'
 import * as style from './style.js'
-import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase } from './incidents-render.js'
+import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase, incidentDetailLines, specDivergencePhrase } from './incidents-render.js'
 
 // ──────────────────────────────────────────────────────────────────────────
 // REST client
@@ -431,6 +431,7 @@ export async function runIncidents(
     const blockLines: string[] = []
     for (const ev of ordered) {
       blockLines.push(`  ${ev.timestamp} — ${ev.service}: ${ev.errorMessage}`)
+      for (const l of incidentDetailLines(ev.errorDetail)) blockLines.push(`    ${l}`)
       if (ev.exceptionType) blockLines.push(`    exception: ${ev.exceptionType}`)
       for (const l of deployHintLines(contexts.get(ev.id))) blockLines.push(`    ${l}`)
       blockLines.push(`    trace=${ev.traceId} span=${ev.spanId}`)
@@ -677,7 +678,7 @@ export async function runPolicies(
     return {
       summary: hypothetical
         ? `No violations would result from the hypothetical action (${hypothetical.kind}).`
-        : 'No policy violations recorded.',
+        : 'No current policy violations.',
     }
   }
 
@@ -689,7 +690,7 @@ export async function runPolicies(
     )
   } else {
     summaryParts.push(
-      `${violations.length} policy violation${violations.length === 1 ? '' : 's'} currently recorded`,
+      `${violations.length} policy violation${violations.length === 1 ? '' : 's'} on the graph now`,
     )
   }
   if (blockCount > 0) summaryParts.push(`${blockCount} of which block`)
@@ -773,6 +774,11 @@ function formatDivergenceLine(d: Divergence): string {
     case 'config-mismatch':
       // Config drift (ADR-265): both sides with their sources, no verdict.
       return `  • [${d.type}] ${d.source} → ${d.target} (${d.kind}) — ${configMismatchPhrase(d)} — confidence ${d.confidence.toFixed(2)}`
+    case 'spec-unimplemented':
+    case 'spec-undeclared':
+    case 'spec-violated':
+      // OpenAPI divergence (ADR-297): the policy-named spec against the routes.
+      return `  • [${d.type}] ${d.source} — ${specDivergencePhrase(d)} — confidence ${d.confidence.toFixed(2)}`
   }
 }
 

@@ -22,4 +22,9 @@ export interface ReconToolDeps {
   daemon?: DaemonRef
   fetchImpl?: typeof fetch
   fs?: SuiteFs
+  /**
+   * The repository a hosted project is bound to, from a host that knows it (the control plane's /mcp). With it, a
+   * hosted run takes its owner and name from here and its commit from the caller, and reads no local checkout.
+   */
+  repo?: { owner: string; name: string }
 }

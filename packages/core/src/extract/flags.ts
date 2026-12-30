@@ -15,7 +15,9 @@ import type { FlagDefinition } from '@neat.is/types'
 import { isTestPath, makeEdgeId, maskCommentsInSource, type DiscoveredService } from './shared.js'
 import { ensureFileNode, isMinifiedSource, toPosix, walkSourceFiles } from './calls/shared.js'
 import { configMapFlagsFromYaml } from './flags-configmap.js'
+import { recordExtractionError } from './errors.js'
 import { declared as markDeclared } from './declare.js'
+import { lineAt } from './linear-scan.js'
 
 // Flag grain, EXTRACTED side (ADR-242). Two reads:
 //
@@ -62,10 +64,13 @@ interface FlagFile {
   flags: Map<string, FlagDefinition>
 }
 
-async function findFlagFiles(scanPath: string): Promise<FlagFile[]> {
-  const out: FlagFile[] = []
-  const files = (await walkSourceFiles(scanPath, [], JSON_EXTENSIONS)).sort()
-  for (const file of files) {
+// Every non-test file of these extensions small enough to be a flag file, in path order.
+// One that can't be read is skipped.
+async function* readFlagCandidates(
+  scanPath: string,
+  extensions: ReadonlySet<string>,
+): AsyncGenerator<{ relPath: string; text: string }> {
+  for (const file of (await walkSourceFiles(scanPath, [], extensions)).sort()) {
     const relPath = toPosix(path.relative(scanPath, file))
     if (isTestPath(relPath)) continue
     let text: string
@@ -76,6 +81,13 @@ async function findFlagFiles(scanPath: string): Promise<FlagFile[]> {
     } catch {
       continue
     }
+    yield { relPath, text }
+  }
+}
+
+async function findFlagFiles(scanPath: string): Promise<FlagFile[]> {
+  const out: FlagFile[] = []
+  for await (const { relPath, text } of readFlagCandidates(scanPath, JSON_EXTENSIONS)) {
     // Cheap gate before a parse: every flag file names both words.
     if (!text.includes('"flags"') || !text.includes('"variants"')) continue
     let doc: unknown
@@ -96,22 +108,15 @@ async function findFlagFiles(scanPath: string): Promise<FlagFile[]> {
 async function findConfigMapFlagFiles(scanPath: string): Promise<FlagFile[]> {
   const out: FlagFile[] = []
   const providers = flagStoreProviders().map((p) => p.provider)
-  const files = (await walkSourceFiles(scanPath, [], YAML_EXTENSIONS)).sort()
-  for (const file of files) {
-    const relPath = toPosix(path.relative(scanPath, file))
-    if (isTestPath(relPath)) continue
-    let text: string
-    try {
-      const stat = await fs.stat(file)
-      if (stat.size > MAX_FLAG_FILE_BYTES) continue
-      text = await fs.readFile(file, 'utf8')
-    } catch {
-      continue
-    }
+  for await (const { relPath, text } of readFlagCandidates(scanPath, YAML_EXTENSIONS)) {
     // Cheap gate before a parse: a ConfigMap holding flag definitions.
     if (!text.includes('ConfigMap') || !text.includes('flags') || !text.includes('variants')) continue
-    for (const found of configMapFlagsFromYaml(text, providers)) {
-      out.push({ provider: found.provider, relPath, flags: found.flags })
+    try {
+      for (const found of configMapFlagsFromYaml(text, providers)) {
+        out.push({ provider: found.provider, relPath, flags: found.flags })
+      }
+    } catch (err) {
+      recordExtractionError('flags configmap', relPath, err)
     }
   }
   return out
@@ -132,9 +137,7 @@ function literalKeyLines(src: string, keys: ReadonlySet<string>): Map<string, nu
   while ((m = STRING_LITERAL_RE.exec(masked)) !== null) {
     const value = m[2]!
     if (!keys.has(value) || out.has(value)) continue
-    let line = 1
-    for (let i = 0; i < m.index; i++) if (masked.charCodeAt(i) === 10) line++
-    out.set(value, line)
+    out.set(value, lineAt(masked, m.index))
   }
   return out
 }

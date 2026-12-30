@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { NEAT_PORTS, isLoopbackHost } from '@neat.is/core/project-resolve'
 
 // Standardized three-part response format for every MCP tool (ADR-039,
@@ -49,6 +50,23 @@ export interface FormatToolResponseInput {
 // output exactly as before.
 let sessionBindingLine: string | undefined
 
+// A host that serves many projects from one process (mcp-tools.md, "Hosting the
+// surface in another process") runs each server's tool calls inside its own
+// scope, so a result stamps the line of the server that produced it. The
+// process-wide line above is the fallback outside any scope: the entry point's
+// one server.
+const bindingScope = new AsyncLocalStorage<{ line: string | undefined }>()
+
+/** Run `fn` with `line` as the binding line every result inside it carries. */
+export function runWithBindingLine<T>(line: string | undefined, fn: () => T): T {
+  return bindingScope.run({ line }, fn)
+}
+
+function currentBindingLine(): string | undefined {
+  const scoped = bindingScope.getStore()
+  return scoped ? scoped.line : sessionBindingLine
+}
+
 // mcp-tools.md, "A local daemon off the default ports says so" (#1975): a local
 // daemon that moved off 8080/4318 because they were taken still answers, but an
 // agent reading the footer would expect the defaults. Say it moved; leave every
@@ -93,7 +111,8 @@ export function formatToolResponse(input: FormatToolResponseInput): ToolResponse
   // blank-separated section) so the two read as one trailer block: per-result
   // trust on top, per-session "who answered" beneath it.
   const footer = formatFooter(input.confidence, input.provenance)
-  sections.push(sessionBindingLine ? `${footer}\n${sessionBindingLine}` : footer)
+  const bindingLine = currentBindingLine()
+  sections.push(bindingLine ? `${footer}\n${bindingLine}` : footer)
   const text = sections.join('\n\n')
   return {
     content: [{ type: 'text', text }],

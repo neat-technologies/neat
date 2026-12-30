@@ -17,9 +17,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
 import type { NeatGraph } from '../graph.js'
+import { forgetTree, keepLinksInside, linksNote, treeLinksLeftOut } from '../copy-links.js'
 import { cpuHold } from '../cpu-hold.js'
 import { extractFromDirectory } from '../extract.js'
 import { invalidateSourceBaseline, retainSourceBaselines } from '../extract/source-baseline.js'
+import { readDirectoryPolicySources, type DirectoryPolicySources } from '../policy-sources.js'
 
 // Mirror of the CP's repo-delivery shape (INFRA-ADR-011 repo half). Kept structural here so neat-core takes
 // no dependency on the CP package — the same stance connectors/hosted.ts takes on DeliveredCredential.
@@ -108,7 +110,7 @@ async function cpPostStatus(
  */
 export type CloneRepo = (cloneUrl: string, ref: string | undefined, destDir: string) => Promise<void | string>
 
-const defaultCloneRepo: CloneRepo = async (cloneUrl, ref, destDir) => {
+export const defaultCloneRepo: CloneRepo = async (cloneUrl, ref, destDir) => {
   const [{ default: git }, httpMod, fs] = await Promise.all([
     import('isomorphic-git'),
     import('isomorphic-git/http/node'),
@@ -138,6 +140,7 @@ const defaultCloneRepo: CloneRepo = async (cloneUrl, ref, destDir) => {
   })
   try {
     await Promise.race([clone, timeout])
+    await keepLinksInside(destDir)
     return await git.resolveRef({ fs, dir: destDir, ref: 'HEAD' })
   } finally {
     if (timer) clearTimeout(timer)
@@ -153,12 +156,9 @@ const defaultCloneRepo: CloneRepo = async (cloneUrl, ref, destDir) => {
 export type CloneCommit = (cloneUrl: string, sha: string, destDir: string) => Promise<void>
 
 export const defaultCloneCommit: CloneCommit = async (cloneUrl, sha, destDir) => {
-  const [{ default: git }, httpMod, fs] = await Promise.all([
-    import('isomorphic-git'),
-    import('isomorphic-git/http/node'),
-    import('node:fs'),
-  ])
-  const http = (httpMod as { default?: unknown }).default ?? httpMod
+  const [{ default: git }, { cloneHttp }, fs] = await Promise.all([import('isomorphic-git'), import('./clone-http.js'), import('node:fs')])
+  // A transport that fails a short answer as `aborted`, never as a missing commit (neat#2486).
+  const http = cloneHttp()
   const parsed = new URL(cloneUrl)
   const password = parsed.password || parsed.username
   const username = parsed.password ? parsed.username : 'x-access-token'
@@ -182,7 +182,10 @@ export const defaultCloneCommit: CloneCommit = async (cloneUrl, sha, destDir) =>
       ...(password ? { onAuth: () => ({ username, password }) } : {}),
     })
     await git.checkout({ fs, dir: destDir, ref: sha, force: true })
-  })()
+  })().catch((err: unknown) => {
+    // A response cut short can surface later as a commit that isn't there; the transport's own error is the cause.
+    throw http.failure() ?? err
+  })
   // Same ceiling as a branch clone: a stalled fetch must not hold the caller open. isomorphic-git can't be
   // cancelled, so the abandoned fetch runs on until it fails or finishes, writing into a directory the
   // caller removes.
@@ -193,6 +196,7 @@ export const defaultCloneCommit: CloneCommit = async (cloneUrl, sha, destDir) =>
   })
   try {
     await Promise.race([clone, timeout])
+    await keepLinksInside(destDir)
   } finally {
     if (timer) clearTimeout(timer)
   }
@@ -229,6 +233,14 @@ export interface RepoSyncInput {
   forceResync?: boolean | ((repo: string) => boolean)
   /** Called with `owner/name` once a repo's clone has been extracted this pass, complete or not. */
   onExtracted?: (repo: string) => void
+  /**
+   * Called with `owner/name` and the repo's `policy.json` and the specs it names, read from
+   * the clone after it was extracted and before it is removed (policy-evaluation.md, "A
+   * hosted project's policy set"). Not called for a repo whose clone or extraction failed.
+   */
+  onPolicySources?: (repo: string, sources: DirectoryPolicySources) => void
+  /** Called with every bound repo's `owner/name` each time the control plane's list is read. */
+  onBoundRepos?: (repos: string[]) => void
 }
 
 /**
@@ -284,6 +296,8 @@ async function syncOneRepo(r: RepoToSync, input: RepoSyncInput): Promise<boolean
       defaultBranch: true,
       ...(typeof sha === 'string' ? { sourceCommit: { repository: label, sha } } : {}),
     })
+    // The repo's policies, read while the clone is still here: nothing keeps the directory.
+    if (input.onPolicySources) input.onPolicySources(label, await readDirectoryPolicySources(dir))
     input.onExtracted?.(label)
     // A returned pass can still be incomplete: parser failures and deliberately skipped files leave part of
     // the source unrepresented. That decides the source baseline and nothing else. The graph did land, and
@@ -297,11 +311,13 @@ async function syncOneRepo(r: RepoToSync, input: RepoSyncInput): Promise<boolean
     // "queued for sync" — the CP merges `detail` only when we send it.
     const nodes = extracted?.nodesAdded ?? 0
     const edges = extracted?.edgesAdded ?? 0
+    const links = linksNote(treeLinksLeftOut(dir))
     await cpPostStatus(deps, r.owner, r.name, {
       syncStatus: 'synced',
       detail:
         `extracted ${nodes} node${nodes === 1 ? '' : 's'}, ${edges} edge${edges === 1 ? '' : 's'}` +
-        (incomplete ? ` (incomplete: ${errors} errors, ${skipped} skipped files)` : ''),
+        (incomplete ? ` (incomplete: ${errors} errors, ${skipped} skipped files)` : '') +
+        (links ? `; ${links}` : '').slice(0, 300),
       lastSyncAt: new Date(input.now?.() ?? Date.now()).toISOString(),
     })
     return true
@@ -315,6 +331,7 @@ async function syncOneRepo(r: RepoToSync, input: RepoSyncInput): Promise<boolean
     }).catch(() => {})
     return false
   } finally {
+    if (dir) forgetTree(dir)
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
   }
 }
@@ -364,6 +381,7 @@ export async function runRepoSyncPassCounted(input: RepoSyncInput): Promise<Repo
   }
   // Evidence is per repo: an unbound repo's entry goes, and one the CP now calls failed stops counting.
   retainSourceBaselines(input.graph, validRepos.map((r) => `${r.owner}/${r.name}`))
+  input.onBoundRepos?.(validRepos.map((r) => `${r.owner}/${r.name}`))
   for (const r of validRepos) {
     if (r.syncStatus === 'failed') invalidateSourceBaseline(input.graph, `${r.owner}/${r.name}`)
   }
@@ -489,6 +507,13 @@ export interface MaybeStartRepoSyncInput {
   onError?: (repo: string, err: Error) => void
   /** Called with `owner/name` once a repo's clone has been extracted, complete or not. */
   onExtracted?: (repo: string) => void
+  onPolicySources?: RepoSyncInput['onPolicySources']
+  onBoundRepos?: RepoSyncInput['onBoundRepos']
+}
+
+/** Whether `maybeStartRepoSync` would start the loop: the hosted-profile env is present (NEAT_CP_URL, NEAT_CP_PROJECT_ID, NEAT_AUTH_TOKEN). */
+export function repoSyncConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.NEAT_CP_URL && env.NEAT_CP_PROJECT_ID && env.NEAT_AUTH_TOKEN)
 }
 
 /**
@@ -516,5 +541,7 @@ export async function maybeStartRepoSync(
     ...(input.onSkip ? { onSkip: input.onSkip } : {}),
     ...(input.onError ? { onError: input.onError } : {}),
     ...(input.onExtracted ? { onExtracted: input.onExtracted } : {}),
+    ...(input.onPolicySources ? { onPolicySources: input.onPolicySources } : {}),
+    ...(input.onBoundRepos ? { onBoundRepos: input.onBoundRepos } : {}),
   })
 }

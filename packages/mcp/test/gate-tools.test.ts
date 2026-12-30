@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { GateRunRecord } from '@neat.is/types'
 import { HttpError, type HttpClient } from '../src/client.js'
-import { gateVerdict } from '../src/tools.js'
+import { evidenceTier, gateVerdict } from '../src/tools.js'
 
 // gate_verdict (mcp-tools.md, ADR-282 decision 8): the stored neat gate run, read-only.
 
@@ -69,6 +69,29 @@ describe('gate_verdict', () => {
     expect(text).not.toContain('"image"')
   })
 
+  // ADR-325: a blast radius over NEAT's default limit, with no limit set, warns and never blocks.
+  it('says an advisory blast radius only warns, and leaves it out of the not-passing count', async () => {
+    const blast = { name: 'blast-radius', status: 'fail' as const, detail: '63 file(s), 4 service(s) (ceiling 50/10)' }
+    const warned = run({ verdict: { conditions: [blast, { name: 'tests', status: 'pass', detail: 'ok' }], findings: [], passed: true, advisory: ['blast-radius'] } })
+    const passText = (await gateVerdict(clientFor({ '/gate/verdict': warned }).client, {})).content[0]!.text
+    expect(passText).toMatch(/last neat gate run passed/)
+    expect(passText).toContain("fail  blast-radius: 63 file(s), 4 service(s) (ceiling 50/10) Over NEAT's default limit, which only warns. Set your own limit to make it block.")
+    const alsoFailing = run({
+      verdict: { conditions: [blast, { name: 'tests', status: 'fail', detail: 'red' }], findings: [], passed: false, advisory: ['blast-radius'] },
+    })
+    const failText = (await gateVerdict(clientFor({ '/gate/verdict': alsoFailing }).client, {})).content[0]!.text
+    expect(failText).toMatch(/did not pass: 1 condition\(s\) not passing/)
+  })
+
+  it('says when a passing condition checked nothing (neat-infra#757)', async () => {
+    const base = run()
+    const withUi = run({ verdict: { ...base.verdict, conditions: [...base.verdict.conditions, { name: 'ui', status: 'pass', detail: 'no pages to visit', coverage: { note: 'pages visited', covered: 0, total: 0, empty: 'nothing-to-check' } }] } })
+    const { client } = clientFor({ '/projects/shop/gate/verdict': withUi })
+    const text = (await gateVerdict(client, { project: 'shop' })).content[0]!.text
+    expect(text).toContain('pass, no pages were opened  ui: no pages to visit')
+    expect(text).toContain('pass  no-new-divergence: no new divergence')
+  })
+
   it('answers "no gate has run" on a 404 instead of an error', async () => {
     const { client } = clientFor({})
     const res = await gateVerdict(client, {})
@@ -89,5 +112,30 @@ describe('gate_verdict and staged proposals (ADR-310)', () => {
   it('says nothing about staging when the verdict has no count', async () => {
     const { client } = clientFor({ '/gate/verdict': run() })
     expect((await gateVerdict(client, {})).content[0]!.text).not.toContain('staged')
+  })
+})
+
+describe('gate_verdict evidence line (evidence-line.md, action-hosted-seam.md tiers)', () => {
+  const base = { conditions: [], findings: [], passed: true }
+  const line = (over: Record<string, unknown>) => ({ productionEdges: 4, otherEnvEdges: 0, hiddenRuntimeEdges: 0, building: null, staticOnly: false, ...over })
+
+  it('is checked against production only when the counted environment is production with edges in scope', () => {
+    expect(evidenceTier({ ...base, evidence: line({ env: 'production', production: true }) })).toEqual({ production: true, line: 'Checked against production traffic: 4 production edge(s) in scope (production).' })
+  })
+
+  it('is static-only with no production edges, or a count from another environment, which it names', () => {
+    expect(evidenceTier({ ...base, evidence: line({ env: 'production', production: true, productionEdges: 0, staticOnly: true }) }).line).toMatch(/^Static-only: no production traffic was in scope/)
+    const staging = evidenceTier({ ...base, evidence: line({ env: 'staging', production: false }) })
+    expect(staging).toEqual({ production: false, line: expect.stringContaining("from staging, which isn't the production environment") })
+    expect(evidenceTier({ ...base, evidence: line({ env: 'production' }) }).production).toBe(false)
+  })
+
+  it('is unknown with no line, never static-only, and the pass says it is not an all-clear', async () => {
+    expect(evidenceTier({ ...base, evidenceAbsent: 'environment-required' }).line).toBe(
+      'Production evidence unknown: the project has runtime evidence in several environments and none is production. That is not static-only; it is unverified.',
+    )
+    const client = { async get<T>(): Promise<T> { return { verdict: { ...base, evidence: line({ env: 'staging', production: false }) } } as T } }
+    const text = (await gateVerdict(client, {})).content[0]!.text
+    expect(text).toMatch(/passed .*not an all-clear against production/)
   })
 })

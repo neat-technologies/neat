@@ -9,8 +9,11 @@
 // it is never folded into a verdict. `unknown` is kept for runs the control plane answered for.
 
 import {
+  RECON_YML_STARTER,
   ReconRunViewSchema,
   isReconRunFinished,
+  GateCoverageEmptySchema,
+  type GateCoverageEmpty,
   type GateRunRecord,
   type GateUnknownReason,
   type ReconDirective,
@@ -22,6 +25,8 @@ import {
 } from '@neat.is/types'
 import { HttpError, TransportError } from './cli-client.js'
 import { resolveCpCreds, type CpCreds } from './cp-creds.js'
+import { editReconSuiteText, type ReconSuiteEdit } from './sandbox/recon-suite-patch.js'
+import { parseReconSuite } from './sandbox/recon-suite.js'
 
 export { readSubject, digestOf, NotAGitCheckoutError } from './recon-subject.js'
 export { HttpError, TransportError }
@@ -104,6 +109,7 @@ export function viewOfGateRun(record: GateRunRecord): ReconRunView {
     status: c.status,
     source: 'oracle',
     ...(c.reason ? { reason: c.reason } : {}),
+    ...(c.status === 'pass' && c.coverage?.empty ? { empty: c.coverage.empty } : {}),
   }))
   const verdict: ReconVerdict = record.verdict.passed ? 'passed' : conditions.some((c) => c.status === 'fail') ? 'failed' : 'unknown'
   const s = record.subject
@@ -158,6 +164,13 @@ interface HostedRun {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined)
 
+/** A hosted condition's `coverage.empty`, kept only on a pass and only from the closed set. */
+function hostedEmpty(c: Record<string, unknown>): { empty?: GateCoverageEmpty } {
+  if (c.status !== 'pass' || typeof c.coverage !== 'object' || c.coverage === null) return {}
+  const empty = GateCoverageEmptySchema.safeParse((c.coverage as Record<string, unknown>).empty)
+  return empty.success ? { empty: empty.data } : {}
+}
+
 /** K1's run as a Recon run view. A run still in flight is `in-flight`; a cancelled one `cancelled`. */
 export function viewOfHostedRun(run: HostedRun): ReconRunView {
   const status = run.status === 'queued' || run.status === 'running' || run.status === 'cancelled' ? run.status : 'completed'
@@ -168,6 +181,7 @@ export function viewOfHostedRun(run: HostedRun): ReconRunView {
           name: c.name as string,
           status: c.status as 'pass' | 'fail' | 'unknown',
           source: c.source === 'agent' ? ('agent' as const) : ('oracle' as const),
+          ...hostedEmpty(c),
         }))
     : []
   const verdict: ReconVerdict =
@@ -255,6 +269,8 @@ async function hostedProject(target: Extract<ReconTarget, { kind: 'hosted' }>, f
   }
   if (creds.projectId) return { creds, projectId: creds.projectId }
   const r = await call(fetchImpl, `${creds.cpUrl}/me`, { headers: authHeaders(creds.apiKey) })
+  // A project key reaches its own project's Recon routes and never GET /me (recon-runs rule 12).
+  if (r.status === 403) throw new ReconSetupError('this key can\'t list projects (a project key): set NEAT_CP_PROJECT_ID to its project')
   if (r.status !== 200) fail(r)
   const projects = ((r.body as { projects?: Array<{ id?: unknown }> } | null)?.projects ?? []).map((p) => str(p.id)).filter((id): id is string => !!id)
   if (projects.length !== 1) {
@@ -317,12 +333,25 @@ function blockersOf(body: unknown): string[] {
   return Array.isArray(b) ? b.filter((x): x is string => typeof x === 'string') : []
 }
 
+/** Which run a hosted read without a run id means, for a key that can't list runs: the subject's newest. */
+export interface ReadReconRunOptions {
+  subject?: Pick<ReconSubject, 'owner' | 'name' | 'commit'>
+  scope?: ReconScope
+}
+
 /**
  * Read a run: the given id, else the newest. Null when there's no run at all. Local reads the run
  * in flight or the newest stored run; an id that is no longer the newest reads as null, and the
- * subject's verdict read (GET /recon/verdict) answers for it.
+ * subject's verdict read (GET /recon/verdict) answers for it. Hosted, a project key can't list the
+ * project's runs (recon-runs rule 12), so without an id it reads `opts.subject`'s run through the
+ * verdict route; with no subject either, that is a set-up error naming what to pass.
  */
-export async function readReconRun(target: ReconTarget, runId?: string, deps: ReconRunDeps = {}): Promise<ReconRunView | null> {
+export async function readReconRun(
+  target: ReconTarget,
+  runId?: string,
+  deps: ReconRunDeps = {},
+  opts: ReadReconRunOptions = {},
+): Promise<ReconRunView | null> {
   const fetchImpl = deps.fetchImpl ?? fetch
   if (target.kind === 'local') {
     const daemon = localDaemon(target)
@@ -342,6 +371,7 @@ export async function readReconRun(target: ReconTarget, runId?: string, deps: Re
   }
   const r = await call(fetchImpl, root, { headers: authHeaders(creds.apiKey) })
   if (r.status === 503 || missingRoute(r)) return hostedUnavailable('blast-radius', blockersOf(r.body))
+  if (r.status === 403) return readBySubject(fetchImpl, creds, root, opts)
   if (r.status !== 200) return fail(r)
   const b = r.body as { capabilities?: { available?: unknown }; runs?: unknown } | null
   const runs = Array.isArray(b?.runs) ? (b!.runs as HostedRun[]) : []
@@ -351,6 +381,86 @@ export async function readReconRun(target: ReconTarget, runId?: string, deps: Re
   return viewOfHostedRun(runs[0]!)
 }
 
+/** What hosted holds for one subject: its run, no run, or no answer at all (no runner, no route). */
+export type HostedSubjectRun = { run: ReconRunView | null } | { unavailable: string[] }
+
+/** The subject's run through GET /recon/verdict, then the run itself: the read a project key may make. */
+async function subjectRun(
+  fetchImpl: typeof fetch,
+  creds: CpCreds,
+  root: string,
+  s: { owner: string; name: string; commit: string },
+  scope: ReconScope,
+): Promise<HostedSubjectRun> {
+  const q = new URLSearchParams({ owner: s.owner, name: s.name, commit: s.commit, scope })
+  const v = await call(fetchImpl, `${root}/verdict?${q}`, { headers: authHeaders(creds.apiKey) })
+  if (v.status === 503 || missingRoute(v)) return { unavailable: blockersOf(v.body) }
+  if (v.status !== 200) return fail(v)
+  const id = str((v.body as { runId?: unknown } | null)?.runId)
+  if (!id) return { run: null }
+  const r = await call(fetchImpl, `${root}/runs/${encodeURIComponent(id)}`, { headers: authHeaders(creds.apiKey) })
+  if (r.status === 200) return { run: viewOfHostedRun((r.body ?? {}) as HostedRun) }
+  return fail(r)
+}
+
+async function readBySubject(fetchImpl: typeof fetch, creds: CpCreds, root: string, opts: ReadReconRunOptions): Promise<ReconRunView | null> {
+  const s = opts.subject
+  if (!s?.owner || !s.name || !s.commit) {
+    throw new ReconSetupError("this key can't list the project's runs (a project key): pass the run id recon_run answered with, or the commit the run was for")
+  }
+  const scope = opts.scope ?? 'blast-radius'
+  const got = await subjectRun(fetchImpl, creds, root, { owner: s.owner, name: s.name, commit: s.commit }, scope)
+  return 'unavailable' in got ? hostedUnavailable(scope, got.unavailable) : got.run
+}
+
+/**
+ * One subject's hosted run, never the newest run (cli-surface.md, the ship gate's hosted
+ * project): the verdict route for the repository, commit and scope, then that run. The caller
+ * checks the run is exactly its subject. `{ run: null }` when hosted has no run for it, and
+ * `unavailable` when hosted can't answer, which is never a verdict. Throws as readReconRun does:
+ * ReconSetupError without credentials, TransportError when unreachable, HttpError on a refusal.
+ */
+export async function readHostedSubjectRun(
+  target: Extract<ReconTarget, { kind: 'hosted' }>,
+  subject: Pick<ReconSubject, 'owner' | 'name' | 'commit'>,
+  scope: ReconScope,
+  deps: ReconRunDeps = {},
+): Promise<HostedSubjectRun> {
+  const fetchImpl = deps.fetchImpl ?? fetch
+  if (!subject.owner || !subject.name) throw new ReconSetupError("hosted Recon needs a GitHub repository, and this checkout's origin isn't one")
+  const { creds, projectId } = await hostedProject(target, fetchImpl)
+  const root = `${creds.cpUrl}/me/projects/${encodeURIComponent(projectId)}/recon`
+  return subjectRun(fetchImpl, creds, root, { owner: subject.owner, name: subject.name, commit: subject.commit }, scope)
+}
+
 // Applying a flow proposal to qa.json and recon.yml (recon_suite_propose), from the module that
 // owns recon.yml's format, so the MCP server takes no YAML dependency of its own.
-export { patchSuiteFiles, selectPatch, suiteBasisOf, SuitePatchError } from './sandbox/recon-suite-patch.js'
+export { patchSuiteFiles, selectPatch, suiteBasisOf, SuitePatchError, type ReconSuiteEdit } from './sandbox/recon-suite-patch.js'
+
+/**
+ * A person's own edit to recon.yml (recon_suite_configure, recon-suite.md section 10): `null` (no
+ * file) starts from the starter file, and a result that wouldn't parse as a suite is refused.
+ */
+export function editReconSuite(reconYml: string | null, edits: readonly ReconSuiteEdit[]): string {
+  return editReconSuiteText(reconYml, edits, RECON_YML_STARTER, parseReconSuite)
+}
+export {
+  buildSuiteChange,
+  checkSuiteTightening,
+  findingSteps,
+  findingStepName,
+  parseFindingStepName,
+  proposeCases,
+  proposedCaseName,
+  parseCaseName,
+  caseRef,
+  FINDING_STEP_HEADERS,
+  type BuildSuiteChangeInput,
+  type BuildSuiteChangeResult,
+  type FindingStepsInput,
+  type FindingStepsResult,
+  type ProposeCasesInput,
+  type ProposeCasesResult,
+  type SuiteFiles,
+  type TighteningCheck,
+} from './sandbox/recon-suite-change.js'

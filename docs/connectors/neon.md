@@ -24,20 +24,28 @@ unresolved rather than being assigned to a guessed table.
 
 ## Least-privilege credential
 
-Use a dedicated login role. Run this once as a project owner, choosing a strong password:
+Use a dedicated login role, never the app's own. The connector skips statements run under the login it connects with, so it never counts its own polling; given the app's login, it skips every app statement and its poll warns `the app's statements run under NEAT's own login` (#2637). Run this once as a project owner, choosing a strong password:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 CREATE ROLE neat_observer LOGIN PASSWORD '<generated-password>';
-GRANT pg_read_all_stats TO neat_observer;
+GRANT pg_monitor TO neat_observer;
 REVOKE ALL ON SCHEMA public FROM neat_observer;
 GRANT USAGE ON SCHEMA public TO neat_observer;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM neat_observer;
 ALTER ROLE neat_observer SET default_transaction_read_only = on;
 ```
 
-Store its Neon connection string in an environment variable. The connector also issues
-`SET default_transaction_read_only = on` on every session as defense in depth. The hosted
+On Neon, `GRANT pg_read_all_stats` is refused even for the project owner (`neon_superuser` holds `pg_monitor`, not `pg_read_all_stats`, with admin). `pg_monitor` includes `pg_read_all_stats`, so the role reads other roles' statement text, and it still can't read table data. Without it every other role's statement is hidden, and the poll warns `N statements hidden from this role`.
+
+The connector reads only statements run in the database its connection string names, so that string has
+to name the app's database, not `postgres`. Neon's own monitoring runs in `postgres`, and the connector
+leaves it out along with its own login's statements and Neon's managed roles.
+
+A poll that can't count anything says why in the connector's status (`lastWarning`): a first poll only reads a baseline, statements hidden from a role without the stats grant, statements all run under NEAT's own login, or no statement from the app in this database.
+
+Store its Neon connection string in an environment variable. The connector also makes
+each read in its own read-only transaction as defense in depth. The hosted
 profile brokers this scoped value; an owner or `neon_superuser` connection string is not
 the recommended hosted credential.
 

@@ -13,8 +13,11 @@
 // resolution (minting the OBSERVED edge) is the shared connectors/index.ts
 // pipeline; this module never touches the graph directly (ADR-030).
 
+import { splitStatementRead, statementReadWarning } from '../pg-stat-statements.js'
 import type { NeatGraph } from '../../graph.js'
 import type { ResolveConnectorTarget } from '../index.js'
+import { DbJunctionTimeoutError } from '../junction.js'
+import { PostgresReadRefusedError } from '../postgres-read.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import { boundedSupabaseLogWindow, fetchSupabaseEdgeLogs } from './client.js'
 import { diffPgStatStatementsToSignals, mapEdgeLogRowsToSignals, type StatementBaseline } from './map.js'
@@ -63,29 +66,38 @@ function errorCode(err: unknown): string | undefined {
   return typeof code === 'string' && code.length > 0 ? code : undefined
 }
 
-export function describeSupabasePostgresSurfaceFailure(projectRef: string, err: unknown): string {
+/** Why the Postgres surface couldn't be read, from the error's code only: its message can carry the connection string. */
+function postgresFailureReason(err: unknown): string {
   const code = errorCode(err)
-  let reason: string
   switch (code) {
     case '42501':
-      reason = 'permission denied; grant pg_read_all_stats to the configured Postgres role'
-      break
+      return 'permission denied; grant pg_read_all_stats to the configured Postgres role'
     case '42P01':
     case '42704':
-      reason = 'pg_stat_statements is not enabled or visible to the configured Postgres role'
-      break
+      return 'pg_stat_statements is not enabled or visible to the configured Postgres role'
     case '28P01':
     case '28000':
-      reason = 'Postgres credential rejected'
-      break
+      return 'Postgres credential rejected'
     case '3D000':
-      reason = 'database not found'
-      break
+      return 'database not found'
+    case '25P03':
+      return 'NEAT paused for too long during the read, so the database closed it'
+    case '57014':
+      return 'the database took too long to answer'
+    case 'SELF_SIGNED_CERT_IN_CHAIN':
+    case 'DEPTH_ZERO_SELF_SIGNED_CERT':
+    case 'UNABLE_TO_VERIFY_LEAF_SIGNATURE':
+      return 'the database\'s TLS certificate is not from an authority this machine trusts'
     default: {
+      if (err instanceof DbJunctionTimeoutError || err instanceof PostgresReadRefusedError) return err.message
       const name = err instanceof Error && err.name ? err.name : 'Error'
-      reason = code ? `${name} ${code}` : name
+      return code ? `${name} ${code}` : name
     }
   }
+}
+
+export function describeSupabasePostgresSurfaceFailure(projectRef: string, err: unknown): string {
+  const reason = postgresFailureReason(err)
   return (
     `supabase connector: pg_stat_statements surface unavailable for project ${projectRef} ` +
     `(${reason}); continuing with Management API log surface.`
@@ -104,6 +116,7 @@ export class SupabaseConnector implements ObservedConnector {
   // `{ ...ctx, since }`) while this connector object is the one thing every
   // tick shares.
   private readonly statementBaselines = new Map<string, StatementBaseline>()
+  private warning: string | undefined
 
   // `deps.fetchPgStatStatements` defaults to the real Postgres-backed
   // implementation; tests override it to exercise the "both surfaces
@@ -128,6 +141,7 @@ export class SupabaseConnector implements ObservedConnector {
     // supabase.md §Scope's local-profile-only-for-now split, expressed
     // entirely through what `ctx.credentials` carries rather than a
     // profile-conditional branch in this method (connectors.md §3).
+    this.warning = undefined
     if (creds.postgresConnectionString) {
       const fetchStatements = this.deps.fetchPgStatStatements ?? fetchPgStatStatements
       try {
@@ -136,8 +150,12 @@ export class SupabaseConnector implements ObservedConnector {
           this.config.statementLimit ?? DEFAULT_STATEMENT_LIMIT,
           this.config.apiProjectRef,
         )
-        signals.push(...diffPgStatStatementsToSignals(statementRows, this.statementBaselines, now.toISOString()))
+        const first = this.statementBaselines.size === 0
+        const { visible, hidden } = splitStatementRead(statementRows)
+        this.warning = statementReadWarning({ visible: visible.length, hidden, first }, 'GRANT pg_read_all_stats TO the role')
+        signals.push(...diffPgStatStatementsToSignals(visible, this.statementBaselines, now.toISOString()))
       } catch (err) {
+        this.warning = `database statements not read: ${postgresFailureReason(err)}`
         const summary = describeSupabasePostgresSurfaceFailure(this.config.apiProjectRef, err)
         if (this.deps.onPostgresSurfaceError) this.deps.onPostgresSurfaceError(err, summary)
         else console.warn(summary)
@@ -145,6 +163,10 @@ export class SupabaseConnector implements ObservedConnector {
     }
 
     return signals
+  }
+
+  pollWarning(): string | undefined {
+    return this.warning
   }
 }
 

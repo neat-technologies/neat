@@ -16,6 +16,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { EdgeEvidence, ExtractionCoverage } from '@neat.is/types'
 import { appendLedgerRecords } from '../ledger-write.js'
+import { TextLimitError } from '../safe-parse.js'
 
 export interface ExtractionError {
   // Producer name (e.g. "http", "services", "infra docker-compose"). Stable
@@ -34,7 +35,13 @@ export interface ExtractionError {
   // Discriminator for `errors.ndjson` consumers — separates extract failures
   // from OTel error events that share the same file (ADR-033).
   source: 'extract'
+  // The file was past a limit in safe-parse.ts, so nothing in it was read, or it holds a
+  // pattern repo-globs.ts doesn't read.
+  refused?: true
 }
+
+// The producer of a refused pattern's entry.
+export const REFUSED_PATTERN = 'repo patterns'
 
 const sink: ExtractionError[] = []
 
@@ -47,6 +54,8 @@ export function recordExtractionError(
   err: unknown,
 ): void {
   const e = err instanceof Error ? err : new Error(String(err))
+  const refused = e instanceof TextLimitError || producer === REFUSED_PATTERN
+  if (e instanceof TextLimitError && e.file) file = e.file
   sink.push({
     producer,
     file,
@@ -54,10 +63,37 @@ export function recordExtractionError(
     stack: e.stack,
     ts: new Date().toISOString(),
     source: 'extract',
+    ...(refused ? { refused: true as const } : {}),
   })
   // Visible warn preserved (pre-ADR-065 callers logged this). Banners
   // aggregate, but per-file context still useful for tail -f sessions.
   console.warn(`[neat] ${producer} skipped ${file}: ${e.message}`)
+}
+
+// The files a pass could not read in full, each once, relative to the scan with forward slashes.
+export function refusedFilesOf(errors: readonly ExtractionError[], scanPath: string): string[] {
+  const shown = errors
+    .filter((e) => e.refused)
+    .map((e) => (path.isAbsolute(e.file) ? path.relative(scanPath, e.file) : e.file).split(path.sep).join('/') || '.')
+  return [...new Set(shown)].sort()
+}
+
+/** Record the patterns of a file that weren't read, once a pass: several phases read the same file. */
+export function recordRefusedPatterns(file: string, refused: readonly Error[]): void {
+  for (const err of refused) {
+    if (sink.some((e) => e.producer === REFUSED_PATTERN && e.file === file && e.error === err.message)) continue
+    recordExtractionError(REFUSED_PATTERN, file, err)
+  }
+}
+
+/**
+ * The result of an extraction that read every pattern, for the security commands. They have no
+ * `unknown` to give, so one that was left unread is an error rather than a clean scan.
+ */
+export function requireEveryPattern<T extends { errorEntries?: readonly ExtractionError[] } | void>(result: T): T {
+  const refused = result?.errorEntries?.find((e) => e.producer === REFUSED_PATTERN)
+  if (refused) throw new Error(`${refused.file}: ${refused.error}`)
+  return result
 }
 
 // Drain all queued errors. Idempotent — subsequent calls return an empty
@@ -66,13 +102,6 @@ export function recordExtractionError(
 // the pass's failures.
 export function drainExtractionErrors(): ExtractionError[] {
   return sink.splice(0, sink.length)
-}
-
-// Read-only count of currently-queued errors. Used by callers that want the
-// count without consuming the sink (the banner case — we want the count for
-// display and the entries for `errors.ndjson`).
-export function pendingExtractionErrors(): number {
-  return sink.length
 }
 
 // Append the drained entries to `<projectDir>/neat-out/errors.ndjson`. The
@@ -119,6 +148,7 @@ export async function writeExtractionHealth(
   errors: ExtractionError[],
   healthPath: string,
   now: string = new Date().toISOString(),
+  routePrefixGaps: UnresolvedRoutePrefixNote[] = [],
 ): Promise<void> {
   const byProducer: Record<string, number> = {}
   for (const e of errors) byProducer[e.producer] = (byProducer[e.producer] ?? 0) + 1
@@ -127,6 +157,14 @@ export async function writeExtractionHealth(
     byProducer,
     files: errors.slice(0, HEALTH_FILE_SAMPLE).map((e) => e.file),
     updatedAt: now,
+  }
+  // Absent on a pass with no gap, so a service with no Python mounts reads as
+  // it always has.
+  if (routePrefixGaps.length > 0) {
+    coverage.unresolvedRoutePrefixes = {
+      count: routePrefixGaps.length,
+      items: routePrefixGaps.slice(0, HEALTH_FILE_SAMPLE),
+    }
   }
   await fs.mkdir(path.dirname(healthPath), { recursive: true })
   await fs.writeFile(healthPath, JSON.stringify(coverage), 'utf8')
@@ -172,6 +210,33 @@ export function formatExtractionBanner(count: number): string {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// #2270: route mount prefixes left unresolved.
+//
+// A FastAPI / Flask route under a mount prefix NEAT can't resolve statically (an
+// env-only value, a computed string) keeps the prefix the per-file reader
+// composes, so its RouteNode won't fuse with the span's full path. The gap is
+// recorded here with its reason rather than guessed, and lands on the
+// extraction-health sidecar (`coverage.unresolvedRoutePrefixes` on /health).
+
+export interface UnresolvedRoutePrefixNote {
+  service: string
+  file: string
+  line: number
+  expression: string
+  reason: string
+}
+
+const routePrefixSink: UnresolvedRoutePrefixNote[] = []
+
+export function noteUnresolvedRoutePrefix(note: UnresolvedRoutePrefixNote): void {
+  routePrefixSink.push(note)
+}
+
+export function drainUnresolvedRoutePrefixes(): UnresolvedRoutePrefixNote[] {
+  return routePrefixSink.splice(0, routePrefixSink.length)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // ADR-066 — precision-floor drop accounting.
 //
 // EXTRACTED candidates whose graded confidence falls below
@@ -199,10 +264,6 @@ export function noteExtractedDropped(edge: DroppedExtractedEdge): void {
 
 export function drainDroppedExtracted(): DroppedExtractedEdge[] {
   return droppedSink.splice(0, droppedSink.length)
-}
-
-export function pendingDroppedExtracted(): number {
-  return droppedSink.length
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -235,10 +296,6 @@ export function drainSkippedFiles(): SkippedSourceFile[] {
   const out = [...skippedSink.values()]
   skippedSink.clear()
   return out
-}
-
-export function pendingSkippedFiles(): number {
-  return skippedSink.size
 }
 
 // Silent on zero — unlike the parse banner, which reports a clean run as

@@ -19,7 +19,7 @@
 // belongs in ingest.ts too, for the same reason — this module only ever
 // calls into it, never mutates the graph itself.
 
-import { NodeType, parseFileId, Provenance, type EdgeTypeValue, type GraphEdge } from '@neat.is/types'
+import { NodeType, parseFileId, Provenance, type EdgeTypeValue, type GraphEdge, type ObservedVia } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import {
   appendConnectorIncident,
@@ -34,6 +34,7 @@ import {
   retireObservedInfraSpecs,
   upsertObservedEdge,
   type CallSite,
+  readErrorEvents,
 } from '../ingest.js'
 import { syncPlatformWorkflows } from '../ingest/platform-workflow.js'
 import { CRM_OBJECT_KIND, linkN8nCrmSteps } from '../extract/n8n/crm.js'
@@ -57,6 +58,26 @@ export type {
 // signal" (ADR-074 §2) — a connector signal carries no
 // deployment.environment(.name) the way an OTel span might.
 const NO_ENV = 'unknown'
+
+// The incident ids already in each ledger, read once per process from the ledger's tail, for connectors whose ids
+// name one occurrence (`once`, connectors.md §10): a restart doesn't write and announce them again.
+const ledgerIncidentIds = new Map<string, Promise<Set<string>>>()
+
+function incidentIdsIn(errorsPath: string): Promise<Set<string>> {
+  let ids = ledgerIncidentIds.get(errorsPath)
+  if (!ids) {
+    ids = readErrorEvents(errorsPath)
+      .then((events) => new Set(events.map((e) => e.id).filter((id): id is string => typeof id === 'string')))
+      .catch(() => new Set<string>())
+    ledgerIncidentIds.set(errorsPath, ids)
+  }
+  return ids
+}
+
+/** Test seam: forget what was read from the ledgers. */
+export function resetLedgerIncidentIds(): void {
+  ledgerIncidentIds.clear()
+}
 
 /**
  * What a provider's target-resolution step hands back for one signal. The
@@ -179,6 +200,8 @@ function upsertSignalEdges(
   edgeType: EdgeTypeValue,
   sourceId: string,
   targetId: string,
+  via: ObservedVia,
+  env?: string,
 ): 'created' | 'updated' | 'missing' | 'skip' {
   const calls = Math.trunc(signal.callCount)
   if (!Number.isFinite(calls) || calls < 1) return 'skip'
@@ -186,7 +209,7 @@ function upsertSignalEdges(
   const errors = Number.isFinite(signal.errorCount) ? Math.min(Math.max(Math.trunc(signal.errorCount), 0), calls) : 0
   let created = false
   for (let i = 0; i < calls; i++) {
-    const result = upsertObservedEdge(graph, edgeType, sourceId, targetId, signal.lastObservedIso, i < errors)
+    const result = upsertObservedEdge(graph, edgeType, sourceId, targetId, signal.lastObservedIso, i < errors, { via, ...(env ? { env } : {}) })
     if (!result) return 'missing'
     if (i === 0) created = result.created
   }
@@ -205,6 +228,8 @@ export async function runConnectorPoll(
   resolveTarget: ResolveConnectorTarget,
 ): Promise<ConnectorPollResult> {
   const signals = await connector.poll(ctx)
+  // The plane this poll observes on (#1979, #2084), on every edge and node it mints.
+  const via: ObservedVia = `connector:${connector.provider}`
   let edgesCreated = 0
   let edgesUpdated = 0
   let unresolved = 0
@@ -248,7 +273,7 @@ export async function runConnectorPoll(
     // workload, healthy included, so the declared-vs-observed compare catches a
     // stuck rollout that fires no incident.
     if (signal.deployState) {
-      ensureServiceNode(graph, resolved.serviceName, NO_ENV)
+      ensureServiceNode(graph, resolved.serviceName, NO_ENV, via)
       mergeObservedDeployState(graph, resolved.targetNodeId, signal.deployState)
       continue
     }
@@ -289,11 +314,15 @@ export async function runConnectorPoll(
     }
 
     if (signal.incident) {
-      ensureServiceNode(graph, resolved.serviceName, NO_ENV)
+      ensureServiceNode(graph, resolved.serviceName, NO_ENV, via)
       if (!ctx.errorsPath || !graph.hasNode(resolved.targetNodeId)) {
         unresolved++
         continue
       }
+      // Written once: an occurrence already in the ledger, from this process or before a restart, is skipped.
+      const seen = signal.incident.once ? await incidentIdsIn(ctx.errorsPath) : undefined
+      if (seen?.has(signal.incident.id)) continue
+      seen?.add(signal.incident.id)
       // The workload's deploy context goes onto its node (ADR-243); the incident keeps
       // its identity only.
       if (signal.incident.deployContext) {
@@ -311,8 +340,10 @@ export async function runConnectorPoll(
         service: signal.incident.service,
         errorType: signal.incident.errorType,
         errorMessage: signal.incident.errorMessage,
+        ...(signal.incident.errorDetail ? { errorDetail: signal.incident.errorDetail } : {}),
         ...(signal.incident.attributes ? { attributes: signal.incident.attributes } : {}),
         affectedNode: resolved.targetNodeId,
+        ...(ctx.env ? { env: ctx.env } : {}),
       }, ctx.project)
       continue
     }
@@ -329,7 +360,7 @@ export async function runConnectorPoll(
     // edge goes from that node as it stands, with no service auto-create and no
     // call-site fusion, and only when both ends are already in the graph.
     if (resolved.sourceNodeId !== undefined) {
-      const minted = upsertSignalEdges(graph, signal, resolved.edgeType, resolved.sourceNodeId, resolved.targetNodeId)
+      const minted = upsertSignalEdges(graph, signal, resolved.edgeType, resolved.sourceNodeId, resolved.targetNodeId, via, ctx.env)
       if (minted === 'skip') continue
       if (minted === 'missing') unresolved++
       else if (minted === 'created') edgesCreated++
@@ -348,7 +379,7 @@ export async function runConnectorPoll(
     // minimal ServiceNode the first time this service is seen so the edge
     // upsert below always has a source endpoint, even for a service the
     // static extractor hasn't reached (or never will, in an OTel-less setup).
-    const serviceNodeId = ensureServiceNode(graph, resolved.serviceName, NO_ENV)
+    const serviceNodeId = ensureServiceNode(graph, resolved.serviceName, NO_ENV, via)
 
     // File-grain fusion when the signal carries a call site, through the
     // same reconcileObservedRelPath path OTel ingest uses (file-awareness.md
@@ -358,7 +389,7 @@ export async function runConnectorPoll(
       : routeCallSiteFor(graph, resolved.targetNodeId) ??
         staticCallSiteFor(graph, resolved.serviceName, resolved.targetNodeId)
     const sourceId = callSite
-      ? ensureObservedFileNode(graph, resolved.serviceName, serviceNodeId, callSite)
+      ? ensureObservedFileNode(graph, resolved.serviceName, serviceNodeId, callSite, via)
       : serviceNodeId
     const evidence = callSite
       ? {
@@ -393,7 +424,7 @@ export async function runConnectorPoll(
         resolved.targetNodeId,
         signal.lastObservedIso,
         i < errors,
-        evidence,
+        { evidence, via, ...(ctx.env ? { env: ctx.env } : {}) },
       )
       if (!result) {
         // Target node doesn't exist yet — an extractor gap (supabase.md
@@ -457,6 +488,50 @@ const DEFAULT_POLL_INTERVAL_MS = 60_000
  * replaying. A tick that throws logs and leaves `since` where it was, so a
  * transient provider outage doesn't silently skip the gap once it recovers.
  */
+// What one poll of a running loop did, for a caller that asked for it (the manual poll route).
+export type ConnectorTickOutcome =
+  | { outcome: 'ok'; signalCount: number; warning?: string }
+  | { outcome: 'error'; error: string }
+  // A tick already reading didn't finish within the caller's wait, so this one was dropped before it read.
+  | { outcome: 'busy' }
+
+// How long a manual poll waits for a tick already reading before it gives up.
+export const MANUAL_POLL_WAIT_MS = 30_000
+
+// The running loops, by project and connector id, so a manual poll (POST /connectors/:id/poll) polls the same
+// connector, with its baselines and its `since`, instead of a fresh one that has neither (#2637).
+const runningLoops = new Map<string, (cancelled?: () => boolean) => Promise<ConnectorTickOutcome>>()
+const loopKey = (project: string | undefined, id: string): string => `${project ?? ''}\u0000${id}`
+
+/**
+ * Poll a running loop now, in turn with its own ticks; undefined when no loop runs for that connector. When a tick
+ * already reading holds the queue past `waitMs`, this poll is dropped before it reads and answers `busy`.
+ */
+export function pollRunningConnector(
+  project: string | undefined,
+  id: string,
+  waitMs: number = MANUAL_POLL_WAIT_MS,
+): Promise<ConnectorTickOutcome> | undefined {
+  const runTick = runningLoops.get(loopKey(project, id))
+  if (!runTick) return undefined
+  let started = false
+  let gaveUp = false
+  const tick = runTick(() => {
+    if (gaveUp) return true
+    started = true
+    return false
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const wait = new Promise<ConnectorTickOutcome>((resolve) => {
+    timer = setTimeout(() => {
+      if (started) return
+      gaveUp = true
+      resolve({ outcome: 'busy' })
+    }, waitMs)
+  })
+  return Promise.race([tick, wait]).finally(() => clearTimeout(timer))
+}
+
 export function startConnectorPollLoop(
   connector: ObservedConnector,
   ctx: ConnectorContext,
@@ -472,10 +547,17 @@ export function startConnectorPollLoop(
     options.onError ??
     ((err: unknown) => console.error(`[neatd] connector poll failed (${connector.provider})`, err))
 
-  const tick = (): void => {
-    if (stopped) return
-    // A poll runs on a timer, between requests (cpu-hold.ts).
-    void cpuHold.run('connector-poll', async () => {
+  // One poll at a time: a manual poll waits for a tick that is reading, and the next tick waits for it, so a
+  // connector that keeps counts or a window never reads the same calls twice.
+  let queue: Promise<unknown> = Promise.resolve()
+  // Ticks queued or reading. A timer tick is skipped while any is, so a poll slower than its interval never builds a
+  // backlog that then runs back to back; a manual poll still queues and waits.
+  let pending = 0
+  const runTick = (cancelled?: () => boolean): Promise<ConnectorTickOutcome> => {
+    pending++
+    const run = queue.then(async (): Promise<ConnectorTickOutcome> => {
+      // A manual poll that stopped waiting is dropped here, before it reads.
+      if (cancelled?.()) return { outcome: 'busy' }
       const tickStartedAt = new Date().toISOString()
       try {
         // Hosted profile: renew the brokered credential before polling (a no-op refetch when the cached
@@ -487,27 +569,40 @@ export function startConnectorPollLoop(
         // Record the successful tick for the status endpoint (ADR-136). This is
         // additive to the poll — it never changes what the tick mints or how
         // `since` advances.
+        const warning = connector.pollWarning?.()
         if (connectorId) {
           recordConnectorPoll(connectorId, {
             outcome: 'ok',
             at: tickStartedAt,
             signalsLastPoll: result.signalCount,
+            ...(warning ? { warning } : {}),
           })
         }
+        return { outcome: 'ok', signalCount: result.signalCount, ...(warning ? { warning } : {}) }
       } catch (err) {
         onError(err)
         // The failed tick becomes a queryable fact instead of only a log line.
         // `sanitizePollError` keeps the recorded message short and secret-free.
-        if (connectorId) {
-          recordConnectorPoll(connectorId, {
-            outcome: 'error',
-            at: tickStartedAt,
-            error: sanitizePollError(err),
-          })
-        }
+        const error = sanitizePollError(err)
+        if (connectorId) recordConnectorPoll(connectorId, { outcome: 'error', at: tickStartedAt, error })
+        return { outcome: 'error', error }
       }
     })
+    queue = run
+    void run.finally(() => {
+      pending--
+    })
+    return run
   }
+
+  const tick = (): void => {
+    if (stopped || pending > 0) return
+    // A poll runs on a timer, between requests (cpu-hold.ts).
+    void cpuHold.run('connector-poll', () => runTick())
+  }
+
+  const key = connectorId ? loopKey(ctx.project, connectorId) : undefined
+  if (key) runningLoops.set(key, runTick)
 
   // Poll once immediately, then on the interval — a freshly-added connector
   // produces OBSERVED data and a queryable status right away instead of sitting
@@ -519,6 +614,7 @@ export function startConnectorPollLoop(
   return () => {
     stopped = true
     clearInterval(interval)
+    if (key && runningLoops.get(key) === runTick) runningLoops.delete(key)
   }
 }
 

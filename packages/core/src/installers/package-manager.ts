@@ -32,6 +32,9 @@ export interface PackageManagerCommand {
   // to keep install output quiet on the happy path; failures still print
   // because stderr is streamed verbatim.
   args: string[]
+  // #2373: the lockfile that picked the manager (absolute), when one did. It
+  // no longer matches package.json until the install runs.
+  lockfile?: string
 }
 
 // Lockfile basename → package manager + the install args we run for it.
@@ -46,7 +49,8 @@ const LOCKFILE_PRIORITY: ReadonlyArray<{
   args: string[]
 }> = [
   { lockfile: 'bun.lockb', pm: 'bun', args: ['install', '--no-summary'] },
-  { lockfile: 'pnpm-lock.yaml', pm: 'pnpm', args: ['install', '--no-summary'] },
+  // pnpm has no `--no-summary` (bun's flag); pnpm 9 and 10 exit 1 on it.
+  { lockfile: 'pnpm-lock.yaml', pm: 'pnpm', args: ['install'] },
   { lockfile: 'yarn.lock', pm: 'yarn', args: ['install', '--silent'] },
   {
     lockfile: 'package-lock.json',
@@ -100,14 +104,83 @@ export async function detectPackageManager(
     for (const candidate of LOCKFILE_PRIORITY) {
       const lockPath = path.join(dir, candidate.lockfile)
       if (await exists(lockPath)) {
-        return { pm: candidate.pm, cwd: dir, args: [...candidate.args] }
+        return { pm: candidate.pm, cwd: dir, args: [...candidate.args], lockfile: lockPath }
       }
     }
     const parent = path.dirname(dir)
     if (parent === dir) break
     dir = parent
   }
+  // #2373: no lockfile yet, but a `packageManager` field (`pnpm@10.0.0`, the
+  // Corepack field) names the manager; the nearest package.json that has one
+  // owns the install, as a workspace root does.
+  const declared = await declaredPackageManager(serviceDir)
+  if (declared) {
+    const args = LOCKFILE_PRIORITY.find((c) => c.pm === declared.pm)!.args
+    return { pm: declared.pm, cwd: declared.dir, args: [...args] }
+  }
   return { pm: 'npm', cwd: path.resolve(serviceDir), args: [...NPM_FALLBACK_ARGS] }
+}
+
+// The nearest `packageManager` field walking up from `start`, read as its
+// manager name before the `@`. Unknown managers are ignored.
+async function declaredPackageManager(start: string): Promise<{ pm: PackageManager; dir: string } | undefined> {
+  let dir = path.resolve(start)
+  for (let i = 0; i < 64; i++) {
+    try {
+      const raw = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8')) as { packageManager?: unknown }
+      if (typeof raw.packageManager === 'string') {
+        const name = raw.packageManager.split('@')[0]!.trim()
+        if (name === 'npm' || name === 'pnpm' || name === 'yarn' || name === 'bun') return { pm: name, dir }
+      }
+    } catch {
+      // no package.json here, or not JSON
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+// #2373: the install command a person runs, without NEAT's quiet flags.
+export function installCommand(pm: PackageManager): string {
+  return `${pm} install`
+}
+
+// #2373: the install that refuses a lockfile not matching package.json, the
+// one CI and image builds run.
+const FROZEN_INSTALL: Record<PackageManager, string> = {
+  npm: '`npm ci`',
+  pnpm: '`pnpm install --frozen-lockfile`',
+  yarn: '`yarn install --immutable` (Yarn 1: `--frozen-lockfile`)',
+  bun: '`bun install --frozen-lockfile`',
+}
+
+/**
+ * #2373: what the summary says about an install root whose package.json files
+ * NEAT edited. `ran` is the install's outcome when NEAT ran it (`neat <path>`),
+ * absent when it didn't (`neat init --apply`). NEAT never writes the lockfile;
+ * these lines say when it no longer matches package.json.
+ */
+export function installFollowUpLines(cmd: PackageManagerCommand, ran?: { ok: boolean }): string[] {
+  const lock = cmd.lockfile ? path.basename(cmd.lockfile) : undefined
+  const install = installCommand(cmd.pm)
+  if (ran?.ok) {
+    return lock
+      ? [`neat: \`${install}\` updated ${cmd.lockfile}; commit it with the package.json changes, or ${FROZEN_INSTALL[cmd.pm]} fails in CI and image builds.`]
+      : []
+  }
+  const out =
+    ran === undefined
+      ? [`neat: dependencies added to package.json; run \`${install}\` in ${cmd.cwd} to install them.`]
+      : [`neat: run \`${install}\` in ${cmd.cwd} once the error above is fixed.`]
+  if (lock) {
+    out.push(
+      `  Until it runs, ${lock} no longer matches package.json: ${FROZEN_INSTALL[cmd.pm]} fails in CI and image builds until the updated ${lock} is committed.`,
+    )
+  }
+  return out
 }
 
 export interface PackageManagerInvocation {
@@ -167,4 +240,110 @@ export async function runPackageManagerInstall(
       })
     })
   })
+}
+
+// ── Python lock tools (ADR-322) ──────────────────────────────────────────
+//
+// A uv or Poetry project's image installs from its lockfile, so a manifest
+// edit only reaches the image once the project's own lock tool has run. NEAT
+// runs that tool, as it runs `<pm> install` for Node, and never writes the
+// lockfile itself. Detection only reads lockfile names and contents.
+
+export type PythonLockTool = 'uv' | 'poetry' | 'pdm'
+
+export interface PythonLock {
+  tool: PythonLockTool
+  // Absolute path of the lockfile, and the directory the lock tool runs in.
+  lockfile: string
+  dir: string
+}
+
+// In each directory, the first of these that exists wins.
+const PYTHON_LOCKFILES: ReadonlyArray<readonly [string, PythonLockTool]> = [
+  ['uv.lock', 'uv'],
+  ['poetry.lock', 'poetry'],
+  ['pdm.lock', 'pdm'],
+]
+
+// The lockfile governing a manifest: in its directory or the nearest one
+// above it (a uv workspace keeps one `uv.lock` at its root), at most 8 levels.
+export async function findPythonLock(manifestDir: string): Promise<PythonLock | undefined> {
+  let dir = path.resolve(manifestDir)
+  for (let i = 0; i < 8; i++) {
+    for (const [name, tool] of PYTHON_LOCKFILES) {
+      const lockfile = path.join(dir, name)
+      try {
+        await fs.stat(lockfile)
+        return { tool, lockfile, dir }
+      } catch {
+        // not here
+      }
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+// True when the lockfile already names the package (`name = "<pkg>"`, the
+// shape uv.lock, poetry.lock and pdm.lock all use).
+export async function lockfileHasPackage(lockfile: string, pkg: string): Promise<boolean> {
+  try {
+    const raw = await fs.readFile(lockfile, 'utf8')
+    return raw.split(/\r?\n/).some((line) => line.trim() === `name = "${pkg}"`)
+  } catch {
+    return false
+  }
+}
+
+export interface CommandResult {
+  exitCode: number
+  stdout: string
+  stderr: string
+}
+
+export type CommandRunner = (argv: readonly string[], cwd: string) => Promise<CommandResult>
+
+// Runs a fixed command with no shell. A missing binary resolves with exit 127.
+export const runCommand: CommandRunner = (argv, cwd) =>
+  new Promise((resolve) => {
+    const child = spawn(argv[0]!, argv.slice(1), { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout?.on('data', (c: Buffer) => (stdout += c.toString('utf8')))
+    child.stderr?.on('data', (c: Buffer) => (stderr += c.toString('utf8')))
+    child.on('error', (err) => resolve({ exitCode: 127, stdout, stderr: (err as Error).message }))
+    child.on('close', (code) => resolve({ exitCode: code ?? 1, stdout, stderr: stderr.trim() }))
+  })
+
+// The command shown to a person for each tool.
+export const PYTHON_LOCK_DISPLAY: Record<PythonLockTool, string> = {
+  uv: 'uv lock',
+  poetry: 'poetry lock',
+  pdm: 'pdm lock',
+}
+
+// The lock command NEAT runs for this lockfile, or why it can't. `uv lock` and
+// Poetry 2's `poetry lock` keep locked versions by default (Poetry 2.0 release
+// notes: "`poetry lock` now defaults to `--no-update`"); Poetry 1 needs
+// `--no-update`. NEAT doesn't run PDM's lock.
+export async function pythonLockInvocation(
+  lock: PythonLock,
+  run: CommandRunner = runCommand,
+): Promise<{ argv: string[] } | { missing: string }> {
+  if (lock.tool === 'pdm') return { missing: 'NEAT does not run `pdm lock`' }
+  const probe = await run([lock.tool, '--version'], lock.dir)
+  if (probe.exitCode !== 0) return { missing: `\`${lock.tool}\` is not on PATH` }
+  if (lock.tool === 'uv') return { argv: ['uv', 'lock'] }
+  const m = `${probe.stdout} ${probe.stderr}`.match(/(\d+)\.\d+/)
+  const major = m ? Number(m[1]) : 2
+  return { argv: major >= 2 ? ['poetry', 'lock'] : ['poetry', 'lock', '--no-update'] }
+}
+
+// What's left for the operator after a successful lock.
+export const PYTHON_SYNC_COMMAND: Record<PythonLockTool, string> = {
+  uv: 'uv sync',
+  poetry: 'poetry install',
+  pdm: 'pdm install',
 }

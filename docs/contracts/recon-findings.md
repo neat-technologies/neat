@@ -45,6 +45,10 @@ waits on his acceptance.
 
 - **At most 20 findings** in one pass (`RECON_FINDINGS_LIMIT`), and 50 steps per finding
   (`RECON_FINDING_STEPS_LIMIT`). These limits are proposed until a real pass measures them.
+- **A replay set** is what `recon-repro` replays: the findings of one or more passes, `{ findings }`, at most 100
+  (`RECON_REPLAY_SET_LIMIT`, `ReconReplaySetSchema`), each a `ReconFindingSchema`. A hosted subject gathers passes up
+  to that many (neat-infra `recon-api.md`, "Agent findings"), so a replay set can be larger than one pass. One pass is
+  still held to 20.
 - **A finding's id** is `finding:` plus the first 12 hex characters of the sha256 of its `code` and `steps` as
   canonical JSON (`reconFindingId`). The same finding has the same id on every run, so a run can say which one
   regressed without quoting anything the agent wrote.
@@ -63,7 +67,10 @@ waits on his acceptance.
 ## 3. `recon-repro`: the replay, required
 
 - **Required** like every Recon condition, in the `sandbox` section. `.neat/recon.yml` can set it to `warn`
-  ([`recon-suite.md`](./recon-suite.md) §3). In the run only when findings are handed over.
+  ([`recon-suite.md`](./recon-suite.md) §3). In the run only when findings are handed over: `--findings` locally, and on a
+  hosted run the findings the control plane holds for the attempt, which the Recon worker fetches and hands over
+  (recon-worker.md rule 12). A hosted run reports each finding's outcome, never this condition, and the control plane
+  files it.
 - **The replay.** Base and head each boot once, from empty state. Every finding's steps are sent in order, finding by
   finding, the same requests in the same order on both sides, built by the steps check's own `toRequest` and graded
   with `gradeStep`, so a finding is sent and judged exactly as a QA step is. No model is involved.
@@ -81,6 +88,15 @@ waits on his acceptance.
   them), never a skip, so a pass can't hide a step by getting it refused. The deny list is base's only
   (`suiteDenyWords`), and `isDeniedStep` judges a step's path after percent-decoding it, as for every step
   ([`recon-flows.md`](./recon-flows.md) §5).
+- **The deadline.** The replay stops sending before the gate's deadline (`NEAT_GATE_DEADLINE`), so it can still report.
+  Base is given the first half of the time left and head the rest, and head is sent only the findings base answered
+  in full. A finding answered in full on both sides keeps its outcome. Every other finding is listed as not replayed
+  (`notReplayed` in the evidence, by id). The condition then **fails** when a finding that finished regressed, and is
+  otherwise **unknown** with the reason `budget`. It never passes over a finding it didn't replay. The replay runs after
+  every other check, and reports progress on each batch it sends.
+- **No answer from base.** A finding that didn't regress, where head failed a step base gave no answer to, can't be
+  compared: it has no outcome (`uncompared` in the evidence, by id), never `pre-existing`, and the condition is
+  **unknown** with `repo-timeout` unless another finding regressed.
 - **Flakes** follow D5 when D5's re-run lands (neat#1986): a fail re-run once, a flip `unknown` with `quarantined`.
   Until then a fail is a fail.
 
@@ -91,13 +107,14 @@ path, a header, a body or anything else from the finding's text, because the age
 
 ## 5. The CLI
 
-`neat gate --sandbox --findings <file>` reads a pass's result: `{ "findings": [...] }`. It adds `recon-agent` and
+`neat gate --sandbox --findings <file>` reads a replay set: `{ "findings": [...] }`, at most 100 findings (section 1), so
+one pass's result or several passes' together. It adds `recon-agent` and
 `recon-repro` to the run. It is a usage error without `--sandbox`, or when the file can't be read
 ([`cli-surface.md`](./cli-surface.md), `neat gate`).
 
 ## 6. Not built, and not decided here
 
-- The agent pass itself, its tool container and its trigger (neat-infra `recon-agents.md`).
+- The agent pass's hosted path, its tool container on the runner and its trigger (neat-infra `recon-agents.md`). The local path, a session on the user's own Docker that keeps findings for the local run's `--findings`, is [`recon-explore.md`](./recon-explore.md), a draft.
 - `recon_run` taking a pass's findings (`mcp-tools.md`, neat#1991).
 - Browser-action replay.
 - Holding a finding's steps between attempts on a hosted run (neat-infra#501).

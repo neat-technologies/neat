@@ -25,6 +25,7 @@ import {
   deployContextsFor,
   changedSinceHealthyLines,
   deployHintLines,
+  incidentDetailLines,
 } from '@neat.is/core/incidents-render'
 import {
   emptyWithReadiness,
@@ -129,6 +130,7 @@ export async function getIncidentHistory(
       const blockLines: string[] = []
       for (const ev of ordered) {
         blockLines.push(`  ${ev.timestamp} — ${ev.service}: ${ev.errorMessage}`)
+        for (const l of incidentDetailLines(ev.errorDetail)) blockLines.push(`    ${l}`)
         if (ev.exceptionType) blockLines.push(`    exception: ${ev.exceptionType}`)
         // The deploy/process/config context, read off the workload node (ADR-243)
         // and rendered by the one shared renderer the CLI `neat incidents` uses.
@@ -191,11 +193,13 @@ async function composeCardResponse(
   const lines: string[] = [...prefixLines]
   if (card.noIncident) {
     // Composed for a node with no recorded incident (ADR-244): the same card,
-    // without the fields only an incident supplies.
-    lines.push(`  ${card.affectedNode}: ${card.noIncident.reason}`)
+    // without the fields only an incident supplies. Said plainly; the card's
+    // `noIncident.reason` stays on the JSON for a reader that wants it (#2271).
+    lines.push(`  no failure recorded for ${card.affectedNode} yet; what follows is what the graph says about it`)
   } else {
     lines.push(`  incident ${card.id} [${card.incidentKind}] at ${card.at}`)
     lines.push(`  ${card.message}`)
+    for (const l of incidentDetailLines(card.detail)) lines.push(`  ${l}`)
   }
   // What changed since healthy leads the card's body (ADR-270).
   for (const l of changedSinceHealthyLines(card.changedSinceHealthy)) lines.push(`  ${l}`)
@@ -205,7 +209,7 @@ async function composeCardResponse(
       `  locus: ${l.symbol ? `${l.symbol} ` : ''}${l.file}${l.lineStart ? `:${l.lineStart}` : ''} [${l.provenance}]`,
     )
   } else if (card.noIncident) {
-    lines.push('  locus: none — no incident, and no root-cause locus resolved')
+    lines.push('  locus: none (no failure to locate)')
   } else {
     lines.push('  locus: none recovered — service grain')
   }
@@ -231,6 +235,22 @@ async function composeCardResponse(
   } else {
     lines.push('  root cause: none reachable')
   }
+  // A route on the card whose traffic ingest could only join by the request path
+  // (#2286): say so before the agent fixes that route's handler.
+  for (const route of card.unverifiedRoutes ?? []) {
+    lines.push(`  route unverified: ${route} was joined by the request path, not the span's route; confirm the handler serves this path before fixing it`)
+  }
+  // Failing checks a QA runner outside NEAT posted (#2336). Its words are quoted and
+  // its name leads, so they never read as something NEAT saw.
+  for (const c of card.externalChecks?.failing ?? []) {
+    const links = [c.log ? `log ${c.log}` : '', c.screenshot ? `screenshot ${c.screenshot}` : ''].filter(Boolean).join(', ')
+    lines.push(
+      `  outside QA: ${JSON.stringify(c.source)} reports ${JSON.stringify(c.check)} failing on ${c.node}, build ${JSON.stringify(c.build.id)}, ran ${c.ranAt} (the runner's claim, not seen by NEAT)`,
+    )
+    if (c.note) lines.push(`    it says: ${JSON.stringify(c.note)}`)
+    if (links) lines.push(`    ${links}`)
+  }
+  if (card.externalChecks?.more) lines.push(`  outside QA: ${card.externalChecks.more} more failing check(s)`)
   if (card.blastRadius) {
     lines.push(
       `  blast radius: ${card.blastRadius.totalAffected} node(s); nearest ${card.blastRadius.nearest.map((n) => n.node).join(', ')}`,
@@ -247,7 +267,12 @@ async function composeCardResponse(
   // The faulted workload's deploy context (ADR-240/241): the wrong host, the bad
   // flag, the boot traceback. The card carries it; this renders it.
   for (const l of deployHintLines(card.deployContext)) lines.push(`  ${l}`)
-  if (card.grade) {
+  if (card.grade && card.noIncident) {
+    // With no failure there is nothing to fix: the grade is `out` by construction
+    // (incident-card.md, ADR-244), and its factors are mostly n/a. One plain line,
+    // not the audit dump (#2271).
+    lines.push('  fix-readiness: nothing to fix — no failure is recorded here')
+  } else if (card.grade) {
     // The grade and every factor, so the number can be audited (ADR-238).
     const g = card.grade
     const failed = Object.entries(g.gates)
@@ -341,6 +366,81 @@ function sameFailingNode(matchId: string, failingId: string): boolean {
   return m !== null && matchId === serviceId(m[1]!)
 }
 
+// A symptom that names an HTTP route ("POST /api/users/login returns 500") names it
+// exactly, and the route it names is where to start (#2271). Text search scores the
+// whole sentence and can rank a shorter sibling first (`POST /api/users`), so the
+// named route is matched by method and path before search order counts.
+const ROUTE_IN_TEXT = /(?:^|[\s"'`(])(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/[^\s?#"'`,)]*)/i
+const ROUTE_ID = /^route:.*?:([A-Z]+) (\/\S*)$/
+
+/** The `METHOD /path` a symptom names, if it names one. */
+export function routeNamedIn(text: string): { method: string; path: string } | undefined {
+  const m = ROUTE_IN_TEXT.exec(text)
+  return m ? { method: m[1]!.toUpperCase(), path: m[2]! } : undefined
+}
+
+const segments = (p: string): string[] => p.split('/').filter((x) => x.length > 0)
+const isParam = (seg: string): boolean => seg.startsWith(':') || seg.startsWith('{') || seg === '*'
+
+/**
+ * How well a route node id answers a named route: 2 when method and path match
+ * literally, 1 when the path fits its template (`/api/articles/:slug` for
+ * `/api/articles/how-to`), 0 when it is another route.
+ */
+export function namedRouteScore(id: string, named: { method: string; path: string }): number {
+  const m = ROUTE_ID.exec(id)
+  if (!m) return 0
+  const [, method, template] = m
+  if (method !== named.method && method !== 'ALL') return 0
+  const want = segments(named.path)
+  const have = segments(template!)
+  if (want.length !== have.length) return 0
+  let literal = true
+  for (let i = 0; i < have.length; i++) {
+    if (have[i] === want[i]) continue
+    if (!isParam(have[i]!)) return 0
+    literal = false
+  }
+  return literal && method === named.method ? 2 : 1
+}
+
+/** The route node a named route resolves to: the best-scoring match, searching for the route itself when the sentence's matches hold none. */
+async function resolveNamedRoute(
+  client: HttpClient,
+  project: string | undefined,
+  named: { method: string; path: string },
+  matches: { id: string }[],
+): Promise<string | undefined> {
+  const best = (ids: { id: string }[]): string | undefined => {
+    let top: { id: string; score: number } | undefined
+    for (const { id } of ids) {
+      const score = namedRouteScore(id, named)
+      if (score > 0 && (!top || score > top.score)) top = { id, score }
+    }
+    return top?.id
+  }
+  let found = best(matches)
+  if (found && namedRouteScore(found, named) === 2) return found
+  // Search for the route itself, then for its shorter prefixes: a concrete path
+  // (`/api/articles/how-to-train`) shares no text with its template's parameter
+  // (`/api/articles/:slug`), but its prefix finds the template.
+  const parts = segments(named.path)
+  const pool = [...matches]
+  for (let drop = 0; drop <= Math.min(2, parts.length - 1); drop++) {
+    const q = `${named.method} /${parts.slice(0, parts.length - drop).join('/')}`
+    try {
+      const result = await client.get<SearchResponse>(projectPath(project, `/search?q=${encodeURIComponent(q)}`))
+      pool.push(...result.matches)
+    } catch {
+      break
+    }
+    found = best(pool)
+    if (found && namedRouteScore(found, named) === 2) return found
+    if (found) return found
+  }
+  return found
+}
+
 export interface InvestigateInput {
   target: string
   errorId?: string
@@ -399,6 +499,24 @@ export async function investigate(
   } catch (err) {
     if (err instanceof ProjectNotFoundError) return formatErrorResponse(err.message)
     return formatErrorResponse(`Error talking to neat-core: ${(err as Error).message}`)
+  }
+
+  // A symptom that names a route starts from that route, whatever the text search
+  // ranked first (#2271). Failing nodes elsewhere are named, not jumped to: the
+  // agent asked about this route.
+  const named = routeNamedIn(target)
+  const namedRoute = named ? await resolveNamedRoute(client, input.project, named, matches) : undefined
+  if (namedRoute) {
+    const failingNow = await leadNodes(client, input.project)
+    const elsewhere = failingNow.filter((f) => !sameFailingNode(namedRoute, f)).slice(0, 3)
+    const prefix = [`  resolved "${target}" → ${namedRoute} (the route it names)`]
+    if (elsewhere.length > 0) prefix.push(`  failing elsewhere: ${elsewhere.join(', ')} — investigate one of those ids to start from its failure`)
+    return withMissingNodeFallback(
+      client,
+      input.project,
+      () => composeCardResponse(client, input.project, namedRoute, input.errorId, prefix),
+      `No incident card available for ${namedRoute}.`,
+    )
   }
 
   // A description resolves by text, and a text match can be any node: a generated
@@ -541,15 +659,32 @@ export const investigationTools = [
     schema: {
       target: z
         .string()
+        .optional()
         .describe(
           'A service name ("payments"), a symptom ("why is checkout failing"), or a node id ("service:payments")',
         ),
+      // What agents reach for instead of `target` (#2271): each one is read as `target`.
+      symptom: z.string().optional().describe('Same as target'),
+      service: z.string().optional().describe('Same as target'),
+      nodeId: z.string().optional().describe('Same as target'),
       errorId: z
         .string()
         .optional()
         .describe('Pin a specific incident by its id; omit for the most recent'),
       project: projectField,
     },
-    build: (ctx) => async (input) => investigate(ctx.client, { ...input, project: ctx.projectFor(input) }),
+    build: (ctx) => async (input) => {
+      // investigate() answers an empty target with what to pass.
+      const target = investigateTarget(input) ?? ''
+      return investigate(ctx.client, { target, errorId: input.errorId, project: ctx.projectFor(input) })
+    },
   }),
 ]
+
+// The first non-empty of target and the names agents use for it (#2271).
+export function investigateTarget(input: { target?: string; symptom?: string; service?: string; nodeId?: string }): string | undefined {
+  for (const v of [input.target, input.symptom, input.service, input.nodeId]) {
+    if (typeof v === 'string' && v.trim().length > 0) return v
+  }
+  return undefined
+}

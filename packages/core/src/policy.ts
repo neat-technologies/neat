@@ -13,6 +13,7 @@ import type {
   PolicyRule,
   PolicySeverity,
   PolicyViolation,
+  RouteNode,
   ServiceNode,
 } from '@neat.is/types'
 import {
@@ -21,6 +22,7 @@ import {
   PolicyFileSchema,
   isAgentSessionNodeId,
   isDependencyNodeId,
+  policyNodeType,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { DEFAULT_PROJECT } from './graph.js'
@@ -35,7 +37,12 @@ import {
   packageConflicts,
 } from './compat.js'
 import { emitNeatEvent } from './events.js'
+import { previewCondition } from './formal/conditions-check.js'
 import { getBlastRadius, serviceConnectsToEdges } from './traverse.js'
+import { normalizePathTemplate } from './identity/route.js'
+import { normalizeSpecPath, type OpenApiSpec, type OpenApiSpecError } from './openapi.js'
+import { readNamedSpecs } from './policy-sources.js'
+import { OPENAPI_CHECKS, specCoverage, specFindings, specOwner } from './spec-divergences.js'
 
 // Policy evaluation engine (ADR-043). The entry point evaluateAllPolicies is
 // pure: same graph + same policies → same violations. Per-rule-type dispatch
@@ -49,6 +56,10 @@ import { getBlastRadius, serviceConnectsToEdges } from './traverse.js'
 export interface EvaluationContext {
   // Wall-clock provider. Tests pin this; production uses Date.now.
   now: () => number
+  // The OpenAPI specs the policies name, parsed (loadPolicySources), keyed by
+  // their normalised repo-relative path (ADR-297). Data, like the graph, so the
+  // evaluation stays pure. Absent, an `openapi` rule raises nothing.
+  specs?: ReadonlyMap<string, OpenApiSpec>
 }
 
 interface RuleEvaluatorArgs<T extends PolicyRule = PolicyRule> {
@@ -56,6 +67,10 @@ interface RuleEvaluatorArgs<T extends PolicyRule = PolicyRule> {
   policy: Policy
   rule: T
   ctx: EvaluationContext
+  // Every policy being evaluated. The `openapi` evaluator reads the other
+  // `openapi` rules, since a route is declared when any spec covering its
+  // service declares it.
+  policies: readonly Policy[]
 }
 
 type RuleEvaluator<T extends PolicyRule = PolicyRule> = (
@@ -108,7 +123,7 @@ const evaluateStructural: RuleEvaluator<Extract<PolicyRule, { type: 'structural'
   const violations: PolicyViolation[] = []
   graph.forEachNode((id, attrs) => {
     const a = attrs as GraphNode
-    if (a.type !== rule.fromNodeType) return
+    if (policyNodeType(a) !== rule.fromNodeType) return
     let satisfied = false
     for (const edgeId of graph.outboundEdges(id)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
@@ -117,7 +132,7 @@ const evaluateStructural: RuleEvaluator<Extract<PolicyRule, { type: 'structural'
       // FrontierNodes are unresolved peers (ADR-068) — skip; the rule
       // counts edges that resolve to a real typed node only.
       if (target.type === NodeType.FrontierNode) continue
-      if (target.type === rule.toNodeType) {
+      if (policyNodeType(target) === rule.toNodeType) {
         satisfied = true
         break
       }
@@ -147,7 +162,7 @@ const evaluateOwnership: RuleEvaluator<Extract<PolicyRule, { type: 'ownership' }
   const violations: PolicyViolation[] = []
   graph.forEachNode((id, attrs) => {
     const a = attrs as GraphNode & Record<string, unknown>
-    if (a.type !== rule.nodeType) return
+    if (policyNodeType(a) !== rule.nodeType) return
     const value = a[rule.field]
     if (typeof value !== 'string' || value.length === 0) {
       violations.push(
@@ -211,7 +226,7 @@ const evaluateBlastRadius: RuleEvaluator<Extract<PolicyRule, { type: 'blast-radi
   const depth = rule.depth
   graph.forEachNode((id, attrs) => {
     const a = attrs as GraphNode
-    if (a.type !== rule.nodeType) return
+    if (policyNodeType(a) !== rule.nodeType) return
     const result = depth !== undefined ? getBlastRadius(graph, id, depth) : getBlastRadius(graph, id)
     if (result.totalAffected > rule.maxAffected) {
       violations.push(
@@ -370,7 +385,7 @@ const evaluateFieldGuard: RuleEvaluator<Extract<PolicyRule, { type: 'field-guard
   const violations: PolicyViolation[] = []
   graph.forEachNode((id, attrs) => {
     const a = attrs as GraphNode & Record<string, unknown>
-    if (a.type !== rule.nodeType) return
+    if (policyNodeType(a) !== rule.nodeType) return
     if (rule.nodeKind !== undefined && a.kind !== rule.nodeKind) return
     // Set B — the covering guard set. Absent / non-array ⇒ indeterminate ⇒ silent.
     const guardRaw = a[rule.guardSet]
@@ -422,6 +437,92 @@ function resolveFieldGuardSubject(
   }
 }
 
+// `openapi` (ADR-297, policy-evaluation.md). The OpenAPI divergences of the
+// rule's spec and service (divergence-query.md §5k, spec-divergences.ts), one
+// violation each for the checks the rule names, id
+// `${policyId}:${check}:${service}:${METHOD} ${normalised template}`. The subject
+// is the route when there is one, else the service; the message names the spec's
+// file and line. `spec-violated` findings on one route share the id, so they are
+// one violation naming every undeclared code.
+const evaluateOpenApi: RuleEvaluator<Extract<PolicyRule, { type: 'openapi' }>> = ({
+  graph,
+  policy,
+  rule,
+  ctx,
+  policies,
+}) => {
+  const specs = ctx.specs
+  if (!specs) return []
+  const file = normalizeSpecPath(rule.spec)
+  const own = specs.get(file)
+  if (!own) return []
+  const service = rule.service ?? specOwner(graph, file)
+  if (service === undefined) return []
+  const checks = new Set(rule.checks ?? OPENAPI_CHECKS)
+  // Every named spec covering the service decides whether a route is declared;
+  // only this rule's checks become its violations.
+  const coverage = specCoverage(policies, specs).map((c) => ({ ...c, checks: OPENAPI_CHECKS }))
+  const byId = new Map<string, { suffix: string; subject: PolicyViolation['subject']; message: string; codes: string[] }>()
+  for (const f of specFindings(graph, coverage)) {
+    if (f.service !== service) continue
+    const d = f.divergence
+    if (d.type !== 'spec-unimplemented' && d.type !== 'spec-undeclared' && d.type !== 'spec-violated') continue
+    const check = d.type === 'spec-unimplemented' ? 'unimplemented' : d.type === 'spec-undeclared' ? 'undeclared' : 'violated'
+    if (!checks.has(check)) continue
+    if (d.type !== 'spec-undeclared' && f.spec !== file) continue
+    const what = `${d.operation.method} ${d.operation.template}`
+    const suffix = `${check}:${service}:${d.operation.method} ${normalizePathTemplate(d.operation.template)}`
+    if (d.type === 'spec-unimplemented') {
+      byId.set(suffix, {
+        suffix,
+        subject: { nodeId: d.source },
+        message: `${service} has no route for ${what}, which ${d.specFile}:${d.specLine} declares`,
+        codes: [],
+      })
+    } else if (d.type === 'spec-undeclared') {
+      byId.set(suffix, {
+        suffix,
+        subject: { nodeId: d.target },
+        message: `${service} serves ${what}, which ${own.file} does not declare (paths at ${own.file}:${own.pathsLine})`,
+        codes: [],
+      })
+    } else {
+      const prev = byId.get(suffix)
+      const codes = [...(prev?.codes ?? []), `${d.statusCode} (${d.count}x)`]
+      byId.set(suffix, {
+        suffix,
+        subject: { nodeId: d.target },
+        message: `${service} answered ${what} with ${codes.join(', ')}, which ${d.specFile}:${d.specLine} does not declare`,
+        codes,
+      })
+    }
+  }
+  return [...byId.values()].map((v) => makeViolation(policy, rule, v.suffix, v.message, v.subject, ctx))
+}
+
+// A standing condition (ADR-297 decision 7), decided by the same decider as
+// check_conditions' preview. A state condition that fails is one violation whose subject
+// is the path that exists or the edge that is missing. no-new-edge and
+// no-new-node-of-type mean nothing without a base: they raise nothing here, and the gate
+// holds them (formal-proofs.md section 7).
+const evaluateCondition: RuleEvaluator<Extract<PolicyRule, { type: 'condition' }>> = ({
+  graph,
+  policy,
+  rule,
+  ctx,
+}) => {
+  const c = rule.condition
+  if (c.kind === 'no-new-edge' || c.kind === 'no-new-node-of-type') return []
+  const p = previewCondition(graph, c, 0)
+  if (p.status !== 'fails' || !p.witness) return []
+  const subject =
+    p.witness.kind === 'path'
+      ? { path: [c.from, ...p.witness.edges.map((e) => e.to)] }
+      : { path: [c.from, c.to] }
+  const context = c.kind === 'keeps-edge' ? `${c.kind}:${c.from} -${c.edgeType}-> ${c.to}` : `${c.kind}:${c.from} -> ${c.to}`
+  return [makeViolation(policy, rule, context, p.detail, subject, ctx)]
+}
+
 const policyEvaluators: { [K in PolicyRule['type']]: RuleEvaluator<Extract<PolicyRule, { type: K }>> } = {
   structural: evaluateStructural,
   ownership: evaluateOwnership,
@@ -429,6 +530,8 @@ const policyEvaluators: { [K in PolicyRule['type']]: RuleEvaluator<Extract<Polic
   'blast-radius': evaluateBlastRadius,
   compatibility: evaluateCompatibility,
   'field-guard': evaluateFieldGuard,
+  openapi: evaluateOpenApi,
+  condition: evaluateCondition,
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -467,7 +570,7 @@ function evaluateOn(graph: NeatGraph, policies: Policy[], ctx: EvaluationContext
   const out: PolicyViolation[] = []
   for (const policy of policies) {
     const evaluator = policyEvaluators[policy.rule.type] as RuleEvaluator
-    const violations = evaluator({ graph, policy, rule: policy.rule, ctx })
+    const violations = evaluator({ graph, policy, rule: policy.rule, ctx, policies })
     for (const v of violations) out.push(v)
   }
   return out
@@ -576,9 +679,16 @@ export function selectApplicablePolicies(
   if (!graph.hasNode(nodeId)) return []
   const node = graph.getNodeAttributes(nodeId) as GraphNode
   const out: ApplicablePolicy[] = []
+  // A hosted project's merged set passes each variant of an id (policy-union.ts
+  // policyVariants): the id applies when any variant's rule matches, and is listed once,
+  // from the first that does. A policy.json declares each id once, so locally this skips
+  // nothing.
+  const listed = new Set<string>()
   for (const policy of policies) {
+    if (listed.has(policy.id)) continue
     const m = matchPolicyToNode(graph, policy, nodeId, node)
     if (!m) continue
+    listed.add(policy.id)
     out.push({
       policyId: policy.id,
       policyName: policy.name,
@@ -636,7 +746,7 @@ function blastRadiusSubjectReaching(
   graph.forEachNode((subjId, attrs) => {
     if (found !== null) return
     if (subjId === nodeId) return
-    if ((attrs as GraphNode).type !== rule.nodeType) return
+    if (policyNodeType(attrs as GraphNode) !== rule.nodeType) return
     const radius =
       rule.depth !== undefined
         ? getBlastRadius(graph, subjId, rule.depth)
@@ -655,7 +765,7 @@ function matchPolicyToNode(
   const rule = policy.rule
   switch (rule.type) {
     case 'structural': {
-      if (node.type === rule.fromNodeType) {
+      if (policyNodeType(node) === rule.fromNodeType) {
         return {
           match: 'subject',
           reason: `every ${rule.fromNodeType} must have a ${rule.edgeType} edge to a ${rule.toNodeType}`,
@@ -663,7 +773,7 @@ function matchPolicyToNode(
       }
       // The target end is one hop inside the rule's region — editing it can
       // make a sibling fromNodeType pass or fail the rule.
-      if (node.type === rule.toNodeType) {
+      if (policyNodeType(node) === rule.toNodeType) {
         return {
           match: 'region',
           reason: `${rule.fromNodeType} nodes must reach a ${rule.toNodeType} like this one via a ${rule.edgeType} edge`,
@@ -672,7 +782,7 @@ function matchPolicyToNode(
       return null
     }
     case 'ownership': {
-      if (node.type === rule.nodeType) {
+      if (policyNodeType(node) === rule.nodeType) {
         return {
           match: 'subject',
           reason: `every ${rule.nodeType} must declare a non-empty "${rule.field}" field`,
@@ -682,7 +792,7 @@ function matchPolicyToNode(
     }
     case 'blast-radius': {
       const depthLabel = rule.depth !== undefined ? ` at depth ${rule.depth}` : ''
-      if (node.type === rule.nodeType) {
+      if (policyNodeType(node) === rule.nodeType) {
         return {
           match: 'subject',
           reason: `no ${rule.nodeType} may exceed a blast radius of ${rule.maxAffected}${depthLabel}`,
@@ -701,7 +811,7 @@ function matchPolicyToNode(
       if (subject) {
         return {
           match: 'region',
-          reason: `this node is in the blast radius of ${subject} (a ${rule.nodeType} held to a blast radius of ${rule.maxAffected}${depthLabel}) — it breaks if that ${rule.nodeType} changes`,
+          reason: `this node is in the blast radius of ${subject} (a ${rule.nodeType} held to a blast radius of ${rule.maxAffected}${depthLabel}), so it breaks if that ${rule.nodeType} changes`,
         }
       }
       return null
@@ -753,18 +863,61 @@ function matchPolicyToNode(
       }
       return null
     }
+    case 'openapi': {
+      // The service the spec covers is the subject; its routes sit in the region,
+      // since each must be declared in the spec. The owner is read from the graph
+      // (ADR-200), so this needs no parsed spec.
+      const service = rule.service ?? specOwner(graph, rule.spec)
+      if (service === undefined) return null
+      if (node.type === NodeType.ServiceNode && node.name === service) {
+        return { match: 'subject', reason: `this service is held to the OpenAPI spec ${rule.spec}` }
+      }
+      if (policyNodeType(node) === NodeType.RouteNode && (node as RouteNode).service === service) {
+        return {
+          match: 'region',
+          reason: `this route's service is held to the OpenAPI spec ${rule.spec}, which must declare it`,
+        }
+      }
+      return null
+    }
     case 'field-guard': {
       // The governed node is the rule's direct subject — its type (and, when
       // narrowed, its `kind`) is what the rule checks. The rule reads two attribute
       // sets on the one node, so there is no region hop to surface.
       const kindLabel = rule.nodeKind !== undefined ? ` (kind ${rule.nodeKind})` : ''
       if (
-        node.type === rule.nodeType &&
+        policyNodeType(node) === rule.nodeType &&
         (rule.nodeKind === undefined || (node as { kind?: string }).kind === rule.nodeKind)
       ) {
         return {
           match: 'subject',
           reason: `every ${rule.subjectSet} on this ${rule.nodeType}${kindLabel} must appear in ${rule.guardSet}`,
+        }
+      }
+      return null
+    }
+    case 'condition': {
+      // The nodes the condition names are its subject. A no-path-avoiding condition's
+      // `through` nodes are its region: removing one can open a path that avoids the rest.
+      const c = rule.condition
+      if (c.kind === 'no-new-node-of-type') {
+        return policyNodeType(node) === c.nodeType ? { match: 'subject', reason: `no new ${c.nodeType} node may be added` } : null
+      }
+      if (nodeId === c.from || nodeId === c.to) {
+        const reason =
+          c.kind === 'no-path'
+            ? `no ${(c.edgeTypes ?? ['CALLS']).join('|')} path may run from ${c.from} to ${c.to}`
+            : c.kind === 'no-path-avoiding'
+              ? `every ${(c.edgeTypes ?? ['CALLS']).join('|')} path from ${c.from} to ${c.to} must visit one of ${c.through.join(', ')}`
+              : c.kind === 'keeps-edge'
+                ? `the ${c.edgeType} edge ${c.from} -> ${c.to} must stay`
+                : `no new ${c.edgeType ?? 'any-type'} edge from ${c.from ?? 'anywhere'} to ${c.to ?? 'anywhere'}`
+        return { match: 'subject', reason }
+      }
+      if (c.kind === 'no-path-avoiding' && c.through.includes(nodeId)) {
+        return {
+          match: 'region',
+          reason: `every ${(c.edgeTypes ?? ['CALLS']).join('|')} path from ${c.from} to ${c.to} must visit one of ${c.through.join(', ')}, this node among them`,
         }
       }
       return null
@@ -791,6 +944,37 @@ export async function loadPolicyFile(policyPath: string): Promise<Policy[]> {
   const json = JSON.parse(raw) as unknown
   const file: PolicyFile = PolicyFileSchema.parse(json)
   return file.policies
+}
+
+// The project's policy sources (ADR-297): policy.json and the OpenAPI specs its
+// `openapi` rules name, each spec read once whatever number of rules name it.
+// `errors` holds the specs that could not be read at all; every policy read
+// reports them, never an empty set of violations (policy-schema.md, Validation).
+// `skipped` holds the parts of read specs that were skipped (a remote or escaping
+// ref). A policy.json that fails to parse throws, as loadPolicyFile does.
+export interface PolicySources {
+  policies: Policy[]
+  specs: Map<string, OpenApiSpec>
+  errors: OpenApiSpecError[]
+  skipped: OpenApiSpecError[]
+}
+
+export async function loadPolicySources(
+  policyPath: string,
+  root: string = path.dirname(policyPath),
+): Promise<PolicySources> {
+  const policies = await loadPolicyFile(policyPath)
+  return { policies, ...(await loadPolicySpecs(policies, root)) }
+}
+
+// The OpenAPI specs a set of parsed policies name, each read once, from `root`
+// (the directory policy.json is in). The policy loop and the policy reads use it
+// on a policy.json they parsed themselves.
+export async function loadPolicySpecs(
+  policies: readonly Policy[],
+  root: string,
+): Promise<Omit<PolicySources, 'policies'>> {
+  return readNamedSpecs(policies, root)
 }
 
 // ──────────────────────────────────────────────────────────────────────────

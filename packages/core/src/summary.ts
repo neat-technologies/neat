@@ -11,6 +11,7 @@
  * output without spawning the CLI.
  */
 
+import { formatGraphSize, graphSize } from './graph-size.js'
 import type {
   Divergence,
   FileNode,
@@ -31,16 +32,57 @@ export interface SummaryInput {
   divergences: Divergence[]
   // True → render the per-type counts after the value-forward block.
   verbose: boolean
+  // The checkout's binding (.neat/binding.json), when known. A hosted binding
+  // prints only the hosted deploy guidance; anything else prints both, because
+  // `neat init` can run before `neat project set-hosted` (#1964).
+  binding?: { binding: 'local' | 'hosted'; org?: string }
+  // #2373: Node packages NEAT didn't attach because none of their starts
+  // carries the preload. They got no dependency and no .env.neat.
+  notAttached?: string[]
 }
 
-// Static placeholder. The orchestrator and `neat deploy` print the same
-// block; `neat deploy` substitutes the actual token + host. This shape
-// lives in one place so the wire format stays in step.
-export function renderOtelEnvBlock(): string {
+// What every deployed service needs, whichever NEAT receives its spans.
+const DEPLOY_EVERY_SERVICE = [
+  '  on every deployed service or process:',
+  '    NODE_OPTIONS=<the value in that service\'s .env.neat>, unless its start command carries the preload',
+  '    OTEL_SERVICE_NAME=<a distinct name per service>',
+]
+
+// A hosted NEAT project: the same two lines the console's instrument step
+// prints, filled from the project's cli-credential.
+const HOSTED_ROUTE = [
+  '    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<ingestEndpoint>/v1/traces',
+  `    OTEL_EXPORTER_OTLP_HEADERS=${OTLP_BEARER_PREFIX}<otelToken>`,
+  '    (ingestEndpoint and otelToken are in your project\'s cli-credential, as the console shows)',
+]
+
+// Your own daemon, deployed with `neat deploy`: the block it prints, with the
+// host and token it generated.
+const SELF_HOSTED_ROUTE = [
+  '    OTEL_EXPORTER_OTLP_ENDPOINT=https://<your-neat-host>:4318',
+  `    OTEL_EXPORTER_OTLP_HEADERS=${OTLP_BEARER_PREFIX}<NEAT_AUTH_TOKEN>`,
+]
+
+// Placeholders only; the values are secrets NEAT never prints here. `neat
+// deploy` substitutes its own host and token into the self-hosted shape, and
+// the console fills in the hosted one. This shape lives in one place so the
+// wire format stays in step.
+export function renderOtelEnvBlock(binding?: SummaryInput['binding']): string {
+  if (binding?.binding === 'hosted') {
+    return [
+      `deploying (this checkout is hosted${binding.org ? ` in ${binding.org}` : ''}):`,
+      ...DEPLOY_EVERY_SERVICE,
+      ...HOSTED_ROUTE,
+    ].join('\n')
+  }
   return [
-    'for prod OTel routing, set these in your deploy platform\'s env:',
-    '  OTEL_EXPORTER_OTLP_ENDPOINT=https://<your-neat-host>:4318',
-    `  OTEL_EXPORTER_OTLP_HEADERS=${OTLP_BEARER_PREFIX}<NEAT_AUTH_TOKEN>`,
+    'deploying: locally, spans reach this project\'s daemon from a start NEAT placed the preload on;',
+    '  load a service\'s .env.neat only for the starts NEAT listed as unplaced, in a package that has one.',
+    ...DEPLOY_EVERY_SERVICE,
+    '  and, for a hosted NEAT project (also after `neat project set-hosted`):',
+    ...HOSTED_ROUTE,
+    '  or, for your own daemon deployed with `neat deploy`:',
+    ...SELF_HOSTED_ROUTE,
   ].join('\n')
 }
 
@@ -228,7 +270,15 @@ export function renderValueForwardSummary(input: SummaryInput): string {
   if (noObserved.length > 0) {
     lines.push(`services without OBSERVED coverage: ${noObserved.length}`)
     for (const svc of noObserved) lines.push(`  ${svc.name}`)
-    lines.push('  → run your services with the generated otel-init to populate OBSERVED edges.')
+    lines.push('  → start your services to populate OBSERVED edges: a start NEAT wrote the preload into runs as usual;')
+    lines.push('    for an unplaced start in a package that has a .env.neat (NODE_OPTIONS set), load it first.')
+    const notAttached = input.notAttached ?? []
+    if (notAttached.length > 0) {
+      lines.push('    not attached (no start carries the preload, so no dependency and no .env.neat):')
+      for (const dir of notAttached) lines.push(`      ${dir}`)
+      lines.push('    for those, follow the not-attached lines above (a Next.js app: the lines to add to its instrumentation')
+      lines.push('    file; any other package: add @neat.is/otel-node to its package.json), install, then re-run `neat init --apply`.')
+    }
     lines.push('')
   }
 
@@ -236,7 +286,7 @@ export function renderValueForwardSummary(input: SummaryInput): string {
   for (const line of renderLanguageCoverage(nodes, edges)) lines.push(line)
 
   // ── OTel env-vars block (static; `neat deploy` substitutes real values)
-  lines.push(renderOtelEnvBlock())
+  lines.push(renderOtelEnvBlock(input.binding))
   lines.push('')
 
   // ── --verbose: per-type node/edge counts ──────────────────────────────
@@ -247,6 +297,7 @@ export function renderValueForwardSummary(input: SummaryInput): string {
     for (const e of edges) byEdge.set(e.type, (byEdge.get(e.type) ?? 0) + 1)
     lines.push('=== graph (verbose) ===')
     lines.push(`total: ${graph.order} nodes, ${graph.size} edges`)
+    lines.push(`size: ${formatGraphSize(graphSize(graph))}`)
     lines.push('nodes:')
     for (const [t, c] of [...byNode.entries()].sort()) lines.push(`  ${t}: ${c}`)
     lines.push('edges:')

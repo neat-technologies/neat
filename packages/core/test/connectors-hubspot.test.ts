@@ -11,7 +11,7 @@ import { getBlastRadius } from '../src/traverse.js'
 import type { NeatGraph } from '../src/graph.js'
 import { markConnectorWrite, runConnectorPoll, type ConnectorContext, type startConnectorPollLoop } from '../src/connectors/index.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
-import { getProviderDispatch } from '../src/connectors/registry.js'
+import { PROVIDER_DISPATCH } from '../src/connectors/registry.js'
 import { startHostedConnectors } from '../src/connectors/hosted.js'
 import {
   connectorWriteLedger,
@@ -255,6 +255,92 @@ describe('HubSpot read path', () => {
     expect(received.filter((r) => r.path === '/automation/v4/flows')).toHaveLength(1)
   })
 
+  it("names what HubSpot refused on the poll's warning, and keeps it between full reads", async () => {
+    overrides['GET /automation/v4/flows'] = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    const { connector } = createHubspotConnector(config())
+    const ctx = { projectDir: '/repo', credentials: { token: TOKEN } }
+    expect((await connector.poll(ctx)).length).toBeGreaterThan(0)
+    // Tickets answers 403 in the fixtures.
+    const warning = 'tickets, workflows not read: HubSpot answered 403, permission not granted'
+    expect(connector.pollWarning?.()).toBe(warning)
+    expect(await connector.poll(ctx)).toEqual([])
+    expect(connector.pollWarning?.()).toBe(warning)
+  })
+
+  it('does not call it a refusal when the portal lacks a type, or the grant leaves an optional scope out', async () => {
+    overrides['GET /crm-object-schemas/v3/schemas'] = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts', 'line_items'] }))
+    await connector.poll({ projectDir: '/repo', credentials: { token: TOKEN, scopes: ['crm.objects.contacts.read'] } })
+    expect(connector.pollWarning?.()).toBeUndefined()
+  })
+
+  it('fails the poll when HubSpot refuses all of it', async () => {
+    const refused = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    for (const p of ['/crm-object-schemas/v3/schemas', '/crm/v3/properties/contacts', '/automation/v4/flows']) overrides[`GET ${p}`] = refused
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts'] }))
+    await expect(connector.poll({ projectDir: '/repo', credentials: { token: TOKEN } })).rejects.toThrow(
+      'custom objects, contacts, workflows not read: HubSpot answered 403',
+    )
+  })
+
+  it('does not call a 403 a refusal for an object type the grant never asked for', async () => {
+    const refused = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    for (const t of ['products', 'discounts']) {
+      overrides[`GET /crm/v3/properties/${t}`] = refused
+      overrides[`GET /crm/v3/objects/${t}`] = refused
+    }
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts', 'products', 'discounts'] }))
+    await connector.poll({ projectDir: '/repo', credentials: { token: TOKEN, scopes: ['crm.objects.contacts.read', 'crm.schemas.contacts.read'] } })
+    expect(connector.pollWarning?.()).toBeUndefined()
+  })
+
+  it('still warns when tickets are refused under a grant that holds the tickets scope', async () => {
+    // Tickets answers 403 in the fixtures.
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts', 'tickets'] }))
+    await connector.poll({ projectDir: '/repo', credentials: { token: TOKEN, scopes: ['crm.objects.contacts.read', 'crm.objects.tickets.read'] } })
+    expect(connector.pollWarning?.()).toBe('tickets not read: HubSpot answered 403, permission not granted')
+  })
+
+  it('reads a fully refused portal again only at its interval, and keeps the failure in between', async () => {
+    const refused = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    for (const p of ['/crm-object-schemas/v3/schemas', '/crm/v3/properties/contacts', '/automation/v4/flows']) overrides[`GET ${p}`] = refused
+    let t = Date.parse('2026-12-27T00:00:00Z')
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts'] }), { now: () => new Date(t) })
+    const ctx = { projectDir: '/repo', credentials: { token: TOKEN } }
+    await expect(connector.poll(ctx)).rejects.toThrow('HubSpot answered 403')
+    const first = received.length
+    t += 60_000
+    await expect(connector.poll(ctx)).rejects.toThrow('HubSpot answered 403')
+    expect(received.length).toBe(first)
+    t += 15 * 60_000
+    await expect(connector.poll(ctx)).rejects.toThrow('HubSpot answered 403')
+    expect(received.length).toBeGreaterThan(first)
+  })
+
+  it('reads a new token at once after a full refusal, and clears the failure; the same token still waits', async () => {
+    const refused = { status: 403, body: { category: 'MISSING_SCOPES' } }
+    for (const p of ['/crm-object-schemas/v3/schemas', '/crm/v3/properties/contacts', '/automation/v4/flows']) overrides[`GET ${p}`] = refused
+    let t = Date.parse('2026-12-27T00:00:00Z')
+    const { connector } = createHubspotConnector(config({ objectTypes: ['contacts'] }), { now: () => new Date(t) })
+    await expect(connector.poll({ projectDir: '/repo', credentials: { token: TOKEN } })).rejects.toThrow('HubSpot answered 403')
+    const first = received.length
+    t += 60_000
+    await expect(connector.poll({ projectDir: '/repo', credentials: { token: TOKEN } })).rejects.toThrow('HubSpot answered 403')
+    expect(received.length).toBe(first)
+    // The customer reconnects with a token that has the scopes.
+    overrides = {}
+    t += 60_000
+    const NEW_TOKEN = 'neat-hubspot-test-token-0002-not-real'
+    expect((await connector.poll({ projectDir: '/repo', credentials: { token: NEW_TOKEN } })).length).toBeGreaterThan(0)
+    expect(received.length).toBeGreaterThan(first)
+    expect(received.at(-1)!.auth).toBe(`Bearer ${NEW_TOKEN}`)
+    // Read, so the next poll waits out the interval and reports nothing failed.
+    const after = received.length
+    t += 60_000
+    expect(await connector.poll({ projectDir: '/repo', credentials: { token: NEW_TOKEN } })).toEqual([])
+    expect(received.length).toBe(after)
+  })
+
   it('follows the workflows paging', async () => {
     const first = FIXTURES['GET /automation/v4/flows']!
     overrides['GET /automation/v4/flows'] = [
@@ -321,7 +407,7 @@ describe('HubSpot read path', () => {
   })
 
   it('registers in the provider dispatch table', () => {
-    const d = getProviderDispatch('hubspot')
+    const d = PROVIDER_DISPATCH.hubspot
     expect(d?.requiredOptionFields).toEqual(['portalId'])
     expect(d?.requiredCredentialFields).toEqual(['token'])
   })

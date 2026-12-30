@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { buildErrorEventForReceiver } from '../src/ingest.js'
+import { scrubIncidentEvent } from '../src/credential-scrub.js'
 import type { ParsedSpan } from '../src/otel.js'
 
 // A failing span whose instrumentation copied request/response headers into the
@@ -69,5 +70,16 @@ describe('ingest drops credential header attributes before persisting an inciden
     // The websocket upgrade header is a header attribute but not a credential —
     // otel.ts reads it to derive a channel, so it must survive the scrub.
     expect(attrs['http.request.header.upgrade']).toBe('websocket')
+  })
+})
+
+describe("what the failing system said (errorDetail) goes through the ledger's scrub", () => {
+  it('redacts a credential in it and leaves a clean one alone', () => {
+    const ev = { id: 'n8n:1', timestamp: '2026-12-01T10:00:00.000Z', service: 's', traceId: 'n8n:1', spanId: 'n8n:1', errorMessage: 'failed', affectedNode: 'service:s' }
+    const dirty = scrubIncidentEvent({ ...ev, errorDetail: 'rejected Bearer sk-live-4f9b2c7d1e0a8b6c9d2e' })
+    expect(dirty.errorDetail).not.toContain('sk-live-4f9b2c7d1e0a8b6c9d2e')
+    expect(dirty.errorDetail).toContain('rejected')
+    const clean = { ...ev, errorDetail: 'no quantity' }
+    expect(scrubIncidentEvent(clean)).toBe(clean)
   })
 })

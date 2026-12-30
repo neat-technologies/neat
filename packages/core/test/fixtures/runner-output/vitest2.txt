@@ -1,0 +1,70 @@
+
+[1m[7m[36m RUN [39m[27m[22m [36mv2.1.9 [39m[90m/work/v2[39m
+
+ [31m❯[39m b.test.js [2m([22m[2m0 test[22m[2m)[22m
+ [31m❯[39m a.test.js [2m([22m[2m4 tests[22m[2m | [22m[31m3 failed[39m[2m)[22m[90m 11[2mms[22m[39m
+[31m   [31m×[31m top fails[90m 5[2mms[22m[31m[39m
+[31m     → boom the message[39m
+[31m   [31m×[31m cart[2m > [22mrounds[90m 3[2mms[22m[31m[39m
+[31m     → expected 1 to be 2 // Object.is equality[39m
+[31m   [31m×[31m cart[2m > [22mtax[2m > [22mis added[90m 0[2mms[22m[31m[39m
+[31m     → boom the message[39m
+
+[31m⎯⎯⎯⎯⎯⎯[1m[7m Failed Suites 1 [27m[22m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[31m[1m[7m FAIL [27m[22m[39m b.test.js[2m [ b.test.js ][22m
+[31m[1mError[22m: load[39m
+[36m [2m❯[22m b.test.js:[2m1:7[22m[39m
+    [90m  1| [39m[35mthrow[39m [35mnew[39m [33mError[39m([32m"load"[39m)
+    [90m   | [39m      [31m^[39m
+    [90m  2| [39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[1m[7m Failed Tests 3 [27m[22m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[31m[1m[7m FAIL [27m[22m[39m a.test.js[2m > [22mtop fails
+[31m[1mError[22m: boom the message[39m
+[36m [2m❯[22m a.test.js:[2m2:29[22m[39m
+    [90m  1| [39m[35mimport[39m {test[33m,[39mdescribe[33m,[39mit[33m,[39mexpect} [35mfrom[39m [32m'vitest'[39m
+    [90m  2| [39m[34mtest[39m([32m'top fails'[39m[33m,[39m()[33m=>[39m{[35mthrow[39m [35mnew[39m [33mError[39m([32m"boom the message"[39m)})
+    [90m   | [39m                            [31m^[39m
+    [90m  3| [39m[34mdescribe[39m([32m'cart'[39m[33m,[39m()[33m=>[39m{[34mit[39m([32m'totals'[39m[33m,[39m()[33m=>[39m{})[33m;[39m[34mit[39m([32m'rounds'[39m[33m,[39m()[33m=>[39m{[34mexpect[39m([34m1[39m)[33m.[39m[34mto[39m…
+    [90m  4| [39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯[22m[39m
+
+[31m[1m[7m FAIL [27m[22m[39m a.test.js[2m > [22mcart[2m > [22mrounds
+[31m[1mAssertionError[22m: expected 1 to be 2 // Object.is equality[39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- 2[39m
+[31m+ 1[39m
+
+[36m [2m❯[22m a.test.js:[2m3:69[22m[39m
+    [90m  1| [39m[35mimport[39m {test[33m,[39mdescribe[33m,[39mit[33m,[39mexpect} [35mfrom[39m [32m'vitest'[39m
+    [90m  2| [39m[34mtest[39m([32m'top fails'[39m[33m,[39m()[33m=>[39m{[35mthrow[39m [35mnew[39m [33mError[39m([32m"boom the message"[39m)})
+    [90m  3| [39m[34mdescribe[39m([32m'cart'[39m[33m,[39m()[33m=>[39m{[34mit[39m([32m'totals'[39m[33m,[39m()[33m=>[39m{})[33m;[39m[34mit[39m([32m'rounds'[39m[33m,[39m()[33m=>[39m{[34mexpect[39m([34m1[39m)[33m.[39m[34mto[39m…
+    [90m   | [39m                                                                    [31m^[39m
+    [90m  4| [39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯[22m[39m
+
+[31m[1m[7m FAIL [27m[22m[39m a.test.js[2m > [22mcart[2m > [22mtax[2m > [22mis added
+[31m[1mError[22m: boom the message[39m
+[36m [2m❯[22m a.test.js:[2m3:124[22m[39m
+    [90m  1| [39m[35mimport[39m {test[33m,[39mdescribe[33m,[39mit[33m,[39mexpect} [35mfrom[39m [32m'vitest'[39m
+    [90m  2| [39m[34mtest[39m([32m'top fails'[39m[33m,[39m()[33m=>[39m{[35mthrow[39m [35mnew[39m [33mError[39m([32m"boom the message"[39m)})
+    [90m  3| [39m[34mdescribe[39m([32m'cart'[39m[33m,[39m()[33m=>[39m{[34mit[39m([32m'totals'[39m[33m,[39m()[33m=>[39m{})[33m;[39m[34mit[39m([32m'rounds'[39m[33m,[39m()[33m=>[39m{[34mexpect[39m([34m1[39m)[33m.[39m[34mto[39m…
+    [90m   | [39m                                                                                                                           [31m^[39m
+    [90m  4| [39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯[22m[39m
+
+[2m Test Files [22m [1m[31m2 failed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[31m3 failed[39m[22m[2m | [22m[1m[32m1 passed[39m[22m[90m (4)[39m
+[2m   Start at [22m 04:12:07
+[2m   Duration [22m 231ms[2m (transform 26ms, setup 0ms, collect 12ms, tests 11ms, environment 0ms, prepare 108ms)[22m
+

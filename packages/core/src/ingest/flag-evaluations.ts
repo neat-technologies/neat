@@ -52,7 +52,7 @@ export function recordFlagEvaluation(
   const flags = foldObservedVariant(node.flags, ev.key, ev.variant, ev.reason, ts)
   if (!flags) return false
   graph.mergeNodeAttributes(storeId, { flags })
-  upsertObservedEdge(graph, EdgeType.CONNECTS_TO, source(), storeId, ts, false, callSiteEvidence, undefined, undefined, env)
+  upsertObservedEdge(graph, EdgeType.CONNECTS_TO, source(), storeId, ts, false, { evidence: callSiteEvidence, env })
   return true
 }
 

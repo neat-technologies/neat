@@ -22,6 +22,7 @@
  * the front-door run can never reach.
  */
 
+import { formatGraphSize, graphSize } from './graph-size.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError } from './project-identity.js'
 import { assertLocalBinding, HostedBindingError } from './project-resolve.js'
 import { promises as fs } from 'node:fs'
@@ -31,7 +32,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import readline from 'node:readline'
-import type { GraphEdge, GraphNode } from '@neat.is/types'
+import { NodeType, isPageRoute, type GraphNode } from '@neat.is/types'
 import { DEFAULT_PROJECT, getGraph, resetGraph } from './graph.js'
 import { extractFromDirectory } from './extract.js'
 import { discoverServices } from './extract/services.js'
@@ -41,16 +42,17 @@ import { pathsForProject } from './projects.js'
 import { addProject, ProjectNameCollisionError } from './registry.js'
 import { readDaemonRecord, resolveHost, type DaemonPorts } from './daemon.js'
 import { printBanner, commandPrefix } from './banner.js'
+import * as style from './style.js'
 import { NEAT_PORTS } from './ports.js'
+import {
+  applyInstallersOver as applyInstallers,
+  type ApplyInstallersOptions,
+  type ApplyInstallersTally,
+} from './installers/apply.js'
+import { startPathNextSteps, type ServiceStartPath } from './installers/node-start-path.js'
 import { type PackageManagerInvocation } from './installers/package-manager.js'
-import { applyInstallersOver } from './installers/apply.js'
 
-// The SDK-install apply over a discovered service list lives in the tooling
-// layer (installers/apply.ts) so a surface, the MCP attach tools (ADR-305),
-// can run it without importing this entry point. Re-exported for the callers
-// that already import it from here.
-export { applyInstallersOver }
-export type { ApplyInstallersTally, ApplyInstallersOptions } from './installers/apply.js'
+export type { ApplyInstallersOptions, ApplyInstallersTally } from './installers/apply.js'
 
 export interface OrchestratorOptions {
   scanPath: string
@@ -96,6 +98,11 @@ export interface OrchestratorResult {
       // ADR-232 — true when services were instrumented by attachment, which
       // only takes effect when the app starts with the preload loaded.
       attached?: boolean
+      // ADR-322: per Node service, the start-path edits, the starts already
+      // carrying the preload, and the starts left unplaced.
+      startPaths?: ServiceStartPath[]
+      // #2420: services whose apply failed; the run exits 1 when non-zero.
+      failed?: number
     }
     daemon: 'spawned' | 'already-running' | 'timed-out' | 'skipped'
     // ADR-273 — the project's identity: the id in .neat/project.json, and whether
@@ -182,6 +189,22 @@ export async function extractAndPersist(
   }
 }
 
+// The SDK-install apply lives in the tooling layer (installers/apply.ts), so the
+// MCP attach tools (ADR-305) can run it without importing this entry point. What
+// only an entry point can reach, the CLI's colours and the daemon's record, is
+// handed to it here.
+export async function applyInstallersOver(
+  services: Awaited<ReturnType<typeof discoverServices>>,
+  project: string,
+  options: ApplyInstallersOptions = {},
+): Promise<ApplyInstallersTally> {
+  const { repoRoot } = options
+  return applyInstallers(services, project, {
+    formatWarning: style.warn,
+    ...(repoRoot ? { otlpPort: async () => (await readDaemonRecord(repoRoot))?.ports.otlp } : {}),
+    ...options,
+  })
+}
 
 async function promptYesNo(question: string): Promise<boolean> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
@@ -421,15 +444,6 @@ export async function isPortFree(port: number, host = '127.0.0.1'): Promise<bool
   const sibling = crossFamilyHost(host)
   if (sibling && (await probeBind(port, sibling)) === 'in-use') return false
   return true
-}
-
-export async function probePortsFree(): Promise<
-  { free: true } | { free: false; held: number }
-> {
-  for (const port of NEAT_PORTS) {
-    if (!(await isPortFree(port))) return { free: false, held: port }
-  }
-  return { free: true }
 }
 
 export function formatPortCollisionMessage(port: number): string[] {
@@ -1003,17 +1017,20 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     result.steps.apply.skipped = true
     console.log('skipped instrumentation (--no-instrument)')
   } else {
-    const tally = await applyInstallersOver(services, opts.project, { sourceEdit: opts.sourceEdit })
+    const tally = await applyInstallersOver(services, opts.project, { sourceEdit: opts.sourceEdit, repoRoot: opts.scanPath })
     result.steps.apply = {
       ...tally,
       skipped: false,
       ...(!opts.sourceEdit && tally.instrumented > 0 ? { attached: true } : {}),
     }
     console.log(
-      `instrumented ${tally.instrumented}, already ${tally.alreadyInstrumented}, lib-only ${tally.libOnly}`,
+      `instrumented ${tally.instrumented}, already ${tally.alreadyInstrumented}, lib-only ${tally.libOnly}` +
+        (tally.startUnplaced > 0 ? `, start-unplaced ${tally.startUnplaced}` : '') +
+        (tally.failed > 0 ? `, failed ${tally.failed}` : ''),
     )
     const failedInstalls = tally.packageManagerInstalls.filter((i) => i.exitCode !== 0)
-    if (failedInstalls.length > 0) {
+    // #2420: a failed apply exits 1 too; the daemon still starts on the graph.
+    if (failedInstalls.length > 0 || tally.failed > 0) {
       result.exitCode = 1
     }
   }
@@ -1079,6 +1096,68 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
   return result
 }
 
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
+
+/** What the run found, in words: "found 1 service, 20 routes, 40 source files and 731 packages; no database yet". */
+export function foundLine(byNode: ReadonlyMap<string, number>): string {
+  const count = (t: string): number => byNode.get(t) ?? 0
+  const parts = [
+    plural(count(NodeType.ServiceNode), 'service', 'services'),
+    ...(count(NodeType.RouteNode) > 0 ? [plural(count(NodeType.RouteNode), 'route', 'routes')] : []),
+    plural(count(NodeType.FileNode), 'source file', 'source files'),
+    ...(count(NodeType.DependencyNode) > 0 ? [plural(count(NodeType.DependencyNode), 'package', 'packages')] : []),
+  ]
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]!
+  const dbs = count(NodeType.DatabaseNode)
+  return `found ${list}; ${dbs > 0 ? plural(dbs, 'database', 'databases') : 'no database yet'}`
+}
+
+/** The files this run changed in the project, by name, so nothing it wrote is a surprise later (#2271). */
+export function changedInRepo(result: OrchestratorResult): string[] {
+  const out: string[] = []
+  const apply = result.steps.apply
+  if (!apply.skipped && apply.instrumented > 0) out.push('package.json')
+  for (const i of apply.packageManagerInstalls ?? []) {
+    if (i.exitCode === 0) {
+      out.push(`the lockfile (${i.pm} install)`)
+      break
+    }
+  }
+  if (apply.attached === true) out.push('.env.neat')
+  if (result.steps.gitignore !== 'unchanged') out.push('.gitignore (neat-out/)')
+  if (result.steps.identity?.created) out.push('.neat/project.json')
+  return out
+}
+
+/**
+ * A string as one shell word in single quotes, so a route template's `$id` or a backtick
+ * is copied as written, never expanded: `it's` → `'it'\''s'`.
+ */
+export function shellQuote(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`
+}
+
+/**
+ * A first question about this project: a route that changes something (POST, PUT,
+ * PATCH, DELETE) when there is one, else any route, else a service. Deterministic,
+ * so the same project always shows the same example.
+ */
+export function exampleQuestion(nodes: readonly GraphNode[]): string {
+  const routes = nodes
+    .filter((n) => n.type === NodeType.RouteNode && !isPageRoute(n))
+    .map((n) => n as GraphNode & { method?: string; pathTemplate?: string })
+    .filter((n) => typeof n.method === 'string' && typeof n.pathTemplate === 'string' && n.pathTemplate !== '/')
+    .sort((a, b) => a.id.localeCompare(b.id))
+  // POST first: a first question about creating something reads better than one about deleting it.
+  const rank = ['POST', 'PUT', 'PATCH', 'DELETE']
+  const writes = routes.filter((r) => rank.includes(r.method!)).sort((a, b) => rank.indexOf(a.method!) - rank.indexOf(b.method!))
+  const route = writes[0] ?? routes[0]
+  if (route) return `what does ${route.method} ${route.pathTemplate} depend on?`
+  const service = nodes.filter((n) => n.type === NodeType.ServiceNode).sort((a, b) => a.id.localeCompare(b.id))[0]
+  if (service) return `what does ${(service as GraphNode & { name?: string }).name ?? service.id} depend on?`
+  return 'what does this project depend on?'
+}
+
 export function printSummary(
   result: OrchestratorResult,
   graph: ReturnType<typeof getGraph>,
@@ -1086,19 +1165,19 @@ export function printSummary(
 ): void {
   const nodes: GraphNode[] = []
   graph.forEachNode((_id, attrs) => nodes.push(attrs))
-  const edges: GraphEdge[] = []
-  graph.forEachEdge((_id, attrs) => edges.push(attrs))
-
   const byNode = new Map<string, number>()
   for (const n of nodes) byNode.set(n.type, (byNode.get(n.type) ?? 0) + 1)
-  const byEdge = new Map<string, number>()
-  for (const e of edges) byEdge.set(e.type, (byEdge.get(e.type) ?? 0) + 1)
 
   console.log('')
   console.log('=== summary ===')
-  console.log(`graph: ${graph.order} nodes, ${graph.size} edges`)
-  for (const [t, c] of [...byNode.entries()].sort()) console.log(`  ${t}: ${c}`)
-  for (const [t, c] of [...byEdge.entries()].sort()) console.log(`  ${t}: ${c}`)
+  // What NEAT found, in words, then the graph's size; the per-type node and edge
+  // counts were jargon on a first run (#2271).
+  console.log(foundLine(byNode))
+  // The shared breakdown (#2327). The daemon reads dependency code in the background
+  // after this run, so that part is still to come here, and the summary says so.
+  console.log(`graph: ${formatGraphSize(graphSize(graph, { dependencyCodeReading: true }))}; ${graph.size} edges`)
+  const changed = changedInRepo(result)
+  if (changed.length > 0) console.log(`changed in your repo: ${changed.join(', ')}`)
   console.log('')
   // The graph is the product, and the way to read it is from your coding agent
   // over MCP — or from this CLI. That is the primary next step, so it leads the
@@ -1109,7 +1188,11 @@ export function printSummary(
   console.log(`      ${neat} skill --apply    put NEAT in front of Claude Code`)
   console.log(`      (\`${neat} --help\` lists Cursor, Codex, Gemini, and the other clients)`)
   console.log('or ask it straight from this terminal:')
-  console.log(`      ${neat} ask "how does checkout work?"`)
+  // The example names something in this project, so the first question a user
+  // copies answers about their code (#2271).
+  console.log(`      ${neat} ask ${shellQuote(exampleQuestion(nodes))}`)
+  // doctor is the preflight a user wants when something looks off (#2271).
+  console.log(`if something looks off, \`${neat} doctor\` names what is missing (Node, project setup, daemon) and how to fix it`)
 
   // Local NEAT is CLI-first. The visual dashboard is the hosted experience, so
   // GUI-seekers get a single pointer there rather than a local web URL.
@@ -1169,8 +1252,7 @@ export function printSummary(
     // uninstrumented. The next step has to name how to start with it.
     console.log('next: start your app with NEAT attached — OBSERVED edges fill in as it runs,')
     console.log('      and divergences surface where code and runtime disagree.')
-    console.log('      Node: in the service directory, `set -a; . ./.env.neat; set +a`, then your')
-    console.log('            usual start command (or put its NODE_OPTIONS in your process manager).')
+    for (const line of startPathNextSteps(result.steps.apply.startPaths ?? [])) console.log(line)
     console.log('      Python: run your start command under `opentelemetry-instrument`.')
   } else if (daemonLog !== null) {
     console.log(

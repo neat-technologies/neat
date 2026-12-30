@@ -12,6 +12,7 @@ import { z } from 'zod'
 import { RefBlockSchema } from './ref-view.js'
 import { StagedItemSchema } from './edges.js'
 import { EnvFieldsSchema } from './evidence-line.js'
+import { Provenance } from './constants.js'
 import {
   EdgeErrorExemplarSchema,
   EdgeTypeSchema,
@@ -314,6 +315,60 @@ export const ConfigMismatchDivergenceSchema = z.object({
 })
 export type ConfigMismatchDivergence = z.infer<typeof ConfigMismatchDivergenceSchema>
 
+// OpenAPI divergence (ADR-297, divergence-query.md §5k). A spec an `openapi`
+// policy rule names is checked against the service's RouteNodes: an operation no
+// route implements (`spec-unimplemented`), a route no operation declares
+// (`spec-undeclared`), and a status code below 500 observed on a route that its
+// operation doesn't declare (`spec-violated`). The spec is a policy source, not a
+// node, so each finding carries the operation and where the spec declares it.
+// `operation` is `{ method, template, operationId? }`; on `spec-undeclared`,
+// which has no operation, it is the route's method and template and
+// `specFile`/`specLine` name the covering spec's `paths` key. Each side has its
+// own provenance: the spec side is `declared`, the route side EXTRACTED or
+// OBSERVED (absent on `spec-unimplemented`, which has no route).
+export const SpecOperationSchema = z.object({
+  method: z.string(),
+  template: z.string(),
+  operationId: z.string().optional(),
+})
+export type SpecOperation = z.infer<typeof SpecOperationSchema>
+
+export const SpecRouteProvenanceSchema = ProvenanceSchema.extract([Provenance.EXTRACTED, Provenance.OBSERVED])
+
+const specFields = {
+  operation: SpecOperationSchema,
+  specFile: z.string(),
+  specLine: z.number().int().positive(),
+  specProvenance: z.literal('declared'),
+}
+
+export const SpecUnimplementedDivergenceSchema = z.object({
+  type: z.literal('spec-unimplemented'),
+  ...commonFields,
+  ...specFields,
+})
+export type SpecUnimplementedDivergence = z.infer<typeof SpecUnimplementedDivergenceSchema>
+
+export const SpecUndeclaredDivergenceSchema = z.object({
+  type: z.literal('spec-undeclared'),
+  ...commonFields,
+  ...specFields,
+  routeProvenance: SpecRouteProvenanceSchema,
+})
+export type SpecUndeclaredDivergence = z.infer<typeof SpecUndeclaredDivergenceSchema>
+
+export const SpecViolatedDivergenceSchema = z.object({
+  type: z.literal('spec-violated'),
+  ...commonFields,
+  ...specFields,
+  routeProvenance: SpecRouteProvenanceSchema,
+  // The observed response status code the operation doesn't declare, and how
+  // many serving spans answered with it.
+  statusCode: z.number().int(),
+  count: z.number().int().positive(),
+})
+export type SpecViolatedDivergence = z.infer<typeof SpecViolatedDivergenceSchema>
+
 export const DivergenceSchema = z.discriminatedUnion('type', [
   MissingObservedDivergenceSchema,
   MissingExtractedDivergenceSchema,
@@ -325,6 +380,9 @@ export const DivergenceSchema = z.discriminatedUnion('type', [
   DeployMismatchDivergenceSchema,
   FlagMismatchDivergenceSchema,
   ConfigMismatchDivergenceSchema,
+  SpecUnimplementedDivergenceSchema,
+  SpecUndeclaredDivergenceSchema,
+  SpecViolatedDivergenceSchema,
 ])
 export type Divergence = z.infer<typeof DivergenceSchema>
 
@@ -362,5 +420,8 @@ export const DivergenceTypeSchema = z.enum([
   'deploy-mismatch',
   'flag-mismatch',
   'config-mismatch',
+  'spec-unimplemented',
+  'spec-undeclared',
+  'spec-violated',
 ])
 export type DivergenceType = z.infer<typeof DivergenceTypeSchema>

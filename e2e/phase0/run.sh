@@ -161,8 +161,10 @@ for c in "connector add" "connect supabase" "up" "doctor" "project set-hosted" "
   cd $W && set -- $c && $NEAT "$@" --help >$W/out 2>&1; hc=$?
   if [ $hc != 0 ] || grep -q "usage: neat <command>" $W/out || ! grep -q "usage: neat $1" $W/out; then h_ok=0; h_bad="$h_bad [$c exit=$hc]"; fi
 done
-cd $W && $NEAT init --help >$W/out 2>&1; grep -q "usage: neat <command>" $W/out || { h_ok=0; h_bad="$h_bad [init lost the global screen]"; }
-[ $h_ok = 1 ] && pass 13 "each command answers --help with its own usage; init keeps the global screen" || fail 13 "$h_bad"
+# A verb with no usage of its own gets its block of the usage screen (#1975, #2003): init's, not the whole screen.
+cd $W && $NEAT init --help >$W/out 2>&1; hc=$?
+if [ $hc != 0 ] || grep -q "usage: neat <command>" $W/out || ! grep -q "usage: neat init <path>" $W/out; then h_ok=0; h_bad="$h_bad [init --help exit=$hc]"; fi
+[ $h_ok = 1 ] && pass 13 "each command answers --help with its own usage, and init with its block of the screen" || fail 13 "$h_bad"
 
 # ── teardown ─────────────────────────────────────────────────────────────
 for r in repoA repoB; do $NEAT pause $r >/dev/null 2>&1; done

@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { parse as parseYaml } from 'yaml'
+import { parseYaml, readingFile } from '../safe-parse.js'
 import type { ServiceNode } from '@neat.is/types'
 
 export interface PackageJson {
@@ -181,6 +181,27 @@ export function isTestPath(filePath: string): boolean {
   return /\.(spec|test|cy)\.(?:tsx?|jsx?|mjs|cjs|py)$/i.test(base)
 }
 
+/** Directories whose contents are test material, by name, anywhere under the owner's directory. */
+const FIXTURE_DIRS = new Set(['test', 'tests', 'fixtures', '__fixtures__'])
+
+/**
+ * Whether a file is test material (static-extraction.md, neat#2220): a test path (`isTestPath`), or a
+ * file under a `test`, `tests`, `fixtures` or `__fixtures__` directory. `relPath` is relative to the
+ * file's owner (the service's directory, or the scan root), so a scan rooted inside such a directory
+ * still reads what it holds. Route, `.proto`, service and n8n workflow discovery all skip it.
+ */
+export function isTestOrFixturePath(relPath: string): boolean {
+  if (isTestPath(relPath)) return true
+  const dirs = relPath.replace(/\\/g, '/').split('/').slice(0, -1)
+  return dirs.some((d) => FIXTURE_DIRS.has(d.toLowerCase()))
+}
+
+/** Whether a directory, relative to the scan root, is test material or under it: service discovery skips it. */
+export function isTestOrFixtureDir(relDir: string): boolean {
+  if (relDir === '' || relDir === '.') return false
+  return isTestOrFixturePath(`${relDir.replace(/\\/g, '/').replace(/\/+$/, '')}/_`)
+}
+
 // ADR-065 #4 — `.env.template` exclusion. Matches:
 //   .env.template / .env.example / .env.sample
 //   .env.*.template / .env.*.example / .env.*.sample
@@ -317,7 +338,7 @@ export async function readJson<T>(filePath: string): Promise<T> {
 
 export async function readYaml<T>(filePath: string): Promise<T> {
   const raw = await fs.readFile(filePath, 'utf8')
-  return parseYaml(raw) as T
+  return readingFile(filePath, () => parseYaml(raw)) as T
 }
 
 export async function exists(p: string): Promise<boolean> {
@@ -383,6 +404,17 @@ export function composeDependsOn(svc: ComposeService): string[] {
 // `docker-compose.yml`, `docker-compose.prod.yml`, `compose.override.yaml`.
 export function isComposeFileName(base: string): boolean {
   return /^(?:docker-)?compose(?:[.-][^/]*)?\.ya?ml$/.test(base)
+}
+
+// A Dockerfile by lowercased base name: `dockerfile`, `dockerfile.prod`, `n8n.dockerfile`.
+export function isDockerfileName(base: string): boolean {
+  return base === 'dockerfile' || base.startsWith('dockerfile.') || base.endsWith('.dockerfile')
+}
+
+/** Whether a file holds container configuration, where a version is an image tag or an install line. */
+export function isContainerFile(file: string): boolean {
+  const base = path.posix.basename(file).toLowerCase()
+  return isDockerfileName(base) || isComposeFileName(base)
 }
 
 // Thin re-export so existing callers (calls/, configs.ts, databases/, infra/)

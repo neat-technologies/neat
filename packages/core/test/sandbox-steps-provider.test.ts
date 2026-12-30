@@ -219,7 +219,7 @@ describe('accepted Recon flow steps (recon-flows.md section 5)', () => {
     const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A, B], selected: [] } }).run(ctx())
     expect(r.status).toBe('pass')
     expect(r.detail).toBe("no accepted flow in this change's selection")
-    expect(r.coverage).toEqual({ note: "no accepted flow in this change's selection", covered: 0, total: 2 })
+    expect(r.coverage).toEqual({ note: "no accepted flow in this change's selection", covered: 0, total: 2, empty: 'nothing-to-check' })
     expect((r.evidence as SandboxStepsEvidence)).toMatchObject({ outcome: 'no-selected-flows', flows: { ran: [], skipped: [A, B] } })
     expect(docker.calls).toEqual([])
   })
@@ -239,7 +239,7 @@ describe('accepted Recon flow steps (recon-flows.md section 5)', () => {
     const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A] }, denyWords: ['a'] }).run(ctx())
     expect(r.status).toBe('pass')
     // One plain step plus a flow of two: three steps, in the unit `covered` counts.
-    expect(r.coverage).toEqual({ note: '3 steps skipped as destructive GETs under the deny list, none left to run', covered: 0, total: 3 })
+    expect(r.coverage).toEqual({ note: '3 steps skipped as destructive GETs under the deny list, none left to run', covered: 0, total: 3, empty: 'nothing-to-check' })
     expect((r.evidence as SandboxStepsEvidence)).toMatchObject({
       outcome: 'all-denied',
       denied: [{ ref: 'step:sign out', reason: 'destructive-get', steps: 1 }, { ref: A, reason: 'destructive-get', steps: 2 }],

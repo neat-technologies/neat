@@ -67,6 +67,23 @@ The token is two parts, carried as a multi-field credential:
 Both parts are read from `ConnectorContext.credentials` at poll time, never logged, never
 written into a node or edge (`connectors.md` §6).
 
+### Hosted: an OAuth token instead
+
+On hosted NEAT the tenant connects PlanetScale through OAuth (ADR-314), and the control plane
+delivers the OAuth access token, not a service token. Hosted asks for exactly one read-only scope,
+organization `read_databases`. That one scope covers both listing the organization's databases for the
+picker and reading Insights (planetscale.com/docs/api/reference/list_branch_queries,
+list_databases). The token is sent as `Authorization: Bearer <token>`. The credential record is
+`{ accessToken }`, and the connector picks the header from whichever shape it's given. An access
+token wins over service-token fields.
+
+The picked target arrives as the connection's `projectRef`, a base64url JSON
+`{ organization, database, branch }` (`planetscale/target-ref.ts`, `connectors.md` §3b), which the
+daemon decodes into the options below. The picker binds the database's `default_branch`, because
+listing branches needs `read_branches`, which hosted doesn't ask for. Local config is unchanged and
+still takes the service-token pair. Hosted PlanetScale isn't offered until one live poll has
+confirmed the Bearer header and the payload against a real branch (ADR-314 decision 6).
+
 ## Options
 
 ```jsonc

@@ -130,6 +130,17 @@ export const CaseEffectSchema = z
     }
   })
 
+// How many rows a case writes to a table of the run's seeded Postgres (sandbox-qa.md §9, neat-infra#488):
+// inserted or updated while the case ran, and still there. The name is matched as Postgres stores it.
+export const CaseRowsSchema = z
+  .object({
+    table: z.string().max(127).regex(/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/),
+    exactly: z.number().int().min(0).optional(),
+    atMost: z.number().int().min(0).optional(),
+  })
+  .strict()
+  .refine((r) => (r.exactly === undefined) !== (r.atMost === undefined), 'a rows entry has exactly or atMost, one of them')
+
 export const QaCaseSchema = z
   .object({
     name: z.string().min(1).max(100),
@@ -137,17 +148,30 @@ export const QaCaseSchema = z
     service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/).max(63).optional(),
     // Compose profiles to boot for this case (sandbox-qa.md §7).
     profiles: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/).max(63)).min(1).max(10).optional(),
-    request: QaRequestSchema,
+    request: QaRequestSchema.optional(),
+    // An n8n workflow case (sandbox-qa.md section 10): the workflow's key, run once with
+    // `n8n execute`, in place of a request. It has no `expect`; its run is the outcome.
+    workflow: z.string().min(1).max(300).optional(),
     expect: QaExpectSchema.optional(),
     faults: z.array(CaseFaultSchema).max(10).optional(),
     effects: z.array(CaseEffectSchema).max(20).optional(),
+    rows: z.array(CaseRowsSchema).min(1).max(20).optional(),
   })
   .strict()
-  .superRefine((c, ctx) => checkRequestBody(c.request, ctx))
+  .superRefine((c, ctx) => {
+    if ((c.request === undefined) === (c.workflow === undefined)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'a case has a request or a workflow, exactly one' })
+    }
+    if (c.workflow !== undefined && (c.expect !== undefined || c.service !== undefined || c.profiles !== undefined)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'a workflow case has no expect, service or profiles' })
+    }
+    if (c.request) checkRequestBody(c.request, ctx)
+  })
 
 export type QaCase = z.infer<typeof QaCaseSchema>
 export type CaseFault = z.infer<typeof CaseFaultSchema>
 export type CaseEffect = z.infer<typeof CaseEffectSchema>
+export type CaseRows = z.infer<typeof CaseRowsSchema>
 
 export const QaConfigSchema = z
   .object({
