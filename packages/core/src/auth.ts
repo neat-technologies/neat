@@ -121,9 +121,7 @@ const PUBLIC_READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTION
 // scoped variant a real route relies on today. ADR-073 §3 names `/healthz`
 // and `/readyz` explicitly as reserved probe paths (no handler registers them
 // yet); `/health` is the existing endpoint the web shell and CI smoke already
-// lean on. `/api/config` is the public-read negotiation endpoint — the web
-// shell hits it before any authed call to learn which mode the daemon is
-// running in.
+// lean on.
 //
 // Matching used to be `path === suffix || path.endsWith(suffix)`, which
 // exempts *any* path that merely ends with one of these strings — a future
@@ -135,10 +133,9 @@ const DEFAULT_UNAUTH_PATHS: ReadonlyArray<string> = [
   '/health',
   '/healthz',
   '/readyz',
-  '/api/config',
 ]
 
-// `/projects/<one segment>/health` (or /healthz, /readyz, /api/config) —
+// `/projects/<one segment>/health` (or /healthz, /readyz) —
 // exactly one path segment for the project name, nothing before `/projects`
 // and nothing after the probe name. Built from DEFAULT_UNAUTH_PATHS so the
 // two lists can't drift.

@@ -21,7 +21,6 @@ const SKIP_ROUTES = new Set([
   '/events',
   '/incident-triggers',
   '/finding-triggers',
-  '/api/config',
   '/projects',
   '/v1/traces',
   '/v1/logs',

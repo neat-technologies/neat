@@ -84,7 +84,6 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | `GET /instrumentation` | the web ObservedOverlay's honesty probe (#823): fuses `describeProjectInstrumentation` (hook state) with `listUninstrumented` (registry coverage gaps) into the overlay's Mode A / Mode B verdict. Wired and clean → `engaged: true`; a missing hook or a named coverage gap → `engaged: false` plus the one fix command; no scan path or an unreadable `package.json` → `engaged: null` (neutral, never a fabricated cause) | `{ engaged: boolean \| null, diagnosis?: { reason, fixCommand, detail } }` |
 | `GET /projects` | the project(s) this daemon serves (single-mount; not dual-mounted). A per-project daemon (ADR-096 §4) returns only its own project; the legacy multi-project daemon returns the machine-wide registry | `Array<RegistryEntry>` *(the one bare-array exception: its consumers (the dashboard's project pin, the CLI's bare-verb resolver) treat it as a list primitive)* |
 | `GET /projects/:project` | singular project lookup | `{ project: RegistryEntry }` |
-| `GET /api/config` | daemon auth-mode negotiation (ADR-073 §3a); always unauthenticated | `{ publicRead: boolean, authProxy: boolean }` |
 
 On main, the root `/health` returns `{ ok, uptimeMs, project?, projects: [{ name, nodeCount, edgeCount, status?, elapsedMs? }], incidentSink, otlpLimits }`, with `project` only on a per-project daemon (packages/core/src/api.ts:2086). `otlpLimits` is `{ fieldsCut, charactersLeftOut, exceptionEventsDropped, spansRefused }` (`otel-ingest.md` §Ingest caps the size of a text field and the exception events on a span). The `/projects/:project/health` mount returns `{ ok, project, uptimeMs, uptime, nodeCount, edgeCount, lastUpdated, coverage?, incidentSink }` (packages/core/src/api.ts:545).
 
@@ -97,8 +96,6 @@ The web ObservedOverlay named in the `/instrumentation` row: Superseded by ADR-2
 The dashboard's project pin named in the `/projects` row: Superseded by ADR-289. On main, each entry is a `ProjectListEntry`, a `RegistryEntry` plus `hostedHere` (packages/core/src/api.ts:2126).
 
 On main, `/projects/:project` returns `{ project: { ...entry, hostedHere }, servedBy? }`, with `servedBy` naming the owning daemon when this one doesn't host the project (packages/core/src/api.ts:2163).
-
-On main, `/api/config` also returns `requiresAuth` (packages/core/src/api.ts:2018).
 
 On main, `GET /policies` lists the discovered specs beside the named ones, locally from the set under the project root and on a hosted project from each bound repo's set, through `readAuthoredPolicies` (packages/core/src/api.ts:2252, packages/core/src/policy-status.ts:118) and `hostedAuthoredPolicies` (packages/core/src/policy-status.ts:167) (#2290). `repos` is not in `PoliciesResponseSchema`; only the hosted answer carries it.
 

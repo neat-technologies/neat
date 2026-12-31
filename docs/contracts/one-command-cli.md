@@ -10,7 +10,7 @@ governs:
   - "packages/core/src/neatd.ts"
   - "packages/core/src/registry.ts"
   - "Dockerfile"
-adr: [ADR-073, ADR-046, ADR-047, ADR-049, ADR-051, ADR-052, ADR-058, ADR-063, ADR-069, ADR-070, ADR-231]
+adr: [ADR-073, ADR-046, ADR-047, ADR-049, ADR-051, ADR-052, ADR-058, ADR-063, ADR-069, ADR-070, ADR-231, ADR-324]
 enforcement: [lint, review]
 ---
 
@@ -85,10 +85,10 @@ The token is the daemon-side configuration surface. NEAT does not issue, rotate,
 
 - Middleware on the REST host requires `Authorization: Bearer <token>` on every request under `/api/*` and on the SSE stream at `/events`.
 
-  On main, `mountBearerAuth` requires the bearer on every route, not only `/api/*` and `/events`. It leaves open `/health`, `/healthz`, `/readyz` and `/api/config`, at the root and as `/projects/<project>/<probe>`, matched exactly (`packages/core/src/auth.ts:101-114`), and stands aside for routes marked `BEARER_DELEGATED` (the OTLP routes on the REST listener, the trigger streams). The response body is `{ "error": "unauthorized" }`.
+  On main, `mountBearerAuth` requires the bearer on every route, not only `/api/*` and `/events`. It leaves open `/health`, `/healthz` and `/readyz`, at the root and as `/projects/<project>/<probe>`, matched exactly (`packages/core/src/auth.ts:101-114`), and stands aside for routes marked `BEARER_DELEGATED` (the OTLP routes on the REST listener, the trigger streams). The response body is `{ "error": "unauthorized" }`.
 - Missing header → `401 Unauthorized` with a JSON error body.
 - Wrong token → `401`. Constant-time comparison only.
-- A browser read client (the hosted dashboard) carries the token via the same header, reading it from the `/api/config` negotiation surface (§3a).
+- A browser read client (the hosted dashboard) carries the token via the same header.
 - Lifecycle probes `/healthz` and `/readyz` stay unauthenticated: orchestrator probes need to reach them.
 - Mounted **before** any project router; no per-project bypass.
 - The read/write split is opt-in via `NEAT_PUBLIC_READ`: see §3a below.
@@ -113,23 +113,9 @@ Reference deployments (e.g. `try.neat.is`) want the daemon's graph reads publicl
   On main, the bind-host variable is `HOST`, not `NEAT_HOST` (`packages/core/src/daemon.ts:821-834`).
 - Default: `false`. Anything other than literal `'true'` or `'1'` reads as off. The laptop dev path and the existing reference-implementation auth posture are unchanged.
 
-### `/api/config` — the negotiation surface
+### `/api/config` is retired (ADR-324)
 
-`GET /api/config` is **always unauthenticated**, even when the daemon is fully token-gated. It returns exactly three booleans and nothing else:
-
-```json
-{ "publicRead": true, "authProxy": false, "requiresAuth": true }
-```
-
-- `publicRead` mirrors the `NEAT_PUBLIC_READ` env.
-- `authProxy` mirrors `NEAT_AUTH_PROXY` so a read client knows when an upstream reverse proxy terminates auth.
-- `requiresAuth` is `true` iff the daemon actually enforces a daemon-side bearer: `NEAT_AUTH_TOKEN` set **and** `NEAT_AUTH_PROXY` unset, the exact condition under which the bearer hook mounts (§3). A tokenless daemon (loopback dev path) and a proxy-terminated one both report `requiresAuth: false`; those two states serve requests with no bearer, so there is nothing to log in with (ADR-139).
-- No project list, no version, no environment info, no whoami. A read client (the hosted dashboard) uses the three booleans to decide whether to prompt for login and which mutation affordances to render disabled; nothing else belongs on this surface.
-
-A read client hits `/api/config` before any bearer-carrying call and caches the result. Two separate decisions ride the payload, and they are kept apart (ADR-139):
-
-- **Login redirect** is suppressed when the daemon needs no bearer: `publicRead`, `authProxy`, **or** `requiresAuth === false` (a tokenless local daemon has no bearer to paste, so bouncing it to `/login` is the bug). When `/api/config` is unreachable, `requiresAuth` defaults to `true`: assume secured, keep the gate.
-- **Read-only rendering** stays gated on `publicRead` alone. A `NEAT_PUBLIC_READ=true` reference deployment serves reads with mutations disabled; a tokenless local daemon serves fully writable, because anonymous writes actually work there.
+The daemon has no auth-negotiation route. `GET /api/config` answers like any other unknown path: `401` without the bearer where the daemon asks for one on reads, `404` otherwise. A client learns that it needs a bearer from the `401` on the read it wanted, and that a daemon is public-read from the `401` on a write.
 
 ## 4. OTLP ingest honors the same bearer; `NEAT_OTEL_TOKEN` rotates independently
 
