@@ -13,6 +13,7 @@ import { addServiceAliases } from './extract/aliases.js'
 import { withSharedManifests } from './extract/k8s-manifests.js'
 import { addFiles } from './extract/files.js'
 import { addSymbols } from './extract/symbols.js'
+import { addScreens } from './extract/screens.js'
 import { addImports } from './extract/imports.js'
 import { extractFromDirectory } from './extract/index.js'
 import { addDependencies, hasN8nVersionEdges } from './extract/dependencies/index.js'
@@ -310,6 +311,7 @@ async function runPhases(
     edgesAdded += r.edgesAdded
     // The edited file's package imports were retired with its other edges.
     edgesAdded += (await addDependencyImports(graph, services, scanPath)).edgesAdded
+    await addScreens(graph, services)
   }
   if (phases.has('databases')) {
     const r = await addDatabasesAndCompat(graph, services, scanPath)

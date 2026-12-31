@@ -37,7 +37,7 @@ interface LogEntry {
 
 `packages/core/src/otel-logs.ts` accepts `/v1/logs` (JSON + protobuf), the same non-blocking-receiver and bearer-token discipline `otel-ingest.md` states for `/v1/traces`. Full rationale and the installer-wiring implications (a logs-export counterpart to the four-deps invariant, log-library auto-instrumentation, the stated no-bare-`console.log`-capture limitation) live in `otel-ingest.md`'s own amendment for this ADR: this contract only names the receiver's existence and its role as one of the two `LogEntry` producers.
 
-On main, there is no `otel-logs.ts` and no `/v1/logs` route; nothing produces a `native` `LogEntry`.
+On main, `/v1/logs` accepts mobile exception records only, and those go to the incident ledger, not here ([`otel-ingest.md`](./otel-ingest.md), neat#2337). Nothing produces a `native` `LogEntry`.
 
 ## 3. OCloud logs come from the same connector mapping layer that already produces `ObservedSignal`s
 
