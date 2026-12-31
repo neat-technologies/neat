@@ -10,6 +10,7 @@
 // resource fields off a Cloud Logging LogEntry.
 
 import type { ObservedSignal } from '../types.js'
+import { requestLogSignal } from '../gcp-request-logs.js'
 import { isFirebaseResourceType, type FirebaseResourceType, type LogEntry } from './logging-api.js'
 
 // The provider-vocabulary identity this connector's signals carry through
@@ -69,71 +70,21 @@ function resourceNameFor(
   }
 }
 
-// `httpRequest.requestUrl` is documented as "typically without the scheme,
-// host, port, and query portion" — i.e. usually already a bare path — but a
-// deployment that logs a full absolute URL is handled too. Returns null when
-// the value is neither a bare path nor a parseable absolute URL, the same
-// "honest miss, never guessed" discipline `pathOf` uses in
-// extract/calls/route-match.ts.
-function pathFromRequestUrl(requestUrl: unknown): string | null {
-  // Typed a string upstream, but this reads a raw Cloud Logging record — a
-  // shape drift handing a number/object here drops honestly rather than
-  // throwing on `.startsWith` (connectors.md §4).
-  if (typeof requestUrl !== 'string' || requestUrl.length === 0) return null
-  if (requestUrl.startsWith('/')) {
-    const withoutQuery = requestUrl.split('?')[0]
-    return withoutQuery && withoutQuery.length > 0 ? withoutQuery : '/'
-  }
-  try {
-    const candidate = requestUrl.startsWith('//') ? `https:${requestUrl}` : requestUrl
-    const parsed = new URL(candidate)
-    return parsed.pathname || '/'
-  } catch {
-    return null
-  }
-}
-
-// A response is counted as an error at the 5xx threshold — the same
-// unambiguous-failure line ingest.ts draws for a failing HTTP response
-// (see the `status >= 500` branch in handleSpan's failing-response-incident
-// logic). A 4xx is a plausible client error, not necessarily a service
-// defect, so it isn't counted here.
-const ERROR_STATUS_THRESHOLD = 500
-
 // Maps one Cloud Logging LogEntry to one ObservedSignal. Returns null for an
 // entry this connector can't honestly attribute — an unrecognised resource
 // type (filter should already exclude these, but never trust the filter
 // alone), a resource with no identity label, or an httpRequest missing the
 // method/path a signal needs. Nothing here is guessed or fabricated.
 export function mapLogEntryToSignal(entry: LogEntry | null | undefined): ObservedSignal | null {
-  // A shape-drifted response can carry a null/garbage slot; drop it honestly
-  // rather than throwing on `.resource` (connectors.md §4).
-  if (!entry || typeof entry !== 'object') return null
-  const resourceType = entry.resource?.type
-  if (!resourceType || !isFirebaseResourceType(resourceType)) return null
-
-  const resourceName = resourceNameFor(resourceType, entry.resource?.labels)
-  if (!resourceName) return null
-
-  const req = entry.httpRequest
-  if (!req) return null
-  if (typeof req.requestMethod !== 'string' || req.requestMethod.length === 0) return null
-  const method = req.requestMethod.toUpperCase()
-  const path = pathFromRequestUrl(req.requestUrl)
-  if (path === null) return null
-
-  const timestamp = entry.timestamp
-  if (typeof timestamp !== 'string' || timestamp.length === 0) return null
-
-  const isError = typeof req.status === 'number' && req.status >= ERROR_STATUS_THRESHOLD
-
-  return {
-    targetKind: resourceType,
-    targetName: packFirebaseTargetName({ resourceName, method, path }),
-    callCount: 1,
-    errorCount: isError ? 1 : 0,
-    lastObservedIso: timestamp,
-  }
+  return requestLogSignal(entry, (resource) => {
+    if (!isFirebaseResourceType(resource.type)) return null
+    const resourceName = resourceNameFor(resource.type, resource.labels)
+    if (!resourceName) return null
+    return {
+      targetKind: resource.type,
+      targetName: (method, path) => packFirebaseTargetName({ resourceName, method, path }),
+    }
+  })
 }
 
 export function mapLogEntriesToSignals(entries: LogEntry[]): ObservedSignal[] {
