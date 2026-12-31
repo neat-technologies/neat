@@ -23,6 +23,8 @@ import {
 } from '../src/ingest.js'
 import type { ParsedSpan } from '../src/otel.js'
 import type { NeatGraph } from '../src/graph.js'
+import { runtimeEdgesIn } from '../src/runtime-env.js'
+import { getObservedDependencies } from '../src/traverse.js'
 import { migrateSnapshot, SCHEMA_VERSION, type PersistedGraph } from '../src/persist.js'
 
 // ADR-280 slice one: environment is a dimension of runtime evidence. A code node
@@ -166,6 +168,55 @@ describe('ingest keeps one code node and puts the environment on the evidence', 
     } finally {
       delete process.env.NEAT_INCIDENT_THRESHOLDS
     }
+  })
+})
+
+describe('runtimeEdgesIn is how a read reaches runtime edges (ADR-280 decision 3)', () => {
+  function edge(env: string | undefined, provenance: GraphEdge['provenance'], signal?: GraphEdge['signal']): GraphEdge {
+    return {
+      id: `CALLS:${provenance}:${env ?? ''}`,
+      source: 'service:orders',
+      target: 'service:billing',
+      type: EdgeType.CALLS,
+      provenance,
+      ...(env ? { env } : {}),
+      ...(signal ? { signal } : {}),
+    } as GraphEdge
+  }
+  const every = [
+    edge('production', Provenance.OBSERVED, { spanCount: 7, errorCount: 0 }),
+    edge('production', Provenance.INFERRED),
+    edge('production', Provenance.STALE),
+    edge('staging', Provenance.OBSERVED, { spanCount: 90, errorCount: 0 }),
+    edge(undefined, Provenance.OBSERVED, { spanCount: 500, errorCount: 0 }),
+    edge(undefined, Provenance.EXTRACTED),
+  ]
+  function mixed(): NeatGraph {
+    const g = graph()
+    for (const e of every) g.addEdgeWithKey(e.id, e.source, e.target, e)
+    return g
+  }
+
+  it('returns that environment\'s OBSERVED, INFERRED and STALE edges and nothing else', () => {
+    const g = mixed()
+    const ids = (env: string): string[] => runtimeEdgesIn(g, g.edges(), env).map((e) => e.id).sort()
+    expect(ids('production')).toEqual(['CALLS:INFERRED:production', 'CALLS:OBSERVED:production', 'CALLS:STALE:production'])
+    expect(ids('staging')).toEqual(['CALLS:OBSERVED:staging'])
+    expect(ids('unknown')).toEqual(['CALLS:OBSERVED:'])
+    expect(ids('preview')).toEqual([])
+  })
+
+  it('keeps observed dependencies to the environment asked for, in both directions', () => {
+    const g = mixed()
+    const out = (env: string): string[] => getObservedDependencies(g, 'service:orders', { env }).dependencies.map((e) => e.id)
+    const volume = (env: string): number | undefined => getObservedDependencies(g, 'service:billing', { env }).inboundVolume
+    expect(out('production')).toEqual(['CALLS:OBSERVED:production'])
+    expect(out('staging')).toEqual(['CALLS:OBSERVED:staging'])
+    expect([volume('production'), volume('staging'), volume('unknown')]).toEqual([7, 90, 500])
+    // The declared edge still says there is something to observe, whatever the environment.
+    const preview = getObservedDependencies(g, 'service:orders', { env: 'preview' })
+    expect(preview.dependencies).toEqual([])
+    expect(preview.hasExtractedOutbound).toBe(true)
   })
 })
 

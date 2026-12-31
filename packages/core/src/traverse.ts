@@ -1,4 +1,4 @@
-import { edgeEnv, environmentFor, envField, type EnvironmentRequest } from './runtime-env.js'
+import { environmentFor, envField, runtimeEdgesIn, type EnvironmentRequest } from './runtime-env.js'
 import type {
   BlastRadiusAffectedNode,
   BlastRadiusResult,
@@ -1420,26 +1420,26 @@ export function getObservedDependencies(
     }
   }
 
+  // CONTAINS is structural ownership, never a runtime dependency. An edge into
+  // the dependency layer (a file importing a package, ADR-274) isn't one of the
+  // system's own dependencies either.
+  const isOwnDependency = (e: GraphEdge): boolean =>
+    e.type !== EdgeType.CONTAINS && !isDependencyNodeId(e.target) && !isAgentSessionNodeId(e.target)
+
   const dependencies: GraphEdge[] = []
   const seenEdge = new Set<string>()
   let hasExtractedOutbound = false
   for (const src of scope) {
-    for (const edgeId of graph.outboundEdges(src)) {
-      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-      // CONTAINS is structural ownership, never a runtime dependency. An edge into
-      // the dependency layer (a file importing a package, ADR-274) isn't one of the
-      // system's own dependencies either.
-      if (e.type === EdgeType.CONTAINS || isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
-      if (e.provenance === Provenance.OBSERVED) {
-        if (edgeEnv(e) !== env) continue
-        if (!seenEdge.has(e.id)) {
-          seenEdge.add(e.id)
-          dependencies.push(e)
-        }
-      } else if (e.provenance === Provenance.EXTRACTED) {
-        hasExtractedOutbound = true
-      }
+    const outbound = graph.outboundEdges(src)
+    for (const e of runtimeEdgesIn(graph, outbound, env)) {
+      if (e.provenance !== Provenance.OBSERVED || !isOwnDependency(e) || seenEdge.has(e.id)) continue
+      seenEdge.add(e.id)
+      dependencies.push(e)
     }
+    hasExtractedOutbound ||= outbound.some((edgeId) => {
+      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+      return e.provenance === Provenance.EXTRACTED && isOwnDependency(e)
+    })
   }
 
   // Was this node (or a file it owns) seen receiving traffic? Counting OBSERVED
@@ -1453,15 +1453,12 @@ export function getObservedDependencies(
   let inboundVolume = 0
   let inboundLastObserved: string | undefined
   for (const tgt of scope) {
-    for (const edgeId of graph.inboundEdges(tgt)) {
-      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-      if (e.type === EdgeType.CONTAINS) continue
-      if (e.provenance === Provenance.OBSERVED && edgeEnv(e) === env) {
-        inboundObservedCount += 1
-        inboundVolume += e.callCount ?? e.signal?.spanCount ?? 1
-        if (e.lastObserved && (!inboundLastObserved || e.lastObserved > inboundLastObserved)) {
-          inboundLastObserved = e.lastObserved
-        }
+    for (const e of runtimeEdgesIn(graph, graph.inboundEdges(tgt), env)) {
+      if (e.provenance !== Provenance.OBSERVED || e.type === EdgeType.CONTAINS) continue
+      inboundObservedCount += 1
+      inboundVolume += e.callCount ?? e.signal?.spanCount ?? 1
+      if (e.lastObserved && (!inboundLastObserved || e.lastObserved > inboundLastObserved)) {
+        inboundLastObserved = e.lastObserved
       }
     }
   }
