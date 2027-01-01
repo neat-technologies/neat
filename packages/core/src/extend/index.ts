@@ -6,7 +6,11 @@ import {
   detectPackageManager,
   runPackageManagerInstall,
 } from '../installers/package-manager.js'
+import { findHookFiles } from '../installers/hook-files.js'
+import { listServiceWiring, type ServiceWiring } from './wiring.js'
 import { appendLedgerRecords } from '../ledger-write.js'
+
+export type { ServiceWiring } from './wiring.js'
 
 export interface ExtendContext {
   project: string
@@ -36,6 +40,8 @@ export interface ProjectInstrumentationState {
   installedDeps: Record<string, string>
   // The same OTel deps per service, for each service with its own package.json.
   byService?: Record<string, Record<string, string>>
+  // Whether tracking is in, for each service with a start (#2663).
+  services: ServiceWiring[]
 }
 
 // No package.json at the scan root or in any known service directory: nothing
@@ -121,53 +127,6 @@ async function readManifests(ctx: ExtendContext): Promise<Array<{ service?: stri
 }
 
 const depsOf = (pkg: PackageJson): Record<string, string> => ({ ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) })
-
-// Directories the hook-file walk never descends into: dependency trees, VCS
-// metadata, build output, and NEAT's own output dir. None can hold a user's
-// instrumentation hook, and node_modules especially would make the walk crawl.
-// Every dot-prefixed directory (`.git`, `.next`, `.turbo`, `.vercel`, …) is
-// skipped too — a generated hook never lands in one.
-const HOOK_WALK_SKIP_DIRS = new Set([
-  'node_modules',
-  'dist',
-  'build',
-  'out',
-  'coverage',
-  'neat-out',
-])
-
-// Locate every OTel init hook in the project: a file whose basename starts with
-// `instrumentation` or `otel-init` in any JS/TS module flavor (js/ts/cjs/mjs).
-// The orchestrator writes the hook adjacent to the resolved entry — commonly a
-// subdirectory like `src/otel-init.cjs` for an app whose entry is
-// `src/index.js` — and the Next branch writes `instrumentation.node.{ts,js}`
-// under `src/` for --src-dir layouts, so the search walks the whole tree rather
-// than reading the root alone (#823). Paths come back relative to scanPath;
-// every caller re-joins them with `path.join(scanPath, file)`.
-async function findHookFiles(scanPath: string): Promise<string[]> {
-  const found: string[] = []
-  const walk = async (dir: string): Promise<void> => {
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        if (entry.name.startsWith('.') || HOOK_WALK_SKIP_DIRS.has(entry.name)) continue
-        await walk(path.join(dir, entry.name))
-      } else if (entry.isFile()) {
-        if (
-          (entry.name.startsWith('instrumentation') || entry.name.startsWith('otel-init')) &&
-          /\.(ts|js|cjs|mjs)$/.test(entry.name)
-        ) {
-          const rel = path.relative(scanPath, path.join(dir, entry.name))
-          // Normalise to forward slashes so the returned path is stable across
-          // platforms and re-joins cleanly (path.join accepts `/` everywhere).
-          found.push(rel.split(path.sep).join('/'))
-        }
-      }
-    }
-  }
-  await walk(scanPath)
-  return found.sort()
-}
 
 // Choose which hook file the registration snippet splices into. A project can
 // carry several (Next writes instrumentation.{,node,edge}.{ts,js}; a monorepo
@@ -292,7 +251,13 @@ export async function describeProjectInstrumentation(
     if (service) byService[service] = otel
   }
 
-  return { hookFiles, envNeat, installedDeps, ...(Object.keys(byService).length > 0 ? { byService } : {}) }
+  return {
+    hookFiles,
+    envNeat,
+    installedDeps,
+    ...(Object.keys(byService).length > 0 ? { byService } : {}),
+    services: await listServiceWiring(ctx.scanPath, ctx.services ?? []),
+  }
 }
 
 export async function applyExtension(

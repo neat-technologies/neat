@@ -1498,6 +1498,22 @@ describe('neatDescribeProjectInstrumentation', () => {
     expect(text).toContain('service-b: (no OTel deps)')
   })
 
+  it('never sends a wired project back to neat init (#2663)', async () => {
+    const describe = async (services: unknown[]) => {
+      const { client } = postClientFor({ '/extend/describe': { hookFiles: [], envNeat: true, installedDeps: {}, services } }, {})
+      return (await neatDescribeProjectInstrumentation(client, {})).content[0].text
+    }
+    const wired = await describe([{ service: 'api', wired: true }])
+    expect(wired).toContain('Tracking is in for every service')
+    expect(wired).not.toContain('neat init')
+    const unknown = await describe([{ service: 'api', wired: true }, { service: 'job', wired: null, reason: 'a chained script' }])
+    expect(unknown).toContain("tracking is in for job can't be told")
+    expect(unknown).toContain("job: can't tell (a chained script)")
+    expect(unknown).not.toContain('neat init')
+    const missing = await describe([{ service: 'api', wired: true }, { service: 'job', wired: false, reason: 'x' }])
+    expect(missing).toContain("Tracking isn't in for job. Run neat init --apply.")
+  })
+
   it('tells the agent to run neat init when no hook files exist', async () => {
     const { client } = postClientFor(
       {
