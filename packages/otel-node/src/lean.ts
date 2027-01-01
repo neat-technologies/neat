@@ -8,7 +8,7 @@
 // reach one registry), and the gRPC and Zipkin exporters, loaded from their packages only when configured.
 //
 // The instrumentation list below is generated from the @opentelemetry/auto-instrumentations-node this package depends
-// on (scripts/gen-lean.py); test/lean.test.ts fails when the two differ.
+// on (scripts/gen-lean.mjs); test/lean.test.ts fails when the two differ.
 import { context, diag, propagation, trace } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import {
