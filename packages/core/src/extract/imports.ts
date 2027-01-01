@@ -187,6 +187,13 @@ export function collectJsImports(node: Parser.SyntaxNode, out: RawImport[]): voi
     return
   }
 
+  // `export { x } from './x'` and `export * from './x'` read that file as an import does (#2691).
+  if (node.type === 'export_statement') {
+    const source = node.childForFieldName('source')
+    const specifier = source ? stringLiteralText(source) : null
+    if (specifier) out.push({ specifier, line: node.startPosition.row + 1, snippet: clipSnippet(node.text) })
+  }
+
   if (node.type === 'call_expression') {
     const fn = node.childForFieldName('function')
     if (fn?.type === 'identifier' && fn.text === 'require') {

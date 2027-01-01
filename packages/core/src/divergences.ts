@@ -60,6 +60,7 @@ import { confidenceForEdge, nodeScope, serviceConnectsToEdges } from './traverse
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
 import { detectConfigMismatches } from './config-drift.js'
 import { computeSpecDivergences, type SpecCoverage } from './spec-divergences.js'
+import { tableUse } from './table-use.js'
 
 export interface DivergenceQueryOpts {
   // Filter the result to a subset of divergence types. Undefined keeps all of
@@ -1474,8 +1475,11 @@ export function computeDivergences(
   // plus observed-failing (ADR-220) for a declared+observed edge whose observed
   // calls predominantly fail.
   const buckets = bucketEdges(graph)
+  const sameUse = tableUse(graph)
   for (const bucket of buckets.values()) {
-    for (const d of detectMissingDivergences(graph, bucket)) all.push(d)
+    const half = bucket.observed ?? bucket.extracted
+    const fused = bucket.observed !== undefined && bucket.extracted !== undefined
+    if (fused || half === undefined || !sameUse(half)) for (const d of detectMissingDivergences(graph, bucket)) all.push(d)
     for (const d of detectObservedFailingEdge(graph, bucket)) all.push(d)
   }
 
