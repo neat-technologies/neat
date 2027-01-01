@@ -28,6 +28,7 @@ import {
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { parse as parseYaml } from 'yaml'
 import type { NeatGraph } from '../../src/graph.js'
 import { getBlastRadius, getRootCause } from '../../src/traverse.js'
 
@@ -7721,6 +7722,24 @@ describe('Publish system contract (ADR-052)', () => {
     })
     const sorted = [...positions].sort((a, b) => a - b)
     expect(positions).toEqual(sorted)
+  })
+
+  it('publishes nothing before the practice gate passes, unless the tag says security goes first (#2662)', () => {
+    const jobs = (file: string) => {
+      const yml = readFileSync(join(REPO_ROOT, '.github/workflows', file), 'utf8')
+      return (parseYaml(yml) as { jobs: Record<string, { needs?: string | string[]; if?: string; uses?: string; with?: Record<string, unknown> }> }).jobs
+    }
+    const publish = jobs('publish.yml')
+    expect(publish.publish!.needs).toContain('practice_gate')
+    // A condition of its own could let it run after a red gate.
+    expect(publish.publish!.if).toBeUndefined()
+    expect(publish.practice_gate!.if).toBeUndefined()
+    expect(publish.practice_gate!.uses).toBe('./.github/workflows/practice-gate.yml')
+    expect(publish.practice_gate!.with).toEqual({ skip: "${{ needs.practice_gate_choice.outputs.skip == 'true' }}" })
+    expect(publish.practice_gate_after!.needs).toContain('publish')
+    expect(publish.practice_gate_after!.with).toBeUndefined()
+    // A skipped job skips every job after it in the caller, so the gate skips its steps instead.
+    for (const [name, job] of Object.entries(jobs('practice-gate.yml'))) expect(job.if, name).toBeUndefined()
   })
 
   it('publish workflow no longer references the removed @neat.is/web package (ADR-289)', () => {

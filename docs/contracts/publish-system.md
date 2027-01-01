@@ -14,6 +14,9 @@ governs:
   - "packages/vscode/package.json"
   - ".github/workflows/publish-vscode.yml"
   - "scripts/check-release-pins.mjs"
+  - ".github/workflows/practice-gate.yml"
+  - "scripts/practice-gate-skip.mjs"
+  - "e2e/practice/**"
 adr: [ADR-052, ADR-064, ADR-059, ADR-153, ADR-171, ADR-289]
 enforcement: [lint, review]
 ---
@@ -105,6 +108,17 @@ The smoke step does three things, in order:
 
 Failure on any step exits non-zero. Per ADR-052 §6, npm immutability means the broken version stays on the registry: the operator has to bump and re-publish. The smoke gate is the last-chance check before users hit the bug.
 
+## Practice gate: no release unless NEAT judges a real app right (#2662)
+
+Nothing reaches npm until NEAT, packed from the commit being released, has **passed a good change to a practice app and caught a deliberately broken one**. The apps, and what each answer has to be, are in [`e2e/practice/README.md`](../../e2e/practice/README.md).
+
+- **On that exact commit.** `publish.yml` calls `practice-gate.yml` itself, and its `publish` job needs it. No earlier run is looked up, so a green answer for another commit can't be used. The gate packs the commit's own build; the packages are built again for npm from the same commit.
+- **What a change really does is settled without NEAT**: the app is run and its database asked, on every run of the gate.
+- **Only PASS counts.** NEAT being wrong is FAIL. No verdict, a crash, a timeout, or any required check answering `unknown` is NOT PROVEN. Both stop the release. A broken change has to be caught by the check that should catch it, with the reason, and with nothing else failing.
+- **A security release may go first**, only when its annotated tag has the line `Skip-practice-gate: security, <why>`. The tag keeps the choice and who made it, and the run says both. A commit message can't do it, and a line written another way stops the release. The gate then runs on the same commit right after the npm publish, and turns that run red if it fails.
+- **A skipped gate still runs its jobs**, each doing nothing, because a skipped job would also skip the image and the Release after it.
+- `@nightly` and the local fallback, `scripts/publish.sh`, don't go through this gate.
+
 ## Dependency order
 
 Publish proceeds in this order, never another:
@@ -147,7 +161,7 @@ Every publishable package and the umbrella. Older Node fails at install, not at 
 `publish.yml` runs the trio as a chain of jobs, each `needs:` the one before, so a later surface never lands without the earlier one:
 
 1. **`image_build`**: calls the reusable `image-build.yml`. Its matrix builds the image natively per architecture, `linux/amd64` on `ubuntu-latest` and `linux/arm64` on `ubuntu-24.04-arm`. No QEMU emulation: building arm64 under emulation timed out the v0.12.0 publish. Each leg runs `scripts/check-image.mjs` on its image and pushes nothing if that fails. The check starts every command the image ships (`neat --version`, `neatd start`, `neat-mcp`), asks the daemon for `/graph` with and without its token (ADR-073 §3), and compares each dependency a shipped package declares with the version it would load, because a wrong version can start and fail later. The image carries each shipped package's own `node_modules`, where npm puts a dependency when the root holds another version of it. Each leg then pushes the image it checked to `ghcr.io/neat-technologies/neat` by digest, with no tag, and `scripts/same-image.mjs` confirms the pushed layers are the checked ones. Layers are cached in the GitHub Actions cache, scoped per architecture.
-2. **`publish`**: build, test, lint, the lockstep check, the npm publish in dependency order, and the umbrella tarball smoke gate. It needs `image_build`: an npm version can't be replaced, so a broken image stops the release before npm has anything.
+2. **`publish`**: build, test, lint, the lockstep check, the npm publish in dependency order, and the umbrella tarball smoke gate. It needs `image_build` and `practice_gate` (above): an npm version can't be replaced, so a broken image, or a NEAT that misjudges a practice app, stops the release before npm has anything.
 3. **`image`**: calls the reusable `container-image.yml` with the tag. Its `manifest` job stitches the two digests from step 1 into one multi-arch manifest tagged `vX.Y.Z` and `latest` (`docker buildx imagetools create`), then runs the ADR-073 §3 container auth smoke against that tag.
 4. **`release`**: creates the GitHub Release, only on a tag ref and only once `image` is green.
 5. **`mcp_registry`**: calls the reusable `mcp-registry.yml` with the tag. Additive, above.
@@ -193,6 +207,7 @@ If the plugin ever needs a tagged release independent of `main`, `claude plugin 
 - **Registry manifest lockstep (ADR-153)**: `server.json` `version` and `packages[0].version` match the six-package lockstep version, and `packages[0].identifier` is `@neat.is/mcp`.
 - **Registry publish is additive + OIDC (ADR-153)**: `publish.yml` carries an `mcp_registry` job that `needs` the release job and uses `mcp-publisher login github-oidc` + `publish`.
 - **Image check before npm and before the push**: `publish.yml`'s `publish` job needs `image_build`. `image-build.yml` runs `scripts/check-image.mjs` before the step that pushes and asks for no permissions of its own, `release-finish.yml` builds only through it, and the Dockerfile copies the own `node_modules` of every package it ships.
+- **Practice gate before npm**: `publish.yml`'s `publish` job needs `practice_gate`, which calls `practice-gate.yml` and is skipped only on `practice_gate_choice`'s answer. No job of `practice-gate.yml` has an `if:`, so a skip never reaches the jobs after it. `scripts/practice-gate-skip.test.mjs` and `e2e/practice/judge.test.mjs` hold the rules themselves, and the gate runs both.
 - **Native per-arch image, then Release**: `image-build.yml` builds on `ubuntu-24.04-arm` and `ubuntu-latest` without QEMU and pushes by digest; `container-image.yml` merges the digests with `docker buildx imagetools create`; `publish.yml` calls both, and its `release` job `needs: image`.
 
 Documented invariants without mechanized tests (policy, not code):
