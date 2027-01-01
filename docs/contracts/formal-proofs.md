@@ -19,7 +19,7 @@ enforcement: [lint, review]
 - Everything installs under `$NEAT_HOME/lean`, with `--no-modify-path`. NEAT never writes to the user's own elan, PATH or shell profile.
 - Installing happens only when a proof is asked for, and the CLI prints one line on stderr first, naming the size (about 550 MB to download, 2.8 GB on disk) and the directory. A failed install is remembered for the rest of the process, so one run tries it and prints that line once, however many proofs it asks for.
 - When Lean can't be made ready, the result carries `leanUnavailable` with the reason, and a gate condition's detail reads `Lean toolchain unavailable: <reason>`, in the human and JSON output alike, so a missing toolchain reads apart from a claim Lean rejected. An unexpected error's full message goes to stderr only. The reason names what failed (no pinned build for the platform, the download's status, a digest mismatch), because the detail is posted on public pull requests.
-- The gate registers `proven-policies` only when the head has a `policy.json`, and `stated-conditions` only when conditions were stated (section 6). Once registered, both are required, so unproven fails closed.
+- The gate registers `proven-policies` only when the head has policies, or a `neat.json` too broken to tell ([`policy-schema.md`](./policy-schema.md)), and `stated-conditions` only when conditions were stated (section 6). Once registered, both are required, so unproven fails closed; the one exception is an unreadable `neat.json` when base had no policies, which is reported and doesn't block.
 - `NEAT_LEAN_ELAN_HOME` may point at an elan that already holds the pinned toolchain (CI's cache). Nothing else overrides it.
 - The library is built from the copy embedded in `formal/lean-sources.generated.ts`. `scripts/sync-lean-sources.mjs --check` passing is a test.
 
@@ -124,7 +124,7 @@ An `unproven` condition says why: a missing toolchain (section 1), a timeout, a 
 
 This section lands with the #1920 code PRs. On main, `proven-policies` encodes structural, provenance, ownership and `condition` rules and the `unimplemented` and `undeclared` checks of `openapi` rules, and holds every policy as the rules below say: `holdingOf` sorts the rest (`packages/core/src/formal/proofs.ts:227`), a `block` policy nothing holds makes the result `unproven` (`packages/core/src/formal/proofs.ts:366`), and the gate provider runs the TypeScript evaluator on the grace-period types and records what it found under `heuristicHold` in the evidence (`packages/core/src/formal/gate-providers.ts:127`). With the sandbox `openapi` check in the run (`SandboxHolds`, `packages/core/src/formal/openapi-encode.ts:41`), a `block` `openapi` rule covering `violated` is listed under `sandbox` in the evidence and its `violated` is left to that check.
 
-**Every policy, whatever its action.** Deniz (ADR-297, Q5): "Every policy required". `proven-policies` stays one required condition, registered when the head has a `policy.json`, and holds every policy in it: `log`, `alert` and `block` alike. A policy fails it when head has a violation base didn't.
+**Every policy, whatever its action.** Deniz (ADR-297, Q5): "Every policy required". `proven-policies` stays one required condition, registered when the head has policies, and holds every policy in it: `log`, `alert` and `block` alike. A policy fails it when head has a violation base didn't.
 
 **What is encoded.**
 
