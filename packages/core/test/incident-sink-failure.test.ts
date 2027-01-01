@@ -258,9 +258,80 @@ describe('the incident retry queue', () => {
     })
     await queue.store('/x', 'p', event('a'))
     await queue.store('/x', 'p', event('b'))
-    queue.shutdown()
+    await queue.shutdown()
     expect(queue.health('p')).toEqual({ pending: 0, dropped: 2, failing: true })
     expect(lines.at(-1)).toContain('2 held incident(s) for project p not stored')
+  })
+
+  it('stores held incidents on shutdown, in order, when the sink has come back (#2677)', async () => {
+    let up = false
+    const written: string[] = []
+    const stored: string[] = []
+    const lines: string[] = []
+    const queue = new IncidentRetryQueue({
+      retryMs: 60_000,
+      log: (line) => lines.push(line),
+      write: async (_p, project, ev) => {
+        if (!up) throw new Error('sink down')
+        written.push(`${project}:${ev.id}`)
+      },
+    })
+    await queue.store('/x', 'p', event('a'), (ev) => stored.push(ev.id))
+    await queue.store('/x', 'p', event('b'), (ev) => stored.push(ev.id))
+    await queue.store('/x', 'q', event('c'), (ev) => stored.push(ev.id))
+    up = true
+    await queue.shutdown()
+    expect(written).toEqual(['p:a', 'p:b', 'q:c'])
+    expect(stored).toEqual(['a', 'b', 'c'])
+    expect(queue.health()).toEqual({ pending: 0, dropped: 0, failing: false })
+    expect(lines.some((line) => line.includes('lost'))).toBe(false)
+  })
+
+  it('tries again on shutdown when the retry already running meets a sink that was still down (#2677)', async () => {
+    let writes = 0
+    let refuse = (): void => {}
+    const queue = new IncidentRetryQueue({
+      retryMs: 60_000,
+      log: () => {},
+      write: async () => {
+        writes++
+        if (writes === 1) throw new Error('sink down')
+        if (writes === 2) await new Promise<void>((_resolve, reject) => { refuse = () => reject(new Error('sink down')) })
+      },
+    })
+    await queue.store('/x', 'p', event('a'))
+    void queue.retryNow()
+    const stopping = queue.shutdown()
+    refuse()
+    await stopping
+    expect(writes).toBe(3)
+    expect(queue.health('p')).toEqual({ pending: 0, dropped: 0, failing: false })
+  })
+
+  it('gives up the last try at its limit when the sink hangs, and logs what is left as lost (#2677)', async () => {
+    let hang = false
+    const lines: string[] = []
+    const queue = new IncidentRetryQueue({
+      retryMs: 60_000,
+      log: (line) => lines.push(line),
+      write: () => hang ? new Promise<void>(() => {}) : Promise.reject(new Error('sink down')),
+    })
+    await queue.store('/x', 'p', event('a'))
+    await queue.store('/x', 'p', event('b'))
+    hang = true
+    const started = Date.now()
+    await queue.shutdown(50)
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(queue.health('p')).toEqual({ pending: 0, dropped: 2, failing: true })
+    expect(lines.at(-1)).toContain('2 held incident(s) for project p not stored')
+  })
+
+  it('writes nothing on shutdown when nothing is held (#2677)', async () => {
+    let writes = 0
+    const queue = new IncidentRetryQueue({ log: () => {}, write: async () => { writes++ } })
+    await queue.store('/x', 'p', event('a'))
+    await queue.shutdown()
+    expect(writes).toBe(1)
   })
 
   it('counts an incident lost before it reached the sink', () => {

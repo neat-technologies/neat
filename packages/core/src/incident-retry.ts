@@ -15,6 +15,8 @@ import { cpuHold } from './cpu-hold.js'
 export const INCIDENT_RETRY_CAP = 200
 /** How often held incidents are retried while the sink is failing. */
 export const INCIDENT_RETRY_MS = 5_000
+/** How long the last try at shutdown may take, for every project together (#2677). */
+export const INCIDENT_LAST_TRY_MS = 1_000
 
 export interface IncidentSinkHealth {
   /** Incidents held in memory, waiting for the sink to take them. */
@@ -134,13 +136,15 @@ export class IncidentRetryQueue {
   }
 
   /**
-   * Daemon shutdown. Held incidents live in memory only, so whatever is still
-   * held is lost now: counted as dropped and logged once per project with its
-   * count, never discarded silently. No final retry, so a sink that is down
-   * (a hosted sidecar timing out) can't hold up the shutdown.
+   * Daemon shutdown. Held incidents live in memory only, so they get one last
+   * try (#2677), for a sink that came back since the last retry. It has `limitMs`
+   * in all, so a sink that hangs can't hold up the shutdown. Whatever is still
+   * held after it is lost: counted as dropped and logged once per project with
+   * its count, never discarded silently.
    */
-  shutdown(): void {
+  async shutdown(limitMs: number = INCIDENT_LAST_TRY_MS): Promise<void> {
     this.stopTimer()
+    if (this.health().pending > 0) await this.lastTry(limitMs)
     for (const [project, state] of this.projects) {
       const lost = state.held.length
       if (lost === 0) continue
@@ -154,6 +158,17 @@ export class IncidentRetryQueue {
   reset(): void {
     this.stopTimer()
     this.projects.clear()
+  }
+
+  private async lastTry(limitMs: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, limitMs)
+    })
+    // A retry already running may have met the sink while it was still down, so it isn't the last try.
+    const attempt = (this.draining ?? Promise.resolve()).then(() => this.retryNow())
+    await Promise.race([attempt, limit])
+    clearTimeout(timer)
   }
 
   private async drain(): Promise<void> {
