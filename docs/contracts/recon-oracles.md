@@ -123,6 +123,9 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
   - **When base's own error has no route**, it may have been on any of them, so the key alone decides.
   - **The note fits the 200 characters a hosted run keeps**, so it names as many routes as fit and counts the rest. The evidence names them all, as `unconfirmed` and `unreached`.
   - The detail and the evidence name the method and the route template. An error whose key base raised nowhere needs no route, and is judged as before.
+- **A provider answering 5xx is listed, and counted only when the same call worked on base** (`recon-errors` and `recon-divergences`, #2670). A provider is a host outside the project, a `FrontierNode`. Its 5xx says something of the change only when base's run made the same call, from the same service to the same host, with no error. Otherwise the check passes on it, its evidence names it under `providerErrors`, and `recon-errors` says so in its note. With a second run, either of base's runs can show that the call worked.
+  - Only the provider's own answer is set aside. When the app's route then answers 5xx where base's didn't, that is the app's error and is judged as any other.
+  - A call that never reached the provider, or a 4xx from it, is judged as before.
 - **The divergence delta** (`recon-divergences`). `newDivergences` over `computeDivergences(base scratch, { incidents: base incidents })` and the same for head. The type set is the built-in divergence condition's, so the two conditions agree on what counts.
 - **The production set** (`recon-observed-breaks`). The production set of [`recon-coverage.md`](./recon-coverage.md) §1, read once when the run starts:
   - OBSERVED edges in the production environment that are traffic edges or served operations;
