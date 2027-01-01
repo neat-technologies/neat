@@ -335,7 +335,6 @@ async function addExternalEndpointEdges(
 export async function addCallEdges(
   graph: NeatGraph,
   services: DiscoveredService[],
-  // The scan root: a service's tsconfig is followed to a shared one inside it.
   scanPath?: string,
 ): Promise<CallExtractResult> {
   const http = await addHttpCallEdges(graph, services)
