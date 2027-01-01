@@ -85,4 +85,52 @@ describe('flush on exit (#1353)', () => {
     expect(code).toBe(0)
     expect(out).toContain('app-cleanup-done')
   }, 30000)
+
+  // neat#2676: an app that owns SIGTERM and exits itself, as `next start` does.
+  function runSignalled(otlpPort: number, targetPort: number, exitCode = 0): Promise<{ code: number | null; ms: number }> {
+    const child = spawn(process.execPath, [path.join(FIXTURES, 'exit-on-signal.cjs')], {
+      env: {
+        ...process.env,
+        FIXTURE_TARGET: `http://127.0.0.1:${targetPort}/x`,
+        FIXTURE_EXIT_CODE: String(exitCode),
+        OTEL_SERVICE_NAME: 'signalled-app',
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${otlpPort}/projects/p/v1/traces`,
+        OTEL_TRACES_EXPORTER: '',
+        OTEL_BSP_SCHEDULE_DELAY: '60000',
+        OTEL_EXPORTER_OTLP_TIMEOUT: '30000',
+      },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    let t0 = 0
+    child.stdout!.on('data', (d) => {
+      if (String(d).includes('ready') && t0 === 0) {
+        t0 = Date.now()
+        child.kill('SIGTERM')
+      }
+    })
+    return new Promise((resolve) => child.on('exit', (code) => resolve({ code, ms: Date.now() - t0 })))
+  }
+
+  it("an app that exits from its own SIGTERM handler still sends the spans it had, with its exit code (neat#2676)", async () => {
+    const hits: string[] = []
+    const otlp = await listen((req, res) => {
+      hits.push(req.url ?? '')
+      req.resume()
+      req.on('end', () => res.end('{}'))
+    })
+    const target = await listen((_req, res) => res.end('ok'))
+    const zero = await runSignalled(otlp, target)
+    expect(zero.code).toBe(0)
+    expect(hits).toContain('/projects/p/v1/traces')
+    const three = await runSignalled(otlp, target, 3)
+    expect(three.code).toBe(3)
+  }, 30000)
+
+  it('and still exits promptly when the export hangs (neat#2676)', async () => {
+    const otlp = await listen((req) => req.resume())
+    const target = await listen((_req, res) => res.end('ok'))
+    const { code, ms } = await runSignalled(otlp, target)
+    expect(code).toBe(0)
+    expect(ms).toBeLessThan(5000)
+  }, 30000)
 })

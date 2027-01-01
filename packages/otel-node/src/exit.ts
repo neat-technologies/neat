@@ -51,12 +51,36 @@ export function flushOnExit(sdk: Shutdownable, timeoutMs: number = DEFAULT_EXIT_
   // A signal: flush, then keep the signal's meaning. If the app has its own
   // handler it owns the exit; if ours was the only one, re-raise the signal so
   // the default (terminate with the signal) still happens.
+  //
+  // An app that owns the exit usually ends with process.exit (Next.js's
+  // start-server closes the server, then exits 0), which would cut the export
+  // off mid-flight and lose the last requests' spans (neat#2676). So once a
+  // signal has started the flush, an exit the app asks for waits for it, still
+  // bounded by `timeoutMs`, and then happens with the code the app gave.
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, () => {
       const alone = process.listenerCount(signal) === 0
-      void flush().then(() => {
+      const done = flush()
+      if (!alone) holdExitUntil(done)
+      void done.then(() => {
         if (alone) process.kill(process.pid, signal)
       })
     })
   }
+}
+
+// Makes process.exit wait for `flushed` before it exits, with the code it was given. Installed only once a signal
+// has started the exit flush, so no other exit is touched.
+function holdExitUntil(flushed: Promise<unknown>): void {
+  const realExit = process.exit.bind(process)
+  let exiting = false
+  process.exit = ((code?: number | string | null) => {
+    if (exiting) return undefined as never
+    exiting = true
+    void flushed.then(
+      () => realExit(code ?? undefined),
+      () => realExit(code ?? undefined),
+    )
+    return undefined as never
+  }) as typeof process.exit
 }
