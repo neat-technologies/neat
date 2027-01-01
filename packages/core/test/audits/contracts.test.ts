@@ -10503,7 +10503,7 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
   })
 
   it('ADR-073 §3 — auth middleware mounts before any project router (no per-project bypass)', async () => {
-    // The middleware sits as a global preHandler on the Fastify app — every
+    // The middleware sits as a global onRequest hook on the Fastify app — every
     // route, default mount or `/projects/:project/` mount, gets the same
     // bearer check. Smoke that with the project-scoped /graph route.
     const { buildApi } = await import('../../src/api.js')
@@ -13850,11 +13850,14 @@ describe('extend-skill contract', () => {
     dependencies: { '@prisma/client': '^6.1.0', express: '^4.18.0' },
   })
 
-  async function makeFixture(files: Record<string, string>): Promise<string> {
+  // A project whose packages are installed, as an apply requires (extend-skill.md); pass
+  // installed: false for one that isn't.
+  async function makeFixture(files: Record<string, string>, opts: { installed?: boolean } = {}): Promise<string> {
     const { promises: fs2 } = await import('node:fs')
     const os2 = await import('node:os')
     const path2 = await import('node:path')
     const dir = await fs2.mkdtemp(path2.join(os2.tmpdir(), 'extend-contract-'))
+    if (opts.installed !== false) await fs2.mkdir(path2.join(dir, 'node_modules'), { recursive: true })
     for (const [rel, content] of Object.entries(files)) {
       const abs = path2.join(dir, rel)
       await fs2.mkdir(path2.dirname(abs), { recursive: true })
@@ -13862,6 +13865,31 @@ describe('extend-skill contract', () => {
     }
     return dir
   }
+
+  it('refuses a project whose packages are not installed, with the plain message, and changes no file', async () => {
+    const { applyExtension } = await import('../../src/extend/index.js')
+    const { promises: fs2 } = await import('node:fs')
+    const path2 = await import('node:path')
+    const dir = await makeFixture({ 'package.json': PRISMA_PKG, 'otel-init.js': OTEL_INIT_CONTENT }, { installed: false })
+    const prev = process.env.NEAT_EXTEND_LOG
+    process.env.NEAT_EXTEND_LOG = path2.join(dir, 'extend-log.ndjson')
+    try {
+      let installs = 0
+      await expect(
+        applyExtension(
+          { project: 'p', scanPath: dir },
+          { library: '@prisma/client', instrumentation_package: '@prisma/instrumentation', version: '6.19.3', registration_snippet: 'new PrismaInstrumentation()' },
+          { runInstall: async (cmd) => (installs++, { pm: cmd.pm, cwd: cmd.cwd, args: cmd.args, exitCode: 0, stderr: '' }) },
+        ),
+      ).rejects.toThrow("this project's packages aren't installed yet: run `npm install` first")
+      expect(installs).toBe(0)
+      expect(await fs2.readFile(path2.join(dir, 'package.json'), 'utf8')).toBe(PRISMA_PKG)
+      expect(await fs2.readFile(path2.join(dir, 'otel-init.js'), 'utf8')).toBe(OTEL_INIT_CONTENT)
+    } finally {
+      if (prev === undefined) delete process.env.NEAT_EXTEND_LOG
+      else process.env.NEAT_EXTEND_LOG = prev
+    }
+  })
 
   it('listUninstrumented filters to first-party/third-party/gap only (no bundled, no http-only)', async () => {
     const { listUninstrumented } = await import('../../src/extend/index.js')
