@@ -7724,7 +7724,7 @@ describe('Publish system contract (ADR-052)', () => {
     expect(positions).toEqual(sorted)
   })
 
-  it('publishes nothing before the practice gate passes, unless the tag says security goes first (#2662)', () => {
+  it('publishes nothing before the practice gate passes, unless the tag says security goes first (ADR-346)', () => {
     const jobs = (file: string) => {
       const yml = readFileSync(join(REPO_ROOT, '.github/workflows', file), 'utf8')
       return (parseYaml(yml) as { jobs: Record<string, { needs?: string | string[]; if?: string; uses?: string; with?: Record<string, unknown> }> }).jobs
@@ -7738,6 +7738,10 @@ describe('Publish system contract (ADR-052)', () => {
     expect(publish.practice_gate!.with).toEqual({ skip: "${{ needs.practice_gate_choice.outputs.skip == 'true' }}" })
     expect(publish.practice_gate_after!.needs).toContain('publish')
     expect(publish.practice_gate_after!.with).toBeUndefined()
+    const sh = readFileSync(join(REPO_ROOT, 'scripts/publish.sh'), 'utf8')
+    const gateAt = sh.indexOf('then practice_gate; fi')
+    expect(gateAt).toBeGreaterThan(-1)
+    expect(gateAt).toBeLessThan(sh.indexOf('&& npm publish )'))
     // A skipped job skips every job after it in the caller, so the gate skips its steps instead.
     for (const [name, job] of Object.entries(jobs('practice-gate.yml'))) expect(job.if, name).toBeUndefined()
   })

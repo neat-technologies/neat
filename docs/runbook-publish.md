@@ -60,15 +60,15 @@ A release goes out only when NEAT, packed from the tagged commit, passes a good 
 
 - **To know before tagging**, look at the `Practice gate` run on the version bump: it starts when the bump reaches `main`. On another branch, start it by hand: `gh workflow run practice-gate.yml --ref <branch>`.
 - **When it's red**, nothing has been published. The run's summary names what NEAT got wrong (FAIL) or didn't answer (NOT PROVEN), and the `practice-*` artifacts hold NEAT's own answers. If a registry or a runner was the cause, `gh run rerun <run-id> --failed`. Otherwise fix it, and delete the tag and make it again on the fixed commit: nothing holds the version yet.
-- **A security release can go first**, with the reason in the tag:
+- **A security release can go first**, with this exact line in the tag:
 
   ```bash
-  git tag -a vX.Y.Z -m "vX.Y.Z" -m "Skip-practice-gate: security, <why>"
+  git tag -a vX.Y.Z -m "vX.Y.Z" -m "Skip-practice-gate: security release"
   ```
 
-  The tag is public the moment it's pushed, so say why without describing the hole. The gate runs right after the npm publish, in `practice_gate_after`. Watch it: if it fails, the next release has to fix it.
+  Write nothing else about it in the tag, which is public the moment it's pushed. The gate runs right after the npm publish, in `practice_gate_after`. Watch it: if it fails, the next release has to fix it.
 
-`scripts/publish.sh` doesn't run the gate. Before using it, run `e2e/practice/run.mjs` by hand.
+`scripts/publish.sh` runs the same gate on what it built, before it publishes anything, so it needs Docker, `psql`, pnpm and `PRACTICE_DATABASE_URL` ([`e2e/practice/README.md`](../e2e/practice/README.md)).
 
 ## Cold-boot budget for the container smoke gate
 

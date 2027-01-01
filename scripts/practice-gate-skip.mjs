@@ -2,22 +2,25 @@
 // Does this release go out before the practice gate (docs/contracts/publish-system.md)? Only when the
 // annotated tag says so in a line of its own:
 //
-//   Skip-practice-gate: security, <why>
+//   Skip-practice-gate: security release
 //
-// Prints nothing but the log and writes `skip` to GITHUB_OUTPUT. A line that isn't written this way
-// stops the release, so a typo is never read as either answer.
+// The wording is fixed and has no room for a reason: a tag is public the moment it's pushed, and a
+// reason could describe the hole. Logs the answer and writes `skip` to GITHUB_OUTPUT. A line written any
+// other way stops the release, so a typo is never read as either answer. publish.yml and publish.sh ask it.
 import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
+
+export const SKIP_LINE = 'Skip-practice-gate: security release'
 
 /** What a ref's message says. `type` is git's: only an annotated tag (`tag`) can skip the gate. */
 export function readSkip(type, message) {
   if (type !== 'tag') return { skip: false }
   const lines = message.split('\n').filter((l) => /^\s*skip[-_ ]practice[-_ ]gate\b/i.test(l))
   if (lines.length === 0) return { skip: false }
-  const why = /^Skip-practice-gate: security, (\S.{9,})$/.exec(lines[0].trimEnd())?.[1]
-  if (lines.length > 1 || !why) return { error: 'the tag has a Skip-practice-gate line that isn\'t "Skip-practice-gate: security, <why, in at least ten characters>"' }
-  return { skip: true, why }
+  // The line itself is never repeated in the log: it may say what the fixed wording keeps out.
+  if (lines.length > 1 || lines[0].trimEnd() !== SKIP_LINE) return { error: `the tag has a Skip-practice-gate line that isn't exactly "${SKIP_LINE}"` }
+  return { skip: true }
 }
 
 function main() {
@@ -37,7 +40,7 @@ function main() {
     process.exit(1)
   }
   if (said.skip) {
-    const text = `${ref.slice('refs/tags/'.length)} is published before the practice gate has run, as a security release: ${said.why} (tagged by ${who}). The gate runs right after.`
+    const text = `${ref.slice('refs/tags/'.length)} is published before the practice gate has run, as a security release (tagged by ${who}). The gate runs right after.`
     console.log(`::warning title=Practice gate skipped::${text}`)
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Practice gate skipped\n\n${text}\n`)
   } else {

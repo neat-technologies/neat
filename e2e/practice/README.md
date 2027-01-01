@@ -1,6 +1,6 @@
 # e2e/practice, may this release go out?
 
-A release goes out when NEAT, packed from the commit being released, **passes a good change to a real app and catches a deliberately broken one** (neat#2662). The apps here are small, written for this, and belong to nobody.
+A release goes out when NEAT, packed from the commit being released, **passes a good change to a real app and catches a deliberately broken one** (ADR-346, neat#2662). The apps here are small, written for this, and belong to nobody.
 
 ```bash
 npx turbo build
@@ -37,4 +37,4 @@ The two cover the two ways a change breaks an app: loudly, and without an error 
 
 - The sandbox installs a fixed release of `@neat.is/otel-node` from npm (`OTEL_NODE_VERSION`, `recon-oracle-run.ts`), so this doesn't test the candidate's own copy inside the app. `e2e/start-path-images` does.
 - It runs the command line. The hosted runner, the GitHub comment and the console aren't in it.
-- **A repository that declares no cases.** `toolshed` says in `neat.json` what a loan must do, and only `cases` gets a database, so that check alone catches the broken change. With the cases taken out, NEAT at 31f0b46d passes it: the routes, pages and traces run with no database, and the missing column isn't reported from the code.
+- **A repository that declares no cases, so a green gate doesn't prove NEAT would catch this break there.** `toolshed` says in `neat.json` what a loan must do, and only `cases` gets a database, so that check alone catches the broken change. With the cases taken out, NEAT at 31f0b46d passes it: the routes, pages and traces run with no database, and the missing column isn't reported from the code.
