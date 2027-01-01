@@ -59,7 +59,7 @@ jobs:
       skip: ${{ needs.practice_gate_choice.outputs.skip == 'true' }}
 
   publish:
-    needs: [image_build, practice_gate]
+    needs: [image_build, practice_gate_choice, practice_gate]
     runs-on: ubuntu-latest
     # Backstop so a wedged step fails in bounded time instead of running for
     # hours and holding back the image and the Release, which follow this job.
@@ -118,11 +118,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/check-release-pins.mjs
 
+      # Packed once, and these files are what npm gets: publishing a folder would build it again.
+      - name: Pack what is published
+        run: |
+          mkdir -p "$RUNNER_TEMP/publishing"
+          npm pack --pack-destination "$RUNNER_TEMP/publishing" -w packages/types -w packages/core -w packages/mcp \
+            -w packages/claude-skill -w packages/neat.is -w packages/otel-node -w packages/instrumentation-registry
+
+      # A security release goes before the gate, so nothing has passed yet.
+      - uses: actions/download-artifact@v4
+        if: needs.practice_gate_choice.outputs.skip != 'true'
+        with:
+          name: packed-neat
+          path: ${{ runner.temp }}/passed
+      - name: It is the build that passed the practice gate
+        if: needs.practice_gate_choice.outputs.skip != 'true'
+        run: node scripts/same-packages.mjs "$RUNNER_TEMP/passed" "$RUNNER_TEMP/publishing"
+
       - name: Publish in dependency order
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
+
+          # npm pack's own name for a package's file: @neat.is/core 1.2.3 is neat.is-core-1.2.3.tgz.
+          packed() {
+            local name="${1#@}"
+            echo "$RUNNER_TEMP/publishing/${name//\//-}-$2.tgz"
+          }
 
           publish_one() {
             local pkg_dir="$1"
@@ -143,7 +166,7 @@ jobs:
 
             if [ "$DRY_RUN" = "true" ]; then
               echo "  DRY RUN — would publish"
-              ( cd "$pkg_dir" && npm publish --dry-run )
+              npm publish --dry-run "$(packed "$pkg_name" "$pkg_version")"
               return 0
             fi
 
@@ -165,7 +188,7 @@ jobs:
             # without the function reaching out and changing the caller's shell
             # options on its way past.
             local out
-            if out=$( cd "$pkg_dir" && npm publish 2>&1 ); then
+            if out=$( npm publish "$(packed "$pkg_name" "$pkg_version")" 2>&1 ); then
               echo "  published"
               return 0
             fi

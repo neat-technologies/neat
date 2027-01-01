@@ -25,6 +25,7 @@ on:
       - packages/core/src/sandbox/**
       - .github/workflows/practice-gate.yml
       - scripts/practice-gate-skip*.mjs
+      - scripts/same-packages*.mjs
 
 permissions:
   contents: read
@@ -52,7 +53,7 @@ jobs:
           cache: 'npm'
       - name: The gate's own rules
         if: env.SKIP != 'true'
-        run: node --test e2e/practice/judge.test.mjs scripts/practice-gate-skip.test.mjs
+        run: node --test e2e/practice/judge.test.mjs scripts/practice-gate-skip.test.mjs scripts/same-packages.test.mjs
       - if: env.SKIP != 'true'
         run: npm ci
       - if: env.SKIP != 'true'
