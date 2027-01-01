@@ -251,6 +251,23 @@ describe('the pause flush in the real pipeline', () => {
     await provider.shutdown()
   })
 
+  it('sends background spans that ended before the request did, and never holds for later ones', async () => {
+    const bodies = await collect()
+    const held = platform()
+    const provider = new tracing.BasicTracerProvider({ spanProcessors: buildSpanProcessors(req).processors as never } as never)
+    const tracer = provider.getTracer('t')
+    tracer.startSpan('boot job').end()
+    expect(held).toHaveLength(0)
+    tracer.startSpan('GET /', server).end()
+    await held[0]
+    expect(bodies.join()).toContain('boot job')
+    tracer.startSpan('later job').end()
+    await tick(50)
+    expect(held).toHaveLength(1)
+    expect(bodies.join()).not.toContain('later job')
+    await provider.shutdown()
+  })
+
   it('waits for a batch the timer already started sending', async () => {
     const bodies = await collect(150)
     process.env.OTEL_BSP_SCHEDULE_DELAY = '1'

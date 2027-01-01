@@ -172,7 +172,7 @@ On main, this is `wire` in packages/otel-node/src/wire.ts and `NeatExportGate` i
 
 #### Platforms that pause
 
-Vercel pauses a function instance once its last request has finished, and the batch exporter's timer stops with it. Spans still waiting then leave late, when another request wakes the instance, or never, if it is shut down first (#2665). On such a platform NEAT asks for the instance to stay awake until the request's spans are sent.
+Vercel pauses a function instance once its last request has finished, and the batch exporter's timer stops with it. Spans still waiting then can arrive minutes late, or not at all (#2665). On such a platform NEAT asks for the instance to stay awake until the spans a request left behind are sent.
 
 - **The hook is the platform's own.** NEAT reads `waitUntil` from the request context Vercel puts on `globalThis[Symbol.for('@vercel/request-context')]`. `waitUntil` itself is documented; that symbol is not. It is what Vercel's published `@vercel/functions` and `@vercel/otel` read, so NEAT needs no new dependency, but Vercel may change it. When the symbol, its `get()` or `waitUntil` is missing, isn't a function or throws, nothing is registered, nothing is printed, and spans leave on the batch timer as they do everywhere else.
 - **Only `waitUntil` is read.** The same object carries the request's headers and a platform token. NEAT takes the one function and reads nothing else, keeps no reference to the object, never logs it, and puts nothing from it on a span.
@@ -180,7 +180,8 @@ Vercel pauses a function instance once its last request has finished, and the ba
 - **One flush for each request at most.** Nested server spans (an HTTP server span around the framework's own) are one request. Requests that end while a flush is running share the next one, so a busy instance doesn't open a send for each request. The flush also waits for a batch the timer had already started sending.
 - **Bounded twice.** The flush holds the instance for at most 2 seconds after the request ends, whether or not NEAT answered. A request whose server span is still open 30 seconds after it started stops holding the instance; if it ends later, NEAT asks again then. A failed or late flush never throws into the app, and is reported the way a failed timed export is.
 - **Nothing changes elsewhere.** Without that context (`next start`, a container, a VM, a build, the Edge runtime) no flush is added. With the app's or a vendor's own provider, NEAT leaves exporting to that provider, so it adds no flush there either.
-- **Not covered.** Spans that end after the request's last server span, such as a database call inside Next's `after()`, still wait for the batch timer.
+- **Spans outside a request.** The flush sends every span that has ended by then, whichever request or background work it came from. Nothing holds the instance for work outside a request, such as a job the app starts at boot and doesn't wait for. A span that ends after the request's last server span, there or inside Next's `after()`, waits for the batch timer, the next request's flush, or the flush on a stop signal, and can still be late or lost.
+- **Not promised on Vercel until measured there.** This is proven against a local stand-in that stops the process once the response has closed and every `waitUntil` promise has settled.
 
 This is `NeatPauseFlushProcessor` in packages/otel-node/src/pause-flush.ts.
 
