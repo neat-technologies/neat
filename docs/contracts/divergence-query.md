@@ -150,6 +150,8 @@ A SQL table is declared in one file and read from another: a Prisma schema names
 
 So when a service both declares a `sql-table` and is observed calling it, from whichever of its files or symbols, neither is reported. This is the rule a database `CONNECTS_TO` already follows (ADR-141). Only the comparison changes: the edges keep their own sources, and a table seen on one side only is still reported at the file or service its edge starts from.
 
+**A statement confirms; it doesn't accuse (#2684).** A `sql-table` edge read from SQL text on a client marked `confirmsOnly` in `compat.json` carries `evidence.confirmsOnly`. Such an edge answers "does the code use this table", so it settles a `missing-extracted`. It isn't reported as `missing-observed` while its service has never been seen calling the table: a code base names many more statements than one day's traffic runs, and each would outrank the findings that matter. Once the service has been seen calling the table and that traffic goes STALE, it is reported as any declared edge is.
+
 **The limit.** A file whose query never runs isn't reported while another part of the same service reads the same table.
 
 ### 5d. OBSERVED-only nodes are excluded from `missing-extracted` (ADR-125)
