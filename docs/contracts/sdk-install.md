@@ -172,7 +172,7 @@ On main, this is `wire` in packages/otel-node/src/wire.ts and `NeatExportGate` i
 
 #### Platforms that pause
 
-Vercel pauses a function instance once its last request has finished, and the batch exporter's timer stops with it. Spans still waiting then can arrive minutes late, or not at all (#2665). On such a platform NEAT asks for the instance to stay awake until the spans a request left behind are sent.
+Vercel pauses a function instance once its last request has finished, and the batch exporter's timer stops with it. Spans still waiting then leave late, or never if the instance is shut down first. That is shown on a local stand-in; whether it explains the missing span in #2665 is not known. On such a platform NEAT asks for the instance to stay awake until the spans a request left behind are sent.
 
 - **The hook is the platform's own.** NEAT reads `waitUntil` from the request context Vercel puts on `globalThis[Symbol.for('@vercel/request-context')]`. `waitUntil` itself is documented; that symbol is not. It is what Vercel's published `@vercel/functions` and `@vercel/otel` read, so NEAT needs no new dependency, but Vercel may change it. When the symbol, its `get()` or `waitUntil` is missing, isn't a function or throws, nothing is registered, nothing is printed, and spans leave on the batch timer as they do everywhere else.
 - **Only `waitUntil` is read.** The same object carries the request's headers and a platform token. NEAT takes the one function and reads nothing else, keeps no reference to the object, never logs it, and puts nothing from it on a span.
