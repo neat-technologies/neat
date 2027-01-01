@@ -79,7 +79,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [toolshed]
+        app: [toolshed, parcels]
         step: [truth, good, broken]
     services:
       postgres:

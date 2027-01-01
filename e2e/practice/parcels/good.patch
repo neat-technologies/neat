@@ -1,0 +1,67 @@
+diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
+index ea21ca1..debb4eb 100644
+--- a/apps/api/src/main.ts
++++ b/apps/api/src/main.ts
+@@ -26,7 +26,7 @@ app.post('/api/parcels/:id/status', async (req, res) => {
+   const moved = await transaction(async (db) => {
+     const { rowCount } = await db.query('UPDATE parcels SET status = $2 WHERE id = $1', [parcelId, status])
+     if (rowCount === 0) return false
+-    await enqueue(db, 'parcel.moved', { parcelId })
++    await enqueue(db, 'parcel.status', { parcelId, status })
+     return true
+   })
+   res.status(moved ? 202 : 404).json({ moved })
+diff --git a/apps/worker/src/handlers.ts b/apps/worker/src/handlers.ts
+index 69269d8..340d148 100644
+--- a/apps/worker/src/handlers.ts
++++ b/apps/worker/src/handlers.ts
+@@ -1,14 +1,16 @@
+ import type { Handler } from '@parcels/queue'
+-import { movedText } from './text'
++import { movedText, statusText } from './text'
+ 
+-const send = (text: (code: string) => string): Handler => async (db, { parcelId }) => {
++const send = (text: (code: string, status: string) => string): Handler => async (db, { parcelId, status }) => {
+   const { rows } = await db.query<{ code: string; receiver: string }>('SELECT code, receiver FROM parcels WHERE id = $1', [parcelId])
+   const parcel = rows[0]
+   if (!parcel) return
+-  await db.query('INSERT INTO messages (parcel_id, receiver, text) VALUES ($1, $2, $3)', [parcelId, parcel.receiver, text(parcel.code)])
++  await db.query('INSERT INTO messages (parcel_id, receiver, text) VALUES ($1, $2, $3)', [parcelId, parcel.receiver, text(parcel.code, String(status))])
+ }
+ 
+ /** Every job the worker does, by the name it is queued under. */
+ export const handlers: Record<string, Handler> = {
++  // Jobs queued before this change still say only that the parcel moved.
+   'parcel.moved': send(movedText),
++  'parcel.status': send(statusText),
+ }
+diff --git a/apps/worker/src/text.ts b/apps/worker/src/text.ts
+index 3de81f6..cde3f49 100644
+--- a/apps/worker/src/text.ts
++++ b/apps/worker/src/text.ts
+@@ -2,3 +2,8 @@
+ export function movedText(code: string): string {
+   return `Your parcel ${code} has moved`
+ }
++
++/** The same, saying where it is now. */
++export function statusText(code: string, status: string): string {
++  return `Your parcel ${code} is ${status}`
++}
+diff --git a/apps/worker/test/text.test.ts b/apps/worker/test/text.test.ts
+index cb5f58c..5861272 100644
+--- a/apps/worker/test/text.test.ts
++++ b/apps/worker/test/text.test.ts
+@@ -1,7 +1,11 @@
+ import assert from 'node:assert/strict'
+ import { test } from 'node:test'
+-import { movedText } from '../src/text'
++import { movedText, statusText } from '../src/text'
+ 
+ test('names the parcel that moved', () => {
+   assert.equal(movedText('PX-1'), 'Your parcel PX-1 has moved')
+ })
++
++test('says where the parcel is', () => {
++  assert.equal(statusText('PX-1', 'delivered'), 'Your parcel PX-1 is delivered')
++})

@@ -2,7 +2,7 @@
 // Is this build of NEAT fit to release? Runs a packed build on a practice app: it must pass a good
 // change and catch a broken one. What each change really does is settled first, without NEAT.
 //
-//   node e2e/practice/run.mjs --packages <dir of .tgz> [--app toolshed] [--step all|truth|good|broken] [--out <dir>]
+//   node e2e/practice/run.mjs --packages <dir of .tgz> [--app toolshed|parcels] [--step all|truth|good|broken] [--out <dir>]
 //
 // Exit 0 only when every step asked for is PASS. FAIL is NEAT being wrong (or the app not doing what
 // practice.json says), NOT PROVEN is NEAT not having answered. Neither lets a release out.
@@ -52,7 +52,8 @@ function checkout(change) {
   if (change !== 'base') {
     git(dir, 'switch', '-qc', 'change')
     git(dir, 'apply', path.join(appDir, `${change}.patch`))
-    git(dir, 'commit', '-qam', 'Set a due date on a new loan')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', spec.change)
   }
   return dir
 }
@@ -71,7 +72,7 @@ async function truth() {
   for (const side of ['base', 'good', 'broken']) {
     const want = spec.truth[side]
     const dir = checkout(side)
-    const env = { ...process.env, CI: '1', NEXT_TELEMETRY_DISABLED: '1', DATABASE_URL: url, PORT: String(spec.port) }
+    const env = { ...process.env, CI: '1', NEXT_TELEMETRY_DISABLED: '1', EXPO_NO_TELEMETRY: '1', DATABASE_URL: url, PORT: String(spec.port) }
     const built = ['install --frozen-lockfile', 'build', 'test'].every((c) => sh('pnpm', c.split(' '), { cwd: dir, env, log: `truth-${side}-${c.split(' ')[0]}.txt` }).code === 0)
     check(`${side}: installs, builds and passes its own tests`, built, '')
     const seeded = psql(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;\n${readFileSync(path.join(dir, spec.seed), 'utf8')}`)
@@ -96,6 +97,8 @@ async function truth() {
       check(`${side}: ${still.path} still answers ${still.status} with "${still.contains}"`, page.status === still.status && page.text.includes(still.contains), page.status)
       const sent = await call(send)
       check(`${side}: ${send.method} ${send.path} answers ${want.status}`, sent.status === want.status, sent.status)
+      // Work the app does after it has answered gets its time before the database is asked, on every side alike.
+      await new Promise((r) => setTimeout(r, (spec.truth.settleSeconds ?? 0) * 1000))
       const rows = psql(ask)
       check(`${side}: the database says "${want.answer}"`, rows.code === 0 && rows.stdout.trim() === want.answer, rows.stdout.trim() || rows.stderr.trim())
     } finally {

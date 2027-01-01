@@ -108,7 +108,9 @@ practice_gate() {
   local packed
   packed=$(mktemp -d)
   npm pack --silent --pack-destination "$packed" "${PACKAGES[@]/#/--workspace=}" > /dev/null
-  node e2e/practice/run.mjs --packages "$packed"
+  for app in toolshed parcels; do
+    node e2e/practice/run.mjs --packages "$packed" --app "$app"
+  done
 }
 
 echo
