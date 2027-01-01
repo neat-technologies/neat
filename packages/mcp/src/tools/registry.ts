@@ -26,6 +26,8 @@ export interface ToolContext {
   // A tool that names `dir` or `project` reaches that project even when this server's own
   // target is unresolved (dir-client.ts). Absent, the tool uses `client`.
   clientFor?: (input: { dir?: string; project?: string }) => HttpClient
+  // The `query` ops this session answers (session-surface.ts QUERY_OP_FAMILIES). Absent, every op.
+  queryOps?: ReadonlySet<QueryOpName>
 }
 
 // One registered tool, as data. `build` closes over the context to produce the
@@ -78,6 +80,8 @@ export interface ToolAlias {
   args: (input: Record<string, unknown>) => Record<string, unknown>
   /** How the new call reads, for the note: `query` with `op: "dependents"`. */
   says: string
+  /** The `query` op it answers through, when it does: the old name is on only where that op is. */
+  op?: QueryOpName
 }
 
 export interface QueryOpDef {

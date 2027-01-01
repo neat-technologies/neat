@@ -11,7 +11,7 @@
 // tool schema stays flat as the surface grows: tools added into an opt-in family
 // (one not in DEFAULT_FAMILIES) do not inflate the default session.
 
-import type { MCPToolName } from '@neat.is/types'
+import type { MCPToolName, QueryOpName } from '@neat.is/types'
 
 // The /neat extend and hosted connector groups, kept as named exports because
 // other call sites and tests refer to them directly.
@@ -59,6 +59,27 @@ export const TOOL_FAMILIES = {
 } as const satisfies Record<string, readonly MCPToolName[]>
 
 type Family = keyof typeof TOOL_FAMILIES
+
+// `query` is listed in `navigation`, but its ops keep the family their old tool had, so a session that names
+// `ops` or `sessions` still reads what it read before `query` existed, and no more. `query` is listed whenever
+// one of these families is on, and answers only the ops of the families that are. query-tool.test.ts checks
+// this map against the ops each family file defines.
+export const QUERY_OP_FAMILIES = {
+  dependencies: 'navigation',
+  dependents: 'navigation',
+  observed: 'navigation',
+  step: 'navigation',
+  path: 'navigation',
+  search: 'navigation',
+  diff: 'navigation',
+  nodes: 'navigation',
+  stale: 'navigation',
+  divergences: 'navigation',
+  edges: 'ops',
+  changes: 'ops',
+  health: 'ops',
+  sessions: 'sessions',
+} as const satisfies Record<QueryOpName, Family>
 
 // Families a session exposes when NEAT_MCP_TOOLS is unset. A family in TOOL_FAMILIES
 // but left out of here is opt-in: its tools are hidden by default and ride only
@@ -120,6 +141,21 @@ export function withoutLegacy(raw: string | undefined): string | undefined {
   return rest.length > 0 ? rest.join(',') : undefined
 }
 
+function sessionFamilies(env: Env, opts: { remote?: boolean }): readonly Family[] {
+  // `legacy` only lists old tool names (tool-aliases.ts, neat#2630). It never changes which tools are on, so it
+  // is taken out before anything else reads the value: `legacy` alone reads as unset, `all,legacy` as `all`.
+  const tools = withoutLegacy(env.NEAT_MCP_TOOLS)
+  // Over the HTTP transport (ADR-296) the server's disk is not the caller's, so
+  // the extend tools, which write the project's files, are off unless named.
+  return opts.remote && !tools ? defaultFamilies(env).filter((f) => f !== 'extend') : selectedFamilies(tools, env)
+}
+
+/** The `query` ops this session answers: those whose family it has on (QUERY_OP_FAMILIES). */
+export function queryOpsOn(env: Env = process.env, opts: { remote?: boolean } = {}): ReadonlySet<QueryOpName> {
+  const families = new Set(sessionFamilies(env, opts))
+  return new Set((Object.keys(QUERY_OP_FAMILIES) as QueryOpName[]).filter((op) => families.has(QUERY_OP_FAMILIES[op])))
+}
+
 /**
  * The tools this session leaves out. NEAT_MCP_TOOLS selects the families to
  * expose (unset keeps every tool, `core` drops the extend and connector groups,
@@ -127,19 +163,13 @@ export function withoutLegacy(raw: string | undefined): string | undefined {
  * selected families is hidden.
  */
 export function hiddenTools(env: Env = process.env, opts: { remote?: boolean } = {}): ReadonlySet<MCPToolName> {
-  // `legacy` only lists old tool names (tool-aliases.ts, neat#2630). It never changes which tools are on, so it
-  // is taken out before anything else reads the value: `legacy` alone reads as unset, `all,legacy` as `all`.
-  const tools = withoutLegacy(env.NEAT_MCP_TOOLS)
-  // Over the HTTP transport (ADR-296) the server's disk is not the caller's, so
-  // the extend tools, which write the project's files, are off unless named.
-  const families =
-    opts.remote && !tools
-      ? defaultFamilies(env).filter((f) => f !== 'extend')
-      : selectedFamilies(tools, env)
+  const families = sessionFamilies(env, opts)
   const shown = new Set<MCPToolName>()
   for (const family of families) {
     for (const tool of TOOL_FAMILIES[family]) shown.add(tool)
   }
+  // `query` rides with any family that has an op in it.
+  if (queryOpsOn(env, opts).size > 0) shown.add('query')
   const hidden = new Set<MCPToolName>()
   for (const tools of Object.values(TOOL_FAMILIES)) {
     for (const tool of tools) if (!shown.has(tool)) hidden.add(tool)

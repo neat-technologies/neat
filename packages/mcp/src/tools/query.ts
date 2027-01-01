@@ -10,6 +10,7 @@ import { QueryOpSchema, toolInputParser } from '@neat.is/types'
 import { navigationOps } from './navigation.js'
 import { opsOps } from './ops.js'
 import { sessionOps } from './sessions.js'
+import { QUERY_OP_FAMILIES } from '../session-surface.js'
 import { defineTool, QUERY_OP_NAMES, type QueryOpDef, type QueryOpName, type ToolAlias } from './registry.js'
 
 export const queryOps: readonly QueryOpDef[] = [...navigationOps, ...opsOps, ...sessionOps]
@@ -51,8 +52,14 @@ export const queryTool = defineTool({
   build: (ctx) => {
     const handlers = new Map<QueryOpName, ToolCallback<z.ZodRawShape>>(queryOps.map((d) => [d.op, d.build(ctx)]))
     const parsers = new Map(queryOps.map((d) => [d.op, toolInputParser(d.schema)]))
+    const on = ctx.queryOps
     return async (input, extra) => {
       const { op, ...rest } = input as { op: QueryOpName } & Record<string, unknown>
+      // An op keeps its old tool's family: one this session didn't turn on answers as that tool would have, absent.
+      if (on && !on.has(op)) {
+        const family = QUERY_OP_FAMILIES[op]
+        return { isError: true, content: [{ type: 'text' as const, text: `\`query\` with \`op: "${op}"\` is not on in this session. It comes with the \`${family}\` family: add \`${family}\` to NEAT_MCP_TOOLS to turn it on.` }] }
+      }
       const args = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined))
       const parsed = parsers.get(op)!.safeParse(args)
       if (!parsed.success) {
@@ -73,4 +80,5 @@ export const QUERY_ALIASES: readonly ToolAlias[] = queryOps.map((d) => ({
   description: d.description,
   args: (input: Record<string, unknown>) => ({ op: d.op, ...input }),
   says: `\`query\` with \`op: "${d.op}"\``,
+  op: d.op,
 }))

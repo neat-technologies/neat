@@ -13,7 +13,7 @@ import type { HttpClient } from './client.js'
 import type { ConnectorDeps } from './connectors.js'
 import { runWithBindingLine } from './format.js'
 import { registerResources } from './resources.js'
-import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
+import { hiddenTools, queryOpsOn, sessionLeadEnabled } from './session-surface.js'
 import { aliasNote, oldNamesListed, TOOL_ALIASES, type ToolAlias } from './tool-aliases.js'
 import { hideFromToolList } from './tool-list-filter.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
@@ -87,8 +87,10 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
   // the audit still sees the full manifest. build(ctx) closes each handler over
   // the client, the project resolver and the connector deps.
   const hidden = hiddenTools(options.env ?? {}, { remote })
+  const queryOps = queryOpsOn(options.env ?? {}, { remote })
   const ctx: ToolContext = {
     client,
+    queryOps,
     projectFor,
     connectorDeps: options.connectorDeps ?? null,
     ...(options.recon ? { recon: options.recon } : {}),
@@ -115,6 +117,8 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
   for (const alias of options.aliases ?? TOOL_ALIASES) {
     const target = built.get(alias.to)
     if (!target) continue
+    // An old name answering through a `query` op this session leaves off is off with it, as the old tool was.
+    if (alias.op && !queryOps.has(alias.op)) continue
     const targetInput = toolInputParser(target.schema)
     const answer: ToolCallback<z.ZodRawShape> = async (input, extra) => {
       const mapped = targetInput.safeParse(alias.args(input as Record<string, unknown>))
