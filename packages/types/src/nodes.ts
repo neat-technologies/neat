@@ -380,6 +380,9 @@ export const FileNodeSchema = z.object({
   // this original `src/...ts` (file-awareness.md §4 / `code.original_filepath`).
   // Absent when the call site was already source-grained.
   originalPath: z.string().optional(),
+  // The customer addresses at a provider this file's code names, hosts only
+  // (`abcdefgh.supabase.co`; divergence-query.md section 5d-1, #2670).
+  providerHosts: z.array(z.string()).optional(),
   // The hosting platform this file is the entry point for (`'cloudflare'`
   // today) — set on a Worker/Pages-Function's entry file only, mirroring
   // ServiceNode's own `platform` field. See `platformName` below.

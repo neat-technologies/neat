@@ -6673,6 +6673,11 @@
             "platformName": {
               "_optional": "_string"
             },
+            "providerHosts": {
+              "_optional": {
+                "_array": "_string"
+              }
+            },
             "service": "_string",
             "source": {
               "_optional": "_string"

@@ -9,7 +9,7 @@ import { handleSpan, readErrorEvents } from '../src/ingest.js'
 import { parseOtlpRequest } from '../src/otel.js'
 import type { NeatGraph } from '../src/graph.js'
 import { computeDivergences } from '../src/divergences.js'
-import { clientEngineOf, compatPairs, packageOwnsHost } from '../src/compat.js'
+import { clientEngineOf, compatPairs, isSameTenantHost, packageOwnsHost } from '../src/compat.js'
 
 // #2670 on real instrumentation output. fixtures/otel-node-signin is a request to a
 // small app under @neat.is/otel-node, once with Postgres up and once with it stopped:
@@ -128,6 +128,104 @@ describe('a database or provider the code uses without giving its address (#2670
   })
 })
 
+// Each provider that gives a customer an address of its own. `code` names one; production calls
+// `same` or `other`. The captured sign-in call, with its host set to the one each case needs.
+describe("a provider's customer address (#2670)", () => {
+  const providers = [
+    { pkg: '@supabase/supabase-js', code: "'https://abcdefgh.supabase.co'", same: 'abcdefgh.supabase.co', other: 'xyz.supabase.co' },
+    { pkg: '@neondatabase/serverless', code: "'postgresql://app:hunter2@ep-calm-1.us-east-2.aws.neon.tech/shop?sslmode=require'", same: 'api.us-east-2.aws.neon.tech', other: 'api.eu-central-1.aws.neon.tech' },
+    { pkg: '@vercel/postgres', code: "'postgres://app:hunter2@ep-calm-1-pooler.us-east-2.aws.neon.tech/shop'", same: 'ep-calm-1.us-east-2.aws.neon.tech', other: 'ep-wild-2.us-east-2.aws.neon.tech' },
+    { pkg: '@libsql/client', code: "'libsql://shop-acme.turso.io'", same: 'shop-acme.turso.io', other: 'shop-dev-acme.turso.io' },
+    { pkg: '@upstash/redis', code: "'https://eu1-calm-cat-1.upstash.io'", same: 'eu1-calm-cat-1.upstash.io', other: 'eu1-wild-dog-2.upstash.io' },
+    { pkg: '@planetscale/database', code: "'mysql://app:hunter2@aws.connect.psdb.cloud/shop'", same: 'aws.connect.psdb.cloud', other: 'us-east.connect.psdb.cloud' },
+    { pkg: 'auth0', code: "'acme.eu.auth0.com'", same: 'acme.eu.auth0.com', other: 'acme-dev.eu.auth0.com' },
+    { pkg: '@kinde-oss/kinde-auth-nextjs', code: "'https://acme.kinde.com'", same: 'acme.kinde.com', other: 'acmedev.kinde.com' },
+  ]
+  const calls = (host: string) => ({ edit: (x: string) => x.replaceAll('api.clerk.com', host) })
+  const uses = (pkg: string) => manifest({ dependencies: { pg: '8.23.1', [pkg]: '1.0.0' } })
+  const code = (text: string, file = 'lib/provider.js') => fs.writeFile(path.join(shop, file), text)
+
+  for (const { pkg, code: literal, same, other } of providers) {
+    it(`${pkg}: reports another address than the one the code names, and not that one`, async () => {
+      await uses(pkg)
+      // The code leaves the address to the environment: either one is fine.
+      const silent = await run(calls(other))
+      expect(silent.observed).toContain(`frontier:${other}`)
+      expect(silent.about(`frontier:${other}`)).toEqual([])
+
+      await code(`module.exports = { address: ${literal} }\n`)
+      const wrong = await run(calls(other))
+      expect(wrong.about(`frontier:${other}`)).toEqual(['missing-extracted'])
+      const right = await run(calls(same))
+      expect(right.observed).toContain(`frontier:${same}`)
+      expect(right.about(`frontier:${same}`)).toEqual([])
+      // The host is kept and nothing else of a connection string.
+      expect(JSON.stringify(right.graph.export())).not.toContain('hunter2')
+    })
+  }
+
+  it('tells a client built on an address from the other project production called', async () => {
+    await uses('@supabase/supabase-js')
+    await code("const { createClient } = require('@supabase/supabase-js')\nexports.db = createClient('https://abcdefgh.supabase.co', process.env.KEY)\n")
+    const declared = 'infra:supabase:abcdefgh.supabase.co'
+    const right = await run(calls('abcdefgh.supabase.co'))
+    expect(right.graph.hasNode(declared)).toBe(true)
+    expect([right.about(declared), right.about('frontier:abcdefgh.supabase.co')]).toEqual([[], []])
+    const wrong = await run(calls('xyz.supabase.co'))
+    expect([wrong.about(declared), wrong.about('frontier:xyz.supabase.co')]).toEqual([['missing-observed'], ['missing-extracted']])
+  })
+
+  it('reports it when one service names the address and another one calls', async () => {
+    await uses('@supabase/supabase-js')
+    await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'repo', private: true, workspaces: ['shop', 'web'] }))
+    await fs.mkdir(path.join(root, 'web'))
+    await fs.writeFile(path.join(root, 'web', 'package.json'), JSON.stringify({ name: 'web', version: '1.0.0', dependencies: { '@supabase/supabase-js': '2.45.0' } }))
+    const web = path.join(root, 'web', 'client.js')
+    await fs.writeFile(web, "import { createClient } from '@supabase/supabase-js'\nexport const db = createClient('https://abcdefgh.supabase.co', process.env.KEY)\n")
+    const { found } = await run({ ...calls('xyz.supabase.co'), scan: root })
+    expect(found.filter((d) => d.target === 'frontier:xyz.supabase.co')).toEqual([expect.objectContaining({ type: 'missing-extracted', source: expect.stringContaining('shop') })])
+    expect((await run({ ...calls('abcdefgh.supabase.co'), scan: root })).about('frontier:abcdefgh.supabase.co')).toEqual([])
+  })
+
+  it('reads only an address the code gives', async () => {
+    await uses('@supabase/supabase-js')
+    const other = calls('xyz.supabase.co')
+    const notGiven = [
+      "module.exports = process.env.SUPABASE_URL ?? 'https://abcdefgh.supabase.co'\n",
+      "module.exports = process.env.SUPABASE_URL || ('https://abcdefgh.supabase.co')\n",
+      '// https://abcdefgh.supabase.co\nmodule.exports = 1\n',
+      'module.exports = (ref) => `https://${ref}.supabase.co`\n',
+      "module.exports = 'see abcdefgh.supabase.co for the project'\n",
+    ]
+    for (const text of notGiven) {
+      await code(text)
+      expect((await run(other)).about('frontier:xyz.supabase.co'), text).toEqual([])
+    }
+    await code('module.exports = 1\n')
+    await code("module.exports = 'https://abcdefgh.supabase.co'\n", 'lib/provider.test.js')
+    expect((await run(other)).about('frontier:xyz.supabase.co')).toEqual([])
+    for (const text of ['module.exports = (p) => `https://abcdefgh.supabase.co/rest/v1/${p}`\n', "module.exports = process.env.LOCAL ? 'http://localhost:54321' : 'https://abcdefgh.supabase.co'\n"]) {
+      await code(text)
+      expect((await run(other)).about('frontier:xyz.supabase.co'), text).toEqual(['missing-extracted'])
+    }
+  })
+
+  it('forgets an address the code no longer names', async () => {
+    await code("module.exports = 'https://abcdefgh.supabase.co'\n")
+    const { graph } = await run()
+    expect(graph.getNodeAttributes('file:shop:lib/provider.js')).toMatchObject({ providerHosts: ['abcdefgh.supabase.co'] })
+    await code('module.exports = 1\n')
+    await extractFromDirectory(graph, shop)
+    expect(graph.getNodeAttributes('file:shop:lib/provider.js')).not.toHaveProperty('providerHosts')
+  })
+
+  it('leaves a provider with fixed hosts alone when the code names one of them', async () => {
+    await uses('stripe')
+    await code("module.exports = 'https://api.stripe.com/v1'\n")
+    expect((await run(calls('files.stripe.com'))).about('frontier:files.stripe.com')).toEqual([])
+  })
+})
+
 describe('a stand-in host for an unresolved url (#2670)', () => {
   const sources = {
     prisma: ['prisma/schema.prisma', 'datasource db {\n  provider = "postgresql"\n  url = env("DATABASE_URL")\n}\n'],
@@ -163,6 +261,14 @@ describe('the package data behind it (compat.json)', () => {
     expect(clientEngineOf('github.com/jackc/pgx/v5')).toBe('postgresql')
     expect(clientEngineOf('@prisma/client')).toBeUndefined()
     expect(clientEngineOf('left-pad')).toBeUndefined()
+  })
+
+  it('knows the hosts an SDK derives from a customer address', () => {
+    expect(isSameTenantHost('abc.supabase.co', 'abc.storage.supabase.co')).toBe(true)
+    expect(isSameTenantHost('abc.supabase.co', 'xyz.storage.supabase.co')).toBe(false)
+    expect(isSameTenantHost('ep-a.us-east-2.aws.neon.tech', 'ep-a-pooler.us-east-2.aws.neon.tech')).toBe(true)
+    expect(isSameTenantHost('ep-a-pooler.us-east-2.aws.neon.tech', 'ep-b.us-east-2.aws.neon.tech')).toBe(false)
+    expect(isSameTenantHost('acme.auth0.com', 'acme.eu.auth0.com')).toBe(false)
   })
 
   it("matches a provider's hosts on whole labels, and a data client's own exclusions", () => {

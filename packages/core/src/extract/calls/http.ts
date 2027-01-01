@@ -44,7 +44,7 @@ const JSX_EXTERNAL_LINK_TAGS = new Set(['a', 'Link', 'NavLink', 'ExternalLink', 
 // Walk upward from a string-literal node to detect whether it sits inside a
 // JSX attribute on an external-link element. Returns true if the literal
 // should be filtered.
-function isInsideJsxExternalLink(node: Parser.SyntaxNode): boolean {
+export function isInsideJsxExternalLink(node: Parser.SyntaxNode): boolean {
   let cursor: Parser.SyntaxNode | null = node.parent
   // Step out of the string wrapper if needed (parent is `string` /
   // `template_string`).
@@ -75,7 +75,7 @@ function isInsideJsxExternalLink(node: Parser.SyntaxNode): boolean {
 // node available. Comment tokens have no string_fragment / string_content
 // children in tree-sitter — JSDoc text lives inside `comment` nodes — so
 // comment-body exclusion comes for free with this AST walk (ADR-065 #2).
-function collectStringLiterals(
+export function collectStringLiterals(
   node: Parser.SyntaxNode,
   out: { text: string; node: Parser.SyntaxNode }[],
 ): void {
@@ -112,7 +112,7 @@ export interface HttpCallSite {
 // units), which is exactly what the buffer counts.
 const PARSE_CHUNK = 16384
 
-function parseSource(parser: Parser, source: string): Parser.Tree {
+export function parseSource(parser: Parser, source: string): Parser.Tree {
   return parser.parse((index: number) =>
     index >= source.length ? '' : source.slice(index, index + PARSE_CHUNK),
   )
@@ -167,7 +167,7 @@ const GRAMMAR_BY_EXT: Record<string, typeof JavaScript> = {
 // One Parser per grammar, created on first use and reused across files — a
 // Parser is reusable once its language is set, so the cache keys on the grammar
 // object rather than re-instantiating per file.
-function parserForExt(ext: string, cache: Map<unknown, Parser>): Parser {
+export function parserForExt(ext: string, cache: Map<unknown, Parser>): Parser {
   const grammar = GRAMMAR_BY_EXT[ext] ?? JavaScript
   let parser = cache.get(grammar)
   if (!parser) {

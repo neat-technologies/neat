@@ -340,7 +340,7 @@ function detectMissingDivergences(
     if (
       !nodeIsFrontier(graph, bucket.target) &&
       !nodeIsServerAction(graph, bucket.target) &&
-      !use.standInReached(bucket.source, bucket.target)
+      !use.reachedElsewhere(bucket.source, bucket.target)
     ) {
       // ADR-066 §4 — weight by the EXTRACTED edge's graded confidence.
       // Substring/hostname-shape candidates already dropped at the precision

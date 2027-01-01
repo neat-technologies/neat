@@ -202,6 +202,17 @@
     "@libsql/client": { "hosts": ["turso.io"], "excludeHosts": ["api", "app"] },
     "@upstash/redis": { "hosts": ["upstash.io"], "excludeHosts": ["qstash", "vector", "search", "kafka"] }
   },
+  "tenantHosts": {
+    "_comment": "Provider domains that give each customer an address of its own, so two addresses under one are two different projects (divergence-query.md 5d-1, #2670). notTenants are first labels the provider keeps for itself. An SDK may call a host it derives from the address: insert puts a label after the customer's (abc.storage.supabase.co), firstLabel replaces the customer's (api.us-east-2.aws.neon.tech), suffix adds to the customer's (ep-x-pooler).",
+    "supabase.co": { "insert": ["storage", "functions"] },
+    "supabase.in": { "insert": ["storage", "functions"] },
+    "neon.tech": { "firstLabel": ["api", "apiauth"], "suffix": ["-pooler"], "notTenants": ["console", "www", "docs"] },
+    "turso.io": {},
+    "upstash.io": {},
+    "psdb.cloud": {},
+    "auth0.com": { "notTenants": ["cdn", "manage", "www", "docs", "community"] },
+    "kinde.com": { "notTenants": ["app", "www", "docs"] }
+  },
   "providerHosts": {
     "_comment": "Provider SDKs and the hosts each one calls, matched on whole host labels (api.stripe.com, and anything under it). Read by get_divergences: a service that depends on the SDK has declared the provider, so traffic to its host is not reported as absent from the code (divergence-query.md 5d-1, #2670). List only hosts the published package calls or its documentation gives, never a shared parent domain that other products answer on. Data clients with their own hosts are in dataClientCalls.",
     "@clerk/backend": ["api.clerk.com"],

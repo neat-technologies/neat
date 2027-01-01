@@ -1,5 +1,5 @@
-import { EdgeType, NodeType, Provenance, type DatabaseNode, type FrontierNode, type GraphEdge, type GraphNode, type ServiceNode } from '@neat.is/types'
-import { canonicalEngine, clientEngineOf, packageOwnsHost } from './compat.js'
+import { EdgeType, NodeType, Provenance, type DatabaseNode, type FileNode, type FrontierNode, type GraphEdge, type GraphNode, type ServiceNode } from '@neat.is/types'
+import { canonicalEngine, clientEngineOf, isSameTenantHost, isTenantHost, packageOwnsHost } from './compat.js'
 import { standInEngine } from './identity/database.js'
 import type { NeatGraph } from './graph.js'
 import { resolveOwningService } from './traverse.js'
@@ -17,13 +17,18 @@ interface ServiceUse {
   addressed: Set<string>
   // Engines production reached from this service, now or before.
   reached: Set<string>
+  // Provider hosts production called from this service, now or before.
+  called: Set<string>
 }
 
 export interface DeclaredUse {
   /** The code says `source` uses `target`, and not where `target` is. */
   withoutAddress(source: string, target: string): boolean
-  /** `target` is a stand-in database, and production reached a database of its engine from the same service. */
-  standInReached(source: string, target: string): boolean
+  /**
+   * Production reached what `target` stands for from the same service, under another node: a stand-in
+   * database by its engine, a provider's customer address by its host.
+   */
+  reachedElsewhere(source: string, target: string): boolean
 }
 
 /** Is this declared host one extraction made up for an unresolved url? */
@@ -46,10 +51,13 @@ export function declaredUse(graph: NeatGraph): DeclaredUse {
 
   const byName = new Map<string, ServiceNode[]>()
   const uses = new Map<string, ServiceUse>()
+  // The provider addresses any code in the project names: one service can name the address another calls.
+  const named = new Set<string>()
   graph.forEachNode((id, attrs) => {
+    if (attrs.type === NodeType.FileNode) for (const host of (attrs as FileNode).providerHosts ?? []) named.add(host)
     if (attrs.type !== NodeType.ServiceNode) return
     byName.set(attrs.name, [...(byName.get(attrs.name) ?? []), attrs])
-    uses.set(id, { packages: new Set(), engines: new Set(), addressed: new Set(), reached: new Set() })
+    uses.set(id, { packages: new Set(), engines: new Set(), addressed: new Set(), reached: new Set(), called: new Set() })
   })
   // A workspace package is a service node of its own, so its manifest is read the same way.
   const addPackages = (into: Set<string>, svc: ServiceNode): void => {
@@ -67,8 +75,11 @@ export function declaredUse(graph: NeatGraph): DeclaredUse {
     }
   }
   graph.forEachEdge((_id, e: GraphEdge) => {
-    if (e.type !== EdgeType.CONNECTS_TO) return
     const target = graph.getNodeAttributes(e.target) as GraphNode
+    if (target.type === NodeType.FrontierNode && e.type === EdgeType.CALLS && (e.provenance === Provenance.OBSERVED || e.provenance === Provenance.STALE)) {
+      uses.get(ownerOf(e.source) ?? '')?.called.add((target as FrontierNode).host)
+    }
+    if (e.type !== EdgeType.CONNECTS_TO) return
     if (target.type !== NodeType.DatabaseNode) return
     const use = uses.get(ownerOf(e.source) ?? '')
     if (!use) return
@@ -96,10 +107,19 @@ export function declaredUse(graph: NeatGraph): DeclaredUse {
       const node = graph.getNodeAttributes(target) as GraphNode
       if (node.type !== NodeType.FrontierNode) return false
       const host = (node as FrontierNode).host
-      return [...use.packages].some((pkg) => packageOwnsHost(pkg, host))
+      return [...use.packages].some((pkg) => {
+        if (!packageOwnsHost(pkg, host)) return false
+        if (!isTenantHost(host)) return true
+        const given = [...named].filter((n) => packageOwnsHost(pkg, n))
+        return given.length === 0 || given.some((n) => isSameTenantHost(n, host))
+      })
     },
-    standInReached(source, target) {
+    reachedElsewhere(source, target) {
       const use = uses.get(ownerOf(source) ?? '')
+      const node = graph.hasNode(target) ? (graph.getNodeAttributes(target) as GraphNode) : undefined
+      if (use && node?.type === NodeType.InfraNode && isTenantHost(node.name)) {
+        return [...use.called].some((host) => isSameTenantHost(node.name, host))
+      }
       const db = databaseAt(target)
       if (!use || !db?.host) return false
       const engine = canonicalEngine(db.engine)
