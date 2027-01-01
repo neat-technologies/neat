@@ -314,6 +314,79 @@ describe('the sandboxed routes provider', () => {
     })
   })
 
+  describe('writes nobody declared a request for (neat#2671)', () => {
+    const routes: Array<[string, string]> = [['GET', '/'], ['POST', '/loans'], ['DELETE', '/loans/:id']]
+    const untested = "2 writes weren't tested"
+    it('are named beside a pass, in the detail and the coverage note', async () => {
+      await startable()
+      const r = await sandboxRoutesProvider({ exec: fakeDocker().exec }).run(ctx(routes))
+      expect(r).toMatchObject({ status: 'pass', coverage: { note: `${untested}: POST /loans, DELETE /loans/:id. To test them, declare a case` }, evidence: { called: 1, untestedWriteCount: 2 } })
+      expect(r.detail).toBe(`called 1 route in the sandbox, none errored; ${untested}: POST /loans, DELETE /loans/:id. To test them, declare a case`)
+      expect(r.coverage).not.toHaveProperty('empty')
+    })
+    it('leave out one that a declared case or step sends', async () => {
+      await startable()
+      await fs.mkdir(path.join(baseDir, '.neat'))
+      await fs.writeFile(path.join(baseDir, '.neat/qa.json'), JSON.stringify({ steps: [{ name: 'return it', request: { method: 'DELETE', path: '/loans/7?now=1' }, expect: { status: 204 } }] }))
+      const r = await sandboxRoutesProvider({ exec: fakeDocker().exec }).run(ctx(routes))
+      expect((r.evidence as SandboxRoutesEvidence).untestedWrites).toEqual([{ method: 'POST', pathTemplate: '/loans' }])
+    })
+    it('count one the app refused, and nothing but refusals is unknown', async () => {
+      await startable()
+      const statusFor = (p: string): number => (p === '/' ? 200 : 400)
+      const mixed = await sandboxRoutesProvider({ exec: fakeDocker({ statusFor }).exec, methods: ['GET', 'POST'] }).run(ctx([['GET', '/'], ['POST', '/loans']]))
+      expect(mixed).toMatchObject({ status: 'pass', evidence: { untestedWrites: [{ method: 'POST', pathTemplate: '/loans' }] } })
+      const only = await sandboxRoutesProvider({ exec: fakeDocker({ statusFor }).exec, methods: ['GET', 'POST'] }).run(ctx([['POST', '/loans']]))
+      expect(only).toMatchObject({ status: 'unknown', reason: 'nothing-judged', evidence: { outcome: 'only-refused-writes' } })
+    })
+  })
+
+  describe('with a seeded database (neat#2671)', () => {
+    const seeded = async (seed = 'CREATE TABLE loans (id int);\n'): Promise<void> => {
+      await startable()
+      await fs.mkdir(path.join(baseDir, '.neat'))
+      await fs.mkdir(path.join(baseDir, 'db'))
+      await fs.writeFile(path.join(baseDir, '.neat/recon.yml'), 'testData:\n  database: seeded\n  seed: db/seed.sql\n')
+      await fs.writeFile(path.join(baseDir, 'db/seed.sql'), seed)
+    }
+    // The fake's `exec` answers the readiness probe as an app's driver would, so it is answered here.
+    const withDatabase = (docker: ReturnType<typeof fakeDocker>, seedCode = 0): { exec: Exec; log: string[] } => {
+      const log: string[] = []
+      const exec: Exec = async (cmd, args, o) => {
+        if (args[0] === 'run' && args.includes('--detach')) log.push(args.some((a) => a.startsWith('postgres:')) ? 'database' : 'app')
+        if (args[0] === 'exec' && args.includes('psql')) {
+          log.push('seed')
+          return ok({ code: seedCode })
+        }
+        if (args[0] === 'run' && args.includes('-e') && !args[args.length - 1]!.startsWith('[')) return ok()
+        return docker.exec(cmd, args, o)
+      }
+      return { exec, log }
+    }
+    it('starts and fills one before each app, and a new one before the second start', async () => {
+      await seeded()
+      const docker = fakeDocker({ statusFor: (p, side) => (p === '/loans' && side === 'head' ? 500 : 200) })
+      const { exec, log } = withDatabase(docker)
+      const r = await sandboxRoutesProvider({ exec }).run(ctx([['GET', '/loans']], [['GET', '/loans']]))
+      expect(r.status, r.detail).toBe('fail')
+      expect(log).toEqual(['database', 'seed', 'app', 'database', 'seed', 'app', 'database', 'seed', 'app'])
+    })
+    it('is unknown, with no app started, when the seed does not load', async () => {
+      await seeded()
+      const { exec, log } = withDatabase(fakeDocker(), 1)
+      const r = await sandboxRoutesProvider({ exec }).run(ctx([['GET', '/loans']]))
+      expect(r).toMatchObject({ status: 'unknown', reason: 'test-data-unavailable' })
+      expect(r.detail).toContain("the seed didn't load")
+      expect(log).toEqual(['database', 'seed'])
+    })
+    it('starts none when base asks for none', async () => {
+      await startable()
+      const { exec, log } = withDatabase(fakeDocker())
+      await sandboxRoutesProvider({ exec }).run(ctx([['GET', '/loans']]))
+      expect(log).toEqual(['app'])
+    })
+  })
+
   describe('a route whose prefix NEAT cannot read', () => {
     const unplaced = (...known: Array<[string, string]>) => {
       const g = graphOf([...known, ['ALL', '/databases']])

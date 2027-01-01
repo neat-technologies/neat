@@ -3,11 +3,15 @@ import { NodeType, isPageRoute, type RouteNode } from '@neat.is/types'
 import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { normalizePathTemplate } from '../identity/route.js'
-import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type AppStatus, type BootedApp, type BootFailure } from './app.js'
+import { templateMatchesPath } from '../ingest/route.js'
+import { bootFailureReason, withSandboxedApp, type AppOptions, type AppRequest, type AppResponse, type AppStatus, type BootedApp, type BootFailure } from './app.js'
+import { databaseBeside, type DatabaseBeside } from './database-beside.js'
 import { isDestructiveGet } from './destructive-get.js'
+import { readSeededDatabase } from './seeded-postgres.js'
 import { startedServices } from './started-service.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
+import { declaredRequests } from './qa-config.js'
 import { onlyEveryMethod, startBase, startsOnNeither } from './routes-not-started.js'
 import { RERUN_RESERVE_MS } from './tests-rerun.js'
 
@@ -95,7 +99,7 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'starts-on-neither' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | 'none-answered' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'starts-on-neither' | 'none-callable' | 'only-refused-writes' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | 'none-answered' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
@@ -122,6 +126,10 @@ export interface SandboxRoutesEvidence {
   skippedCount: number
   // How many routes answer only to methods the check doesn't call.
   otherMethodCount?: number
+  // Writes no declared case or step sends, and that NEAT didn't call or the app refused with a 4xx. Capped
+  // like `errored`; `untestedWriteCount` is the full count.
+  untestedWrites?: Array<{ method: string; pathTemplate: string }>
+  untestedWriteCount?: number
   // Services that answered 404 to every one of their calls while others answered, so they weren't judged (neat#2546).
   notChecked?: { routes: number; services: string[] }
   uncounted?: UncountedRoute[]
@@ -340,6 +348,7 @@ interface HeadRun {
   lost?: ReadonlySet<RouteCall>
   bootMs: number
   base?: { ok: true; value: AppStatus[] | null } | { ok: false; failure: BootFailure }
+  baseDatabase?: DatabaseBeside | null
   again?: { late: 'not-started' | 'cut-short' } | { refused: { failure: BootFailure; detail: string } } | { statuses: AppStatus[] | null }
 }
 
@@ -363,6 +372,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       let uncovered: { full: string; short: string } | undefined
       let silentHandlers: { full: string; short: string } | undefined
       let appStopped: { full: string; short: string } | undefined
+      let untested: { full: string; short: string } | undefined
       const out = await (async (): Promise<GateProviderResult> => {
         const plan = routePlan(ctx.headGraph, options.methods, options.denyWords, await startedServices(ctx.headDir, ctx.headGraph))
         const isNew = newEveryMethod(ctx.baseGraph)
@@ -388,6 +398,22 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, outcome: 'no-routes' } })
         }
         const appOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
+        // Each side's app gets its own database, when base's suite asks for one (section 10).
+        const wanted = await readSeededDatabase(ctx.baseDir)
+        const side = (dir: string): { beside: DatabaseBeside | null; options: AppOptions } => {
+          const beside = databaseBeside(wanted, dir)
+          return { beside, options: beside ? { ...appOptions, beforeStart: beside.beforeStart } : appOptions }
+        }
+        const head = side(ctx.headDir)
+        // A second start gets a new database too, so its answers don't depend on what the first one left.
+        const startAgain = async (app: BootedApp, beside: DatabaseBeside | null, until: number): Promise<{ failure: BootFailure; detail: string } | null> => {
+          if (beside) {
+            await app.stop()
+            if (!(await beside.renew())) return { failure: 'sandbox-failed', detail: beside.failed() ?? "the run's database could not be started" }
+          }
+          return app.restart(Math.max(1, until - Date.now()))
+        }
+        const failureReason = (beside: DatabaseBeside | null, failure: BootFailure): GateUnknownReason => (beside?.failed() ? 'test-data-unavailable' : bootFailureReason(failure))
         // Declared routes, then handlers that serve every method, then the new ones among those. Each group is
         // asked in full, its slash redirects included, before the next can take the app down.
         // `up` is told whether the app had stopped answering once the handlers that serve every method were
@@ -406,19 +432,19 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const isError = (status: number | null): boolean => status === null || status >= 500
         const stopAt = (options.deadline ?? Infinity) - RERUN_RESERVE_MS
         // A fresh start for calls an app that stopped never got to. Null when they can't be made.
-        const askAgain = async (app: BootedApp, list: readonly RouteCall[], tookMs: number): Promise<{ answers: AppResponse[]; stopped: boolean } | null> => {
-          if (stopAt - Date.now() < tookMs * 1.1 || (await app.restart(stopAt - Date.now()))) return null
+        const askAgain = async (app: BootedApp, beside: DatabaseBeside | null, list: readonly RouteCall[], tookMs: number): Promise<{ answers: AppResponse[]; stopped: boolean } | null> => {
+          if (stopAt - Date.now() < tookMs * 1.1 || (await startAgain(app, beside, stopAt))) return null
           const up = { stopped: false }
           const answers = await ask(app, list, stopAt, up)
           return answers && { answers, stopped: up.stopped }
         }
 
         const headAt = Date.now()
-        const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => {
+        const ran = await withSandboxedApp(ctx.headDir, head.options, async (app) => {
           const sentAt = Date.now()
           const up = { stopped: false }
           const responses = await ask(app, calls, undefined, up)
-          const tookMs = app.bootMs + (Date.now() - sentAt)
+          const tookMs = (head.beside?.tookMs() ?? 0) + app.bootMs + (Date.now() - sentAt)
           const first = { responses, bootMs: app.bootMs }
           const failing = calls.filter((call, i) => responses !== null && isError(responses[i]?.status ?? null) && !isNew(call))
           if (responses === null || failing.length === 0) return first
@@ -430,13 +456,14 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           let silent: RouteCall[] = []
           const lost = new Set<RouteCall>()
           const baseUp = { stopped: false }
-          const base = await withSandboxedApp(ctx.baseDir, appOptions, async (b) => {
+          const onBaseSide = side(ctx.baseDir)
+          const base = await withSandboxedApp(ctx.baseDir, onBaseSide.options, async (b) => {
             const askedAt = Date.now()
             const statuses = (await ask(b, failing, undefined, baseUp))?.map((r) => r.status) ?? null
             if (statuses === null) return null
             silent = failing.filter((c, i) => silentEvery(c, statuses[i]!) && silentEvery(c, headStatus(c)))
             if (!baseUp.stopped || silent.length === 0) return statuses
-            const more = await askAgain(b, silent, b.bootMs + (Date.now() - askedAt))
+            const more = await askAgain(b, onBaseSide.beside, silent, (onBaseSide.beside?.tookMs() ?? 0) + b.bootMs + (Date.now() - askedAt))
             silent.forEach((c, i) => {
               const status = more?.answers[i]?.status ?? null
               statuses[failing.indexOf(c)] = status
@@ -449,31 +476,31 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             const onBase = base.value
             // When only head's app stopped, the change may be why, so its silence isn't explained away.
             const list = baseUp.stopped ? silent.filter((c) => !lost.has(c)) : []
-            const more = list.length > 0 ? await askAgain(app, list, tookMs) : null
+            const more = list.length > 0 ? await askAgain(app, head.beside, list, tookMs) : null
             list.forEach((c, i) => {
               const response = more?.answers[i]
               if (response && response.status !== null) responses[calls.indexOf(c)] = response
             })
             if (more === null || more.stopped) for (const c of silent) if (headStatus(c) === null && onBase[failing.indexOf(c)] === null) lost.add(c)
           }
-          const seen = { ...first, failing, lost, base }
+          const seen = { ...first, failing, lost, base, baseDatabase: onBaseSide.beside }
           const statusesOnBase = base.ok ? base.value : null
           if (statusesOnBase === null || !failing.some((c, i) => isError(headStatus(c)) && !isError(statusesOnBase[i]!))) return seen
           // Some are. Head gets what base got, a fresh start and only those calls, before any is a fail.
           if (stopAt - Date.now() < tookMs * 1.1) return { ...seen, again: { late: 'not-started' as const } }
-          const refused = await app.restart(stopAt - Date.now())
+          const refused = await startAgain(app, head.beside, stopAt)
           const statuses = refused ? null : ((await ask(app, failing, stopAt))?.map((r) => r.status) ?? null)
           if (statuses === null && Date.now() >= stopAt) return { ...seen, again: { late: 'cut-short' as const } }
           return { ...seen, again: refused ? { refused } : { statuses } }
         })
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
-          const base = onlyEveryMethod([plan, routePlan(ctx.baseGraph, options.methods, options.denyWords)]) ? await startBase(ctx, ran, appOptions, stopAt, Date.now() - headAt) : null
+          const base = onlyEveryMethod([plan, routePlan(ctx.baseGraph, options.methods, options.denyWords)]) ? await startBase(ctx, ran, side(ctx.baseDir).options, stopAt, Date.now() - headAt) : null
           for (const n of base?.notes ?? []) notes.add(n)
           if (base?.alike) return startsOnNeither(calls.length, ran.detail, { ...none, outcome: 'starts-on-neither', baseFailure: ran.failure } satisfies SandboxRoutesEvidence)
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}${base ? `; ${base.why}` : ''}`, { ...none, outcome: ran.failure, ...(base?.baseFailure ? { baseFailure: base.baseFailure } : {}) }, bootFailureReason(ran.failure))
+          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}${base ? `; ${base.why}` : ''}`, { ...none, outcome: ran.failure, ...(base?.baseFailure ? { baseFailure: base.baseFailure } : {}) }, failureReason(head.beside, ran.failure))
         }
-        const { responses: answers, bootMs, failing = [], lost = new Set<RouteCall>(), base, again }: HeadRun = ran.value
+        const { responses: answers, bootMs, failing = [], lost = new Set<RouteCall>(), base, baseDatabase = null, again }: HeadRun = ran.value
         if (answers === null) {
           // The driver is NEAT's: calls that couldn't be made are its side (neat#2238).
           return result('unknown', 'the app booted, but the route calls could not be made', {
@@ -527,6 +554,21 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
               }
             : {}),
           ...(mute.length > 0 ? { unanswered: mute.slice(0, ERRORED_CAP).map((r) => ({ pathTemplate: r.call.pathTemplate })), unansweredCount: mute.length } : {}),
+        }
+        // A write is tested only by a request the repository declares: NEAT makes up no body (section 5).
+        const requests = [...(await declaredRequests(ctx.baseDir)), ...(await declaredRequests(ctx.headDir))]
+        const isWrite = (r: { method: string }): boolean => WRITE_METHODS.includes(r.method)
+        const sent = (r: { method: string; pathTemplate: string }): boolean => requests.some((q) => q.method === r.method && templateMatchesPath(r.pathTemplate, q.path))
+        const refusedWrite = (r: (typeof at)[number]): boolean => isWrite(r.call) && r.status !== null && r.status >= 400 && r.status < 500
+        const writes = [...plan.others.filter(isWrite), ...asked.filter(refusedWrite).map(({ call }) => ({ method: call.method, pathTemplate: call.pathTemplate }))].filter((r) => !sent(r))
+        if (writes.length > 0) {
+          counts.untestedWrites = writes.slice(0, ERRORED_CAP)
+          counts.untestedWriteCount = writes.length
+          const short = `${writes.length} ${writes.length === 1 ? "write wasn't" : "writes weren't"} tested`
+          untested = { full: `${short}: ${named(writes)}. To test ${writes.length === 1 ? 'it' : 'them'}, declare a case`, short }
+        }
+        if (asked.length > 0 && asked.every(refusedWrite)) {
+          return result('unknown', `called ${asked.length} ${asked.length === 1 ? 'write' : 'writes'} with no body and the app refused ${asked.length === 1 ? 'it' : 'each'}, so NEAT tested nothing`, { ...counts, errored: [], alreadyErroring: 0, outcome: 'only-refused-writes' }, 'nothing-judged')
         }
         const missed = asked.filter((r) => lost.has(r.call)).map((r) => r.call)
         if (missed.length > 0) {
@@ -600,7 +642,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             alreadyErroring: 0,
             outcome: 'base-not-bootable',
             baseFailure: base.failure,
-          }, bootFailureReason(base.failure))
+          }, failureReason(baseDatabase, base.failure))
         }
         const baseStatuses = base.value
         if (baseStatuses === null) {
@@ -652,7 +694,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           return result('unknown', `${newly}; ${why}`, { ...evidence, outcome: 'no-time-to-rerun' }, 'budget')
         }
         if (again && 'refused' in again) {
-          return result('unknown', `${newly}; head's app could not be started a second time to check: ${again.refused.detail}`, { ...evidence, outcome: again.refused.failure }, bootFailureReason(again.refused.failure))
+          return result('unknown', `${newly}; head's app could not be started a second time to check: ${again.refused.detail}`, { ...evidence, outcome: again.refused.failure }, failureReason(head.beside, again.refused.failure))
         }
         if (second === null) {
           return result('unknown', `${newly}; the calls could not be made a second time to check`, { ...evidence, outcome: 'rerun-calls-failed' }, 'sandbox-unavailable')
@@ -669,7 +711,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       })()
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).
-      const tails = [uncovered, appStopped, silentHandlers].filter((t) => t !== undefined)
+      const tails = [uncovered, appStopped, silentHandlers, untested].filter((t) => t !== undefined)
       const said = [...tails.map((t) => t.full), ...notes]
       const detail = [out.detail, ...said].join('; ')
       if (tails.length === 0) return { ...out, detail }
