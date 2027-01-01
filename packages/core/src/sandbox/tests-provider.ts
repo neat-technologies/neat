@@ -22,9 +22,11 @@ import {
   workerEnv,
   type Exec,
   type SandboxLimits,
+  type SandboxRunResult,
 } from './docker.js'
 import { browserDockerfile, fromImage, PLAYWRIGHT_NODE_IMAGE, planTests, toolsLayerFailed, type SandboxRuntime } from './runtime.js'
 import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
+import { isProblem, leftOutNote, planTestServices, withTestServices, type ServiceProblem, type TestServicesPlan, type TestServiceState, type WithServices } from './test-services.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 import { failedTests, NAME_FAILED_TESTS, type FailedTests } from './failed-tests.js'
 import { commandsNotFound, missingCommandNote } from './missing-command.js'
@@ -34,7 +36,8 @@ import { rerunFailed, RERUN_RESERVE_MS, type KeptRun, type TestsRerun } from './
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
 // container (#1777). Dependencies install while the image builds, which is the only step with
-// network access; the tests then run with none. The container and the image are removed
+// network access; the tests then run with none, or beside the compose services the repo says they
+// need, on a network with no route out (test-services.ts). The container and the image are removed
 // afterwards, and the only things that leave are the status, the exit code and the timings.
 //
 // Fail closed: when the tests could not be run to a result (no Docker, no runtime NEAT
@@ -59,6 +62,8 @@ export type SandboxTestsOutcome =
   | 'failing-on-base'
   // Head's tests failed and base's couldn't be run to a result to compare.
   | 'base-unrun'
+  // A service the tests need couldn't be provided, or stopped while they ran (neat-infra#491).
+  | 'services-unavailable'
   // Head's tests failed only for want of a database the sandbox doesn't provide, and base's passed.
   | 'needs-database'
   // The browsers the tests drive could not be installed with the repo's own Playwright: NEAT's
@@ -97,6 +102,8 @@ export interface SandboxTestsEvidence {
   base?: { outcome: SandboxTestsOutcome; exitCode: number | null; testsRan?: TestsRan['ran'] }
   // What ran under the run's scope (neat#2217): the workspaces a blast-radius run tested and the ones it left out, or why it ran full.
   scope?: { kind: 'full'; why?: string } | { kind: 'workspaces'; workspaces: string[]; of: number; skipped: SkippedWorkspace[]; skippedLeftOut?: number }
+  // The compose services the tests ran beside, by name and state (neat-infra#491).
+  services?: TestServiceState[]
 }
 
 export interface SandboxTestsOptions {
@@ -216,7 +223,7 @@ const RUNNER_COMMAND: Record<GateTestRunner, string> = {
 }
 const NEEDS_DATABASE = "the tests need a database, and the sandbox's test run doesn't provide one"
 // Base's own reasons that are the repo's: head's fail with one of these on base reads base-unrun.
-const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran', 'no-test-command', 'no-runtime-plan', 'build-failed', 'repo-timeout'])
+const REPO_BASE_REASONS: ReadonlySet<GateUnknownReason> = new Set(['no-tests-ran', 'no-test-command', 'no-runtime-plan', 'build-failed', 'repo-timeout', 'capacity', 'service-exited'])
 
 export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
@@ -229,10 +236,15 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
     detail: string,
     evidence: SandboxTestsEvidence,
     coverage?: GateCoverageNote,
+    // Only for an outcome whose reason depends on what went wrong (`services-unavailable`).
+    why?: GateUnknownReason,
   ): GateProviderResult => {
-    const reason = status === 'unknown' ? TESTS_UNKNOWN_REASON[evidence.outcome] : undefined
+    const reason = status === 'unknown' ? (why ?? TESTS_UNKNOWN_REASON[evidence.outcome]) : undefined
     return { name: 'tests', ...providerStatus(status), detail, evidence, ...(reason ? { reason } : {}), ...(coverage ? { coverage } : {}) } as GateProviderResult
   }
+
+  // What head's services took to boot and remove, for the base run that may be asked last.
+  const servicesMs = new WeakMap<GateContext, number>()
 
   const tests = {
     name: 'tests',
@@ -250,17 +262,27 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       // One checkout's tests, to a result. Head always; base only when head's fail (below).
       // Under blast-radius, the workspaces the change reaches, read from head and used on both sides.
       const scope = await planScope(ctx, options.scope ?? 'full')
+      // One plan for both sides, so base is compared under the conditions head ran in.
+      const services = await planTestServices(ctx, { ...DEFAULT_LIMITS, ...options.limits })
+      if (services.kind === 'services') for (const n of services.notes) notes.add(n)
       const side = async (dir: string, onBase = false): Promise<GateProviderResult> => {
         const blank = { runtime: null, exitCode: null, buildMs: null, runMs: null }
         if (!(await dockerAvailable(exec))) {
           return result('unknown', 'Docker is not available, so the tests could not run', { ...blank, outcome: 'no-docker' })
         }
-        const limits = (sized ??= { ...DEFAULT_LIMITS, ...(await testRunSize(exec)), ...options.limits })
+        // Beside services something else of the run is up, so the tests keep the defaults (sandbox-qa.md section 1).
+        const limits = (sized ??= { ...DEFAULT_LIMITS, ...(services.kind === 'services' ? {} : await testRunSize(exec)), ...options.limits })
         const planned = await planTests(dir, { installScripts: options.installScripts })
         if (!planned.ok) {
           return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: planned.noTests ? 'no-test-command' : 'no-plan' })
         }
         const { plan } = planned
+        // Decided before anything is built: a service that can't be planned can't be booted.
+        const unavailable = (p: ServiceProblem, at: Partial<SandboxTestsEvidence> = {}): GateProviderResult =>
+          result('unknown', p.detail, { ...blank, runtime: plan.runtime, ...at, outcome: 'services-unavailable', ...(p.services ? { services: p.services } : {}) }, undefined, p.reason)
+        if (services.kind === 'unplannable') return unavailable(services.problem)
+        const beside = services.kind === 'services' ? services.side(onBase ? 'base' : 'head') : null
+        if (beside && isProblem(beside)) return unavailable(beside)
         const id = randomBytes(6).toString('hex')
         const tag = `neat-sandbox-${id}`
         // The Dockerfile lives outside the checkout, so the gate still writes nothing to it, and
@@ -367,27 +389,44 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             scoped = { kind: 'workspaces', workspaces: set.test, of: set.total, skipped: set.skipped.slice(0, SKIPPED_KEPT), ...(over > 0 ? { skippedLeftOut: over } : {}) }
           }
           // The tail too: the runner's closing summary is what says which failures are the database's.
-          const attempt = async (workers: number, runTimeoutMs = limits.runTimeoutMs) => {
-            const opts = { image: tag, name: tag, command, limits: { ...limits, runTimeoutMs }, env: workerEnv(workers), keepTail: true }
-            const pinned = await runInSandbox(exec, { ...opts, pinCpus: workers })
-            // Docker wouldn't pin those CPUs: the run goes ahead on all of them.
-            return pinned.code === DOCKER_REFUSED ? runInSandbox(exec, opts) : pinned
+          const besideEnv = services.kind === 'services' ? services.env : {}
+          const attempt = async (workers: number, runTimeoutMs = limits.runTimeoutMs): Promise<WithServices<SandboxRunResult>> => {
+            const opts = { image: tag, name: tag, command, limits: { ...limits, runTimeoutMs }, env: { ...besideEnv, ...workerEnv(workers) }, keepTail: true }
+            const once = async (network?: string): Promise<SandboxRunResult> => {
+              const on = network === undefined ? opts : { ...opts, network }
+              const pinned = await runInSandbox(exec, { ...on, pinCpus: workers })
+              // Docker wouldn't pin those CPUs: the run goes ahead on all of them.
+              return pinned.code === DOCKER_REFUSED ? runInSandbox(exec, on) : pinned
+            }
+            // Every attempt boots its services fresh, so none starts on what the last one wrote.
+            if (beside) return withTestServices({ exec, checkout: dir, side: beside, note: (n) => void notes.add(n) }, once)
+            return { ok: true, value: await once(), states: [] }
           }
           let workers = testWorkers(limits)
-          let run = await attempt(workers)
+          const began = Date.now()
+          let got = await attempt(workers)
           // Killed at the cap: once more with half the workers.
           const fewer = Math.floor(workers / 2)
-          if (run.outOfMemory && fewer >= 1) {
+          if (got.ok && got.value.outOfMemory && fewer >= 1) {
             notes.add(`the tests ran out of memory on ${workers} CPUs, so they ran again on ${fewer}`)
             workers = fewer
-            run = await attempt(workers)
+            got = await attempt(workers)
           }
+          if (!got.ok) return unavailable(got, built)
+          const run = got.value
+          const besides = beside ? got.states : undefined
+          // What booting and removing the services took, which a second run needs as well.
+          const aroundMs = beside ? Math.max(0, Date.now() - began - run.durationMs) : 0
+          if (!onBase) servicesMs.set(ctx, aroundMs)
           const output = `${run.stdout}\n${run.stderr}`
           notFound[onBase ? 'base' : 'head'] = commandsNotFound(output)
-          const needs = run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
+          // Only when the repo named no services: beside the ones it named, a database the tests
+          // can't reach isn't one NEAT failed to provide, so the run is compared as any other.
+          const needs = !beside && run.code !== 0 && databaseUnreachable(output) ? { needs: 'database' as const, failures: databaseFailures(output) } : {}
           const seen = testsRan(run.stdout, run.stderr, run.code)
           const count = plan.runtime === 'node' ? await accountedFor(seen, dir, scoped?.kind === 'workspaces' ? scoped.workspaces : plan.testWorkspaces) : seen
-          const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...needs, testsRan: count.ran, ...(count.without.length > 0 ? { withoutTests: count.without.slice(0, SKIPPED_KEPT) } : {}) }
+          const ran = { ...built, exitCode: run.code, runMs: run.durationMs, ...(besides ? { services: besides } : {}), ...needs, testsRan: count.ran, ...(count.without.length > 0 ? { withoutTests: count.without.slice(0, SKIPPED_KEPT) } : {}) }
+          const note = `${scopeNote(scoped)}${besides && besides.length > 0 ? `; beside ${besides.map((s) => s.name).join(', ')}` : ''}`
           runner ??= plan.testRunner
           if (run.timedOut) {
             return result('unknown', `the tests did not finish within ${seconds(limits.runTimeoutMs)}`, {
@@ -404,7 +443,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           }
           const noneRan = plan.runtime === 'python' && (run.code === PYTHON_NO_TESTS_EXIT || (run.code === 0 && plan.testRunner === 'unittest' && ranNoTests(output)))
           if (run.code === 0 && !noneRan) {
-            const how = `(${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`
+            const how = `(${plan.runtime}, ${seconds(run.durationMs)}${note})`
             const evidence: SandboxTestsEvidence = { ...(scoped ? { scope: scoped } : {}), ...ran, outcome: 'passed' }
             const missed = plan.testsNotRun ? notRunNote(plan.testsNotRun) : null
             if (count.ran === 'none') {
@@ -425,7 +464,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             return { ...r, ...(plan.testRunner ? { testRunner: plan.testRunner } : {}), ...(ran.needs ? { testNeeds: ran.needs } : {}) }
           }
           // The second run gets the CPUs and worker counts the first ended on.
-          if (!onBase) kept.head = { again: (runTimeoutMs) => attempt(workers, runTimeoutMs), remove }
+          if (!onBase) kept.head = { again: (runTimeoutMs) => attempt(workers, runTimeoutMs), aroundMs, remove }
           if (!onBase) {
             // In a fresh container: Node says ENOENT for a missing working directory too.
             probe = {
@@ -438,7 +477,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             }
           }
           const failed = namesOf(output)
-          const failing = result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})`, {
+          const failing = result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${note})${beside ? leftOutNote(beside) : ''}`, {
             ...(scoped ? { scope: scoped } : {}),
             ...ran,
             ...(failed ? { failedTests: failed } : {}),
@@ -473,7 +512,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               })
             : null
         const noted = missing ? withNote(judged, missing) : judged
-        const out = await sayingIgnored(noted, ctx.headDir)
+        const out = withUndeclared(await sayingIgnored(noted, ctx.headDir), services)
         // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
         // without stage labels).
         return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
@@ -486,7 +525,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       if (!passedNoTest(answer)) return null
       const e = answer.evidence as SandboxTestsEvidence
       // Base takes about what head took.
-      if (leftMs < ((e.buildMs ?? 0) + (e.runMs ?? 0)) * 1.1) return null
+      if (leftMs < ((e.buildMs ?? 0) + (e.runMs ?? 0) + (servicesMs.get(ctx) ?? 0)) * 1.1) return null
       const base = await tests.run(ctx, 'base')
       const had = (base.evidence as SandboxTestsEvidence | undefined)?.testsRan
       if (had !== 'some' && had !== 'none') return null
@@ -505,6 +544,27 @@ const passedNoTest = (r: GateProviderResult): boolean => r.status === 'pass' && 
 /** A pass, or a run without tests, with what the repo's `.dockerignore` kept from running (neat#2542). */
 async function sayingIgnored(r: GateProviderResult, headDir: string): Promise<GateProviderResult> {
   return (r.status === 'pass' || r.reason === 'no-tests-ran') && (await ignoresTests(headDir)) ? alsoSaying(r, IGNORED_TESTS) : r
+}
+
+const COVERAGE_NOTE_MAX = 200
+
+/**
+ * The compose services the tests ran without because the repo named none (sandbox-qa.md section 5).
+ * A pass keeps its status and says so, since a suite can skip what it can't reach; a failure says
+ * so too, since the missing service may be all that is wrong.
+ */
+export function withUndeclared(r: GateProviderResult, services: TestServicesPlan): GateProviderResult {
+  if (services.kind !== 'none' || services.undeclared.length === 0) return r
+  const said = (which: string): string => `ran without ${which}; if they need one, name it under tests.services in .neat/qa.json`
+  const named = said(`the compose services ${services.undeclared.join(', ')}`)
+  const line = named.length <= COVERAGE_NOTE_MAX ? named : said(`the compose file's ${services.undeclared.length} image services`)
+  if (r.status === 'pass') {
+    // Beside what the run already says of its coverage, whose counts stay. This line leads, and stays when both don't fit.
+    const both = r.coverage ? `${line}; ${r.coverage.note}` : line
+    return { ...r, coverage: { ...r.coverage, note: both.length <= COVERAGE_NOTE_MAX ? both : line } } as GateProviderResult
+  }
+  const outcome = (r.evidence as SandboxTestsEvidence | undefined)?.outcome
+  return outcome === 'failed' || outcome === 'failing-on-base' || outcome === 'needs-database' ? { ...r, detail: `${r.detail}; they ${line}` } : r
 }
 
 /** The note, or null when it fails or isn't there in time; `stop` then removes what it was asking. */

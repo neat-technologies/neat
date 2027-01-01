@@ -280,19 +280,34 @@ export async function buildImageRetryingFetch(
   return { ...(await buildImage(exec, opts)), retried: true }
 }
 
-// The flags every sandboxed run gets. No network, no added capabilities, no volumes and no
-// host environment: the container sees the image and nothing else, but for `env`, which NEAT sets
-// (workerEnv). `pinCpus` shows it only that many CPUs, for a runner that counts them. The file system stays
+// The flags every sandboxed run gets. No network (or, for tests that need services, the run's
+// internal one, which has no route out), no added capabilities, no volumes and no
+// host environment: the container sees the image and nothing else, but for `env`. The file system stays
 // writable because test runners write caches and snapshots; it is thrown away with the
 // container.
-export function runArgs(opts: { image: string; name: string; command: string[]; limits: SandboxLimits; env?: Record<string, string>; pinCpus?: number }): string[] {
+export interface SandboxRun {
+  image: string
+  name: string
+  command: string[]
+  limits: SandboxLimits
+  /** An `--internal` network the run's services are on. None when absent. */
+  network?: string
+  /** What NEAT sets (workerEnv), and literal values the repo's QA file declares. Never the host's environment. */
+  env?: Record<string, string>
+  /** Show it only this many CPUs, for a runner that counts them. */
+  pinCpus?: number
+  /** Keep the end of the output as well as the start (`Exec`). */
+  keepTail?: boolean
+}
+
+export function runArgs(opts: SandboxRun): string[] {
   const { limits } = opts
   return [
     'run',
     '--name',
     opts.name,
     '--network',
-    'none',
+    opts.network ?? 'none',
     '--memory',
     `${limits.memoryMb}m`,
     '--memory-swap',
@@ -323,7 +338,7 @@ export interface SandboxRunResult extends ExecResult {
  */
 export async function runInSandbox(
   exec: Exec,
-  opts: { image: string; name: string; command: string[]; limits: SandboxLimits; env?: Record<string, string>; pinCpus?: number; keepTail?: boolean },
+  opts: SandboxRun,
 ): Promise<SandboxRunResult> {
   reportStep('run')
   try {
