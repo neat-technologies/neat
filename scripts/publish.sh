@@ -104,11 +104,11 @@ npx turbo build test lint
 # ── Practice gate (ADR-346) ─────────────────────────────────────────────
 # What was just built has to pass a good change to a practice app and catch a broken one, as in
 # publish.yml. Only the release's own tag, on this commit, can send a security release out first.
+# Packed once: the gate runs on these files, and npm gets the same ones.
+PACKED=$(mktemp -d)
+npm pack --silent --pack-destination "$PACKED" "${PACKAGES[@]/#/--workspace=}" > /dev/null
 practice_gate() {
-  local packed
-  packed=$(mktemp -d)
-  npm pack --silent --pack-destination "$packed" "${PACKAGES[@]/#/--workspace=}" > /dev/null
-  node e2e/practice/run.mjs --packages "$packed"
+  node e2e/practice/run.mjs --packages "$PACKED"
 }
 
 echo
@@ -138,6 +138,8 @@ for pkg_dir in "${PACKAGES[@]}"; do
 
   echo
   echo "${pkg_name}@${pkg_version}"
+  file="${pkg_name#@}"
+  file="$PACKED/${file//\//-}-${pkg_version}.tgz"
 
   if npm view "${pkg_name}@${pkg_version}" version > /dev/null 2>&1; then
     echo "  already on registry, skipping"
@@ -147,14 +149,14 @@ for pkg_dir in "${PACKAGES[@]}"; do
 
   if [ "$DRY_RUN" = "true" ]; then
     echo "  DRY RUN — would publish"
-    ( cd "$pkg_dir" && npm publish --dry-run )
+    npm publish --dry-run "$file"
     continue
   fi
 
   # Not before the registry serves what this package depends on (#1974).
   bash scripts/wait-for-deps.sh "$pkg_dir"
 
-  ( cd "$pkg_dir" && npm publish )
+  npm publish "$file"
   echo "  published"
   PUBLISHED+=("$pkg_name")
 done
