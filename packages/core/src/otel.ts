@@ -409,7 +409,7 @@ function normalizeDbSystem(attrs: Record<string, AttributeValue>): string | unde
 }
 
 // The SQL-statement table/column recovery moved to identity/sql-table.ts (#1641), so
-// the static SQL-literal extractors (extract/calls/go, dbapi-python, mysql-js) and
+// the static SQL-literal extractors (extract/calls/go, dbapi-python, raw-sql-js) and
 // this observed parser share one home. Re-exported here for the connectors and tests
 // that import it from otel; imported above for this module's own span parsing.
 export { tableFromSqlStatement, columnsFromSqlStatement } from './identity/sql-table.js'

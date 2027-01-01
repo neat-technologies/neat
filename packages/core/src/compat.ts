@@ -70,6 +70,12 @@ export interface DbNamespaceRule {
   reason: string
 }
 
+/** How a Node package is handed SQL as text (#2684). */
+export interface SqlClient {
+  methods: string[]
+  tag?: boolean
+}
+
 export interface CompatMatrix {
   pairs: CompatPair[]
   nodeEngineConstraints?: NodeEngineConstraint[]
@@ -80,6 +86,7 @@ export interface CompatMatrix {
   dataClients?: Record<string, string | null>
   // HTTP data client -> what identifies one of its database calls (#2645).
   dataClientCalls?: Record<string, DataClientCall | string>
+  sqlClients?: Record<string, SqlClient | string>
   engineAliases?: EngineAlias[]
   dbNamespaceRules?: DbNamespaceRule[]
 }
@@ -258,6 +265,7 @@ function mergeMatrices(a: CompatMatrix, b: CompatMatrix): CompatMatrix {
     packageConflicts: [...(a.packageConflicts ?? []), ...(b.packageConflicts ?? [])],
     deprecatedApis: [...(a.deprecatedApis ?? []), ...(b.deprecatedApis ?? [])],
     flagStores: [...(a.flagStores ?? []), ...(b.flagStores ?? [])],
+    sqlClients: { ...a.sqlClients, ...b.sqlClients },
     engineAliases: [...(a.engineAliases ?? []), ...(b.engineAliases ?? [])],
     dbNamespaceRules: [...(a.dbNamespaceRules ?? []), ...(b.dbNamespaceRules ?? [])],
   }
@@ -406,6 +414,13 @@ export function isDataApiCall(host: string, path: string | undefined): boolean {
     if (isClientDatabaseCall(c, host, path)) return true
   }
   return false
+}
+
+/** The SQL client an import specifier names, a subpath of the package included (`mysql2/promise`). */
+export function sqlClientOf(specifier: string): SqlClient | undefined {
+  const pkg = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/')
+  const client = currentMatrix().sqlClients?.[pkg]
+  return typeof client === 'object' ? client : undefined
 }
 
 export function flagStoreProviders(): readonly FlagStoreProvider[] {

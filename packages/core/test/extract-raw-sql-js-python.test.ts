@@ -6,7 +6,7 @@ import { resetGraph, getGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { parseOtlpRequest, type OtlpTracesRequest } from '../src/otel.js'
 import { handleSpan, type IngestContext } from '../src/ingest.js'
-import { mysqlJsEndpointsFromFile } from '../src/extract/calls/mysql-js.js'
+import { rawSqlJsEndpointsFromFile } from '../src/extract/calls/raw-sql-js.js'
 import { pythonDbapiEndpointsFromFile } from '../src/extract/calls/dbapi-python.js'
 import type { ColumnAttr, GraphEdge, InfraNode } from '@neat.is/types'
 import { EdgeType, NodeType, Provenance, observedEdgeId, infraId, serviceId } from '@neat.is/types'
@@ -29,11 +29,11 @@ const BT = String.fromCharCode(96)
 const SVC = '/svc'
 const MYSQL = "const mysql = require('mysql')\nconst conn = mysql.createConnection({})\n"
 const jsEps = (body: string, file = '/svc/db.js') =>
-  mysqlJsEndpointsFromFile({ path: file, content: MYSQL + body }, SVC)
+  rawSqlJsEndpointsFromFile({ path: file, content: MYSQL + body }, SVC)
 const jsTable = (body: string, name: string) => jsEps(body).find((e) => e.name === name)
 const jsColumns = (body: string, name: string) => jsTable(body, name)?.columns ?? []
 
-describe('mysqlJsEndpointsFromFile — statement shapes (#1432 ruling a)', () => {
+describe('rawSqlJsEndpointsFromFile — statement shapes (#1432 ruling a)', () => {
   it('reads an inline string-literal SELECT into its table', () => {
     const t = jsTable('conn.query("SELECT * FROM office", cb)', 'office')!
     expect(t.infraId).toBe('infra:sql-table:office')
@@ -74,7 +74,7 @@ describe('mysqlJsEndpointsFromFile — statement shapes (#1432 ruling a)', () =>
   })
 })
 
-describe('mysqlJsEndpointsFromFile — variable resolution bounds (#1432)', () => {
+describe('rawSqlJsEndpointsFromFile — variable resolution bounds (#1432)', () => {
   it('resolves a same-function, nearest-preceding literal assignment', () => {
     const body = 'function run(where){\n  const sql = "SELECT * FROM office " + where\n  conn.query(sql, cb)\n}'
     expect(jsTable(body, 'office')).toBeTruthy()
@@ -98,10 +98,10 @@ describe('mysqlJsEndpointsFromFile — variable resolution bounds (#1432)', () =
   })
 })
 
-describe('mysqlJsEndpointsFromFile — gates', () => {
+describe('rawSqlJsEndpointsFromFile — gates', () => {
   it('mints nothing without a mysql/mysql2 import', () => {
     expect(
-      mysqlJsEndpointsFromFile({ path: '/svc/db.js', content: 'conn.query("SELECT * FROM office")' }, SVC),
+      rawSqlJsEndpointsFromFile({ path: '/svc/db.js', content: 'conn.query("SELECT * FROM office")' }, SVC),
     ).toEqual([])
   })
 
@@ -110,12 +110,12 @@ describe('mysqlJsEndpointsFromFile — gates', () => {
   })
 
   it('is inert on a non-JS/TS file', () => {
-    expect(mysqlJsEndpointsFromFile({ path: '/svc/q.py', content: MYSQL + 'conn.query("SELECT * FROM office")' }, SVC)).toEqual([])
+    expect(rawSqlJsEndpointsFromFile({ path: '/svc/q.py', content: MYSQL + 'conn.query("SELECT * FROM office")' }, SVC)).toEqual([])
   })
 
   it('reads mysql2/promise imports and .ts files', () => {
     const src = "import mysql from 'mysql2/promise'\nconst conn = await mysql.createConnection({})\nconn.query('SELECT * FROM office')"
-    expect(mysqlJsEndpointsFromFile({ path: '/svc/db.ts', content: src }, SVC).find((e) => e.name === 'office')).toBeTruthy()
+    expect(rawSqlJsEndpointsFromFile({ path: '/svc/db.ts', content: src }, SVC).find((e) => e.name === 'office')).toBeTruthy()
   })
 })
 

@@ -308,7 +308,7 @@ async function runCountedExtractionPass(
   // pass's source. It writes nothing to the graph, so its order is not
   // load-bearing; a security pass leaves the state as it was.
   if (!securityOnly) await discoverOpenApiSpecs(liveGraph, services, scanPath, { source: opts.source })
-  const phase4 = securityOnly ? SKIPPED : await addCallEdges(graph, services)
+  const phase4 = securityOnly ? SKIPPED : await addCallEdges(graph, services, scanPath)
   // Java RestTemplate / WebClient calls, after routes so a call can land on the
   // RouteNode it names.
   const javaCallPhase = securityOnly ? SKIPPED : await addJavaCallEdges(graph, services)

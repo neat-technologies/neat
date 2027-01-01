@@ -2,18 +2,18 @@ import path from 'node:path'
 import Parser from 'tree-sitter'
 import JavaScript from 'tree-sitter-javascript'
 import { infraId } from '@neat.is/types'
+import { sqlClientOf, type SqlClient } from '../../compat.js'
 import { tableFromSqlStatement, columnsFromSqlStatement } from '../../identity/sql-table.js'
 import { GRAMMAR_BY_EXT, parseSource } from '../symbols.js'
+import { collectJsImports, resolveJsImport, type RawImport, type TsPathConfig } from '../imports.js'
 import { snippet, toPosix, type ExternalEndpoint, type SourceFile } from './shared.js'
 
-// JS/TS raw-SQL data-axis recognizer for the `mysql` / `mysql2` drivers (#1432) —
-// the JavaScript sibling of the Go `database/sql` reader (calls/go.ts, ADR-184).
-// A service that talks to MySQL through a plain driver with SQL in strings gets no
-// table grain today: the JS ORM readers cover knex / sequelize / prisma / drizzle /
-// typeorm, but a bare `mysql`/`mysql2` connection handed a literal statement lands
-// nothing. This reads the table (and the touched columns) off that statement and
-// mints the same `infra:sql-table:<name>` node every ORM reader and the OBSERVED
-// ingest produce.
+// JS/TS raw-SQL data-axis recognizer (#1432, #2684): the JavaScript sibling of the
+// Go `database/sql` reader (calls/go.ts, ADR-184). The JS ORM readers cover knex /
+// sequelize / prisma / drizzle / typeorm; this reads the table (and the touched
+// columns) off a literal statement handed to a plain driver, and mints the same
+// `infra:sql-table:<name>` node every ORM reader and the OBSERVED ingest produce.
+// Which packages are such drivers is data, `sqlClients` in compat.json.
 //
 //   const mysql = require('mysql')
 //   conn.query("SELECT * FROM office", cb)                         // inline literal
@@ -26,7 +26,7 @@ import { snippet, toPosix, type ExternalEndpoint, type SourceFile } from './shar
 // shared helper on the SAME SQL text and the extracted table is byte-identical to
 // the observed one — the two fuse on `infraId('sql-table', <name>)` rather than
 // twinning. `columnsFromSqlStatement` does the same for the touched columns (ADR-157
-// §3). Both live in otel.ts, their one home — never a second SQL parser here, since
+// §3). Both live in identity/sql-table.ts, their one home — never a second SQL parser here, since
 // divergence from the ingest parse is the one way this breaks.
 //
 // Statement shape (#1432 ruling a): a statement whose literal HEAD parses to
@@ -46,19 +46,24 @@ import { snippet, toPosix, type ExternalEndpoint, type SourceFile } from './shar
 // recognizer (#1426) does for one-return helpers — precedent, not a new shape.
 //
 // Import gate (mirrors calls/go.ts' driver gate): recognized only in a file that
-// imports `mysql` or `mysql2` (incl. `mysql2/promise`). Without it a `.query(...)` /
-// `.execute(...)` on any object — an HTTP client, an ORM — could mint a phantom
-// table from any string that happens to parse as SQL. The SQL-parse gate
+// imports such a driver, or that imports a module of its service that does (the
+// client made once in `lib/db`, `rawSqlJsCrossFileEndpoints` below). Without it a
+// `.query(...)` / `.execute(...)` on any object, an HTTP client or an ORM, could mint
+// a phantom table from any string that happens to parse as SQL. The SQL-parse gate
 // (`tableFromSqlStatement` returning a table) is the second filter, so a non-SQL
-// `.execute("...")` in a mysql-importing file still claims nothing.
+// `.execute("...")` in a driver-importing file still claims nothing.
 
-// `require('mysql')` / `require('mysql2')` / `require('mysql2/promise')` and the
-// `import … from 'mysql2/promise'` forms.
-const MYSQL_IMPORT_RE = /(?:from\s+['"`]|require\(\s*['"`])mysql2?(?:\/promise)?['"`]/
+const IMPORT_SPECIFIER_RE = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)['"`]([^'"`\n]+)['"`]/g
 
-// Statement-taking methods on a `mysql`/`mysql2` connection, pool, or promise
-// wrapper. `query` is `mysql` + `mysql2`; `execute` is `mysql2`'s prepared path.
-const SQL_METHODS = new Set(['query', 'execute'])
+/** What the SQL clients this source imports accept, together. */
+function sqlClientIn(content: string): SqlClient | undefined {
+  const found = [...content.matchAll(IMPORT_SPECIFIER_RE)].flatMap((m) => sqlClientOf(m[1]!) ?? [])
+  return found.length > 0 ? { methods: found.flatMap((c) => c.methods), tag: found.some((c) => c.tag) } : undefined
+}
+
+// A tag and a call on an imported name say less about what they take, so there the
+// text has to start as a statement.
+const STATEMENT_RE = /^\s*(?:select|insert|update|delete|with)\b/i
 
 const JS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx'])
 
@@ -192,57 +197,118 @@ function nearestAssignmentValue(
   return found ? found.value : null
 }
 
-export function mysqlJsEndpointsFromFile(file: SourceFile, serviceDir: string): ExternalEndpoint[] {
-  const ext = path.extname(file.path)
-  if (!JS_EXTS.has(ext)) return []
-  // Cheap textual pre-check before parsing — inert on files that import no driver.
-  if (!MYSQL_IMPORT_RE.test(file.content)) return []
+// A tagged statement with a placeholder for each value, the text the client sends.
+function taggedText(template: Parser.SyntaxNode): string {
+  let text = ''
+  let values = 0
+  for (const c of namedChildren(template)) text += c.type === 'template_substitution' ? `$${++values}` : c.text
+  return text
+}
 
-  const tree = parseSource(parserForExt(ext), file.content)
-  const root = tree.rootNode
+// The name a call starts from: `pool` in `pool.query`, `(await pool.connect()).query`.
+function rootName(node: Parser.SyntaxNode | null): string | undefined {
+  for (let at = node; at; ) {
+    if (at.type === 'identifier') return at.text
+    at =
+      at.type === 'member_expression' ? at.childForFieldName('object')
+      : at.type === 'call_expression' ? at.childForFieldName('function')
+      : at.type === 'await_expression' || at.type === 'parenthesized_expression' ? at.namedChild(0)
+      : null
+  }
+  return undefined
+}
+
+// The statement a call hands the client, or null. `imported` holds the names a file
+// imports from the module that makes the client; absent, the file imports it itself.
+function statementOf(call: Parser.SyntaxNode, root: Parser.SyntaxNode, client: SqlClient, imported?: ReadonlySet<string>): string | null {
+  // The grammar reads `await pool.query<Row>(…)` as a call of `await pool.query`.
+  const callee = call.childForFieldName('function')
+  const fn = callee?.type === 'await_expression' ? callee.namedChild(0) : callee
+  const args = call.childForFieldName('arguments')
+  if (!fn || !args) return null
+  if (imported && !imported.has(rootName(fn) ?? '')) return null
+  if (args.type === 'template_string') {
+    const text = client.tag ? taggedText(args) : ''
+    return STATEMENT_RE.test(text) ? text : null
+  }
+  const method = fn.type === 'member_expression' ? fn.childForFieldName('property')?.text : undefined
+  const takesSql = method !== undefined ? client.methods.includes(method) : imported !== undefined && fn.type === 'identifier'
+  const first = takesSql ? namedChildren(args)[0] : undefined
+  if (!first) return null
+  let head = literalHead(first)
+  if (head === null && first.type === 'identifier') {
+    const val = nearestAssignmentValue(enclosingFunction(call) ?? root, first.text, call.startIndex)
+    if (val) head = literalHead(val)
+  }
+  return head !== null && imported && !STATEMENT_RE.test(head) ? null : head
+}
+
+function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.SyntaxNode, client: SqlClient, imported?: ReadonlySet<string>): ExternalEndpoint[] {
   const out: ExternalEndpoint[] = []
-
   const walk = (node: Parser.SyntaxNode): void => {
-    if (node.type === 'call_expression') {
-      const fn = node.childForFieldName('function')
-      if (fn?.type === 'member_expression') {
-        const method = fn.childForFieldName('property')?.text
-        if (method && SQL_METHODS.has(method)) {
-          const argsNode = node.childForFieldName('arguments')
-          const first = argsNode ? namedChildren(argsNode)[0] : undefined
-          if (first) {
-            let head = literalHead(first)
-            if (head === null && first.type === 'identifier') {
-              const scope = enclosingFunction(node) ?? root
-              const val = nearestAssignmentValue(scope, first.text, node.startIndex)
-              if (val) head = literalHead(val)
-            }
-            if (head !== null) {
-              const table = tableFromSqlStatement(head)
-              if (table) {
-                const columns = columnsFromSqlStatement(head)
-                const line = node.startPosition.row + 1
-                out.push({
-                  infraId: infraId('sql-table', table),
-                  name: table,
-                  kind: 'sql-table',
-                  edgeType: 'CALLS',
-                  confidenceKind: 'verified-call-site',
-                  ...(columns.length > 0 ? { columns } : {}),
-                  evidence: {
-                    file: toPosix(path.relative(serviceDir, file.path)),
-                    line,
-                    snippet: snippet(file.content, line),
-                  },
-                })
-              }
-            }
-          }
-        }
-      }
+    const statement = node.type === 'call_expression' ? statementOf(node, root, client, imported) : null
+    const table = statement !== null ? tableFromSqlStatement(statement) : null
+    if (statement !== null && table) {
+      const columns = columnsFromSqlStatement(statement)
+      const line = node.startPosition.row + 1
+      out.push({
+        infraId: infraId('sql-table', table),
+        name: table,
+        kind: 'sql-table',
+        edgeType: 'CALLS',
+        confidenceKind: 'verified-call-site',
+        ...(columns.length > 0 ? { columns } : {}),
+        evidence: {
+          file: toPosix(path.relative(serviceDir, file.path)),
+          line,
+          snippet: snippet(file.content, line),
+        },
+      })
     }
     for (const c of namedChildren(node)) walk(c)
   }
   walk(root)
+  return out
+}
+
+export function rawSqlJsEndpointsFromFile(file: SourceFile, serviceDir: string): ExternalEndpoint[] {
+  const ext = path.extname(file.path)
+  if (!JS_EXTS.has(ext)) return []
+  // Cheap textual pre-check before parsing: inert on files that import no driver.
+  const client = sqlClientIn(file.content)
+  if (!client) return []
+  return endpointsIn(file, serviceDir, parseSource(parserForExt(ext), file.content).rootNode, client)
+}
+
+const SQL_TEXT_RE = /\b(?:select|insert|update|delete)\b/i
+
+/** The statements of files that import the client from the module of their service that makes it, one step away. */
+export async function rawSqlJsCrossFileEndpoints(
+  files: readonly SourceFile[],
+  serviceDir: string,
+  tsPaths: TsPathConfig | null,
+): Promise<ExternalEndpoint[]> {
+  const makers = new Map<string, SqlClient>()
+  const others: SourceFile[] = []
+  for (const f of files) {
+    if (!JS_EXTS.has(path.extname(f.path))) continue
+    const client = sqlClientIn(f.content)
+    if (client) makers.set(toPosix(path.relative(serviceDir, f.path)), client)
+    else if (SQL_TEXT_RE.test(f.content)) others.push(f)
+  }
+  if (makers.size === 0) return []
+
+  const out: ExternalEndpoint[] = []
+  for (const f of others) {
+    const root = parseSource(parserForExt(path.extname(f.path)), f.content).rootNode
+    const imports: RawImport[] = []
+    collectJsImports(root, imports)
+    for (const i of imports) {
+      if (!i.bindings?.length) continue
+      const from = await resolveJsImport(i.specifier, path.dirname(f.path), serviceDir, tsPaths)
+      const client = from ? makers.get(from) : undefined
+      if (client) out.push(...endpointsIn(f, serviceDir, root, client, new Set(i.bindings)))
+    }
+  }
   return out
 }
