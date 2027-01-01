@@ -97,6 +97,9 @@ describe('a database or provider the code uses without giving its address (#2670
     const { graph, about } = await run()
     expect(graph.hasNode('database:postgresql:orders-db.internal')).toBe(true)
     expect(about(DB)).toEqual(['host-mismatch'])
+    // An address the code gives outside a config file has no host-mismatch to speak for it.
+    graph.removeNodeAttribute('service:shop', 'dbConnectionTarget')
+    expect(computeDivergences(graph).divergences.filter((d) => d.target === DB).map((d) => d.type)).toEqual(['missing-extracted'])
   })
 
   it('reads the clients of a workspace package the service depends on', async () => {
