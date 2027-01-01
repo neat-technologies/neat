@@ -75,7 +75,8 @@ async function judge(head: string) {
   await extractFromDirectory(baseGraph, baseDir, { source: 'e2e', announce: false })
   await extractFromDirectory(headGraph, headDir, { source: 'e2e', announce: false })
   const ctx = { baseDir, headDir, baseGraph, headGraph, changedPaths: ['server.js'] } as GateContext
-  const { evaluated } = await evaluateGateProviders([sandboxRoutesProvider(), ...sandboxUiProviders({ checks: {} })], ctx)
+  // An Express app names no web framework, so the suite says it has pages to open, as a repository's would.
+  const { evaluated } = await evaluateGateProviders([sandboxRoutesProvider(), ...sandboxUiProviders({ checks: {}, suitePlatforms: ['web'] })], ctx)
   return Object.fromEntries(evaluated.map((e) => [e.condition.name, e.condition]))
 }
 
