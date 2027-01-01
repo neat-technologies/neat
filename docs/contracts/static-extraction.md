@@ -257,7 +257,7 @@ New producers under `calls/` for source-level DB connections (`new pg.Pool(...)`
 - **The client is usually made in one file and imported by the rest.** A file that imports no client, but imports a module of its own service that does (relative path or `tsconfig` alias, one step), is read too. There, only a call on an imported name counts (`pool.query(…)`, `` sql`…` ``, or a wrapper called directly, `query('SELECT …')`).
 - **The statement must start as one.** For a tag and for an imported name, only text that starts with `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `WITH` is read.
 
-A client imported from another workspace package, a module that re-exports the client's module, and the object form `.query({ text })` are not read.
+A client whose calls never name their table in production isn't listed, because every table read from its SQL would look unused: `@neondatabase/serverless` and `@vercel/postgres` call over HTTP, and their spans carry no statement. A client imported from another workspace package, a module that re-exports the client's module, and the object form `.query({ text })` are not read.
 
 One endpoint is emitted per call site, so a SELECT and an INSERT to the same table each fold their columns onto the one node while the orchestrator dedupes the file→table edge. A statement whose table doesn't resolve (a JOIN, a multi-`FROM` subquery) is skipped. Object-form `.query({ sql })`, cross-file statement variables, and runtime-assembled SQL are deferred.
 
