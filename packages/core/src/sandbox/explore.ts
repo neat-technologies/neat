@@ -1,7 +1,5 @@
-import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import {
-  NodeType,
   RECON_EXPLORE_BODY_LIMIT,
   RECON_EXPLORE_HEADER_VALUE_LIMIT,
   RECON_EXPLORE_HEADERS_LIMIT,
@@ -12,10 +10,10 @@ import {
 import type { NeatGraph } from '../graph.js'
 import { findComposeFile } from '../extract/shared.js'
 import { bootFailureReason, DRIVER_IMAGE, withSandboxedApp, type BeforeStart } from './app.js'
-import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, SANDBOX_LABEL, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { DEFAULT_LIMITS, removeBuild, removeContainer, SANDBOX_LABEL, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { holdResources } from './cleanup.js'
-import { planStub } from './stub-plan.js'
-import { startStub, trustLayerDockerfile } from './stub-container.js'
+import { planStub, serviceIds } from './stub-plan.js'
+import { buildTrustLayer, startStub } from './stub-container.js'
 import { readStubFixtures } from './stubs.js'
 import { toRequest } from './steps-provider.js'
 
@@ -135,14 +133,6 @@ export function parseExploreAnswer(stdout: string): ReconExploreHttpResult | nul
   }
 }
 
-function serviceIds(graph: NeatGraph): string[] {
-  const ids: string[] = []
-  graph.forEachNode((id, a) => {
-    if ((a as { type?: string }).type === NodeType.ServiceNode) ids.push(id)
-  })
-  return ids.sort()
-}
-
 /** The action container: the pinned driver image, idle, with the driver's caps, on the app's network only. */
 export function actionContainerArgs(name: string, network: string, id: string): string[] {
   return [
@@ -183,13 +173,8 @@ export async function withExploreBox(dir: string, graph: NeatGraph, options: Exp
       await removeContainer(x, stub.name)
       await removeBuild(x, stub.image, id)
     }
-    const layer = path.join(scratch, 'trust')
-    await fs.mkdir(layer, { recursive: true })
-    await fs.copyFile(stub.caPath, path.join(layer, 'ca.pem'))
-    await fs.writeFile(path.join(layer, 'Dockerfile'), trustLayerDockerfile(image))
     const tag = `${image}-trust`
-    const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: limits.buildTimeoutMs })
-    if (built.code !== 0) {
+    if (!(await buildTrustLayer(x, { image, caPath: stub.caPath, dir: path.join(scratch, 'trust'), tag, id, timeoutMs: limits.buildTimeoutMs }))) {
       await dropStub()
       return null
     }

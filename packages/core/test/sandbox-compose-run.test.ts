@@ -114,7 +114,7 @@ describe('withComposeTopology', () => {
     expect(sent(cases)).toBe(`external hosts stubbed; ${note}`)
     const recon = await runReconOracles({ baseDir: dir, headDir: dir, baseGraph: graph, headGraph: graph, changedPaths: [] }, { exec })
     expect(recon['recon-errors']).toMatchObject({ status: 'unknown', reason: 'service-exited', detail: expect.stringContaining(note) })
-    expect(Object.values(recon).map(sent)).toEqual([note, note, note])
+    expect(Object.values(recon).map(sent)).toEqual([note, note, note, note])
   })
 
   it('sends replay traffic to the root service', async () => {

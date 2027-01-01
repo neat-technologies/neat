@@ -31,6 +31,8 @@ interface Options {
   file?: string
   leftMs?: number
   withheld?: boolean
+  /** Both sides name a fixture for an outside host, so each start gets a stub. */
+  stubbed?: boolean
   /** The error is a call's below the request, which answers 200: what it says, the port it calls, and whether a connection was made. */
   below?: { system: 'postgresql' | 'http'; says: string; port?: (route: string) => number; connects?: (route: string) => boolean }
 }
@@ -73,24 +75,36 @@ async function run(sides: { base: Side; head: Side }, opts: Options = {}) {
     dirs.push(at[side])
     await fs.writeFile(path.join(at[side], 'side'), side)
     await fs.writeFile(path.join(at[side], 'package.json'), JSON.stringify({ name: 'web', scripts: { start: 'node server.js' } }))
+    if (opts.stubbed) {
+      await fs.mkdir(path.join(at[side], '.neat'))
+      await fs.writeFile(path.join(at[side], '.neat', 'stubs.json'), JSON.stringify({ fixtures: [{ host: 'api.pay.test', method: 'GET', path: '/x', status: 200 }] }))
+    }
     if (opts.file) await fs.writeFile(path.join(at[side], opts.file), '')
   }
   const images = new Map<string, 'base' | 'head'>()
   const starts = { base: 0, head: 0 }
   const order: string[] = []
   let now: 'base' | 'head' = 'base'
+  let stubs = 0
   const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1, ...over })
   const exec: Exec = async (_cmd, args) => {
     const last = args[args.length - 1]!
+    if (args[0] === 'build' && args[args.indexOf('--tag') + 1]!.startsWith('neat-stub-')) return ok()
     if (args[0] === 'build') {
       const from = readFileSync(args[args.indexOf('--file') + 1]!, 'utf8').match(/^FROM (\S+)/m)?.[1]
       const side = images.get(from ?? '') ?? (readFileSync(path.join(last, 'side'), 'utf8') as 'base' | 'head')
       images.set(args[args.indexOf('--tag') + 1]!, side)
       return ok()
     }
-    if (args[0] === 'inspect') return ok({ stdout: 'true false\n' })
+    if (args[0] === 'image' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
+    if (args[0] === 'inspect') return ok({ stdout: args[2]!.includes('IPAddress') ? '172.20.0.5 \n' : args[2]!.includes('OOMKilled') ? 'true false\n' : 'true\n' })
     if (args[0] === 'cp') {
       writeFileSync(last, args[1]!.endsWith('truncated') ? '0' : spans(sides[now], starts[now], opts))
+      return ok()
+    }
+    if (args[0] === 'exec' && last === 'log') return ok({ stdout: `${JSON.stringify({ rows: [], truncated: false })}\n` })
+    if (args[0] === 'run' && args.includes('--detach') && args.some((a) => a.startsWith('neat-stub-'))) {
+      stubs++
       return ok()
     }
     if (args[0] === 'run' && args.includes('--detach') && !args.some((a) => a.startsWith('neat-sink-'))) {
@@ -113,7 +127,7 @@ async function run(sides: { base: Side; head: Side }, opts: Options = {}) {
   const deadline = opts.leftMs === undefined ? undefined : 1_000_000 + 20_000 + opts.leftMs
   const { evaluated } = await evaluateGateProviders(providers, { baseDir: at.base, headDir: at.head, baseGraph: graphs.base, headGraph: graphs.head, changedPaths: [] }, { ...(deadline !== undefined ? { deadline, now: () => 1_000_000, minStartMs: 0 } : {}) })
   const errors = evaluated.find((e) => e.condition.name === 'recon-errors')!
-  return { r: errors.condition, evidence: errors.evidence as { newErrors?: { route?: string }[]; unconfirmed?: { route?: string }[]; unreached?: { route?: string }[] }, order, evaluated }
+  return { r: errors.condition, evidence: errors.evidence as { newErrors?: { route?: string }[]; unconfirmed?: { route?: string }[]; unreached?: { route?: string }[] }, order, stubs, evaluated }
 }
 
 const once: Behaviour = (start) => (start === 1 ? 'error' : 'ok')
@@ -123,6 +137,13 @@ const NO_HOST = 'getaddrinfo ENOTFOUND other.internal'
 const OLD = { '/old': 'error' } as const
 
 describe('an error on one route that base raises on another (neat#2543)', () => {
+  it('stubs the outside hosts in the second run as in the first', async () => {
+    const { r, order, stubs } = await run({ base: { routes: { '/orders': 'ok', ...OLD } }, head: { routes: { '/orders': 'error', ...OLD } } }, { stubbed: true })
+    expect(r.status, r.detail).toBe('fail')
+    expect(order).toHaveLength(4)
+    expect(stubs).toBe(4)
+  })
+
   it.each<[string, Options]>([
     ['known by its service only', {}],
     ['named by a file that holds both routes', { file: 'server.js' }],

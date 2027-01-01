@@ -231,13 +231,13 @@ describe('the traffic', () => {
     it('leaves them out, so on their own they bring no Recon check into a run', async () => {
       const mixed = await setup(['ALL /hook', 'GET /orders'], ['ALL /hook', 'ALL /new', 'GET /orders'])
       expect(await paths(mixed)).toEqual(['/orders'])
-      expect(await joins(mixed)).toEqual([true, true, true])
+      expect(await joins(mixed)).toEqual([true, true, true, true])
       const alone = await setup(['ALL /hook'], ['ALL /hook'])
-      expect(await joins(alone)).toEqual([false, false, false])
+      expect(await joins(alone)).toEqual([false, false, false, false])
       await fs.mkdir(path.join(alone.baseDir, '.neat'))
       await fs.writeFile(path.join(alone.baseDir, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'home', request: { path: '/' } }] }))
       expect(await paths(alone)).toEqual(['/'])
-      expect(await joins(alone)).toEqual([true, true, true])
+      expect(await joins(alone)).toEqual([true, true, true, true])
     })
 
     it("so one that errors on both sides can't hide a declared route's new error", async () => {
