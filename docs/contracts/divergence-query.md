@@ -144,6 +144,14 @@ The five divergence types are not symmetric peers. `missing-extracted` is the he
 
 Static extraction now reaches route grain: the HTTP client↔route matcher mints a `file ──CALLS──▶ route` EXTRACTED edge whose target is a `RouteNode` at `(method, path-template)` grain (see [`static-extraction.md`](./static-extraction.md), ADR-119). Because that RouteNode is the same node an OBSERVED server-span edge lands on (issue #576), the `missing-observed` / `missing-extracted` pair compares a declared client↔route call against its observed twin at route grain — sharper than the service-grained comparison a host-only edge allows. This is the file-awareness §7 "shared grain" principle applied one level finer: same triple `(source, target, type)`, now with a route as the target. The five divergence types and their weighting (§5a) are unchanged — a route-grained edge is an ordinary EXTRACTED CALLS edge to the query; what changes is how precisely the target names the thing both sides are talking about.
 
+### 5c-1. A table is compared at the service (#2684)
+
+A SQL table is declared in one file and read from another: a Prisma schema names it, a query module holds the SQL, and production's call site may be a third file, or unknown. A query through a connection pool starts once the pool hands out a connection, so its span often carries no call site and its OBSERVED edge starts at the service. Compared file by file, one access is then two findings: `missing-observed` on the file and `missing-extracted` on the service.
+
+So when a service both declares a `sql-table` and is observed calling it, from whichever of its files or symbols, neither is reported. This is the rule a database `CONNECTS_TO` already follows (ADR-141). Only the comparison changes: the edges keep their own sources, and a table seen on one side only is still reported at the file or service its edge starts from.
+
+**The limit.** A file whose query never runs isn't reported while another part of the same service reads the same table.
+
 ### 5d. OBSERVED-only nodes are excluded from `missing-extracted` (ADR-125)
 
 `missing-extracted` fires when an OBSERVED edge has no EXTRACTED twin on the same `(source, target, type)`. That is the right signal for a CALLS-family edge whose target is a durably-declared artifact — a service, a route, a database — where a static twin *could* exist and its absence is the finding. It is the wrong signal when the **target node is OBSERVED-only by design**: a node that is minted from a span and has no static producer at all can never have an EXTRACTED twin, so flagging its edge as `missing-extracted` reports a gap that no code change could ever close — noise, not signal.
