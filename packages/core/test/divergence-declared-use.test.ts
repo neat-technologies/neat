@@ -223,6 +223,10 @@ describe("a provider's customer address (#2670)", () => {
     await uses('stripe')
     await code("module.exports = 'https://api.stripe.com/v1'\n")
     expect((await run(calls('files.stripe.com'))).about('frontier:files.stripe.com')).toEqual([])
+    // A host the provider keeps for itself is no customer's address.
+    await uses('auth0')
+    await code("module.exports = 'acme.eu.auth0.com'\n")
+    expect((await run(calls('cdn.auth0.com'))).about('frontier:cdn.auth0.com')).toEqual([])
   })
 })
 
