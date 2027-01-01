@@ -19,6 +19,8 @@ import { neatCommand } from './invocation.js'
 // The default daemon ports, for clients that word a daemon off them (#1975).
 export { NEAT_PORTS } from './ports.js'
 export { isLoopbackHost } from './loopback.js'
+export { localTokenFor } from './local-token.js'
+import { localTokenFor } from './local-token.js'
 
 // Which project a command means, and where its daemon is (ADR-273,
 // docs/contracts/project-identity.md §3–§4). One resolution for the CLI and the
@@ -302,7 +304,9 @@ export function resolveProjectTargetSync(opts: ResolveOptions = {}): ProjectTarg
   }
   const endpoint = `http://localhost:${daemon.record.ports.rest}`
   const id: ResolvedIdentity = { name: project.name, ...(project.projectId ? { projectId: project.projectId } : {}), binding: 'local', daemon: endpoint }
-  return { endpoint, source: project.source, project, line: bindingLine(id), notices, daemonProject: daemon.record.project }
+  // The local token for this machine's daemon, unless an operator token is set (local-token.ts).
+  const local = env.NEAT_AUTH_TOKEN ? undefined : localTokenFor(endpoint, env)
+  return { endpoint, ...(local ? { authToken: local } : {}), source: project.source, project, line: bindingLine(id), notices, daemonProject: daemon.record.project }
 }
 
 /** NEAT_LEGACY_ROUTING=1 restores the pre-ADR-273 resolution (project-identity.md §7). */

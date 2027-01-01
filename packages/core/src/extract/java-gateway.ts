@@ -17,6 +17,7 @@ import { resolveEnvVar } from './databases/shared.js'
 import { buildServiceHostIndex, ensureFileNode, snippet, toPosix } from './calls/shared.js'
 import { upsertRouteNode } from './route-node.js'
 import { declared } from './declare.js'
+import { authorityHost } from '../identity/host.js'
 import { closedSpans, lineAt } from './linear-scan.js'
 
 // Spring Cloud Gateway routes — config as a source. A gateway service declares
@@ -126,9 +127,10 @@ async function resolvePlaceholders(serviceDir: string, value: string): Promise<s
 }
 
 // `lb://name`, `http://host:port/x`, `ws://…` → host; null otherwise.
+// Credentials in the URI are never read as the host (identity/host.ts).
 function hostOf(uri: string): string | null {
-  const m = /^[a-z][a-z0-9+.-]*:\/\/([^/:?#]+)/i.exec(uri)
-  return m ? m[1]! : null
+  const m = /^[a-z][a-z0-9+.-]*:\/\//i.exec(uri)
+  return m ? (authorityHost(uri.slice(m[0].length))?.host ?? null) : null
 }
 
 /** The Spring Cloud Gateway routes one application.yml declares (default profile). */

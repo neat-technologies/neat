@@ -2,12 +2,14 @@ import path from 'node:path'
 import { infraId } from '@neat.is/types'
 import { goImportName, goQualifiedName, goStringValue, makeGoParser, parseGo, walkGo } from './go-ast.js'
 import { lineOf, snippet, toPosix, type ExternalEndpoint, type SourceFile } from './shared.js'
+import { authorityHost } from '../../identity/host.js'
 import type Parser from 'tree-sitter'
 
 // Redis URLs in source — `redis://host[:port]` or `rediss://...`. We only
 // catch literal strings; env-driven URLs go through the database parsers
 // (.env, ormconfig, etc.) and don't need a CALLS edge.
-const REDIS_URL_RE = /redis(?:s)?:\/\/(?:[^@'"`\s]+@)?([^:/'"`\s]+)(?::(\d+))?/g
+// The host is read by `authorityHost`, so a password in the URL is never taken for it.
+const REDIS_URL_RE = /redis(?:s)?:\/\/([^'"`\s]+)/g
 
 export function redisEndpointsFromFile(
   file: SourceFile,
@@ -18,8 +20,8 @@ export function redisEndpointsFromFile(
   REDIS_URL_RE.lastIndex = 0
   let m: RegExpExecArray | null
   while ((m = REDIS_URL_RE.exec(file.content)) !== null) {
-    const host = m[1]!
-    if (seen.has(host)) continue
+    const host = authorityHost(m[1]!)?.host
+    if (!host || seen.has(host)) continue
     seen.add(host)
     const line = lineOf(file.content, host)
     out.push({
