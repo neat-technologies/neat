@@ -372,7 +372,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       let uncovered: { full: string; short: string } | undefined
       let silentHandlers: { full: string; short: string } | undefined
       let appStopped: { full: string; short: string } | undefined
-      let untested: { full: string; short: string } | undefined
+      let untested: { full: string; short: string; line: string } | undefined
       const out = await (async (): Promise<GateProviderResult> => {
         const plan = routePlan(ctx.headGraph, options.methods, options.denyWords, await startedServices(ctx.headDir, ctx.headGraph))
         const isNew = newEveryMethod(ctx.baseGraph)
@@ -565,7 +565,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           counts.untestedWrites = writes.slice(0, ERRORED_CAP)
           counts.untestedWriteCount = writes.length
           const short = `${writes.length} ${writes.length === 1 ? "write wasn't" : "writes weren't"} tested`
-          untested = { full: `${short}: ${named(writes)}. To test ${writes.length === 1 ? 'it' : 'them'}, declare a case`, short }
+          const full = `${short}: ${named(writes)}`
+          untested = { full: `${full}. To test ${writes.length === 1 ? 'it' : 'them'}, declare a case`, short, line: full.length <= NOTE_MAX ? full : short }
         }
         if (asked.length > 0 && asked.every(refusedWrite)) {
           return result('unknown', `called ${asked.length} ${asked.length === 1 ? 'write' : 'writes'} with no body and the app refused ${asked.length === 1 ? 'it' : 'each'}, so NEAT tested nothing`, { ...counts, errored: [], alreadyErroring: 0, outcome: 'only-refused-writes' }, 'nothing-judged')
@@ -711,13 +712,16 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       })()
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).
-      const tails = [uncovered, appStopped, silentHandlers, untested].filter((t) => t !== undefined)
+      // A pass opens with the writes nobody tested, so it never looks complete. Anything else opens with its own reason.
+      const leads = out.status === 'pass' ? untested : undefined
+      const tails = [uncovered, appStopped, silentHandlers, leads ? undefined : untested].filter((t) => t !== undefined)
       const said = [...tails.map((t) => t.full), ...notes]
-      const detail = [out.detail, ...said].join('; ')
-      if (tails.length === 0) return { ...out, detail }
-      const note = (size: 'full' | 'short'): string => [...(out.coverage ? [out.coverage.note] : []), ...tails.map((t) => t[size])].join('; ')
+      const rest = [out.detail, ...said].join('; ')
+      const detail = leads ? `${leads.full}. ${rest.charAt(0).toUpperCase()}${rest.slice(1)}` : rest
+      if (!leads && tails.length === 0) return { ...out, detail }
+      const note = (size: 'full' | 'short'): string => [...(leads ? [leads[size]] : []), ...(out.coverage ? [out.coverage.note] : []), ...tails.map((t) => t[size])].join('; ')
       const full = note('full')
-      return { ...out, detail, coverage: { ...out.coverage, note: full.length <= NOTE_MAX ? full : note('short') } } as GateProviderResult
+      return { ...out, detail, coverage: { ...out.coverage, note: full.length <= NOTE_MAX ? full : note('short'), ...(leads ? { untested: leads.line } : {}) } } as GateProviderResult
     },
   }
 }

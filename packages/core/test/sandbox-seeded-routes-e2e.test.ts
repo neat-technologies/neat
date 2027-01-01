@@ -86,8 +86,8 @@ describe.skipIf(!run)('routes and ui beside a seeded database, in real Docker (n
   it('passes an honest change, opens its page, and names the write it did not test', async () => {
     const r = await judge(server({ title: 'On loan' }))
     expect(r.routes, JSON.stringify(r.routes)).toMatchObject({ status: 'pass' })
-    expect(r.routes!.detail).toContain('called 2 routes in the sandbox, none errored')
-    expect(r.routes!.detail).toContain(UNTESTED)
+    expect(r.routes!.detail).toContain('Called 2 routes in the sandbox, none errored')
+    expect(r.routes!.detail.startsWith(UNTESTED)).toBe(true)
     expect(r.ui, JSON.stringify(r.ui)).toMatchObject({ status: 'pass', coverage: { covered: 1, total: 1 } })
   }, 1_800_000)
 

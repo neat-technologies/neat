@@ -320,8 +320,8 @@ describe('the sandboxed routes provider', () => {
     it('are named beside a pass, in the detail and the coverage note', async () => {
       await startable()
       const r = await sandboxRoutesProvider({ exec: fakeDocker().exec }).run(ctx(routes))
-      expect(r).toMatchObject({ status: 'pass', coverage: { note: `${untested}: POST /loans, DELETE /loans/:id. To test them, declare a case` }, evidence: { called: 1, untestedWriteCount: 2 } })
-      expect(r.detail).toBe(`called 1 route in the sandbox, none errored; ${untested}: POST /loans, DELETE /loans/:id. To test them, declare a case`)
+      expect(r).toMatchObject({ status: 'pass', coverage: { note: `${untested}: POST /loans, DELETE /loans/:id. To test them, declare a case`, untested: `${untested}: POST /loans, DELETE /loans/:id` }, evidence: { called: 1, untestedWriteCount: 2 } })
+      expect(r.detail).toBe(`${untested}: POST /loans, DELETE /loans/:id. To test them, declare a case. Called 1 route in the sandbox, none errored`)
       expect(r.coverage).not.toHaveProperty('empty')
     })
     it('leave out one that a declared case or step sends', async () => {
