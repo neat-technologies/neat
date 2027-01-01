@@ -80,6 +80,8 @@ export interface CompatMatrix {
   dataClients?: Record<string, string | null>
   // HTTP data client -> what identifies one of its database calls (#2645).
   dataClientCalls?: Record<string, DataClientCall | string>
+  // Provider SDK -> the hosts it calls (#2670).
+  providerHosts?: Record<string, string[] | string>
   engineAliases?: EngineAlias[]
   dbNamespaceRules?: DbNamespaceRule[]
 }
@@ -258,6 +260,9 @@ function mergeMatrices(a: CompatMatrix, b: CompatMatrix): CompatMatrix {
     packageConflicts: [...(a.packageConflicts ?? []), ...(b.packageConflicts ?? [])],
     deprecatedApis: [...(a.deprecatedApis ?? []), ...(b.deprecatedApis ?? [])],
     flagStores: [...(a.flagStores ?? []), ...(b.flagStores ?? [])],
+    dataClients: { ...a.dataClients, ...b.dataClients },
+    dataClientCalls: { ...a.dataClientCalls, ...b.dataClientCalls },
+    providerHosts: { ...a.providerHosts, ...b.providerHosts },
     engineAliases: [...(a.engineAliases ?? []), ...(b.engineAliases ?? [])],
     dbNamespaceRules: [...(a.dbNamespaceRules ?? []), ...(b.dbNamespaceRules ?? [])],
   }
@@ -406,6 +411,23 @@ export function isDataApiCall(host: string, path: string | undefined): boolean {
     if (isClientDatabaseCall(c, host, path)) return true
   }
   return false
+}
+
+/** The engine a package is a client or driver of, canonical, whatever its language. Undefined for an ORM or any other package. */
+export function clientEngineOf(pkg: string): string | undefined {
+  // A Go module's major version is part of its path: `github.com/jackc/pgx/v5`.
+  const name = pkg.replace(/\/v\d+$/, '')
+  const engine = dataClientEngine(name) ?? compatPairs().find((p) => p.driver === name)?.engine
+  return engine ? canonicalEngine(engine) : undefined
+}
+
+/** Whether `host` belongs to the provider this SDK or data client calls (#2670). */
+export function packageOwnsHost(pkg: string, host: string): boolean {
+  const call = dataClientCall(pkg)
+  // The path is not on the graph: here the question is whose host it is, not which API was called.
+  if (call && isClientDatabaseCall({ ...call, paths: undefined }, host, undefined)) return true
+  const hosts = currentMatrix().providerHosts?.[pkg]
+  return Array.isArray(hosts) && hostUnder(host.toLowerCase(), hosts)
 }
 
 export function flagStoreProviders(): readonly FlagStoreProvider[] {

@@ -59,6 +59,7 @@ import {
 import { confidenceForEdge, nodeScope, serviceConnectsToEdges } from './traverse.js'
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
 import { detectConfigMismatches } from './config-drift.js'
+import { declaredUse, isStandInHost, type DeclaredUse } from './declared-use.js'
 import { computeSpecDivergences, type SpecCoverage } from './spec-divergences.js'
 
 export interface DivergenceQueryOpts {
@@ -312,6 +313,7 @@ const OBSERVABLE_EDGE_TYPES: ReadonlySet<EdgeTypeValue> = new Set([
 function detectMissingDivergences(
   graph: NeatGraph,
   bucket: EdgeBucket,
+  use: DeclaredUse,
 ): Divergence[] {
   const out: Divergence[] = []
 
@@ -333,7 +335,13 @@ function detectMissingDivergences(
     // unresolved span peers, not real entities we expect OBSERVED traffic
     // to. The coexistence contract is between EXTRACTED and OBSERVED on
     // real nodes; FRONTIER is unknown territory.
-    if (!nodeIsFrontier(graph, bucket.target) && !nodeIsServerAction(graph, bucket.target)) {
+    // A stand-in database whose engine production reached is the same database at the
+    // address the code didn't give (§5d-1).
+    if (
+      !nodeIsFrontier(graph, bucket.target) &&
+      !nodeIsServerAction(graph, bucket.target) &&
+      !use.standInReached(bucket.source, bucket.target)
+    ) {
       // ADR-066 §4 — weight by the EXTRACTED edge's graded confidence.
       // Substring/hostname-shape candidates already dropped at the precision
       // floor; what remains is structural or verified-call-site evidence.
@@ -393,7 +401,8 @@ function detectMissingDivergences(
     bucket.observed &&
     !bucket.extracted &&
     !nodeIsWebsocketChannel(graph, bucket.target) &&
-    !nodeIsPlatformWorkflow(graph, bucket.source)
+    !nodeIsPlatformWorkflow(graph, bucket.source) &&
+    !use.withoutAddress(bucket.source, bucket.target)
   ) {
     // ADR-066 §4 — cascade from the OBSERVED edge's graded confidence.
     // OBSERVED-led finding; the headline divergence type. A WebSocketChannelNode
@@ -401,7 +410,8 @@ function detectMissingDivergences(
     // OBSERVED-only CONNECTS_TO onto it is expected, not a missing-extracted
     // divergence — mirrors the CONTAINS exclusion above, keyed on target type.
     // No FrontierNode guard here, unlike missing-observed: production traffic
-    // to a peer the code never declared is exactly the finding this reports.
+    // to a peer the code never declared is exactly the finding this reports. What the
+    // code does declare, without an address, is not one (§5d-1, #2670).
     out.push({
       type: 'missing-extracted',
       source: bucket.source,
@@ -450,7 +460,8 @@ function detectHostMismatch(
   svc: ServiceNode,
 ): Divergence[] {
   const declaredHost = declaredHostFor(svc)
-  if (!declaredHost) return []
+  // A stand-in for an unresolved url is not an address to compare (§5d-1).
+  if (!declaredHost || isStandInHost(graph, declaredHost)) return []
   if (!hasExtractedConfiguredBy(graph, svcId)) return []
 
   const out: Divergence[] = []
@@ -1085,9 +1096,12 @@ const OBSERVED_FAILING_CONFIDENCE = 0.6
 // predominantly fail. Requires BOTH sides present (a declared intent to diverge
 // against, and observed traffic to measure) — an observed-only failing edge is
 // already a `missing-extracted` finding, and a declared-only edge has no observed
-// calls to fail, so neither is re-flagged here.
-function detectObservedFailingEdge(graph: NeatGraph, bucket: EdgeBucket): Divergence[] {
-  if (!bucket.extracted || !bucket.observed) return []
+// calls to fail, so neither is re-flagged here. A dependency the code declares without
+// an address (§5d-1) is declared intent too, and is no `missing-extracted` finding.
+function detectObservedFailingEdge(graph: NeatGraph, bucket: EdgeBucket, use: DeclaredUse): Divergence[] {
+  if (!bucket.observed) return []
+  const noAddress = !bucket.extracted && !nodeIsSymbol(graph, bucket.source) && use.withoutAddress(bucket.source, bucket.target)
+  if (!bucket.extracted && !noAddress) return []
   if (!OBSERVABLE_EDGE_TYPES.has(bucket.type)) return []
   // Only a live OBSERVED edge — a STALE twin (which rides the OBSERVED-format id
   // into `.observed`) is "went quiet", the stale-edges surface's business, not a
@@ -1120,7 +1134,9 @@ function detectObservedFailingEdge(graph: NeatGraph, bucket: EdgeBucket): Diverg
       ...(signal.lastError ? { lastError: signal.lastError } : {}),
       confidence: OBSERVED_FAILING_CONFIDENCE,
       reason:
-        `Code declares ${bucket.source} → ${bucket.target} (${bucket.type}) and production observes it, ` +
+        (noAddress
+          ? `Code uses ${bucket.target} from ${bucket.source} without giving its address (${bucket.type}) and production observes it, `
+          : `Code declares ${bucket.source} → ${bucket.target} (${bucket.type}) and production observes it, `) +
         `but ${errorCount}/${spanCount} observed calls fail (${pct}% error rate), so the declared dependency ` +
         `is predominantly failing. The declared intent (EXTRACTED) and the observed behaviour (OBSERVED) diverge.`,
       recommendation:
@@ -1474,9 +1490,10 @@ export function computeDivergences(
   // plus observed-failing (ADR-220) for a declared+observed edge whose observed
   // calls predominantly fail.
   const buckets = bucketEdges(graph)
+  const use = declaredUse(graph)
   for (const bucket of buckets.values()) {
-    for (const d of detectMissingDivergences(graph, bucket)) all.push(d)
-    for (const d of detectObservedFailingEdge(graph, bucket)) all.push(d)
+    for (const d of detectMissingDivergences(graph, bucket, use)) all.push(d)
+    for (const d of detectObservedFailingEdge(graph, bucket, use)) all.push(d)
   }
 
   // Pass 2 — per-service host + compat rules, and per-table column drift.
