@@ -386,6 +386,12 @@ describe("a provider's 5xx (recon-oracles.md section 3, neat#2670)", () => {
     }
   })
 
+  it('judges a refusal from the provider as before', async () => {
+    const errors = reconErrors(await run('not called'), await run(401))
+    expect(errors.status).toBe('fail')
+    expect(errors.evidence).not.toHaveProperty('providerErrors')
+  })
+
   it("still fails on the app's own 5xx that follows", async () => {
     const errors = reconErrors(await run('not called'), await run(503, 500))
     expect(errors.status).toBe('fail')
