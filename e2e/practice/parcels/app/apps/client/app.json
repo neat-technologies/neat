@@ -1,0 +1,9 @@
+{
+  "expo": {
+    "name": "Parcels",
+    "slug": "parcels",
+    "version": "1.0.0",
+    "platforms": ["web"],
+    "web": { "bundler": "metro", "output": "single" }
+  }
+}

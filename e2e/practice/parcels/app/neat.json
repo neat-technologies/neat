@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "app": {
+    "port": 3000,
+    "ready": { "path": "/api/health", "timeoutSeconds": 120 },
+    "env": { "DATABASE_URL": "postgres://neat:neat@postgres:5432/neat" }
+  },
+  "cases": [
+    {
+      "name": "list the parcels",
+      "request": { "method": "GET", "path": "/api/parcels" },
+      "expect": { "status": 200, "bodyContains": "PX-100" }
+    },
+    {
+      "name": "move a parcel",
+      "request": { "method": "POST", "path": "/api/parcels/1/status", "body": { "status": "out for delivery" } },
+      "expect": { "status": 202 },
+      "rows": [{ "table": "messages", "exactly": 1 }]
+    }
+  ],
+  "recon": { "testData": { "database": "seeded", "seed": "db/seed.sql" } }
+}
