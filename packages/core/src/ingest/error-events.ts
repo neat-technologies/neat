@@ -22,6 +22,9 @@ import {
 import {
   type CallSite,
   callSiteFromSpan,
+  callSiteIsBuildOutput,
+  isBuildOutputPath,
+  routeFallbackCallSite,
   landObservedSymbol,
   reconcileObservedRelPath,
   relPathForRuntimeFile,
@@ -282,7 +285,8 @@ export function stacktraceCallSite(
   const frame = deepestApplicationFrame(span.exception?.stacktrace)
   if (!frame) return null
   const relPath = relPathForRuntimeFile(frame.file, serviceNode, scanPath)
-  if (!relPath) return null
+  // A frame in a build chunk names no source file (neat#2674).
+  if (!relPath || isBuildOutputPath(relPath)) return null
   return { relPath, line: frame.line, ...(frame.fn ? { fn: frame.fn } : {}) }
 }
 
@@ -329,6 +333,13 @@ export function incidentLocus(
   if (callSite) {
     const landed = landIncidentCallSite(span, callSite, true, graph)
     if (landed) return landed
+  } else if (graph && callSiteIsBuildOutput(span, serviceNode, scanPath)) {
+    // The failure surfaced in a build chunk: the route's source file, when the trace names one (neat#2674).
+    const route = routeFallbackCallSite(graph, span)
+    if (route) {
+      const landed = landIncidentCallSite(span, route, false, graph)
+      if (landed) return landed
+    }
   } else {
     const recovered = stacktraceCallSite(span, serviceNode, scanPath)
     if (recovered) {

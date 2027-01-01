@@ -24,6 +24,9 @@ import {
   codeLinenoOf,
 } from '../otel-code-attrs.js'
 import { addRuntimePlane, makeObservedEdgeId } from './edges.js'
+import { findRouteNodeByHttpRoute, nextApiRouteTemplate } from './route.js'
+import { traceRouteHints } from '../trace-routes.js'
+import { isBuildOutputPath } from '../build-output.js'
 
 // Call-site capture (file-awareness.md §4): code.* to a service-relative file,
 // source maps, and the observed FileNode/SymbolNode an edge originates from.
@@ -131,7 +134,13 @@ export interface CallSite {
   // (file-awareness.md §4). Surfaces as FileNode.originalPath. Absent when the
   // captured frame was already source-grained.
   originalRelPath?: string
+  // The span named only a build chunk, and this is the source file of the route the request was serving: the
+  // nearest real file, not the exact one (neat#2674).
+  approximate?: true
 }
+
+export { isBuildOutputPath } from '../build-output.js'
+
 
 // dist→src source-map resolution (file-awareness.md §4). A runtime call site in
 // a compiled `dist/...js` is resolved through a disk-adjacent `.map` to the
@@ -210,6 +219,45 @@ export function hasAdjacentSourceMap(absFilepath: string): boolean {
 // no `code.filepath` (SERVER spans, un-instrumented peers, callee side) so the
 // caller falls back to a service-level edge.
 export function callSiteFromSpan(
+  span: ParsedSpan,
+  serviceNode?: ServiceNode,
+  scanPath?: string,
+): CallSite | null {
+  const raw = rawCallSiteFromSpan(span, serviceNode, scanPath)
+  return raw && isBuildOutputPath(raw.relPath) ? null : raw
+}
+
+/** Whether the span's call site named only a build chunk, which callSiteFromSpan leaves out (neat#2674). */
+export function callSiteIsBuildOutput(span: ParsedSpan, serviceNode?: ServiceNode, scanPath?: string): boolean {
+  const raw = rawCallSiteFromSpan(span, serviceNode, scanPath)
+  return raw !== null && isBuildOutputPath(raw.relPath)
+}
+
+
+/**
+ * The source file of the route a span's request was serving, for a span whose call site named only a build chunk
+ * (neat#2674), marked approximate. Only a route the graph has, with a source file the extractor minted; otherwise
+ * null, and the call stays at service level.
+ */
+export function routeFallbackCallSite(graph: NeatGraph, span: ParsedSpan): CallSite | null {
+  for (const h of traceRouteHints(span.traceId)) {
+    if (h.service !== span.service) continue
+    const template =
+      nextApiRouteTemplate({ name: h.name ?? '', attributes: h.nextSpanName ? { 'next.span_name': h.nextSpanName } : {} } as unknown as ParsedSpan) ??
+      h.httpRoute
+    if (!template) continue
+    const routeId = findRouteNodeByHttpRoute(graph, span.service, h.httpMethod, template)
+    if (!routeId) continue
+    const route = graph.getNodeAttributes(routeId) as { service?: string; path?: string; line?: number }
+    if (!route.path || !route.service || isBuildOutputPath(route.path)) continue
+    const file = graph.hasNode(fileId(route.service, route.path)) ? (graph.getNodeAttributes(fileId(route.service, route.path)) as FileNode) : undefined
+    if (!file || file.discoveredVia === 'otel') continue
+    return { relPath: route.path, ...(route.line !== undefined ? { line: route.line } : {}), approximate: true }
+  }
+  return null
+}
+
+function rawCallSiteFromSpan(
   span: ParsedSpan,
   serviceNode?: ServiceNode,
   scanPath?: string,

@@ -63,6 +63,12 @@ Ingest reads the call site through both OpenTelemetry attribute generations — 
 
 Ingest joins the runtime path against the service root, resolving `dist/...js` through the file's source map to the original `src/...ts` where applicable, to land the edge on a `FileNode`. The raw dist path is preserved as `code.original_filepath` for diagnostic. The injected template is version-stamped so a re-run upgrades an existing install onto the current layered mechanism.
 
+**A call site in a build chunk (neat#2674).** A path that exists only in a framework's build output, left after source-map resolution (Next.js's `.next/`, such as `.next/server/chunks/ssr/_1kzb70-l7o_mw._.js`, and Vercel's `.vercel/output/`), names no source file. It is never a `FileNode`, never an evidence file and never a mismatch, but the call or failure is still recorded:
+- When the trace names the route it was serving, the call lands on that route's source file (`RouteNode.path`, a file the extractor minted), with evidence `approximate: true, reason: 'build-chunk'`. The route can come from a server span's `http.route` or from Next.js's "executing api route" span. The receiver notes it as a request is parsed (`trace-routes.ts`), because those spans usually arrive after the calls made inside them.
+- Otherwise the call stays at service level, as a span without a call site does.
+- An incident follows the same rule, and a stacktrace frame in a chunk is never taken as its locus. An incident recorded against a chunk earlier reads as its service's.
+- A snapshot written before this drops the chunk file nodes ingest made when it loads. Their edges move to the owning service, merged into its own edge of the same kind (counts added, the earliest first sighting and the latest last one kept), so nothing seen is lost.
+
 On main, the raw dist path is kept on the FileNode as `originalPath`, not as a `code.original_filepath` attribute (`packages/core/src/ingest/call-site.ts:341`, `packages/types/src/nodes.ts:346`).
 
 A NEAT-emitted span without `code.*` is a capture-mechanism bug; ingest surfaces it via a loud audit for diagnostic.
