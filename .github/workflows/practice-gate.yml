@@ -24,6 +24,7 @@ on:
       - e2e/practice/**
       - packages/core/src/sandbox/**
       - .github/workflows/practice-gate.yml
+      - scripts/practice-gate-skip*.mjs
 
 permissions:
   contents: read

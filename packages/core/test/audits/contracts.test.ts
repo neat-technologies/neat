@@ -7908,7 +7908,7 @@ describe('Publish system contract (ADR-052)', () => {
     }
     expect(job(img, 'manifest')).toMatch(/Container auth smoke/)
     // npm can't take a version back, so the image is checked before npm gets anything (#2514).
-    expect(job(yml, 'publish')).toMatch(/needs:\s*image_build/)
+    expect(job(yml, 'publish')).toMatch(/needs:\s*\[image_build, practice_gate\]/)
     expect(job(yml, 'image')).toMatch(/needs:\s*publish/)
     expect(job(yml, 'release')).toMatch(/needs:\s*image/)
     expect(job(yml, 'release')).toMatch(/gh release create/)
