@@ -171,6 +171,10 @@ What a service uses is read from its own manifest (`ServiceNode.dependencies`, p
 
 - **A database.** `missing-extracted` on a `DatabaseNode` is not reported when the service has a client for that engine and the code gives no address for that engine. Which package is a client of which engine is data: `dataClients` and the driver `pairs` in `compat.json`. A Prisma schema, Drizzle config or Knex config that names the engine counts the same way.
 - **A provider.** `missing-extracted` on a `FrontierNode` is not reported when the service depends on an SDK that owns that host. Which SDK owns which hosts is data: `providerHosts` and `dataClientCalls` in `compat.json`, matched on whole host labels.
+- **A provider that gives each customer an address of its own** (`abcdefgh.supabase.co`, `acme.eu.auth0.com`). The code may say which one. When any code in the project names such an address of the provider, production calling another one is reported, from whichever service it calls: one part of the system says where the provider is, and another part went elsewhere. It is silent when the code names no address of that provider, and when production calls one the code names. Which domains give each customer an address, and which hosts an SDK derives from it, is data: `tenantHosts` in `compat.json`.
+  - Extraction records the addresses on the file that names them (`FileNode.providerHosts`). Only a whole string literal counts, or a URL's literal start. A test file, a link in a page, and the fallback beside an environment variable (`process.env.URL ?? 'https://…'`) don't count: the last says the address comes from the environment.
+  - Only the host is kept, never the rest of a connection string.
+  - A client the code builds on such an address and the host production called are one provider under two nodes, so `missing-observed` isn't reported on the first once the same service called the second.
 - **A stand-in host is not an address.** When a schema or config names an engine but its url is an unresolved environment variable, extraction keys the database on a stand-in such as `postgresql-prisma`. No rule reads that as an address the code gave: `host-mismatch` never compares it with a real host, and `missing-observed` isn't reported on it once production reaches a database of that engine from the same service. Before that, `missing-observed` stands.
 
 **What is still reported:**
@@ -178,9 +182,10 @@ What a service uses is read from its own manifest (`ServiceNode.dependencies`, p
 - a database whose engine the service has no client for;
 - a host no SDK of the service owns, known provider or not (the withdrawn #981 stands: an undeclared peer is the finding);
 - a database at a different address from the one the code gives for that engine;
+- a provider's customer address other than the ones the code names;
 - a client that is only a development dependency, which production isn't expected to use.
 
-**The limit.** When the address isn't in the code, a service pointed at the wrong database of the right engine looks the same as one pointed at the right one. NEAT can't tell them apart from the code, so it doesn't claim to.
+**The limit.** When the address isn't in the code, a service pointed at the wrong database of the right engine looks the same as one pointed at the right one. NEAT can't tell them apart from the code, so it doesn't claim to. The same holds where the host doesn't say which customer is called: Neon's HTTP driver calls `api.<region>.aws.neon.tech` for every project in a region, so two projects in one region look the same and two regions don't.
 
 **When such a call fails.** An outage is not a disagreement between the code and production (recon-oracles.md), so an undeclared address adds no finding to the edge locus of §5g, which still needs both provenances. The failure is in the incident store, where `investigate` and the incident card read it. An incident with no `missing-extracted` to ride is read by the incident locus of §5g, as it already is for a call made from a named function.
 
