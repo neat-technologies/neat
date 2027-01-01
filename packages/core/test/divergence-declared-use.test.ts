@@ -52,7 +52,7 @@ async function run({ edit = (x) => x, scan = shop, phase = 'healthy', requests =
   const incidents = await readErrorEvents(errorsPath)
   const found = computeDivergences(graph, { incidents }).divergences
   const about = (target: string) => found.filter((d) => d.target === target).map((d) => d.type)
-  return { graph, found, observed, about }
+  return { graph, found, observed, about, incidents }
 }
 
 describe('a database or provider the code uses without giving its address (#2670)', () => {
@@ -114,17 +114,17 @@ describe('a database or provider the code uses without giving its address (#2670
     expect(about(SIGN_IN)).toEqual(['missing-extracted'])
   })
 
-  it('reports the database as failing when most of its calls fail', async () => {
-    const { found, observed, about } = await run({ phase: 'database-down', requests: 6 })
+  it('leaves an outage to the incidents, which still carry it', async () => {
+    const { incidents, observed, about } = await run({ phase: 'database-down', requests: 6 })
     expect(observed).toContain(DB)
-    expect(about(DB)).toEqual(['observed-failing'])
-    expect(found.find((d) => d.target === DB)).toMatchObject({
-      source: 'service:shop',
-      failureKind: 'error-rate',
-      reason: expect.stringContaining(`Code uses ${DB} from service:shop without giving its address`),
-    })
-    // Healthy traffic of the same size is no finding.
-    expect((await run({ requests: 6 })).about(DB)).toEqual([])
+    expect(about(DB)).toEqual([])
+    expect(incidents.some((i) => i.dependencyNode === DB && i.affectedNode === 'symbol:shop:lib/db.js#exports.listOrders')).toBe(true)
+  })
+
+  it('reports a provider answering 5xx at the call site', async () => {
+    const { found, about } = await run({ edit: (x) => x.replace(/("http\.response\.status_code","value":\{"intValue":)401/g, '$1503') })
+    expect(about(SIGN_IN)).toEqual([])
+    expect(found.filter((d) => d.type === 'observed-failing')).toEqual([expect.objectContaining({ source: 'file:shop:server.js', failureKind: 'server-error' })])
   })
 })
 

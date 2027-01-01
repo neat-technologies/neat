@@ -1096,12 +1096,9 @@ const OBSERVED_FAILING_CONFIDENCE = 0.6
 // predominantly fail. Requires BOTH sides present (a declared intent to diverge
 // against, and observed traffic to measure) — an observed-only failing edge is
 // already a `missing-extracted` finding, and a declared-only edge has no observed
-// calls to fail, so neither is re-flagged here. A dependency the code declares without
-// an address (§5d-1) is declared intent too, and is no `missing-extracted` finding.
-function detectObservedFailingEdge(graph: NeatGraph, bucket: EdgeBucket, use: DeclaredUse): Divergence[] {
-  if (!bucket.observed) return []
-  const noAddress = !bucket.extracted && !nodeIsSymbol(graph, bucket.source) && use.withoutAddress(bucket.source, bucket.target)
-  if (!bucket.extracted && !noAddress) return []
+// calls to fail, so neither is re-flagged here.
+function detectObservedFailingEdge(graph: NeatGraph, bucket: EdgeBucket): Divergence[] {
+  if (!bucket.extracted || !bucket.observed) return []
   if (!OBSERVABLE_EDGE_TYPES.has(bucket.type)) return []
   // Only a live OBSERVED edge — a STALE twin (which rides the OBSERVED-format id
   // into `.observed`) is "went quiet", the stale-edges surface's business, not a
@@ -1134,9 +1131,7 @@ function detectObservedFailingEdge(graph: NeatGraph, bucket: EdgeBucket, use: De
       ...(signal.lastError ? { lastError: signal.lastError } : {}),
       confidence: OBSERVED_FAILING_CONFIDENCE,
       reason:
-        (noAddress
-          ? `Code uses ${bucket.target} from ${bucket.source} without giving its address (${bucket.type}) and production observes it, `
-          : `Code declares ${bucket.source} → ${bucket.target} (${bucket.type}) and production observes it, `) +
+        `Code declares ${bucket.source} → ${bucket.target} (${bucket.type}) and production observes it, ` +
         `but ${errorCount}/${spanCount} observed calls fail (${pct}% error rate), so the declared dependency ` +
         `is predominantly failing. The declared intent (EXTRACTED) and the observed behaviour (OBSERVED) diverge.`,
       recommendation:
@@ -1493,7 +1488,7 @@ export function computeDivergences(
   const use = declaredUse(graph)
   for (const bucket of buckets.values()) {
     for (const d of detectMissingDivergences(graph, bucket, use)) all.push(d)
-    for (const d of detectObservedFailingEdge(graph, bucket, use)) all.push(d)
+    for (const d of detectObservedFailingEdge(graph, bucket)) all.push(d)
   }
 
   // Pass 2 — per-service host + compat rules, and per-table column drift.
