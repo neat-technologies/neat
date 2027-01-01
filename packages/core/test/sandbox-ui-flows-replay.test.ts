@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { UiFlowRecording } from '@neat.is/types'
 // @ts-expect-error: the driver is a static .mjs asset with no types (recon-ui.md section 2)
 import { replayFlow } from '../ui-driver/driver.mjs'
+import { makeGraph } from '../src/graph.js'
 import { parseUiDriverOutput } from '../src/sandbox/ui-driver.js'
 import { readUiFlowRecordings, runUiReplay, UI_FLOWS_DIR } from '../src/sandbox/ui-replay-run.js'
 import type { UiDriver, UiReplayDriverPlan } from '../src/sandbox/ui-run.js'
@@ -147,7 +148,7 @@ async function sides(base: Record<string, unknown>, head: Record<string, unknown
   await fs.rename(b, bd)
   await fs.rename(h, hd)
   dirs.push(bd, hd)
-  return { baseDir: bd, headDir: hd }
+  return { baseDir: bd, headDir: hd, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] }
 }
 
 describe('runUiReplay (recon-ui-flows.md §4a)', () => {

@@ -135,6 +135,23 @@ describe('edges of the rule', () => {
     expect(refs(s.skipped)).toEqual(['step:data'])
   })
 
+  it('a deleted file reaches its dependents through base, since head has no node for it', async () => {
+    const before = path.join(dir, 'shop-before')
+    const after = path.join(dir, 'shop-after')
+    for (const d of [before, after]) {
+      await fs.cp(shop, d, { recursive: true })
+      const index = path.join(d, 'service-a', 'index.js')
+      await fs.writeFile(index, `require('./helper')\n${await fs.readFile(index, 'utf8')}`)
+    }
+    await fs.writeFile(path.join(before, 'service-a', 'helper.js'), 'module.exports = {}\n')
+    const [b, h] = [new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }), new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })] as [NeatGraph, NeatGraph]
+    await extractFromDirectory(b, before)
+    await extractFromDirectory(h, after)
+    const s = selectFlows(input({ changedPaths: ['service-a/helper.js'], baseGraph: b, headGraph: h, baseDir: before, headDir: after, liveGraph: undefined }))
+    expect(s.selected).toContainEqual({ ref: 'step:data', reason: 'route handler in the change radius' })
+    expect(refs(s.skipped)).toEqual(['step:query'])
+  })
+
   it('reaches a dependent past depth 10', () => {
     const g = stat.copy() as NeatGraph
     // A chain of 12 imports ending at service-a's handler: lib0 <- lib1 <- ... <- index.js.

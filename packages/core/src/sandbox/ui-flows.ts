@@ -250,11 +250,6 @@ export function uiSelectionFlows(recordings: readonly UiFlowRecording[]): Select
   }))
 }
 
-/** The recording names a selection picked, from its refs. */
-export function selectedUiFlowNames(selectedRefs: readonly string[]): Set<string> {
-  return new Set(selectedRefs.filter((r) => r.startsWith(UI_FLOW_REF_PREFIX)).map((r) => r.slice(UI_FLOW_REF_PREFIX.length)))
-}
-
 const GET_PAGE = /^GET$/i
 
 /**
