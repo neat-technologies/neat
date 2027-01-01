@@ -8,6 +8,7 @@ import { runInit } from '../src/cli.js'
 import { extractFromDirectory } from '../src/extract.js'
 import type { NeatGraph } from '../src/graph.js'
 import { setIndexLookup } from '../src/installers/index.js'
+import { NEXT_INSTRUMENTATION_TS, OTEL_INIT_CJS } from '../src/installers/templates.js'
 
 // #2663: GET /instrumentation answers from what the installer wrote. Each case
 // runs the real `neat init --apply` and asks the route before and after.
@@ -194,6 +195,41 @@ describe('what does and does not count as wired', () => {
   it("a start the planner can't place is can't tell", async () => {
     await write({ 'package.json': node('api', { scripts: { start: 'node migrate.js && node server.js' } }), 'server.js': SERVER })
     expect((await ask()).services.map((s) => s.wired)).toEqual([null])
+  })
+
+  it("a wired script beside a container start NEAT can't place is can't tell", async () => {
+    await write(SHAPES['a plain Node service']!)
+    await init()
+    expect((await ask()).engaged).toBe(true)
+    await write({ Dockerfile: 'FROM node:20\nWORKDIR /app\nCOPY . .\nCMD node migrate.js && node server.js\n' })
+    const res = await ask()
+    expect(res.engaged).toBe(null)
+    expect(res.services[0]!.reason).toContain('Dockerfile')
+  })
+
+  it("a start that loads a package the manifest doesn't declare is can't tell", async () => {
+    await write({
+      'package.json': node('api', { scripts: { start: 'node --require @neat.is/otel-node/register server.js' } }),
+      'server.js': SERVER,
+    })
+    expect((await ask()).services.map((s) => s.wired)).toEqual([null])
+  })
+
+  it("a Next.js app whose hook is in stays wired when only next.config's list is short", async () => {
+    await write(SHAPES['a Next.js app']!)
+    await init()
+    await write({ 'next.config.mjs': SHAPES['a Next.js app']!['next.config.mjs']! })
+    expect((await ask()).engaged).toBe(true)
+  })
+
+  it("a generated file that only imports the SDK's, or sits in another package, doesn't count", async () => {
+    await write({
+      ...SHAPES['a plain Node service'],
+      'instrumentation.ts': NEXT_INSTRUMENTATION_TS,
+      'tools/package.json': { name: 'tools' },
+      'tools/otel-init.cjs': OTEL_INIT_CJS,
+    })
+    expect((await ask()).services.find((s) => s.service === 'api')?.wired).toBe(false)
   })
 
   it("one service that can't be told keeps the project at can't tell", async () => {
