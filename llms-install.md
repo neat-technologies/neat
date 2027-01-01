@@ -46,7 +46,7 @@ NEAT keeps a live semantic graph of the user's software system, static code fuse
 
    If the CLI was installed globally, `"command": "neat-mcp"` (no `args`) is equivalent.
 
-4. **Verify.** Ask the server for something small, call `get_dependencies` or `semantic_search`. A connection error means the daemon from step 2 isn't running; start it again before continuing.
+4. **Verify.** Ask the server for something small, call `query` (`op: "dependencies"`) or `query` (`op: "search"`). A connection error means the daemon from step 2 isn't running; start it again before continuing.
 
 ## Notes
 
