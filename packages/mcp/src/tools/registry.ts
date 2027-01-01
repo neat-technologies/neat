@@ -6,7 +6,7 @@
 
 import { z } from 'zod'
 import type { ToolCallback } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { MCPToolName } from '@neat.is/types'
+import type { MCPToolName, QueryOpName } from '@neat.is/types'
 import type { HttpClient } from '../client.js'
 import type { ConnectorDeps } from '../connectors.js'
 import type { ReconToolDeps } from './recon-deps.js'
@@ -58,3 +58,47 @@ export const projectField = z
   .describe(
     'Project name when the core hosts more than one (set NEAT_PROJECTS=...). Omit to use the default project.',
   )
+
+// One op of the `query` tool (mcp-tools.md, the one query tool): a read of the graph that was its own tool
+// before the tool set shrank. It keeps the old tool's name, description, schema and handler, so `query` with
+// this op answers exactly as the old tool did, and the old name keeps answering through it (tool-aliases.ts).
+export { QUERY_OP_NAMES, type QueryOpName } from '@neat.is/types'
+
+/** An old tool name and the tool that answers it now (tool-aliases.ts holds the table). */
+export interface ToolAlias {
+  /** The old name. Never a name in MCP_TOOL_NAMES: an alias only exists for a tool that was removed. */
+  from: string
+  /** The tool that answers it now. */
+  to: MCPToolName
+  /** The old tool's input schema, so a call written for it still validates. */
+  schema: z.ZodRawShape
+  /** The old tool's description, shown only when the old names are listed. */
+  description: string
+  /** Turns the old call's arguments into the new tool's. */
+  args: (input: Record<string, unknown>) => Record<string, unknown>
+  /** How the new call reads, for the note: `query` with `op: "dependents"`. */
+  says: string
+}
+
+export interface QueryOpDef {
+  op: QueryOpName
+  /** The old tool's name, which still answers (tool-aliases.ts). */
+  name: string
+  description: string
+  schema: z.ZodRawShape
+  build: (ctx: ToolContext) => ToolCallback<z.ZodRawShape>
+}
+
+export function defineOp<Args extends z.ZodRawShape>(def: {
+  op: QueryOpName
+  name: string
+  description: string
+  schema: Args
+  build: (ctx: ToolContext) => ToolCallback<Args>
+}): QueryOpDef {
+  return def as unknown as QueryOpDef
+}
+
+export function isQueryOp(def: ToolDef | QueryOpDef): def is QueryOpDef {
+  return 'op' in def
+}

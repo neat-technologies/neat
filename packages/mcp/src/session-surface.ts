@@ -35,19 +35,8 @@ export const TOOL_GROUPS = {
 // to the manifest must be placed in a family here.
 export const TOOL_FAMILIES = {
   investigation: ['get_root_cause', 'get_incident_history', 'get_incident_card', 'investigate'],
-  navigation: [
-    'ask',
-    'get_blast_radius',
-    'get_dependencies',
-    'get_observed_dependencies',
-    'expand',
-    'relate',
-    'semantic_search',
-    'list_nodes',
-    'get_graph_diff',
-    'get_recent_stale_edges',
-    'get_divergences',
-  ],
+  // A question in plain words, and an exact read by op (tools/query.ts), which took over fourteen reads.
+  navigation: ['ask', 'query'],
   // One policy tool (ADR-297 decision 8): check_policies also reads the authored set.
   policy: ['check_policies'],
   security: ['get_reachable_cves', 'is_reachable', 'scan_diff', 'security_fix_plan'],
@@ -59,12 +48,12 @@ export const TOOL_FAMILIES = {
   recon: ['recon_run', 'recon_status', 'recon_suite_get', 'recon_suite_propose', 'recon_suite_configure', 'recon_evidence', 'recon_cases_propose', 'recon_explore_start', 'recon_explore_http', 'recon_explore_end'],
   // Opt-in operational reads (#1694): left out of DEFAULT_FAMILIES, so an agent
   // opts in with NEAT_MCP_TOOLS=...,ops (or =all) and the default surface stays flat.
-  ops: ['get_logs', 'get_changes', 'graph_trust', 'get_incident_lead', 'get_edges', 'connector_health'],
+  ops: ['get_logs', 'get_incident_lead', 'connector_health'],
   // Opt-in agent-session tools (ADR-287): read which sessions touched a file, and
   // submit this agent's own session. Left out of DEFAULT_FAMILIES like `ops`, so a
   // session that records (NEAT_RECORD_SESSIONS) opts the tools in with
   // NEAT_MCP_TOOLS=...,sessions (or =all) and the default surface stays flat.
-  sessions: ['get_file_sessions', 'submit_session'],
+  sessions: ['submit_session'],
   extend: TOOL_GROUPS.extend,
   connectors: TOOL_GROUPS.connectors,
 } as const satisfies Record<string, readonly MCPToolName[]>
