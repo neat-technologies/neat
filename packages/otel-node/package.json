@@ -52,12 +52,14 @@
     }
   },
   "files": [
+    "THIRD-PARTY-NOTICES.txt",
     "copies.cjs",
     "dist",
     "next.cjs",
     "next.d.cts",
     "next.d.ts",
     "next.mjs",
+    "register-lean.cjs",
     "register.cjs",
     "register.d.cts",
     "register.d.ts",

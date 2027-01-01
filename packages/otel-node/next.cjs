@@ -88,7 +88,8 @@ function registerNeat(options) {
     console.warn(`[neat] tracing not started: another OpenTelemetry tracer is already running in this process (${other}). Point its exporter at NEAT instead (OTEL_EXPORTER_OTLP_TRACES_ENDPOINT).`)
     return
   }
-  require('./register.cjs')
+  // The lean start: one bundled file with the same SDK behaviour, for a fast cold start (neat#2687).
+  require('./register-lean.cjs')
   registerEsmHook(globalThis)
 }
 
