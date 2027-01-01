@@ -72,14 +72,23 @@ export function exporterProcessorsFromEnv(req: OtelRequire, env: Env = process.e
   const Batch = pickCtor(trace, 'BatchSpanProcessor')
   const Simple = pickCtor(trace, 'SimpleSpanProcessor')
   const out: SpanProcessorLike[] = []
-  const batch = (exporter: unknown) =>
-    new Batch({
+  const batch = (exporter: unknown): SpanProcessorLike => {
+    const processor = new Batch({
       exporter,
       maxQueueSize: nonNegative(env.OTEL_BSP_MAX_QUEUE_SIZE),
       scheduledDelayMillis: nonNegative(env.OTEL_BSP_SCHEDULE_DELAY),
       exportTimeoutMillis: nonNegative(env.OTEL_BSP_EXPORT_TIMEOUT),
       maxExportBatchSize: nonNegative(env.OTEL_BSP_MAX_EXPORT_BATCH_SIZE),
     }) as SpanProcessorLike
+    // The batch processor's own forceFlush doesn't wait for a batch its timer
+    // already handed to the exporter; the exporter's does (#2665).
+    const flushQueue = processor.forceFlush.bind(processor)
+    const sending = exporter as { forceFlush?: () => Promise<void> }
+    processor.forceFlush = async () => {
+      await Promise.all([flushQueue(), sending.forceFlush?.()])
+    }
+    return processor
+  }
   for (const name of traceExporterNames(env)) {
     if (name === 'otlp') {
       const protocol = otlpProtocol(env)
