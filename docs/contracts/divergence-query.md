@@ -162,6 +162,27 @@ On main, the three cases listed below are all applied (`packages/core/src/diverg
 
 All three are **signal-preserving, not signal-hiding**: there is no static edge that *should* exist (or the comparison belongs at a grain this pass does not yet cover), so suppressing the finding removes a false positive without hiding a real gap. Adding a future OBSERVED-only node type — or wiring symbol-grain divergence — is the moment to revisit these exclusions; the allowlist stays deliberate.
 
+### 5d-1. What the code can't tell is not a divergence (#2670)
+
+Every rule above compares a declared fact with an observed one. An address read from the environment, or held inside a provider's SDK, is not a declared fact: the code says the service uses the database or the provider, and not where it is. Production then supplies the address. That completes what the code said and contradicts nothing, so no divergence is reported. The OBSERVED edge stays in the graph, where every other query reads it.
+
+What a service uses is read from its own manifest (`ServiceNode.dependencies`, production dependencies only), and from the manifests of the workspace packages it depends on.
+
+- **A database.** `missing-extracted` on a `DatabaseNode` is not reported when the service has a client for that engine and the code gives no address for that engine. Which package is a client of which engine is data: `dataClients` and the driver `pairs` in `compat.json`. A Prisma schema, Drizzle config or Knex config that names the engine counts the same way.
+- **A provider.** `missing-extracted` on a `FrontierNode` is not reported when the service depends on an SDK that owns that host. Which SDK owns which hosts is data: `providerHosts` and `dataClientCalls` in `compat.json`, matched on whole host labels.
+- **A stand-in host is not an address.** When a schema or config names an engine but its url is an unresolved environment variable, extraction keys the database on a stand-in such as `postgresql-prisma`. No rule reads that as an address the code gave: `host-mismatch` never compares it with a real host, and `missing-observed` isn't reported on it once production reaches a database of that engine from the same service. Before that, `missing-observed` stands.
+
+**What is still reported:**
+
+- a database whose engine the service has no client for;
+- a host no SDK of the service owns, known provider or not (the withdrawn #981 stands: an undeclared peer is the finding);
+- a database at a different address from the one the code gives for that engine;
+- a client that is only a development dependency, which production isn't expected to use.
+
+**The limit.** When the address isn't in the code, a service pointed at the wrong database of the right engine looks the same as one pointed at the right one. NEAT can't tell them apart from the code, so it doesn't claim to.
+
+A failing call doesn't disappear with the finding. Its incidents rode the `missing-extracted` (§5g); with none to ride, they are reported as `observed-failing` at the call site.
+
 ### 5e. Dead-code / flag-gated datastore probes are dampened, not surfaced (ADR-213)
 
 A hardcoded fault-injection or flag-gated datastore declaration — the otel-demo cart's `new ValkeyCartStore(..., "badhost:1234")` beside its real env-configured `valkey-cart` — is dead code that never connects. Its EXTRACTED `CONNECTS_TO` has no OBSERVED twin, so without this rule it fires a **confident `missing-observed`**: NEAT claims "cart declares a connection production never makes," which is by design, not a declared-vs-observed gap. On a code/config RCA that false positive steers the agent wrong, and the otel-demo / ITBench SRE scenarios lean on exactly this flag-gated fault-probe shape.
