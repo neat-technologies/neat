@@ -66,7 +66,7 @@ A release goes out only when NEAT, packed from the tagged commit, passes a good 
   git tag -a vX.Y.Z -m "vX.Y.Z" -m "Skip-practice-gate: security release"
   ```
 
-  Write nothing else about it in the tag, which is public the moment it's pushed. The gate runs right after the npm publish, in `practice_gate_after`. Watch it: if it fails, the next release has to fix it.
+  Anything else in the tag stops the release. It is public the moment it's pushed. The gate runs right after the npm publish, in `practice_gate_after`. Watch it: if it fails, the next release has to fix it.
 
 `scripts/publish.sh` runs the same gate on what it built, before it publishes anything, so it needs Docker, `psql`, pnpm and `PRACTICE_DATABASE_URL` ([`e2e/practice/README.md`](../e2e/practice/README.md)).
 
