@@ -136,6 +136,7 @@ import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './co
 import { listHostedConnectorStatus } from './connectors/hosted.js'
 import { pollRunningConnector, runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
+import { newestFirst } from './incidents-render.js'
 import { otlpLimits } from './otlp-limits.js'
 import { buildRegistration } from './connectors/registry.js'
 
@@ -1117,7 +1118,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       Number.isFinite(limit) && limit > 0
         ? Math.min(limit, INCIDENT_LIST_MAX_LIMIT)
         : INCIDENT_LIST_DEFAULT_LIMIT
-    const sliced = events.slice(0, safeLimit)
+    // Newest first before the cut, so what `omitted` counts is always older. The ledger
+    // is in write order, so it is reversed first: of two with one timestamp, the later
+    // write leads.
+    const sliced = newestFirst([...events].reverse()).slice(0, safeLimit)
     const omitted = total - sliced.length
     return { count: sliced.length, total, events: sliced, ...(omitted > 0 ? { omitted } : {}) }
   })
@@ -1350,9 +1354,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         ? Math.min(limit, INCIDENT_LIST_MAX_LIMIT)
         : INCIDENT_LIST_DEFAULT_LIMIT
     // Newest first — "recent ErrorEvents filtered to a node" per the REST contract.
-    const recent = [...filtered]
-      .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
-      .slice(0, safeLimit)
+    const recent = newestFirst([...filtered].reverse()).slice(0, safeLimit)
     const omitted = total - recent.length
     return {
       count: recent.length,
