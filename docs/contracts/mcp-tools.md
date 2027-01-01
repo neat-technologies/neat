@@ -251,6 +251,34 @@ A host that serves many projects from one process, such as the hosted control pl
 - **The binding line belongs to the server.** Each server's tool calls run with its own binding line (`format.ts`, an AsyncLocalStorage scope), so two servers in one process, for two projects, never stamp each other's project on a result or an error. The process-wide line `setBindingLine` sets is only the fallback outside any server's call.
 - **The host owns what the HTTP transport owns here.** That covers the inbound bearer and its check, the session cap, idle close and TLS. The rules above still hold: the inbound token stops at the host and never reaches the daemon or the graph, the extend family is off for a remote server, and the tools reach the daemon only over REST with the client the host built.
 
+## The one query tool
+
+`query` is one tool for every exact read of the graph, for when the agent already holds a node id or a kind (`packages/mcp/src/tools/query.ts`). It takes an `op` and the arguments of that read. `ask` stays the front door for a question in plain words; `query` is separate because `ask` can't take a depth, an edge type, a confidence floor or two node ids.
+
+- **Fourteen reads are its ops.** Each was a tool of its own and keeps its arguments and its handler:
+
+  | op | was | arguments |
+  |---|---|---|
+  | `dependencies` | `get_dependencies` | `nodeId`, `depth` |
+  | `dependents` | `get_blast_radius` | `nodeId`, `depth` |
+  | `observed` | `get_observed_dependencies` | `nodeId` |
+  | `edges` | `get_edges` | `nodeId` |
+  | `step` | `expand` | `nodeId`, `direction` |
+  | `path` | `relate` | `a`, `b`, `maxDepth` |
+  | `nodes` | `list_nodes` | `kind`, `limit` |
+  | `search` | `semantic_search` | `query` |
+  | `divergences` | `get_divergences` | `type`, `minConfidence`, `node` |
+  | `stale` | `get_recent_stale_edges` | `limit`, `edgeType` |
+  | `diff` | `get_graph_diff` | `againstSnapshot` |
+  | `changes` | `get_changes` | `from`, `at` |
+  | `health` | `graph_trust` | (none) |
+  | `sessions` | `get_file_sessions` | `nodeId` |
+
+  The sections above that name an old tool (`get_dependencies`, `semantic_search`, `list_nodes` and the rest) describe its op.
+- **An op answers exactly as its old tool did.** `query`'s schema is every op's arguments, each optional; a name two ops share takes the wider bound (`depth` up to 20, `limit` up to 500). Each call is then checked against the op's own schema, so `dependencies` still refuses a `depth` above 10 and `step` still requires `direction`. A call that doesn't fit is a tool error naming the argument paths and codes, never the values, and reaches no daemon route.
+- **Nothing is hidden.** `get_changes`, `graph_trust`, `get_edges` and `get_file_sessions` were in the opt-in `ops` and `sessions` families. As ops of `query`, which is in `navigation`, every session has them. `ops` keeps `get_logs`, `get_incident_lead` and `connector_health`; `sessions` keeps `submit_session`.
+- **The old names still answer,** each through `query` with its op, under the rules below. A test calls every old name and `query` with its op on the same fixture and asserts the same answer and the same daemon paths (`packages/mcp/test/query-tool.test.ts`).
+
 ## Old tool names (neat#2630)
 
 When tools merge, a name that leaves the manifest keeps working. `TOOL_ALIASES` in `packages/mcp/src/tool-aliases.ts` holds one row per old name: the tool that answers it now, the old input schema, and how the old arguments map to the new ones.
