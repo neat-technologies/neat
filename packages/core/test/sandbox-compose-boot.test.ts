@@ -241,8 +241,10 @@ describe('bootCompose with a fake exec', () => {
     const exec: Exec = async (_cmd, args) => {
       if (args[0] === 'build') {
         builds.push(args)
-        // The repo's planned image builds; NEAT's attach layer on it doesn't, and not for a network reason.
-        if (args.some((a) => a.endsWith('-api-otel'))) return ok({ code: 1, stderr: 'npm error code E403' })
+        // The repo's planned image builds; NEAT's attach layer on it doesn't. A quiet build prints no npm error.
+        if (args.some((a) => a.endsWith('-api-otel'))) {
+          return ok({ code: 1, stderr: 'ERROR: process "/bin/sh -c npm install --no-audit --no-fund @neat.is/otel-node" did not complete successfully: exit code: 1' })
+        }
         return ok()
       }
       if (asksUid(args)) return ok({ stdout: '1000\n' })
@@ -258,8 +260,8 @@ describe('bootCompose with a fake exec', () => {
     const boot = await bootCompose({ exec, checkout, services: plan.services, attach: { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: otlpEnv }, sleep: async () => {} })
     expect(boot.services.find((s) => s.name === 'api')).toMatchObject({ state: 'layer-failed' })
     expect(SERVICE_STATE_REASON['layer-failed']).toBe('sandbox-unavailable')
-    // Not a network failure, so built once.
-    expect(builds.filter((b) => b.some((a) => a.endsWith('-api-otel')))).toHaveLength(1)
+    // Quiet build, so the retry cannot read a network error; every failure is built once more.
+    expect(builds.filter((b) => b.some((a) => a.endsWith('-api-otel')))).toHaveLength(2)
     await boot.teardown()
   })
 

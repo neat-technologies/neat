@@ -267,16 +267,14 @@ export function failedPlannedStep(build: { stdout: string; stderr: string }, pla
   return ''
 }
 
-// A build that failed fetching from a registry, its only network step (an attach layer's npm install).
-const FETCH_FAILURE = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|network (?:is )?unreachable|fetch failed|ERR_SOCKET_TIMEOUT/i
-
-/** buildImage, once more when the first build failed on a network fetch (neat#2448). Any other failure stands. */
+/** buildImage, once more when the first build fails (neat#2448, neat#2606). The attach layer is NEAT's own,
+ * so a second build is cheap beside an unknown; a quiet build does not name the network error to match on. */
 export async function buildImageRetryingFetch(
   exec: Exec,
   opts: { contextDir: string; dockerfile: string; tag: string; id: string; timeoutMs: number },
 ): Promise<ExecResult & { retried: boolean }> {
   const first = await buildImage(exec, opts)
-  if (first.code === 0 || first.timedOut || !FETCH_FAILURE.test(`${first.stderr}\n${first.stdout}`)) return { ...first, retried: false }
+  if (first.code === 0 || first.timedOut) return { ...first, retried: false }
   return { ...(await buildImage(exec, opts)), retried: true }
 }
 
