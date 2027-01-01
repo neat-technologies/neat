@@ -36,6 +36,14 @@ Six `/neat extend` tools sit alongside the read tools for filling instrumentatio
 | `neat_apply_extension`                  | Install an instrumentation package and splice in its registration (idempotent) |
 | `neat_rollback_extension`               | Undo the last apply for a library                                         |
 
+Three attach tools run NEAT's base instrumentation by attachment (ADR-305, `docs/contracts/mcp-attach.md`). They run in this server's process, on its machine, through `@neat.is/core/installers/attach`, and are never registered over HTTP.
+
+| Tool                   | What it does                                                                 |
+|------------------------|------------------------------------------------------------------------------|
+| `neat_attach_dry_run`  | Files the attach would write, the package-manager run, a plan id; writes nothing |
+| `neat_attach_apply`    | Apply exactly the plan a dry-run returned; refuses if anything changed        |
+| `neat_attach_rollback` | Restore the files the apply wrote; the package manager restores the lockfile  |
+
 ## Resources
 
 Two MCP resources sit alongside the tools, same data, different access pattern:

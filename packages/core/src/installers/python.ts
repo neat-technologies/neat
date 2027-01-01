@@ -693,7 +693,7 @@ function withServiceName(raw: string | undefined, key: string, name: string): st
 }
 
 // The command that resolves the staged manifest edit; NEAT does not run it (ADR-186).
-async function followUpInstallFor(installPlan: InstallPlan): Promise<string | undefined> {
+export function followUpInstallFor(installPlan: InstallPlan): string | undefined {
   const manifest = installPlan.dependencyEdits[0]?.file
   if (!manifest) return undefined
   if (installPlan.lockCommand) return PYTHON_SYNC_COMMAND[installPlan.lockCommand.tool]
@@ -945,7 +945,7 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   }
 
   const outcome = writtenFiles.length > 0 || lock ? 'instrumented' : 'already-instrumented'
-  const followUpInstall = outcome === 'instrumented' ? await followUpInstallFor(installPlan) : undefined
+  const followUpInstall = outcome === 'instrumented' ? followUpInstallFor(installPlan) : undefined
   return {
     serviceDir,
     outcome,

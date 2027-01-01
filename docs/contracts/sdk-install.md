@@ -11,7 +11,7 @@ governs:
   - "packages/otel-node/src/tooling-processes.json"
   - "packages/otel-node/next.cjs"
   - "packages/otel-node/next.mjs"
-adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-322, ADR-335]
+adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-305, ADR-322, ADR-335]
 enforcement: [lint, review]
 ---
 
@@ -382,6 +382,8 @@ On main, the line reads `apply: instrumented N, already-instrumented M, lib-only
 The structured shape lives in `installers/shared.ts` so successor language installers return the same.
 
 ## Composability
+
+The installers have three callers: `neat init` (plan, then apply with `--apply`), the orchestrator and `neat sync` (through `applyInstallersOver`, which lives in `installers/apply.ts`), and the MCP attach tools (ADR-305, [`mcp-attach.md`](./mcp-attach.md)), which plan, apply through the same `applyInstallersOver`, and roll back, by attachment only.
 
 - `neat init --no-install`: graph + registry without SDK install. No manifest, start-path or service-name edit is planned or applied, and init says so.
 - `neat install <path>`: alias for `init --skip-discovery --skip-registry`.
