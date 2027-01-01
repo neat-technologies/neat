@@ -1,11 +1,12 @@
 // Policies from neat.json (ADR-333): every reader of policy.json reads a valid neat.json beside it instead,
 // the policy loop reloads when neat.json changes, and the gate's policy proof runs for policies in neat.json.
-// A broken neat.json falls back to policy.json; one that is a symbolic link isn't read.
+// A broken neat.json, a symbolic link included, falls back to policy.json.
 
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { evaluateGateProviders } from '../src/gate-providers.js'
 import { formalGateProviders, policyProofProvider } from '../src/formal/gate-providers.js'
 import { getGraph, makeGraph } from '../src/graph.js'
 import { loadPolicyFile, loadPolicySources } from '../src/policy.js'
@@ -81,6 +82,50 @@ describe('policies from neat.json', () => {
     const linked = await repo({ 'policy.json': policyJson })
     await fs.symlink(path.join(target, 'neat.json'), path.join(linked, 'neat.json'))
     expect(ids(await loadPolicyFile(path.join(linked, 'policy.json')))).toEqual(['from-policy-json'])
+    expect((await readPolicySource(path.join(linked, 'policy.json'))).notice).toMatch(/^neat\.json is broken \(neat\.json points outside the repository/)
+  })
+
+  // The gate's own list of checks, and what each one answers, for a base and a head.
+  async function gateChecks(baseDir: string | undefined, headDir: string) {
+    const providers = await formalGateProviders({ headDir, headConditions: null, ...(baseDir ? { baseDir } : {}) })
+    const { evaluated } = await evaluateGateProviders(providers, { baseDir: baseDir ?? headDir, headDir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
+    return evaluated.map((e) => ({ name: e.condition.name, status: e.condition.status, reason: e.condition.reason, required: e.required, detail: e.condition.detail }))
+  }
+  const notAPass = { name: 'proven-policies', status: 'unknown', reason: 'no-runtime-plan', detail: expect.stringMatching(/neat\.json can't be read .*No policy was checked, so this is not a pass/) }
+
+  it.each([
+    ['invalid JSON', '{ not json', 'is not valid JSON'],
+    ['a misspelled key', JSON.stringify({ version: 1, policys: [] }), '(top level): unknown key'],
+    ['a policy that is not one', JSON.stringify({ version: 1, policies: [{ id: 'x' }] }), 'policies: '],
+  ])('keeps the policy check in the gate when neat.json is broken and there is no policy.json: %s', async (_what, text, why) => {
+    const head = await repo({ 'neat.json': text })
+    // Base's policies were in neat.json, or in the policy.json this pull request removes: either way the check blocks.
+    for (const base of [await repo({ 'neat.json': neatJson(['p1']) }), await repo({ 'policy.json': policyJson }), undefined]) {
+      const checks = await gateChecks(base, head)
+      expect(checks).toEqual([{ ...notAPass, required: true }])
+      expect(checks[0]!.detail).toContain(why)
+    }
+  })
+
+  it('says it in the gate without blocking when base had no policies, or could not be read either', async () => {
+    const head = await repo({ 'neat.json': '{ not json' })
+    for (const files of [{}, { 'neat.json': '{"version":1}' }, { 'neat.json': '{ not json' }] as Record<string, string>[]) {
+      expect(await gateChecks(await repo(files), head)).toEqual([{ ...notAPass, required: false }])
+    }
+  })
+
+  it('takes a neat.json that is a link as unreadable, never as no policies', async () => {
+    const base = await repo({ 'neat.json': neatJson(['p1']) })
+    const inside = await repo({ 'settings.json': neatJson(['p1']) })
+    await fs.symlink('settings.json', path.join(inside, 'neat.json'))
+    const outside = await repo({})
+    await fs.symlink(path.join(base, 'neat.json'), path.join(outside, 'neat.json'))
+    for (const [head, why] of [[inside, 'is a symbolic link'], [outside, 'points outside the repository']] as const) {
+      expect(await readPolicySources(path.join(head, 'policy.json'))).toMatchObject({ ok: false })
+      const checks = await gateChecks(base, head)
+      expect(checks).toEqual([{ ...notAPass, required: true }])
+      expect(checks[0]!.detail).toContain(why)
+    }
   })
 
   it("registers the gate's policy proof when only neat.json holds policies", async () => {

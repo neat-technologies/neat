@@ -425,6 +425,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
       ...checks.filter((p) => !replay.includes(p)),
       ...(await formalGateProviders({
         headDir,
+        baseDir,
         sandbox: { openapiViolated: checks.some((p) => p.name === 'openapi') },
         ...(headConditions !== undefined ? { headConditions } : {}),
         ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),

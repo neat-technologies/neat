@@ -7,10 +7,11 @@
 //   ignored, which the notice says when policy.json is there;
 // - neat.json has no `policies` key: policy.json is read, and the notice says the policies come from it;
 // - neat.json is broken: policy.json is read, and the notice says neat.json is broken and where.
-// A neat.json that is a symbolic link, or larger than the settings file can be, is not read.
+// A neat.json that is a symbolic link, or larger than the settings file can be, is not read: it counts as broken.
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { leavesRepository, notReadText } from './copy-links.js'
 import { NEAT_JSON_PATH, NeatJsonSchema, type Policy } from '@neat.is/types'
 
 export const POLICY_FILE_NAME = 'policy.json'
@@ -26,8 +27,12 @@ type NeatJsonPolicies = { state: 'absent' } | { state: 'none' } | { state: 'poli
 async function neatJsonPolicies(policyPath: string): Promise<NeatJsonPolicies> {
   if (path.basename(policyPath) !== POLICY_FILE_NAME) return { state: 'absent' }
   const file = neatJsonBeside(policyPath)
-  const st = await fs.lstat(file).catch(() => null)
-  if (!st || !st.isFile()) return { state: 'absent' }
+  // A gate's checkout has no link that leads outside any more, so it is asked about before the file is.
+  if (await leavesRepository(path.dirname(file), file)) return { state: 'broken', reason: notReadText(NEAT_JSON_PATH) }
+  const st = await fs.lstat(file).catch((err: NodeJS.ErrnoException) => (err.code === 'ENOENT' || err.code === 'ENOTDIR' ? null : 'unknown' as const))
+  if (st === null) return { state: 'absent' }
+  if (st === 'unknown') return { state: 'broken', reason: `${NEAT_JSON_PATH} can't be opened` }
+  if (!st.isFile()) return { state: 'broken', reason: `${NEAT_JSON_PATH} is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a file'}` }
   if (st.size > NEAT_JSON_MAX_BYTES) return { state: 'broken', reason: `${NEAT_JSON_PATH} is larger than ${NEAT_JSON_MAX_BYTES / 1024} KB` }
   let raw: unknown
   try {
@@ -97,6 +102,14 @@ export async function readPolicyText(policyPath: string): Promise<string | null>
   const source = await readPolicySource(policyPath)
   if (source.unreadable) throw new PoliciesUnreadableError(source.unreadable)
   return source.text
+}
+
+/**
+ * Why the policies of the project at `dir` can't be read, when neat.json is broken with no policy.json beside it, or
+ * undefined when they can (none at all included). The gate says it instead of leaving its policy check out.
+ */
+export async function policiesUnreadable(dir: string): Promise<string | undefined> {
+  return (await readPolicySource(path.join(dir, POLICY_FILE_NAME)).catch(() => undefined))?.unreadable
 }
 
 /** Whether a valid neat.json in `dir` holds policies, so a check that runs only when a project has policies runs. */
