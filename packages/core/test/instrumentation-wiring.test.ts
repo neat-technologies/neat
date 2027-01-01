@@ -117,7 +117,7 @@ describe('the tracking check after the real neat init --apply', () => {
       await write(files)
       const before = await ask()
       expect(before.engaged).toBe(false)
-      expect(before.diagnosis?.fixCommand).toBe('neat init')
+      expect(before.diagnosis?.fixCommand).toBe('neat init --apply')
       expect(before.services.map((s) => s.wired)).toEqual([false])
 
       await init()
@@ -295,7 +295,7 @@ describe('coverage gaps on a wired project', () => {
     await fs.writeFile(file, JSON.stringify(pkg))
     const res = await ask()
     expect(res.engaged).toBe(true)
-    expect(res.diagnosis?.fixCommand).toBe('neat init')
+    expect(res.diagnosis?.fixCommand).toBe('neat init --apply')
   })
 })
 

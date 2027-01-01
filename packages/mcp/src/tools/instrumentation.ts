@@ -148,22 +148,31 @@ export async function neatDescribeProjectInstrumentation(
         lines.push(`    ${s.service}: ${word}${s.reason ? ` (${s.reason})` : ''}`)
       }
     }
-    const ready = state.hookFiles.length > 0
     const missing = wiring.filter((s) => s.wired === false).map((s) => s.service)
     const unknown = wiring.filter((s) => s.wired === null).map((s) => s.service)
-    const noHook = 'There is no hook file, so neat_apply_extension has nothing to edit.'
-    const withoutHook =
-      missing.length > 0
-        ? `Tracking isn't in for ${missing.join(', ')}. Run neat init --apply.`
-        : unknown.length > 0
-          ? `Whether tracking is in for ${unknown.join(', ')} can't be told from the files. ${noHook}`
+    const hooks = state.hookFiles.length
+    let summary: string
+    if (missing.length > 0) {
+      // Before anything about hook files: one service's hook says nothing about another's (#2663).
+      summary = `Tracking isn't in for ${missing.join(', ')}. Run neat init --apply.`
+    } else if (wiring.length === 0 && hooks === 0) {
+      summary = 'Project has no instrumentation hook files. Run neat init --apply before extending.'
+    } else {
+      const hook =
+        hooks > 0
+          ? `Project has ${hooks} instrumentation hook file${hooks === 1 ? '' : 's'} and is ready for neat_apply_extension.`
+          : 'There is no hook file, so neat_apply_extension has nothing to edit.'
+      const tracking =
+        unknown.length > 0
+          ? `Whether tracking is in for ${unknown.join(', ')} can't be told from the files. `
           : wiring.length > 0
-            ? `Tracking is in for every service. ${noHook}`
-            : 'Project has no instrumentation hook files. Run neat init before extending.'
+            ? 'Tracking is in for every service. '
+            : ''
+      const next = wiring.length > 0 ? " If NEAT hasn't seen it run yet, start the app and use it, then check with graph_trust." : ''
+      summary = `${tracking}${hook}${next}`
+    }
     return formatToolResponse({
-      summary: ready
-        ? `Project has ${state.hookFiles.length} instrumentation hook file${state.hookFiles.length === 1 ? '' : 's'} and is ready for neat_apply_extension.`
-        : withoutHook,
+      summary,
       block: lines.join('\n'),
     })
   } catch (err) {

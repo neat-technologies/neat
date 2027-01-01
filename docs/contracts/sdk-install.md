@@ -88,6 +88,7 @@ For each Node service the installer finds the command that launches the app proc
 - **Go:** wired when every build NEAT finds goes through otelc, or each `main` has its generated `neat_otel.go`. A build it would still rewrite is not wired. Runtime attach by eBPF leaves nothing in the files, so it is can't tell.
 - **Ruby:** a Rails app is wired with the generated initializer and the gems, and not wired without them. Plain Ruby has no load point NEAT writes, so it is can't tell.
 - **PHP:** not wired without the generated `neat_otel.php`. With it, can't tell: the PECL extension and the prepend are set outside the repository.
+- The MCP tool leads with any service that isn't wired, whatever hook files exist. Otherwise it says what to do next: start the app and use it, if NEAT hasn't seen it run.
 - A language with no installer, or a manifest that can't be read, is can't tell.
 
 #### Framework hooks (ADR-335)

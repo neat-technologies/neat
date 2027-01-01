@@ -75,7 +75,7 @@ export async function instrumentationVerdict(ctx: ExtendContext): Promise<Instru
       engaged: false,
       diagnosis: {
         reason: `Tracking isn't in for ${listed(missing.map((s) => s.service))}.`,
-        fixCommand: 'neat init',
+        fixCommand: 'neat init --apply',
         detail: `${missing.map((s) => `${s.service}: ${'reason' in s ? s.reason : ''}`).join('; ')}. Run \`neat init --apply\`, then start your app.`,
       },
       services,
@@ -111,7 +111,7 @@ export async function instrumentationVerdict(ctx: ExtendContext): Promise<Instru
       engaged,
       diagnosis: {
         reason: `Tracking is in, and ${listed(names(shown))} isn't traced yet, so calls through it won't reach the graph.`,
-        ...(byInit.length > 0 ? { fixCommand: 'neat init' } : {}),
+        ...(byInit.length > 0 ? { fixCommand: 'neat init --apply' } : {}),
         detail:
           byInit.length > 0
             ? `Not traced yet: ${names(shown).join(', ')}. Run \`neat init --apply\` again to add it.`

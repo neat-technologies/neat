@@ -49,14 +49,14 @@ describe('GET /instrumentation (ObservedOverlay probe)', () => {
     await fs.rm(scan, { recursive: true, force: true }).catch(() => {})
   })
 
-  it('reports engaged:false with a `neat init` diagnosis when no OTel hook exists', async () => {
+  it('reports engaged:false with a `neat init --apply` diagnosis when no OTel hook exists', async () => {
     await writePkg({ lodash: '^4.17.0' })
     await start(scan)
     const res = await app!.inject({ method: 'GET', url: '/instrumentation' })
     expect(res.statusCode).toBe(200)
     const body = res.json()
     expect(body.engaged).toBe(false)
-    expect(body.diagnosis.fixCommand).toBe('neat init')
+    expect(body.diagnosis.fixCommand).toBe('neat init --apply')
     expect(body.diagnosis.reason).toContain('probe-fixture')
     expect(typeof body.diagnosis.detail).toBe('string')
   })

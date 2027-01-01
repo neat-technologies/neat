@@ -276,7 +276,7 @@ export async function applyExtension(
 
   if (hookFiles.length === 0) {
     throw new Error(
-      `No instrumentation hook files found in ${ctx.scanPath}. Run \`neat init\` first.`,
+      `No instrumentation hook files found in ${ctx.scanPath}, so there is nothing to extend. If tracking isn't in yet, run \`neat init --apply\`.`,
     )
   }
 
@@ -359,7 +359,7 @@ export async function dryRunExtension(
       filesTouched: [],
       depsToAdd: [],
       packageJsonPatch: {},
-      templatePatch: "No hook files found. Run 'neat init' first.",
+      templatePatch: "No hook files found, so there is nothing to extend. If tracking isn't in yet, run `neat init --apply`.",
     }
   }
 
