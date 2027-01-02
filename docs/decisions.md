@@ -8580,3 +8580,53 @@ Measured on GitHub's runners, with NEAT packed from the branch and the practice 
 - A green gate says NEAT judged this app right, with its cases declared. It doesn't say so for every app.
 - The sandbox installs a fixed `@neat.is/otel-node` from npm, so the candidate's own copy isn't tested inside the app here.
 - A second app, a Node API with a queue and an Expo web client, covers a break that raises no error.
+
+## ADR-348: Recon runs the real app, and a repository's own tests are left to its CI
+
+### Status
+
+Accepted. Ruled by Deniz on 2027-01-02: Recon's job is QA of the real app, and users rely on their own CI for their tests. Refs #2706. Amends ADR-277 (the four built-in conditions are always present), ADR-286 (the sandbox runs the repository's tests) and recon-suite.md section 3 (`tests` can't be set to `warn`). What ADR-295 decides about a CRM write's `tests` stands.
+
+### Contracts
+
+`sandbox-qa.md` sections 1, 2, 3 and 5; `no-regression-gate.md` sections 3 and 5; `recon-suite.md` section 3; `recon-worker.md` rules 5 and 6; `cli-surface.md`; `action-hosted-seam.md`; `connectors.md` section 11.
+
+### Context
+
+`neat gate --sandbox` ran the repository's test suite beside the app. A suite is written for its own CI: its services, its tools, its network, its settings. The sandbox has none of them by design, so a second copy of the suite mostly measured the difference between the two machines.
+
+Counted from the check text on NEAT's own pull requests, the newest commit of each, 24 December to 2 January:
+
+| NEAT | reached a result | passed | undecided | undecided on `tests` alone |
+|---|---|---|---|---|
+| up to 0.14.3 | 36 | 0 | 36 | 0 |
+| 0.14.4 | 21 | 0 | 21 | 0 |
+| 0.14.5 | 29 | 22 | 7 | 6 |
+
+The 57 undecided before 0.14.5 also had the app's own checks undecided, because NEAT started the compose file instead of the app the settings named. 0.14.5 fixed that. Since then `tests` was undecided in every run that didn't pass: six failed on base too, and one failed once and then passed. These are one repository's runs, and NEAT's own.
+
+### Decision
+
+1. **Recon never runs a repository's own tests, and they never decide its result.** The sandboxed tests check is removed. `tests` is in a verdict only when a caller hands in its outcome with `neat gate --tests`, which is that repository's CI speaking. That one still counts, because it's asked for by name, and because a merge on a passing gate would otherwise merge over red tests the workflow had just reported.
+2. **The order is the one a customer meets the app in:** it starts and its routes answer; then its pages, its journeys, its steps, its cases and its API calls; then the rest. Every check decides except `visual`, the QA agent's own pass, and what the repository sets to `warn`. Blast radius informs as ADR-325 says.
+3. **A repository with no app to run is not blocked and is not told its app passed.** Each check says it had nothing to check, and the run says NEAT found no app and how to name one. Routes with no way to start them is still an open question, not this case.
+4. **A configuration that names `tests` keeps working.** Either level is accepted, on base or head, and the run says once that tests are left to the repository's CI.
+5. **A check NEAT generates stays only if it runs the real app.** `cases`, `replay`, `recon-repro` (a found bug, replayed) and the three oracles do. `n8n-workflows` runs the real n8n with the repository's workflows, which are the app there. `proven-policies`, `stated-conditions`, `security` and `blast-radius` run nothing and never claimed to. No generated check on main runs a piece of code on its own, so none is removed for this.
+6. **For a CRM write, `tests` stays.** It is a replay in the sandbox of the n8n workflows that read the changed record (ADR-295 decision 8, ADR-303). It was never the repository's suite. It has its own gate, which doesn't go through the built-in condition, and the write is still refused without it.
+7. **The release gate asks for the app, not its tests.** A practice change is judged by whether the app started and each case ran. The practice apps' own tests still run in the step that settles, without NEAT, what each change does.
+8. **What only the tests check used is deleted:** `tests-provider.ts`, `tests-ran.ts`, `test-commands.ts`, `failed-tests.ts`, `tests-rerun.ts`, the workspace scope of `test-scope.ts` with `NEAT_GATE_SCOPE`, the test command, test layout and test browsers in `runtime.ts`, and their tests. What the app's start also uses stays: the image plan, the workspace globs, the machine's size, the time kept for a re-run. The reasons, `testRunner` and `testNeeds` stay in the schemas, so stored runs still read.
+
+### What `tests` means elsewhere
+
+- `neat gate --tests pass|fail` and the action's `tests-result`: an outcome handed in. Kept (decision 1).
+- A CRM write's `tests`: a replay. Kept (decision 6).
+- `GateConditionNameSchema`, and stored or older runs that hold a `tests` condition: kept, to be read.
+- Folders named `test` or `tests` in extraction: unrelated.
+
+### Consequences
+
+- A change that breaks a unit test and nothing in the running app passes Recon. The repository's CI is what catches it, so a repository with no CI has no one checking its tests.
+- `neat gate` with neither `--tests` nor `--sandbox` can now pass. Before, the missing test outcome always held it.
+- An action workflow whose `tests-result` is neither success nor failure (a cancelled job) used to be held by that. Now it isn't, so the action should not merge on a pass when it was given such a result. That is a change in neat-action, not made here.
+- The issues about running a suite more faithfully (tools, databases, network, flaky tests, memory) no longer describe anything NEAT does.
+- A repository whose settings name `app.start` but in which NEAT finds no route and no page is still not started. It reads as having nothing to check.

@@ -17,7 +17,7 @@ It needs Docker, `psql`, pnpm and a Postgres database named `practice`, which it
 | Step | PASS when | Who says so |
 |---|---|---|
 | truth | the app without the change, with the good one and with the broken one each install, build, pass their own tests, and do what `practice.json` says | the running app and `psql`. NEAT isn't installed for this |
-| good | `neat gate --sandbox` exits 0, the app's tests and every case ran and passed, and nothing required failed or is unknown | NEAT's verdict, against `practice.json` |
+| good | `neat gate --sandbox` exits 0, the app started and every case ran and passed, and nothing required failed or is unknown | NEAT's verdict, against `practice.json` |
 | broken | the gate doesn't pass, the named case fails, NEAT says it passes without the change and says what went wrong, and nothing else required failed or is unknown | the same |
 
 **FAIL** is NEAT being wrong: a false alarm, a miss, or a catch for a reason that isn't there. **NOT PROVEN** is NEAT not having answered: no verdict, a crash, a timeout, any required check `unknown`, a case that isn't in the evidence, or a package that came from npm and not from the packed build. Only PASS lets a release out. `judge.mjs` holds these rules and `judge.test.mjs` tests them.
