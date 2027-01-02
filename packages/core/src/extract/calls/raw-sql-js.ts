@@ -56,10 +56,15 @@ import { snippet, toPosix, type ExternalEndpoint, type SourceFile } from './shar
 const IMPORT_SPECIFIER_RE = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)['"`]([^'"`\n]+)['"`]/g
 
 /** What the SQL clients this source imports accept, together. */
-function sqlClientIn(content: string): SqlClient | undefined {
+export function sqlClientIn(content: string): SqlClient | undefined {
   const found = [...content.matchAll(IMPORT_SPECIFIER_RE)].flatMap((m) => sqlClientOf(m[1]!) ?? [])
   if (found.length === 0) return undefined
-  return { methods: found.flatMap((c) => c.methods), tag: found.some((c) => c.tag) }
+  return {
+    methods: found.flatMap((c) => c.methods),
+    callbacks: found.flatMap((c) => c.callbacks ?? []),
+    checkouts: found.flatMap((c) => c.checkouts ?? []),
+    tag: found.some((c) => c.tag),
+  }
 }
 
 // A tag and a call on an imported name say less about what they take, so there the
@@ -168,7 +173,7 @@ function enclosingFunction(node: Parser.SyntaxNode): Parser.SyntaxNode | null {
 // The value node of the nearest preceding assignment to `name` within `scope`, not
 // descending into nested function scopes. Handles both `var/let/const name = …`
 // (`variable_declarator`) and `name = …` (`assignment_expression`).
-function nearestAssignmentValue(
+export function nearestAssignmentValue(
   scope: Parser.SyntaxNode,
   name: string,
   beforeIndex: number,
@@ -207,7 +212,7 @@ function taggedText(template: Parser.SyntaxNode): string {
 }
 
 // The name a call starts from: `pool` in `pool.query`, `(await pool.connect()).query`.
-function rootName(node: Parser.SyntaxNode | null): string | undefined {
+export function rootName(node: Parser.SyntaxNode | null): string | undefined {
   for (let at = node; at; ) {
     if (at.type === 'identifier') return at.text
     at =
@@ -244,7 +249,7 @@ function statementOf(call: Parser.SyntaxNode, root: Parser.SyntaxNode, client: S
   return head !== null && imported && !STATEMENT_RE.test(head) ? null : head
 }
 
-function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.SyntaxNode, client: SqlClient, imported?: ReadonlySet<string>): ExternalEndpoint[] {
+export function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.SyntaxNode, client: SqlClient, imported?: ReadonlySet<string>): ExternalEndpoint[] {
   const out: ExternalEndpoint[] = []
   const walk = (node: Parser.SyntaxNode): void => {
     const statement = node.type === 'call_expression' ? statementOf(node, root, client, imported) : null
