@@ -55,7 +55,7 @@ It is on by default because NEAT doesn't need the query. Route fusion reads `htt
 NEAT_OTEL_STRIP_QUERY=0
 ```
 
-On server spans it also drops who sent the request: the end user's address (`http.client_ip`, `client.address`, `net.peer.ip`, `network.peer.address`, `net.sock.peer.addr`, `peer.ipv4`, `peer.ipv6`), their port, and their user agent (`http.user_agent`, `user_agent.original`). An IP address is personal data and NEAT's ingest reads none of these. Client spans keep their peer address, which is the service being called. To keep them, set `NEAT_OTEL_STRIP_CLIENT=0`.
+On server spans it also drops who sent the request: the end user's address (`http.client_ip`, `client.address`, `net.peer.ip`, `network.peer.address`, `net.sock.peer.addr`, `peer.ipv4`, `peer.ipv6`), their port, and their user agent (`http.user_agent`, `user_agent.original`). When that user agent was a health check's or an uptime monitor's, the span keeps one boolean, `neat.check: true`, so NEAT doesn't take it for a person. An IP address is personal data and NEAT's ingest reads none of these. Client spans keep their peer address, which is the service being called. To keep them, set `NEAT_OTEL_STRIP_CLIENT=0`.
 
 ## Paths and Redis arguments are reduced by default
 
