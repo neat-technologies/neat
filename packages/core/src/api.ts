@@ -1290,7 +1290,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
           })
         }
         if (tick.outcome === 'error') return reply.code(502).send({ id, outcome: 'error', error: tick.error, status: getConnectorStatus(id) })
-        return { id, outcome: 'ok', signalsLastPoll: tick.signalCount, status: getConnectorStatus(id) }
+        return { id, outcome: 'ok', signalsLastPoll: tick.signalCount, ...(tick.note ? { note: tick.note } : {}), status: getConnectorStatus(id) }
       }
       const built = buildRegistration(entry, proj.graph, process.env)
       if (!built.ok) {

@@ -490,7 +490,7 @@ const DEFAULT_POLL_INTERVAL_MS = 60_000
  */
 // What one poll of a running loop did, for a caller that asked for it (the manual poll route).
 export type ConnectorTickOutcome =
-  | { outcome: 'ok'; signalCount: number; warning?: string }
+  | { outcome: 'ok'; signalCount: number; warning?: string; note?: string }
   | { outcome: 'error'; error: string }
   // A tick already reading didn't finish within the caller's wait, so this one was dropped before it read.
   | { outcome: 'busy' }
@@ -578,7 +578,8 @@ export function startConnectorPollLoop(
             ...(warning ? { warning } : {}),
           })
         }
-        return { outcome: 'ok', signalCount: result.signalCount, ...(warning ? { warning } : {}) }
+        const note = warning ? undefined : connector.pollNote?.()
+        return { outcome: 'ok', signalCount: result.signalCount, ...(warning ? { warning } : {}), ...(note ? { note } : {}) }
       } catch (err) {
         onError(err)
         // The failed tick becomes a queryable fact instead of only a log line.
