@@ -358,7 +358,7 @@ function buildRankedCandidates(
     if (dc) for (const l of deployHintLines(dc)) evidence.push(l)
     if (graph.hasNode(node)) {
       const divs = computeDivergences(graph, { node, incidents: [...incidents] }).divergences
-      for (const d of divs.slice(0, 2)) evidence.push(`divergence: ${divergenceSummary(d)}`)
+      for (const d of divs.slice(0, 2)) evidence.push(`divergence: ${divergenceSummary(d)}${'cannotTell' in d && d.cannotTell ? `. ${d.reason}` : ''}`)
     }
     const own = incidents.filter((e) => e.affectedNode === node || serviceId(e.service) === node)
     if (own.length > 0) {
@@ -463,6 +463,7 @@ function composeCard(
     ? computeDivergences(graph, { node: affected, incidents }).divergences.map((d) => ({
         type: d.type,
         summary: divergenceSummary(d),
+        ...('cannotTell' in d && d.cannotTell ? { cannotTell: d.cannotTell, reason: d.reason } : {}),
       }))
     : []
 

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { MultiDirectedGraph } from 'graphology'
-import type { GraphEdge, GraphNode } from '@neat.is/types'
+import { observedEdgeId, type GraphEdge, type GraphNode } from '@neat.is/types'
 import { computeDivergences } from '../src/divergences.js'
 import { extractFromDirectory } from '../src/extract.js'
 import type { NeatGraph } from '../src/graph.js'
@@ -60,6 +60,10 @@ describe('a table declared in a package the service imports', () => {
       .map((d) => `${d.type} ${d.source}`)
       .sort()
 
+  /** Where NEAT says it can't tell. */
+  const unsure = (graph: NeatGraph): string[] =>
+    computeDivergences(graph).divergences.flatMap((d) => (d.target === ORDERS && 'cannotTell' in d && d.cannotTell ? [d.source] : []))
+
   const BOTH = ['missing-extracted service:shop', 'missing-observed file:@acme/db:src/orders.ts']
 
   it('is one access, whichever way the index file re-exports it', async () => {
@@ -98,6 +102,33 @@ describe('a table declared in a package the service imports', () => {
     expect(onOrders(graph)).toEqual(['missing-observed file:@acme/db:src/orders.ts'])
   })
 
+  it('reports it when production went quiet and staging did not', async () => {
+    const graph = await graphOf()
+    const live = graph.getEdgeAttributes(`CALLS:OBSERVED:service:shop->${ORDERS}`)
+    graph.dropEdge(live.id)
+    const add = (env: string, provenance: 'OBSERVED' | 'STALE') => {
+      const id = observedEdgeId('service:shop', ORDERS, 'CALLS', env)
+      graph.mergeEdgeWithKey(id, 'service:shop', ORDERS, { ...live, id, env, provenance } as GraphEdge)
+    }
+    add('staging', 'OBSERVED')
+    expect(onOrders(graph)).toEqual([])
+    add('production', 'STALE')
+    expect(onOrders(graph)).toEqual(['missing-observed file:@acme/db:src/orders.ts'])
+    add('production', 'OBSERVED')
+    expect(onOrders(graph)).toEqual([])
+  })
+
+  it('leaves calls from before the project sent labels alone while the table is called', async () => {
+    const graph = await graphOf()
+    const old = graph.getEdgeAttributes(`CALLS:OBSERVED:service:shop->${ORDERS}`)
+    graph.setEdgeAttribute(old.id, 'provenance', 'STALE')
+    const id = observedEdgeId('service:shop', ORDERS, 'CALLS', 'production')
+    graph.addEdgeWithKey(id, 'service:shop', ORDERS, { ...old, id, env: 'production', provenance: 'OBSERVED' } as GraphEdge)
+    expect(onOrders(graph)).toEqual([])
+    graph.setEdgeAttribute(id, 'provenance', 'STALE')
+    expect(onOrders(graph)).toEqual(['missing-observed file:@acme/db:src/orders.ts'])
+  })
+
   describe('follows the names the app uses, not the files they pass through', () => {
     const server = (code: string) => ({ 'apps/shop/server.ts': code })
     const usesUsers = server("import { users } from '@acme/db'\nexport const handler = () => users\n")
@@ -119,6 +150,8 @@ describe('a table declared in a package the service imports', () => {
       ['under another name', "import { orders as o } from '@acme/db'\nexport const handler = () => o\n"],
       ['as a member of a namespace', "import * as db from '@acme/db'\nexport const handler = () => db.orders\n"],
       ['in a namespace handed on whole', "import * as db from '@acme/db'\nexport const handler = (f: (x: unknown) => void) => f(db)\n"],
+      // The limit: which member this reads can't be told, so it counts as all of them.
+      ['as a computed member of a namespace', "import * as db from '@acme/db'\nexport const handler = (n: string) => db[n]\n"],
       ['by require', "const { orders } = require('@acme/db')\nexports.handler = () => orders\n"],
       ['loaded inside the handler', "export async function handler() {\n  const { orders } = await import('@acme/db')\n  return orders\n}\n"],
     ])('fuses a use %s', async (_how, code) => {
@@ -177,8 +210,33 @@ describe('a table declared in a package the service imports', () => {
       // No route of its own, and no import names it.
       expect(onOrders(await graphOf({ ...idle, ...next, ...page, 'apps/shop/middleware.ts': script }))).toEqual([])
     })
-    it('at every file but one-off code when nothing says where it starts', async () => {
-      expect(onOrders(await graphOf(shop({})))).toEqual([])
+    const SERVER = 'apps/shop/dist/server.js'
+    it.each<[string, Record<string, string>]>([
+      ['its Dockerfile', { 'apps/shop/Dockerfile': 'FROM node:20 AS build\nCMD ["node", "fix-orders.js"]\nFROM node:20\nWORKDIR /srv\nEXPOSE 80\nCMD ["node", "--enable-source-maps", "dist/server.js"]\n' }],
+      ['a Dockerfile with a wrapper, and a script of its own', { 'apps/shop/Dockerfile': 'FROM node:20 AS base\nENTRYPOINT ["tini", "--"]\nCMD npm run start:prod\nFROM base\n', ...shop({ scripts: { 'start:prod': 'node dist/server.js' } }) }],
+      ['a Dockerfile of the whole repo', { Dockerfile: `FROM node:20\nWORKDIR /app\nCMD node ${SERVER}\n` }],
+      ['a Dockerfile of the whole repo that starts in its folder', { Dockerfile: 'FROM node:20\nWORKDIR /app\nWORKDIR apps/shop\nCMD ["node", \\\n  "dist/server.js"]\n' }],
+      ['a Procfile', { 'apps/shop/Procfile': 'release: node fix-orders.js\nweb: node dist/server.js\n' }],
+      ['a Procfile of the whole repo', { Procfile: `web: cd apps/shop && node dist/server.js\n` }],
+      ['a compose command', { 'docker-compose.yml': 'services:\n  shop:\n    build: ./apps/shop\n    command: ["node", "dist/server.js"]\n  fix:\n    build: ./apps/shop\n    command: node scripts/fix-orders.js\n' }],
+      ['a Dockerfile compose names', { 'docker-compose.yml': 'services:\n  web:\n    build:\n      context: ./apps/shop\n      dockerfile: web.Dockerfile\n', 'apps/shop/web.Dockerfile': 'FROM node:20\nCMD node dist/server.js\n' }],
+      ['app.start in neat.json', { 'neat.json': JSON.stringify({ app: { start: `npx turbo build && node ${SERVER}` } }) }],
+      ['app.start in .neat/qa.json', { '.neat/qa.json': JSON.stringify({ app: { start: 'cd apps/shop && node dist/server.js' } }) }],
+    ])('at what %s runs', async (_what, says) => {
+      const scripts = { 'apps/shop/fix-orders.ts': script, 'apps/shop/scripts/fix-orders.ts': script }
+      expect(onOrders(await graphOf({ ...shop({}), ...says, ...scripts }))).toEqual([])
+      const unused = await graphOf({ ...shop({}), ...idle, ...says, ...scripts })
+      expect(onOrders(unused)).toEqual(BOTH)
+      expect(unsure(unused)).toEqual([])
+    })
+    it("nowhere, when another part of the repo is what starts", async () => {
+      const other = { Dockerfile: 'FROM node:20\nWORKDIR /app\nCMD node apps/other/server.js\n', 'apps/other/package.json': JSON.stringify({ name: 'other', version: '1.0.0' }), 'apps/other/server.ts': 'export const a = 1\n' }
+      expect(unsure(await graphOf({ ...shop({}), ...other }))).toEqual(['service:shop'])
+    })
+    it("says it can't tell when nothing says where it starts, and leaves one-off code out", async () => {
+      const graph = await graphOf(shop({}))
+      expect(onOrders(graph)).toEqual(['missing-extracted service:shop'])
+      expect(unsure(graph)).toEqual(['service:shop'])
       expect(onOrders(await graphOf({ ...idle, ...shop({}), 'apps/shop/scripts/backfill.ts': script, 'apps/shop/db/seed.ts': script }))).toEqual(BOTH)
     })
   })

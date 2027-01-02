@@ -32,7 +32,7 @@ type Used = Map<string, Set<Declaration>>
 const SOURCE_RE = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)['"]([^'"\n]+)['"]/g
 
 /** `sites` holds every line of a file that names a table, by edge; the edge itself keeps one. */
-export async function addTableReach(
+export async function markTableReach(
   graph: NeatGraph,
   services: DiscoveredService[],
   scanPath: string | undefined,
@@ -99,11 +99,13 @@ export async function addTableReach(
   })
 
   const reached = new Map<string, string[]>()
+  const perhaps = new Map<string, string[]>()
   for (const service of services) {
     const own = [...files].filter(([, f]) => f.service === service)
     if (!own.some(([id]) => relevant.has(id))) continue
-    const entries = await serviceEntries(service, own.map(([, f]) => f.rel), routeFiles.get(service.pkg.name) ?? new Set())
+    const entries = await serviceEntries(service, scanPath, own.map(([, f]) => f.rel), routeFiles.get(service.pkg.name) ?? new Set())
     const used = usedDeclarations(entries.files.map((rel) => fileId(service.pkg.name, rel)), entries.known, files)
+    const into = entries.known ? reached : perhaps
     for (const t of tables) {
       const declarations = used.get(t.file)
       if (!declarations) continue
@@ -113,13 +115,15 @@ export async function addTableReach(
         const at = all.filter((d) => d.startLine <= line && line <= d.endLine)
         return at.length > 0 && at.every((d) => declarations.has(d))
       }
-      if (t.lines.some(uses)) reached.set(t.key, [...(reached.get(t.key) ?? []), service.node.id])
+      if (t.lines.some(uses)) into.set(t.key, [...(into.get(t.key) ?? []), service.node.id])
     }
   }
   for (const { key } of tables) {
-    const { reachedFrom: _before, ...evidence } = (graph.getEdgeAttributes(key) as GraphEdge).evidence!
-    const from = reached.get(key)
-    graph.setEdgeAttribute(key, 'evidence', from ? { ...evidence, reachedFrom: [...new Set(from)].sort() } : evidence)
+    const { reachedFrom: _before, perhapsReachedFrom: _perhaps, ...evidence } = (graph.getEdgeAttributes(key) as GraphEdge).evidence!
+    const ids = (from: string[] | undefined): string[] | undefined => from && [...new Set(from)].sort()
+    const from = ids(reached.get(key))
+    const maybe = ids(perhaps.get(key))
+    graph.setEdgeAttribute(key, 'evidence', { ...evidence, ...(from ? { reachedFrom: from } : {}), ...(maybe ? { perhapsReachedFrom: maybe } : {}) })
   }
 }
 

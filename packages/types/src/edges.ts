@@ -86,6 +86,9 @@ export const EdgeEvidenceSchema = z.object({
   // only on a `file ──CALLS──▶ sql-table` edge a service's entry files lead to; absent
   // when none does or when it can't be told.
   reachedFrom: z.array(z.string()).optional(),
+  // The services whose code names the table while nothing says where they start, so whether that
+  // code runs can't be told.
+  perhapsReachedFrom: z.array(z.string()).optional(),
   // What an agent session did to a file (ADR-287, agent-sessions.md): the
   // per-action breakdown on a `session ──TOUCHED──▶ file` edge, which of read /
   // edited / wrote, each with how many tool calls carried it. Present only on a

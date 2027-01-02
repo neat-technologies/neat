@@ -5,6 +5,7 @@ governs:
   - "packages/types/src/divergence.ts"
   - "packages/core/src/divergences.ts"
   - "packages/core/src/config-drift.ts"
+  - "packages/core/src/declared-use.ts"
   - "packages/core/src/api.ts"
   - "packages/core/src/cli.ts"
   - "packages/core/src/cli-client.ts"
@@ -158,6 +159,8 @@ So the two are one access when the service's running code reaches the place that
 
 A `missing-extracted` or `missing-observed` finding goes away only when NEAT can show that the running service's own code explains it. When it can't tell, it keeps the finding, or reports one that says it can't tell. It never drops a finding because an explanation is possible.
 
+For a `sql-table`, NEAT can't tell when code of the service names the table and nothing in the repo says where the service starts (`evidence.perhapsReachedFrom`, static-extraction.md, "Which services reach a table"). Production's call is then reported as `missing-extracted` with `cannotTell: true` and that reason, and the declared side isn't reported beside it: one finding says it. No reader words it as missing from the code.
+
 ### 5c-2. A table declared in a package the service imports (#2691)
 
 An app often keeps its tables and queries in a shared workspace package. The query runs inside the app, so its OBSERVED edge starts at the app, while the declared edge starts at the package's file. Compared by source, one access is then two findings: `missing-extracted` on the app and `missing-observed` on the package.
@@ -166,6 +169,7 @@ So when a service is observed calling a `sql-table`, and the declared edge says 
 
 - **By name, not by file.** An app that imports `users` from a package doesn't explain a call to `orders`, whether the two tables share an index file or a file. Both findings on `orders` stay.
 - **From where the service starts.** A table only a script, a seed or a test names is not explained by it.
+- **Each environment on its own.** A live call speaks for one that went quiet only in the same environment. When production stopped calling the table and staging still does, the declared side is reported. A quiet call that names no environment is reported only while no environment has a live one: a project that starts sending labels leaves its old calls unlabelled, and where those came from can't be told.
 - **Traffic that went quiet.** A STALE edge still isn't `missing-extracted` when the code reaches the table: the code holds it, whether or not production calls it today. The declared side is reported, as it isn't called any more.
 
 ### 5d. OBSERVED-only nodes are excluded from `missing-extracted` (ADR-125)
@@ -185,6 +189,39 @@ On main, the three cases listed below are all applied (`packages/core/src/diverg
   The one symbol source this exclusion doesn't cover is a `workflow-step` that carries `crmAccess` (ADR-304), on its edge to a node that isn't a symbol: a HubSpot step's `CALLS` to the object it reads or writes. That call leaves the workflow, and the n8n connector observes it per run (connectors.md section 15), so its OBSERVED twin can exist and both `missing-*` types compare it. Step-to-step edges stay excluded.
 
 All three are **signal-preserving, not signal-hiding**: there is no static edge that *should* exist (or the comparison belongs at a grain this pass does not yet cover), so suppressing the finding removes a false positive without hiding a real gap. Adding a future OBSERVED-only node type — or wiring symbol-grain divergence — is the moment to revisit these exclusions; the allowlist stays deliberate.
+
+### 5d-1. What the code can't tell is not a divergence (#2670)
+
+Section 5c-1a holds here: a finding goes away only when the service's own code explains it, and otherwise stays or says that NEAT can't tell.
+
+Every rule above compares a declared fact with an observed one. An address read from the environment, or held inside a provider's SDK, is not a declared fact: the code says the service uses the database or the provider, and not where it is. Production then supplies the address. While there is one such address, it completes what the code said and contradicts nothing, so no divergence is reported. From the second on, the code can't explain them all. The OBSERVED edge stays in the graph, where every other query reads it.
+
+What a service uses is read from its own manifest (`ServiceNode.dependencies`, production dependencies only), and from the manifests of the workspace packages it depends on.
+
+- **A database.** `missing-extracted` on a `DatabaseNode` is not reported when the service has a client for that engine and the code gives no address for that engine. Which package is a client of which engine is data: `dataClients` and the driver `pairs` in `compat.json`. A Prisma schema, Drizzle config or Knex config that names the engine counts the same way.
+- **More than one.** The code explains one database of an engine, not two. Once a service has reached a second address of that engine in the same environment, `missing-extracted` is reported on every one of them, with `cannotTell: true` and a reason that lists the addresses and says that NEAT can't tell which one the code means. A read replica and a pooled address of the same database look like a second one, and the reason says so. No reader words such a finding as missing from the code.
+  - Each environment the address was reached in is checked. One that is alone in staging and the second in production is reported, for production.
+  - An address reached before and quiet now (STALE) counts: a service that moved to the wrong database has one of each.
+  - Two addresses a provider gives the same customer, such as its direct and its pooled one (`tenantHosts` in `compat.json`), are one. Evidence that names no environment counts in every one.
+  - The same holds for a provider's customer addresses, when the code names none.
+- **A provider.** `missing-extracted` on a `FrontierNode` is not reported when the service depends on an SDK that owns that host. Which SDK owns which hosts is data: `providerHosts` and `dataClientCalls` in `compat.json`, matched on whole host labels.
+- **A provider that gives each customer an address of its own** (`abcdefgh.supabase.co`, `acme.eu.auth0.com`). The code may say which one. When any code in the project names such an address of the provider, production calling another one is reported, from whichever service it calls: one part of the system says where the provider is, and another part went elsewhere. It is silent when the code names no address of that provider and production calls one, and when production calls one the code names. Which domains give each customer an address, and which hosts an SDK derives from it, is data: `tenantHosts` in `compat.json`.
+  - Extraction records the addresses on the file that names them (`FileNode.providerHosts`). Only a whole string literal counts, or a URL's literal start. A test file, a link in a page, and the fallback beside an environment variable (`process.env.URL ?? 'https://…'`) don't count: the last says the address comes from the environment.
+  - Only the host is kept, never the rest of a connection string.
+  - A client the code builds on such an address and the host production called are one provider under two nodes, so `missing-observed` isn't reported on the first once the same service called the second.
+- **A stand-in host is not an address.** When a schema or config names an engine but its url is an unresolved environment variable, extraction keys the database on a stand-in such as `postgresql-prisma`. No rule reads that as an address the code gave: `host-mismatch` never compares it with a real host, and `missing-observed` isn't reported on it once production reaches a database of that engine from the same service. Before that, `missing-observed` stands.
+
+**What is still reported:**
+
+- a database whose engine the service has no client for;
+- a host no SDK of the service owns, known provider or not (the withdrawn #981 stands: an undeclared peer is the finding);
+- a database at a different address from the one the code gives for that engine;
+- a provider's customer address other than the ones the code names;
+- a client that is only a development dependency, which production isn't expected to use.
+
+**The limit.** A client in the manifest counts as one the service uses, its own or through a workspace package it depends on, even where no running code loads it. And when the address isn't in the code, a service pointed at the wrong database of the right engine looks the same as one pointed at the right one. NEAT can't tell them apart from the code, so it doesn't claim to. The same holds where the host doesn't say which customer is called: Neon's HTTP driver calls `api.<region>.aws.neon.tech` for every project in a region, so two projects in one region look the same and two regions don't.
+
+**When such a call fails.** An outage is not a disagreement between the code and production (recon-oracles.md), so an undeclared address adds no finding to the edge locus of §5g, which still needs both provenances. The failure is in the incident store, where `investigate` and the incident card read it. An incident with no `missing-extracted` to ride is read by the incident locus of §5g, as it already is for a call made from a named function.
 
 ### 5e. Dead-code / flag-gated datastore probes are dampened, not surfaced (ADR-213)
 

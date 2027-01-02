@@ -74,6 +74,8 @@ describe('a service on the graph', () => {
     await fs.mkdir(path.dirname(path.join(shop, file)), { recursive: true })
     await fs.writeFile(path.join(shop, file), text)
   }
+  // The fixture itself doesn't say where it starts.
+  const start = async () => write('package.json', JSON.stringify({ name: 'shop', version: '1.0.0', scripts: { start: 'node server.js', 'fix-orders': 'node fix-orders.js' }, dependencies: { pg: '8.23.1' } }))
   async function extracted(): Promise<NeatGraph> {
     const graph: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
     await extractFromDirectory(graph, shop)
@@ -91,6 +93,7 @@ describe('a service on the graph', () => {
     computeDivergences(graph).divergences.filter((d) => d.target === target).map((d) => [d.type, d.source])
 
   it('reports neither half of one access seen at two grains', async () => {
+    await start()
     const graph = await extracted()
     await traffic(graph)
     expect(edges(graph, 'EXTRACTED')).toEqual(['file:shop:lib/db.js'])
@@ -126,6 +129,7 @@ describe('a service on the graph', () => {
   })
 
   it('says a table went quiet, once its service-level traffic is stale', async () => {
+    await start()
     const graph = await extracted()
     await traffic(graph)
     graph.forEachEdge((id, e) => { if (e.provenance === 'OBSERVED' && e.target === ORDERS) graph.setEdgeAttribute(id, 'provenance', 'STALE') })
@@ -135,7 +139,6 @@ describe('a service on the graph', () => {
   describe('a table only code nobody runs in production names', () => {
     const items = "const { Pool } = require('pg')\nconst pool = new Pool({ connectionString: process.env.DATABASE_URL })\nexports.listOrders = () => pool.query('SELECT id FROM items')\n"
     const once = (sql: string) => `const { Pool } = require('pg')\nnew Pool().query(${JSON.stringify(sql)})\n`
-    const start = async () => write('package.json', JSON.stringify({ name: 'shop', version: '1.0.0', scripts: { start: 'node server.js', 'fix-orders': 'node fix-orders.js' }, dependencies: { pg: '8.23.1' } }))
 
     it.each([
       ['no other file', null, ''],
@@ -161,6 +164,25 @@ describe('a service on the graph', () => {
       await traffic(graph)
       expect(edges(graph, 'EXTRACTED')).toEqual(['file:shop:fix-orders.js'])
       expect(about(graph)).toEqual([['missing-extracted', 'service:shop']])
+    })
+
+    it.each([
+      ['a file nothing imports', 'lib/admin.js', once('DELETE FROM orders'), items],
+      ['an export nobody uses, in a file the app imports', 'lib/stats.js', "const { Pool } = require('pg')\nconst pool = new Pool()\nexports.count = () => pool.query('SELECT count(*) FROM items')\nexports.unused = () => pool.query('SELECT id FROM orders')\n", items + "const { count } = require('./stats')\nexports.count = count\n"],
+    ])("is reported when only %s names it, and NEAT says when it can't tell", async (_what, file, text, db) => {
+      await write('lib/db.js', db)
+      await write(file, text)
+      for (const known of [false, true]) {
+        if (known) await start()
+        const graph = await extracted()
+        await traffic(graph)
+        const found = computeDivergences(graph).divergences.filter((d) => d.target === ORDERS)
+        expect(found.map((d) => [d.type, d.source, 'cannotTell' in d && d.cannotTell === true])).toEqual([['missing-extracted', 'service:shop', !known]])
+        if (!known) {
+          expect(found[0]!.reason).toContain("can't tell where the service starts")
+          expect(`${found[0]!.reason} ${found[0]!.recommendation}`).not.toMatch(/static analysis|not (?:in|declared in) (?:the )?code/)
+        }
+      }
     })
 
     it('is explained when what the start command runs reaches it', async () => {
