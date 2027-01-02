@@ -982,6 +982,18 @@ export async function loadPolicySpecs(
 // Append-only ndjson writer with id-based dedup
 // ──────────────────────────────────────────────────────────────────────────
 
+/**
+ * One environment's violation, whether or not its id names the environment: it does only while the graph holds
+ * several, so the same violation has both ids over a project's life (policy-evaluation.md §Deterministic ids, #2744).
+ */
+function keyInEnv(v: PolicyViolation): string | undefined {
+  if (v.env === undefined) return undefined
+  const at = v.id.lastIndexOf(`@${v.env}`)
+  const rest = at < 0 ? undefined : v.id.slice(at + v.env.length + 1)
+  // The repo whose rule it is can follow (policy-union.ts).
+  return JSON.stringify([v.env, rest === '' || rest?.startsWith('#') ? v.id.slice(0, at) + rest : v.id])
+}
+
 // Keeps an in-memory Set of seen violation ids so re-evaluation cycles don't
 // produce duplicate ndjson lines. The set hydrates from disk on first append
 // — startups that load an existing log don't lose dedup state.
@@ -997,8 +1009,9 @@ export class PolicyViolationsLog {
 
   async append(v: PolicyViolation): Promise<boolean> {
     if (!this.seen) await this.hydrate()
-    if (this.seen!.has(v.id)) return false
-    this.seen!.add(v.id)
+    const inEnv = keyInEnv(v)
+    if (this.seen!.has(v.id) || (inEnv !== undefined && this.seen!.has(inEnv))) return false
+    this.remember(v)
     await fs.mkdir(path.dirname(this.path), { recursive: true })
     await fs.appendFile(this.path, JSON.stringify(v) + '\n', 'utf8')
     // Emit policy-violation only on first sighting (post-dedup) so SSE
@@ -1028,6 +1041,12 @@ export class PolicyViolationsLog {
   private async hydrate(): Promise<void> {
     this.seen = new Set()
     const existing = await this.readAll()
-    for (const v of existing) this.seen.add(v.id)
+    for (const v of existing) this.remember(v)
+  }
+
+  private remember(v: PolicyViolation): void {
+    this.seen!.add(v.id)
+    const inEnv = keyInEnv(v)
+    if (inEnv !== undefined) this.seen!.add(inEnv)
   }
 }
