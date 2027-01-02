@@ -3,6 +3,7 @@ import { spawn, execSync } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 
 // #1353 — a process that exits on its own must still export its spans, and a
@@ -10,6 +11,7 @@ import path from 'node:path'
 
 const PKG_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url))
+const require = createRequire(import.meta.url)
 
 beforeAll(() => {
   if (!existsSync(path.join(PKG_ROOT, 'dist', 'index.cjs'))) {
@@ -207,4 +209,97 @@ server.listen(0, '127.0.0.1', () => {
     expect(r.code).toBe(4)
     expect(r.ms).toBeGreaterThanOrEqual(2900)
   }, 30000)
+
+  // Review of #2686 at 9688e9b1: signal-exit, --enable-source-maps, and a second signal of the other kind.
+  async function runScript(body: string, args: string[] = [], env: Record<string, string> = {}, secondSignal?: { after: number; signal: NodeJS.Signals }) {
+    const { mkdtemp, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const dir = await mkdtemp(path.join(tmpdir(), 'neat-2686b-'))
+    const file = path.join(dir, 'app.js')
+    await writeFile(file, body)
+    const child = spawn(process.execPath, [...args, file], {
+      env: { ...process.env, FIXTURE_REGISTER: path.join(PKG_ROOT, 'register.cjs'), OTEL_SERVICE_NAME: 'x', OTEL_TRACES_EXPORTER: '', OTEL_BSP_SCHEDULE_DELAY: '60000', ...env },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    let out = ''
+    let t0 = 0
+    child.stdout!.on('data', (d) => {
+      out += String(d)
+      if (out.includes('ready') && t0 === 0) {
+        t0 = Date.now()
+        child.kill('SIGTERM')
+        if (secondSignal) setTimeout(() => child.kill(secondSignal.signal), secondSignal.after)
+      }
+    })
+    const killer = setTimeout(() => child.kill('SIGKILL'), 8000)
+    const r = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((res) => child.on('exit', (code, signal) => res({ code, signal })))
+    clearTimeout(killer)
+    return { ...r, ms: Date.now() - t0, out }
+  }
+  const SIGNAL_EXIT = require.resolve('signal-exit', { paths: [PKG_ROOT] })
+
+  for (const order of ['NEAT first', 'signal-exit first'] as const) {
+    it(`an app using signal-exit still ends on SIGTERM, with its clean-up done (${order})`, async () => {
+      const otlp = await listen((req, res) => { req.resume(); req.on('end', () => res.end('{}')) })
+      const neat = `require(process.env.FIXTURE_REGISTER)\n`
+      const lib = `const { onExit } = require(${JSON.stringify(SIGNAL_EXIT)})\nonExit(() => { process.stdout.write('cleaned\\n') })\n`
+      const r = await runScript(
+        `${order === 'NEAT first' ? neat + lib : lib + neat}setInterval(() => {}, 1000)\nprocess.stdout.write('ready\\n')\n`,
+        [],
+        { OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${otlp}/v1/traces` },
+      )
+      expect(r.out).toContain('cleaned')
+      expect(r.signal === 'SIGTERM' || r.code !== null).toBe(true)
+      expect(r.ms).toBeLessThan(3000)
+    }, 20000)
+  }
+
+  it("recognises Next's server under --enable-source-maps, where its frame names next/src/...ts", async () => {
+    const hits: string[] = []
+    const otlp = await answering(hits)
+    const target = await listen((_req, res) => res.end('ok'))
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const dir = await mkdtemp(path.join(tmpdir(), 'neat-2686c-'))
+    const file = path.join(dir, 'node_modules/next/dist/server/lib/start-server.js')
+    await mkdir(path.dirname(file), { recursive: true })
+    const lines = APP.split('\n').length
+    const map = { version: 3, file: 'start-server.js', sources: ['../../../src/server/lib/start-server.ts'], names: [], mappings: ['AAAA', ...Array(lines).fill('AACA')].join(';') }
+    await writeFile(file, `${APP}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}\n`)
+    const child = spawn(process.execPath, ['--enable-source-maps', file], {
+      env: {
+        ...process.env, FIXTURE_REGISTER: path.join(PKG_ROOT, 'register.cjs'), FIXTURE_TARGET: `http://127.0.0.1:${target}/x`, FIXTURE_MODE: 'exit', FIXTURE_EXIT_CODE: '0',
+        OTEL_SERVICE_NAME: 'x', OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${otlp}/projects/p/v1/traces`, OTEL_TRACES_EXPORTER: '', OTEL_BSP_SCHEDULE_DELAY: '60000',
+      },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    child.stdout!.on('data', (d) => { if (String(d).includes('ready')) child.kill('SIGTERM') })
+    const code = await new Promise<number | null>((res) => child.on('exit', (c) => res(c)))
+    expect(code).toBe(0)
+    expect(hits).toContain('/projects/p/v1/traces')
+  }, 30000)
+
+  it('a SIGINT after the SIGTERM lets a held exit go at once', async () => {
+    const otlp = await listen((req) => req.resume())
+    const target = await listen((_req, res) => res.end('ok'))
+    const next = await appAt(NEXT_SERVER)
+    const child = spawn(process.execPath, [next], {
+      env: {
+        ...process.env, FIXTURE_REGISTER: path.join(PKG_ROOT, 'register.cjs'), FIXTURE_TARGET: `http://127.0.0.1:${target}/x`, FIXTURE_MODE: 'exit', FIXTURE_EXIT_CODE: '0',
+        OTEL_SERVICE_NAME: 'x', OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${otlp}/v1/traces`, OTEL_TRACES_EXPORTER: '', OTEL_BSP_SCHEDULE_DELAY: '60000', OTEL_EXPORTER_OTLP_TIMEOUT: '30000',
+      },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    let t0 = 0
+    child.stdout!.on('data', (d) => {
+      if (String(d).includes('ready') && t0 === 0) {
+        t0 = Date.now()
+        child.kill('SIGTERM')
+        setTimeout(() => child.kill('SIGINT'), 200)
+      }
+    })
+    await new Promise((res) => child.on('exit', res))
+    expect(Date.now() - t0).toBeLessThan(1500)
+  }, 30000)
 })
+
