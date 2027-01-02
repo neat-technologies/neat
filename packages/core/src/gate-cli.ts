@@ -160,6 +160,8 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * has an `openapi` rule covering `violated`.
  */
 export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
+  // What the environment says about this run is read here, before the first await.
+  const named = gateSuiteFromBase()
   // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
   const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv(), deadline: gateDeadlineFromEnv() })]
   const base = await readQaConfig(baseDir)
@@ -167,7 +169,6 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
   // a change can't skip routes for itself (recon-suite.md section 5). A relaxation is taken only from a known base.
   const baseRead = await readReconSuite(baseDir)
-  const named = gateSuiteFromBase()
   const baseSuite = named ? baseRead : suiteFromUnnamedBase(baseRead)
   const guarded = (list: GateConditionProvider[]) => (named ? list : withholdUnnamedSkips(list, baseSuite))
   // Base's methods can only add to what the routes check calls here.
