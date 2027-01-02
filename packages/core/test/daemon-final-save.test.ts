@@ -13,6 +13,7 @@ import {
   saveThenMarkFinal,
   writeFinalSaveMarker,
 } from '../src/final-save.js'
+import { incidentRetry, storeRuntimeIncident } from '../src/incident-retry.js'
 
 // The shutdown save and its marker (persistence.md §Final save; neat-infra#686). On a hosted tenant the
 // sidecar's last backup waits for the marker, so the marker has to mean the graph file is final, and it has
@@ -250,5 +251,33 @@ describe('a hosted daemon stopping', () => {
     const left = await fs.readdir(path.join(dir, 'neat-out'))
     expect(left).toContain('local-app.json')
     expect(left.filter((f) => f.includes('final-save'))).toEqual([])
+  }, 60_000)
+
+  it('stores a held incident on the way down when the ledger can be written again (#2677)', async () => {
+    incidentRetry.reset()
+    cleanup.push(async () => incidentRetry.reset())
+    const { dir } = await project('held-app')
+    const { startDaemon } = await import('../src/daemon.js')
+    const daemon = await startDaemon({ project: 'held-app', projectPath: dir, restPort: 0, otlpPort: 0 })
+    let stopped = false
+    cleanup.push(async () => { if (!stopped) await daemon.stop() })
+    await daemon.initialBootstrap
+
+    // The ledger's folder is a regular file, so the append fails and the incident is held.
+    const ledgerDir = path.join(dir, 'ledger')
+    const errorsPath = path.join(ledgerDir, 'errors.ndjson')
+    await fs.writeFile(ledgerDir, 'not a directory')
+    await storeRuntimeIncident(errorsPath, 'held-app', {
+      id: 'held-1', timestamp: '2026-12-31T00:00:00.000Z', service: 'held-app', traceId: 't1', spanId: 's1',
+      errorMessage: 'cart lookup failed', affectedNode: 'service:held-app',
+    })
+    expect(incidentRetry.health('held-app').pending).toBe(1)
+    await fs.rm(ledgerDir)
+    await fs.mkdir(ledgerDir)
+
+    await daemon.stop()
+    stopped = true
+    expect(await fs.readFile(errorsPath, 'utf8')).toContain('cart lookup failed')
+    expect(incidentRetry.health('held-app')).toEqual({ pending: 0, dropped: 0, failing: false })
   }, 60_000)
 })
