@@ -14,6 +14,7 @@
 //      PostgREST-shaped query and diffs against the previous poll's counts to
 //      turn a cumulative total into this window's delta.
 
+import { callsSinceLastRead, type StatementReadContext } from '../pg-stat-statements.js'
 import { columnsFromSqlStatement } from '../../otel.js'
 import type { ObservedSignal } from '../types.js'
 import { SUPABASE_RPC_TARGET_KIND, SUPABASE_TABLE_TARGET_KIND, type PgStatStatementsRow, type SupabaseEdgeLogRow } from './types.js'
@@ -175,6 +176,9 @@ export function diffPgStatStatementsToSignals(
   rows: PgStatStatementsRow[],
   previous: Map<string, StatementBaseline>,
   nowIso: string,
+  // How this read relates to the last one (pg-stat-statements.ts). Without it, a read with no earlier baselines is
+  // the first, as before.
+  ctx: StatementReadContext = { first: previous.size === 0, reset: false, sinceKnown: false },
 ): ObservedSignal[] {
   const signals: ObservedSignal[] = []
   const seen = new Set<string>()
@@ -194,8 +198,7 @@ export function diffPgStatStatementsToSignals(
     const prior = previous.get(row.queryid)
     previous.set(row.queryid, { calls })
 
-    if (!prior || calls < prior.calls) continue // fresh baseline this tick, no signal
-    const delta = calls - prior.calls
+    const delta = callsSinceLastRead(calls, prior, row.stats_since, ctx)
     if (delta <= 0) continue
 
     const table = tableNameFromQueryText(row.query)

@@ -108,13 +108,14 @@ describe('Neon statement mapping', () => {
       },
     ])
 
+    // A count that went down restarted since the last read (#2637): its calls all ran after it.
     expect(
       diffNeonStatementsToSignals(
         [{ queryid: 'orders', query: 'SELECT * FROM orders', calls: '1' }],
         baselines,
         '2026-07-31T12:02:00.000Z',
-      ),
-    ).toEqual([])
+      ).map((s) => s.callCount),
+    ).toEqual([1])
   })
 
   it('skips statements against Postgres system catalogs', () => {

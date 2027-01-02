@@ -113,7 +113,8 @@ function deriveState(rec: PollRecord, now: number, thresholdMs: number): Connect
   if (rec.lastOutcome === 'error') return 'error'
   const okAt = rec.lastOkAt ? Date.parse(rec.lastOkAt) : NaN
   if (!Number.isNaN(okAt) && now - okAt > thresholdMs) return 'stale'
-  return 'healthy'
+  // A poll that read but left a warning (it counted nothing it could, or only part) isn't healthy (#2637).
+  return rec.lastWarning ? 'warning' : 'healthy'
 }
 
 /**
