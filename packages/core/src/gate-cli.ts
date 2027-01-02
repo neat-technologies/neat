@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
-import { BLAST_RADIUS_WARNS_TEXT, blastRadiusWarns, blockingConditions } from '@neat.is/types'
+import { BLAST_RADIUS_WARNS_TEXT, CODE_ONLY_TEXT, blastRadiusWarns, blockingConditions, codeOnly } from '@neat.is/types'
 import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
@@ -21,8 +21,6 @@ import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
 import { gitRootAbove, leavesRepository, linksNote } from './copy-links.js'
 import { markWrittenFromTree } from './sandbox/context.js'
-import { sandboxTestsProvider } from './sandbox/tests-provider.js'
-import { gateScopeFromEnv } from './sandbox/test-scope.js'
 import { readTraffic } from './sandbox/traffic.js'
 import { sandboxUiProviders } from './sandbox/ui-run.js'
 import { sandboxUiReplayProvider } from './sandbox/ui-replay-run.js'
@@ -47,23 +45,29 @@ import { bold, dim, green, red, amber } from './style.js'
 // --budget is read by the scan guard (scan-supervisor.ts) before the verb runs; it's accepted here.
 const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--findings', '--budget', '--conditions', '--proof']
 const USAGE = [
-  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>] [--findings <file>]]',
+  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail|none] [--sandbox [--steps <file>] [--findings <file>]]',
   '                 [--max-files <N>] [--max-services <N>]',
   '                 [--conditions <file> [--proof <file>]] [--json]',
   '',
   '  One pass or fail verdict for a change: blast radius bounded (the changed files',
-  '  plus the files that import or call them), tests green, no new divergence, and',
-  '  security, which checks dependency advisories only: no known-vulnerable dependency',
-  '  introduced. The change\'s own code is not analysed. A check that could not run fails.',
+  '  plus the files that import or call them), tests as your CI reported them, no new',
+  '  divergence, and security, which checks dependency advisories only: no known-vulnerable',
+  '  dependency introduced. The change\'s own code is not analysed. A check that could not',
+  '  run fails.',
+  '  NEAT never runs the repo\'s own tests: those are your CI\'s. Without --sandbox it only',
+  '  reads the code and runs no app.',
   '',
   '  --base <ref>        what to compare against (default: where this branch forked',
   '                      from the default branch)',
   '  --head <ref>        the change (default: the working tree, uncommitted changes included)',
   '  --tests pass|fail   the outcome of a test run your CI already made. Recorded as',
-  '                      attested by the caller, not run by NEAT',
-  '  --sandbox           run the checks in a Docker sandbox: the repo\'s own tests, a call to',
-  '                      every extracted route, the QA steps in .neat/qa.json, and a replay',
-  '                      of .neat/traffic.json. The app has no network and nothing persists',
+  '                      attested by the caller, not run by NEAT, and it counts.',
+  '                      none: leave tests to your CI and out of the verdict (--sandbox',
+  '                      does this by itself). Without either, tests is unknown',
+  '  --sandbox           run the app in a Docker sandbox, with the change and without it: a',
+  '                      call to every extracted route, its pages and recorded journeys, the',
+  '                      QA steps and cases in .neat/qa.json, and a replay of .neat/traffic.json.',
+  '                      The app has no network and nothing persists',
   '  --steps <file>      with --sandbox: more QA steps to run, from a JSON file',
   '  --findings <file>   with --sandbox: a Recon QA agent pass\'s findings, replayed on base',
   '                      and head with no model (recon-repro); the agent\'s own call is advisory',
@@ -152,16 +156,14 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
 }
 
 /**
- * The sandboxed checks for one run (ADR-286). The tests check takes the place of the built-in
- * tests condition. The methods the route calls may use come from the base checkout's QA file,
+ * The sandboxed checks for one run (ADR-286). A repository's own tests are never one of them (ADR-348). The methods the route calls may use come from the base checkout's QA file,
  * so a change cannot opt itself into more. The steps check is only there when steps were
  * declared, in either checkout's QA file or by the caller. The replay check is only there when
  * a checkout has recorded traffic. The openapi check is only there when the head's policy.json
  * has an `openapi` rule covering `violated`.
  */
 export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
-  // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
-  const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv(), deadline: gateDeadlineFromEnv() })]
+  const providers: GateConditionProvider[] = []
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
@@ -234,13 +236,19 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
     ...(await settingsSourceNotes(headDir, await gitRootOf(headDir), 'head')),
   ].filter((n): n is string => n !== undefined)
   const told = brokenSettings.length > 0 ? said.map((p) => sayAlways(p, brokenSettings.join('; '))) : said
+  // A suite may still name `tests`. It is valid and changes nothing, said once (ADR-348).
+  const namesTests = [baseSuite, headSuite].some((s) => s.ok && s.suite.checks?.tests !== undefined)
+  if (namesTests && told[0]) told[0] = sayAlways(told[0], TESTS_LEFT_TO_CI)
   // A pull request that breaks a valid neat.json reads unknown (ADR-333 decision 5, as amended).
   const settingsCheck = await brokenSettingsProvider(baseDir, headDir)
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...settingsCheck, ...withSuiteChecks(told, resolved.suite.checks)]
 }
 
+/** Said once on a run whose suite still names `tests` (sandbox-qa.md section 5). */
+export const TESTS_LEFT_TO_CI = 'NEAT leaves your tests to your own CI, so the tests setting changes nothing'
+
 // The checks that start no app of the repo's, so a changed `app.start` says nothing about them.
-const NO_APP: ReadonlySet<string> = new Set(['tests', 'n8n-workflows', 'recon-agent'])
+const NO_APP: ReadonlySet<string> = new Set(['n8n-workflows', 'recon-agent'])
 
 /** `p`, saying that the change to `app.start` waits for the merge, unless it had nothing to check. */
 function sayStartWaits(p: GateConditionProvider): GateConditionProvider {
@@ -371,9 +379,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
     !parsed ||
     Number.isNaN(maxFiles) ||
     Number.isNaN(maxServices) ||
-    (tests !== undefined && tests !== 'pass' && tests !== 'fail') ||
-    // The sandbox runs the tests itself, so a reported outcome cannot ride along with it.
-    (parsed.sandbox && tests !== undefined) ||
+    (tests !== undefined && !['pass', 'fail', 'none'].includes(tests)) ||
     (!parsed.sandbox && (parsed.flags.has('--steps') || parsed.flags.has('--findings'))) ||
     (parsed.flags.has('--proof') && !parsed.flags.has('--conditions'))
   ) {
@@ -438,7 +444,8 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
     ...(maxFiles !== undefined || maxServices !== undefined
       ? { blastRadius: { ...(maxFiles !== undefined ? { maxFiles } : {}), ...(maxServices !== undefined ? { maxServices } : {}) } }
       : {}),
-    ...(tests ? { tests: tests as 'pass' | 'fail' } : {}),
+    // A run of the app leaves the repository's tests to its CI unless it's told an outcome (ADR-348).
+    ...(tests || parsed.sandbox ? { tests: (tests ?? 'none') as 'pass' | 'fail' | 'none' } : {}),
   }
 
   // The checkout form: either side names a directory. neat-action's seam.
@@ -553,7 +560,7 @@ async function runRefForm(a: {
   let evaluated: EvaluatedCondition[] = []
   try {
     const baseDir = path.join(tmp, 'base', name)
-    // A sandboxed run builds and tests these copies, so they hold the whole tree as git has it,
+    // A sandboxed run builds and starts these copies, so they hold the whole tree as git has it,
     // base and head alike (sandbox-qa.md section 1, neat#2375).
     const full = { full: a.sandbox, ...(a.deps.fullCopyMaxBytes !== undefined ? { maxBytes: a.deps.fullCopyMaxBytes } : {}) }
     const linksLeftOut: string[] = []
@@ -605,11 +612,11 @@ async function runRefForm(a: {
     await fs.rm(tmp, { recursive: true, force: true })
   }
 
-  // A `tests` provider replaces the built-in condition, so when one ran it is the
-  // source, and a --tests flag given alongside it decided nothing.
+  // A provider named `tests` (never one of the sandbox's) replaces the caller's outcome, so
+  // when one ran it is the source, and a --tests flag given alongside it decided nothing.
   const testsSource = evaluated.some((e) => e.condition.name === 'tests')
     ? ('provider' as const)
-    : a.gateInput.tests
+    : a.gateInput.tests && a.gateInput.tests !== 'none'
       ? ('attested' as const)
       : undefined
   verdict = withCoverage(verdict, err)
@@ -672,6 +679,7 @@ function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string
   const note = coverageNote(v.coverage)
   if (note) lines.push(`  ${amber(note)}`, '')
   const notPassing = blockingConditions(v).filter((c) => c.status !== 'pass').length
+  if (codeOnly(run)) lines.push(`  ${CODE_ONLY_TEXT}`, '')
   lines.push(v.passed ? green('passed.') : red(`did not pass: ${notPassing} condition(s) not passing.`), '')
   return lines.join('\n')
 }

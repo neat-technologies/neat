@@ -47,6 +47,13 @@ describe('gate_verdict', () => {
     expect(text).toContain('security (dependency advisories only): no known vulnerability introduced')
   })
 
+  it('says that only the code was checked when nothing was run (ADR-348)', async () => {
+    const said = async (over: Partial<GateRunRecord>) => (await gateVerdict(clientFor({ '/gate/verdict': run(over) }).client, {})).content[0]!.text.includes('Only the code was checked. No app was run.')
+    expect(await said({ testsSource: undefined })).toBe(true)
+    expect(await said({})).toBe(false)
+    expect(await said({ testsSource: undefined, sandbox: { routes: { called: 1 } } })).toBe(false)
+  })
+
   it('leads with not shipping when the run did not pass, and lists conditions not run', async () => {
     const failing = run({
       verdict: {

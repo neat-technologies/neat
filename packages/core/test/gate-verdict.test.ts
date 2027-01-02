@@ -70,6 +70,8 @@ const input = (over: Partial<GateVerdictInput> = {}): GateVerdictInput => ({
   ...over,
 })
 
+const reasonOf = (v: ReturnType<typeof buildGateVerdict>, name: string) => v.conditions.find((c) => c.name === name)
+
 describe('buildGateVerdict (ADR-277)', () => {
   it('all four conditions pass, no findings => passed', () => {
     const v = buildGateVerdict(input())
@@ -86,8 +88,16 @@ describe('buildGateVerdict (ADR-277)', () => {
 
   it('an absent test outcome is unknown and fails closed', () => {
     const v = buildGateVerdict(input({ gate: {} }))
-    expect(v.conditions.find((c) => c.name === 'tests')!.status).toBe('unknown')
+    expect(reasonOf(v, 'tests')).toMatchObject({ status: 'unknown', reason: 'tests-not-run' })
     expect(v.passed).toBe(false)
+  })
+
+  it('asked to leave tests out, there is no tests condition and the rest decide (ADR-348)', () => {
+    const v = buildGateVerdict(input({ gate: { tests: 'none' } }))
+    expect(v.conditions.map((c) => c.name)).toEqual(['blast-radius', 'no-new-divergence', 'security'])
+    expect(v.passed).toBe(true)
+    expect(buildGateVerdict(input({ gate: { tests: 'none' }, securityDiff: null })).passed).toBe(false)
+    expect(buildGateVerdict(input({ gate: { tests: 'fail' } })).passed).toBe(false)
   })
 
   it('a counted divergence fails no-new-divergence and emits a divergence finding', () => {
@@ -265,12 +275,10 @@ describe('buildGateVerdict (ADR-277)', () => {
 })
 
 describe('the built-in conditions say why they are unknown (ADR-315)', () => {
-  const reasonOf = (v: ReturnType<typeof buildGateVerdict>, name: string) => v.conditions.find((c) => c.name === name)
   it('blast-radius: changed files not in the graph is graph-uncovered, NEAT side', () => {
     expect(reasonOf(buildGateVerdict(input({ uncoveredPaths: ['src/new.ts'] })), 'blast-radius')).toMatchObject({ status: 'unknown', reason: 'graph-uncovered' })
   })
-  it('tests: no outcome given is tests-not-run, NEAT side; an outcome carries no reason', () => {
-    expect(reasonOf(buildGateVerdict(input({ gate: {} })), 'tests')).toMatchObject({ status: 'unknown', reason: 'tests-not-run' })
+  it('tests: an outcome handed in carries no reason', () => {
     expect(reasonOf(buildGateVerdict(input()), 'tests')?.reason).toBeUndefined()
   })
   it('security: advisories disabled is the repo side, a lookup that failed is NEAT side', () => {

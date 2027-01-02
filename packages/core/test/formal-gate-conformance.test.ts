@@ -75,10 +75,13 @@ function generate(seed: number): GateVerdictInput {
     ...(pick([0, 0, 1]) === 1 ? { uncoveredPaths: ['backend/app.py'] } : {}),
     gate: {
       ...(pick([true, false]) ? { blastRadius: { maxFiles, maxServices } } : {}),
-      ...(pick([0, 1, 2]) === 0 ? {} : { tests: pick(['pass', 'fail'] as const) }),
+      ...(pick([0, 1, 2]) === 0 ? {} : { tests: pick(['pass', 'fail', 'none'] as const) }),
     },
   }
 }
+
+/** Whether the verdict has a `tests` condition: not left out on request, or a provider takes the name (ADR-348). */
+const hasTests = (input: GateVerdictInput): boolean => input.gate?.tests !== 'none' || (input.extra ?? []).some((e) => e.condition.name === 'tests')
 
 describe('the shipped gate verdict agrees with the Lean model (ADR-281)', () => {
   it('the golden table covers every combination of the four conditions', () => {
@@ -90,11 +93,15 @@ describe('the shipped gate verdict agrees with the Lean model (ADR-281)', () => 
 
   it('agrees on 5000 generated inputs, and the inputs reach every status the code can emit', () => {
     const seen = new Set<string>()
+    let absent = 0
     for (let seed = 1; seed <= 5000; seed++) {
-      const verdict = buildGateVerdict(generate(seed))
+      const input = generate(seed)
+      const verdict = buildGateVerdict(input)
       const statuses = Object.fromEntries(verdict.conditions.map((c) => [c.name, c.status]))
-      expect(Object.keys(statuses).sort()).toEqual(['blast-radius', 'no-new-divergence', 'security', 'tests'])
-      const k = key(statuses)
+      expect(Object.keys(statuses).sort()).toEqual(['blast-radius', 'no-new-divergence', 'security', ...(hasTests(input) ? ['tests'] : [])])
+      // Without one the other three decide: the model's answer where tests pass.
+      if (!hasTests(input)) absent++
+      const k = key({ tests: 'pass', ...statuses })
       seen.add(k)
       expect(model.has(k), `seed ${seed}: ${k}`).toBe(true)
       expect(verdict.passed, `seed ${seed}: ${k}`).toBe(model.get(k))
@@ -102,6 +109,7 @@ describe('the shipped gate verdict agrees with the Lean model (ADR-281)', () => 
     // no-new-divergence is never unknown in the code; blast-radius is when a changed
     // source file has no node (#1855). So 3 x 3 x 2 x 3.
     expect(seen.size).toBe(54)
+    expect(absent).toBeGreaterThan(500)
   })
 
   it('observed-break findings never change the verdict', () => {
@@ -114,7 +122,7 @@ describe('the shipped gate verdict agrees with the Lean model (ADR-281)', () => 
 // Provider conditions (gate-providers.ts) against the same model, evaluated by Lean
 // itself. Each seeded case adds conditions under unique names (buildGateVerdict refuses
 // a duplicate, #1812): some replace a built-in, some are new, required or not. The
-// model's required list is the four built-ins plus every required added name, and its
+// model's required list is the built-ins the verdict has plus every required added name, and its
 // conditions are the verdict's own list. Runs where the pinned toolchain is available.
 const lean = process.env.NEAT_LEAN_ELAN_HOME ? describe : describe.skip
 const BUILTINS = ['blast-radius', 'tests', 'no-new-divergence', 'security']
@@ -127,8 +135,9 @@ function withProviders(seed: number): { input: GateVerdictInput; required: strin
     condition: { name, status: (['pass', 'fail', 'unknown'] as const)[Math.floor(r() * 3)]!, detail: 'd' },
     required: r() < 0.6,
   }))
-  const required = [...BUILTINS, ...extra.filter((e) => e.required && !BUILTINS.includes(e.condition.name)).map((e) => e.condition.name)]
-  return { input: { ...generate(seed), extra }, required }
+  const input = { ...generate(seed), extra }
+  const required = [...BUILTINS.filter((n) => n !== 'tests' || hasTests(input)), ...extra.filter((e) => e.required && !BUILTINS.includes(e.condition.name)).map((e) => e.condition.name)]
+  return { input, required }
 }
 
 lean('provider conditions agree with the Lean model (ADR-281, #1812)', () => {
@@ -150,7 +159,7 @@ lean('provider conditions agree with the Lean model (ADR-281, #1812)', () => {
       expect(verdicts[i]!.passed, `case ${i}`).toBe(answers.get(i))
       const names = (cases[i]!.input.extra ?? []).map((e) => e.condition.name)
       if (names.some((n) => BUILTINS.includes(n))) replaced++
-      if (cases[i]!.required.length > BUILTINS.length) addedRequired++
+      if (cases[i]!.required.some((n) => !BUILTINS.includes(n))) addedRequired++
     }
     // The cases exercise both shapes the seam adds.
     expect(replaced).toBeGreaterThan(50)
