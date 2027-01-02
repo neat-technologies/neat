@@ -1,4 +1,5 @@
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
+import { keepEdgesOfUnreadFile } from '../keep-unread.js'
 import { isBuiltin } from 'node:module'
 import path from 'node:path'
 import type Parser from 'tree-sitter'
@@ -85,6 +86,23 @@ function depsOf(graph: NeatGraph, serviceId: string): Map<string, Map<string, st
     out.set(eco, picked)
   }
   return out
+}
+
+// The npm names a service has several versions of and no single direct one: `depsOf` leaves them out, since there's
+// no telling which copy an import gets (neat#2745).
+function uncertainNpmNames(graph: NeatGraph, serviceId: string): Set<string> {
+  const byName = new Map<string, { direct: number; all: number }>()
+  graph.forEachOutEdge(serviceId, (_e, attrs, _src, target) => {
+    const edge = attrs as GraphEdge
+    if (edge.type !== EdgeType.DEPENDS_ON || !isDependencyNodeId(target)) return
+    const dep = graph.getNodeAttributes(target) as DependencyNode
+    if (dep.type !== NodeType.DependencyNode || dep.ecosystem !== 'npm') return
+    const n = byName.get(dep.name) ?? { direct: 0, all: 0 }
+    n.all++
+    if (edge.dependency?.scope === 'direct') n.direct++
+    byName.set(dep.name, n)
+  })
+  return new Set([...byName].filter(([, n]) => n.all > 1 && n.direct !== 1).map(([name]) => name))
 }
 
 // The file that resolved a service's dependency, from its DEPENDS_ON edge.
@@ -226,14 +244,37 @@ export async function addDependencyImports(
         stale.add(id)
       }
     })
-    const dropStale = () => {
-      for (const id of stale) graph.dropEdge(id)
-      edgesRemoved += stale.size
+    // Files this pass read, and the npm packages each still names in an import, resolved or not (neat#2745).
+    const read = new Set<string>()
+    const namesImported = new Map<string, Set<string>>()
+    // A stale edge goes only when the pass can say it's gone: its file was read and no longer gives it, or the file
+    // is gone from disk. A file the pass couldn't read (unreadable, left out after a crashed parser, a spent scan
+    // budget) counts as unchanged. So does an import of a package whose version this service can't tell apart any
+    // more (two copies, neither direct): the file still names it, so the edge it had stays.
+    const dropStale = (all = false) => {
+      const uncertain = all ? new Set<string>() : uncertainNpmNames(graph, service.node.id)
+      let dropped = 0
+      for (const id of stale) {
+        if (!all) {
+          const source = graph.source(id)
+          const rel = source.slice(filePrefix.length)
+          if (!read.has(source)) {
+            if (existsSync(path.join(service.dir, rel))) continue
+          } else {
+            const name = (graph.getNodeAttributes(graph.target(id)) as DependencyNode).name
+            if (uncertain.has(name) && namesImported.get(source)?.has(name)) continue
+          }
+        }
+        graph.dropEdge(id)
+        dropped++
+      }
+      edgesRemoved += dropped
     }
 
     const deps = depsOf(graph, service.node.id)
     if (deps.size === 0) {
-      dropStale()
+      // No dependency is known for the service any more: every edge into one goes.
+      dropStale(true)
       continue
     }
     const npm = deps.get('npm') ?? new Map<string, string>()
@@ -255,6 +296,7 @@ export async function addDependencyImports(
       const relFile = toPosix(path.relative(service.dir, file.path))
       const importer = fileId(svcName, relFile)
       if (!graph.hasNode(importer)) continue
+      read.add(importer)
       const ext = path.extname(file.path)
 
       let hits: Hit[]
@@ -274,10 +316,13 @@ export async function addDependencyImports(
           if (!npm.size) continue
           const imports: RawImport[] = []
           parseWith(jsParser, file.content, collectJsImports, imports)
+          namesImported.set(importer, new Set(imports.flatMap((i) => npmPackageName(i.specifier) ?? [])))
           hits = await jsHits(imports, npm, path.dirname(file.path), service, tsPaths, workspace)
         } else continue
       } catch (err) {
         recordExtractionError('dependency imports', file.path, err)
+        // Unread, not empty: the edges it gave the last time it was read stay (neat#2745).
+        keepEdgesOfUnreadFile(stale, graph, svcName, relFile)
         continue
       }
       found.push({ importer, relFile, hits })
@@ -288,8 +333,11 @@ export async function addDependencyImports(
     // (static-extraction.md, "Code nodes").
     const n8nId = npm.get('n8n')
     const n8nLock = n8nId ? manifestOf(graph, service.node.id, n8nId) : undefined
-    if (n8nLock) {
-      for (const { relPath, imports } of await n8nCodeImports(service)) {
+    // The exports are read either way, so one whose steps no longer import a package it's tied to loses the edge.
+    for (const { relPath, imports } of await n8nCodeImports(service)) {
+      read.add(fileId(svcName, relPath))
+      if (!n8nLock) continue
+      {
         const hits: Hit[] = []
         for (const { specifier, line, bindings } of imports) {
           const name = isBuiltin(specifier) ? null : npmPackageName(specifier)
