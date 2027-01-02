@@ -223,13 +223,13 @@ interface SideRun {
   declared?: { pages: DeclaredPage[]; outcomes: Map<string, PageOutcome> }
 }
 
-/** What head's pages answered: one that opened ran its own code, one that sent the browser elsewhere didn't. */
-function pageAnswers(head: SideRun): AppAnswer[] {
+/** What head's pages answered, judged and reported: one that opened ran its own code, one that sent the browser elsewhere didn't. */
+export function pageAnswers(head: Pick<SideRun, 'side' | 'declared'>): AppAnswer[] {
   const visited = 'runs' in head.side ? head.side.runs.flatMap((r) => r.pages).filter((p) => p.outcome === 'loaded') : []
   const declared = [...(head.declared?.outcomes ?? [])].filter(([, o]) => o === 'opened' || o === 'sign-in' || o === 'redirect')
   return [
-    ...visited.map((p): AppAnswer => (p.page.kind === 'route' ? { ran: p.landed === undefined && p.statusClass !== '4xx', method: 'GET', path: p.page.template } : { ran: true })),
-    ...declared.map(([path, o]): AppAnswer => ({ ran: o === 'opened', method: 'GET', path })),
+    ...visited.map((p): AppAnswer => (p.page.kind === 'route' ? { ran: p.landed === undefined && p.statusClass !== '4xx', method: 'GET', path: p.page.template, ...(p.landed === 'sign-in' ? { signIn: true } : {}) } : { ran: true })),
+    ...declared.map(([path, o]): AppAnswer => ({ ran: o === 'opened', method: 'GET', path, ...(o === 'sign-in' ? { signIn: true } : {}) })),
   ]
 }
 

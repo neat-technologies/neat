@@ -40,6 +40,8 @@ export interface AppAnswer {
   anyAddress?: true
   /** It may be a fallback's or an error page with a 200, so no check's answer from it counts until `sameOnBase` has it. */
   askBase?: true
+  /** The page went to sign-in while it was open, so its visitor never saw it. Then no check's answer from it counts. */
+  signIn?: true
   /** Nothing was asked: the app started and stayed up. */
   stayedUp?: true
 }

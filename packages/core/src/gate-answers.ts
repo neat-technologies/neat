@@ -50,8 +50,8 @@ function routesBehind(graph: NeatGraph, routes: readonly RouteNode[], { method, 
 /** The files of the handlers behind the answers that ran the app's code. An answer two files could have given says nothing of either. */
 function handlersOf(graph: NeatGraph, answers: readonly AppAnswer[]): Set<string> {
   const routes = routesOf(graph)
-  // What a catch-all or an error page may have answered counts for no check.
-  const stoodIn = new Set(answers.filter((a) => a.anyAddress || a.askBase).flatMap((a) => routesBehind(graph, routes, a)))
+  // What a catch-all or an error page may have answered counts for no check, and neither does a page that went to sign-in.
+  const stoodIn = new Set(answers.filter((a) => a.anyAddress || a.askBase || a.signIn).flatMap((a) => routesBehind(graph, routes, a)))
   const out = new Set<string>()
   for (const answer of answers) {
     if (!answer.ran) continue
@@ -152,7 +152,9 @@ export async function holdToAnswers(evaluated: readonly EvaluatedCondition[], pr
     if (answers.every((a) => a.stayedUp)) return takenBack(`the app started and stayed up, and nothing NEAT can call reaches this change (${some(missed)})`)
     const stood = answers.filter((a) => a.anyAddress).map((a) => `${a.method} ${a.path}`)
     const alike = stood.length > 0 ? `. The app answers ${some(stood)} as it answers any address` : ''
-    return takenBack(`nothing that answered leads to the changed code, by file (${some(missed)})${alike}${maybeError}${maybeError ? '. So' : ', so'} NEAT can't say whether this change is safe. To test it, declare a case that reaches it`)
+    const away = [...new Set(answers.filter((a) => a.signIn).map((a) => a.path!))]
+    const signIn = away.length > 0 ? `. ${some(away)} ${away.length === 1 ? 'goes' : 'go'} to sign-in` : ''
+    return takenBack(`nothing that answered leads to the changed code, by file (${some(missed)})${alike}${signIn}${maybeError}${maybeError ? '. So' : ', so'} NEAT can't say whether this change is safe. To test it, declare a case that reaches it`)
   }
   if (missed.length === 0) return [...evaluated]
   // Beside what's already untested when both fit, by count alone when the names don't.

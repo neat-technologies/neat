@@ -6,6 +6,7 @@ import { EdgeType, NodeType, Provenance, extractedEdgeId, fileId } from '@neat.i
 import type { AppAnswer, GateConditionProvider, GateProviderResult } from '../src/gate-providers.js'
 import type { NeatGraph } from '../src/graph.js'
 import { gateFromCheckouts } from '../src/pr-verdict.js'
+import { pageAnswers } from '../src/sandbox/ui-run.js'
 
 // A pass rests on an answer, and for a change to code on one that leads to it (sandbox-qa.md section 5, ADR-348).
 let root: string
@@ -65,6 +66,7 @@ const check = (name: string, over: Partial<GateProviderResult>): GateConditionPr
   name, required: true, section: 'sandbox',
   run: async () => ({ name, status: 'pass', judged: true, detail: `${name} said so`, ...over }) as GateProviderResult,
 })
+const visit = (engine: 'chromium' | 'webkit', landed?: 'sign-in') => ({ platform: 'web' as const, engine, pages: [{ page: { kind: 'route' as const, template: '/page' }, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true, ...(landed ? { landed } : {}) }] })
 const ok = (p: string, over: Partial<AppAnswer> = {}): AppAnswer => ({ ran: true, method: 'GET', path: p, ...over })
 
 /** A run over a change to `changed`. `gone`: files head no longer has. */
@@ -185,6 +187,19 @@ describe('a change to code needs an answer that leads to it', () => {
   it('is unknown when base could not be asked at all', async () => {
     const broken = async (): Promise<never> => Promise.reject(new Error('no base'))
     for (const sameOnBase of [broken, undefined]) expect((await run([check('routes', { answers: [ok('/page', { askBase: true })], sameOnBase })], ['page.ts'])).status).toBe('unknown')
+  })
+
+  // The page's own 200 is what `routes` saw before its script sent the visitor away.
+  it.each<[string, Parameters<typeof pageAnswers>[0]]>([
+    ['a judged page', { side: { runs: [visit('chromium', 'sign-in')] } }],
+    ['a judged page in one browser of two', { side: { runs: [visit('chromium'), visit('webkit', 'sign-in')] } }],
+    ['a reported page', { side: { runs: [] }, declared: { pages: [], outcomes: new Map([['/page', 'sign-in']]) } }],
+  ])('never passes on %s that bounces off sign-in, whatever else answered there', async (_name, head) => {
+    const providers = [check('routes', { answers: [ok('/page')] }), check('steps', { answers: [ok('/page')] }), check('ui', { answers: pageAnswers(head) })]
+    const r = await run(providers, ['page.ts'])
+    expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
+    expect(r.detail).toContain('/page goes to sign-in')
+    expect((await run([...providers.slice(0, 2), check('ui', { answers: pageAnswers({ side: { runs: [visit('chromium')] } }) })], ['page.ts'])).status).toBe('pass')
   })
 
   it('reads what a deleted file led to from base', async () => {
