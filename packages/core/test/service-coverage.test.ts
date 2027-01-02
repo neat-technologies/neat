@@ -108,8 +108,19 @@ describe('serviceCoverage (service-coverage.md §2)', () => {
   it('credits a service through the files, symbols and routes it owns', () => {
     const s = byName(serviceCoverage(project(), 'production', undefined))
     // web is credited through its file, orders through its route and its symbol.
-    expect(s.web).toEqual({ id: WEB, name: 'web', language: 'typescript', observed: true, callerSideOnly: false, lastObserved: T1 })
-    expect(s.orders).toEqual({ id: ORDERS, name: 'orders', observed: true, callerSideOnly: false, lastObserved: T2 })
+    expect(s.web).toEqual({ id: WEB, name: 'web', language: 'typescript', observed: true, callerSideOnly: false, lastObserved: T1 , data: { declared: [], observed: [], state: 'none-declared' } })
+    expect(s.orders).toEqual({
+      id: ORDERS,
+      name: 'orders',
+      observed: true,
+      callerSideOnly: false,
+      lastObserved: T2,
+      data: {
+        declared: [{ id: 'database:postgresql:payments-db', name: 'payments-db', engine: 'postgresql' }],
+        observed: ['database:postgresql:payments-db'],
+        state: 'seen',
+      },
+    })
   })
 
   it('marks a callee seen only from its caller as observed and caller-side only', () => {
@@ -121,7 +132,7 @@ describe('serviceCoverage (service-coverage.md §2)', () => {
 
   it('credits nothing from STALE, INFERRED, EXTRACTED or call-site CONTAINS edges', () => {
     const s = byName(serviceCoverage(project(), 'production', undefined))
-    expect(s.audit).toEqual({ id: AUDIT, name: 'audit', language: 'typescript', observed: false, callerSideOnly: false })
+    expect(s.audit).toEqual({ id: AUDIT, name: 'audit', language: 'typescript', observed: false, callerSideOnly: false , data: { declared: [], observed: [], state: 'none-declared' } })
     expect(s.ledger).toMatchObject({ observed: false, callerSideOnly: false })
     expect(s.ledger?.lastObserved).toBeUndefined()
   })

@@ -145,7 +145,7 @@ export async function runN8nCases(input: {
   const database = input.database
   // The database answers under its alias, so the stub never serves that name.
   const plan = planStub(ctx.headGraph, { services: [], aliases: [N8N_SERVICE, ...(database ? [POSTGRES_SERVICE] : [])], fixtures: input.fixtures, extraHosts: stubHosts })
-  if (!plan.ok) return { unknown: `.neat/stubs.json: ${plan.reason}` }
+  if (!plan.ok) return { unknown: plan.reason }
   const hosts = { served: plan.plan.hosts.length, unservable: plan.plan.unservable.length }
   const served = new Set(plan.plan.hosts.map((h) => h.host))
   const id = `n8nc-${randomBytes(5).toString('hex')}`

@@ -166,6 +166,7 @@
         "coverage": "first-party",
         "instrumentation_package": "@prisma/instrumentation",
         "package_version": "^6.0.0",
+        "package_version_exact": "6.19.3",
         "registration": "new PrismaInstrumentation()",
         "notes": "Prisma 6 ships its own OTel instrumentation. Add @prisma/instrumentation@^6.0.0 and register PrismaInstrumentation() in the OTel setup."
       },
@@ -174,6 +175,7 @@
         "coverage": "first-party",
         "instrumentation_package": "@prisma/instrumentation",
         "package_version": "^5.0.0",
+        "package_version_exact": "5.22.0",
         "registration": "new PrismaInstrumentation()",
         "notes": "Prisma 5 ships its own OTel instrumentation. Add @prisma/instrumentation@^5.0.0 and register PrismaInstrumentation() in the OTel setup."
       }
@@ -191,6 +193,7 @@
         "coverage": "third-party",
         "instrumentation_package": "@traceloop/node-server-sdk",
         "package_version": "*",
+        "package_version_exact": "0.27.0",
         "registration": "new LangChainInstrumentation()",
         "notes": "LangChain instrumentation is provided by @traceloop/node-server-sdk. Import LangChainInstrumentation from the SDK and register it."
       }
@@ -203,6 +206,7 @@
         "coverage": "third-party",
         "instrumentation_package": "@traceloop/node-server-sdk",
         "package_version": "*",
+        "package_version_exact": "0.27.0",
         "registration": "new OpenAIInstrumentation()",
         "notes": "Wraps OpenAI API calls via @traceloop/node-server-sdk. Import OpenAIInstrumentation from the SDK and register it."
       }
@@ -215,6 +219,7 @@
         "coverage": "third-party",
         "instrumentation_package": "@traceloop/node-server-sdk",
         "package_version": "*",
+        "package_version_exact": "0.27.0",
         "registration": "new AnthropicInstrumentation()",
         "notes": "Anthropic SDK instrumentation via @traceloop/node-server-sdk. Import AnthropicInstrumentation from the SDK and register it."
       }
@@ -239,6 +244,7 @@
         "coverage": "third-party",
         "instrumentation_package": "@opentelemetry/instrumentation-typeorm",
         "package_version": "*",
+        "package_version_exact": "0.27.0",
         "registration": "new TypeormInstrumentation()",
         "notes": "TypeORM is not in the auto-instrumentations-node bundle. Install @opentelemetry/instrumentation-typeorm separately and register TypeormInstrumentation()."
       }
@@ -436,6 +442,7 @@
         "coverage": "third-party",
         "instrumentation_package": "opentelemetry-instrumentation-kafkajs",
         "package_version": "*",
+        "package_version_exact": "0.41.0",
         "registration": "new KafkaJsInstrumentation()",
         "notes": "KafkaJS instrumentation via the community opentelemetry-instrumentation-kafkajs package. Not in the auto-instrumentations-node bundle; register separately."
       }

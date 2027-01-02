@@ -1,5 +1,6 @@
 import { StubsFileSchema, type StubFixture } from '@neat.is/types'
 import { readRepoJson } from './repo-json.js'
+import { neatJsonState, stubsFromNeatJson } from './neat-json-read.js'
 import { templateLiteralCount, templatesOverlap } from '../ingest/route.js'
 
 // A repo's stub fixtures, `.neat/stubs.json` (sandbox-qa.md §8, neat#1987): what the stub answers
@@ -47,6 +48,13 @@ export function hasTiedFixtures(fixtures: readonly StubFixture[]): boolean {
  */
 export async function readStubFixtures(baseDir: string, headDir: string): Promise<StubsResult> {
   for (const [from, dir] of [['base', baseDir], ['head', headDir]] as const) {
+    // A valid neat.json with stubs holds this side's fixtures (ADR-333); without them, the old file.
+    const settings = await neatJsonState(dir)
+    const fromNeatJson = settings.state === 'ok' ? stubsFromNeatJson(settings.value) : undefined
+    if (fromNeatJson !== undefined) {
+      if (hasTiedFixtures(fromNeatJson)) return { ok: false, reason: 'neat.json has two stub fixtures that tie for one request', from }
+      return { ok: true, fixtures: fromNeatJson, from }
+    }
     const read = await readRepoJson(dir, STUBS_PATH, StubsFileSchema)
     if (!read.found) continue
     if (!read.ok) return { ok: false, reason: read.reason, from }

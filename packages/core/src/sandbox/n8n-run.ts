@@ -201,7 +201,7 @@ export async function runN8nWorkflows(ctx: GateContext, options: N8nRunOptions =
   for (const e of headExports) headIndex.set(e.w.key, stepHostsInGraph(ctx.headGraph, e.w.wid))
   const stubHosts = n8nStubHosts(...baseIndex.values(), ...headIndex.values())
   const fixtures = await readStubFixtures(ctx.baseDir, ctx.baseDir)
-  if (!fixtures.ok) return { name, status: 'unknown', detail: `.neat/stubs.json: ${fixtures.reason}` }
+  if (!fixtures.ok) return { name, status: 'unknown', detail: fixtures.reason }
   const base = await runSide(ctx.baseGraph, baseExports, stubHosts, fixtures.fixtures, options)
   if (!base.ok) return { name, status: 'unknown', reason: 'sandbox-unavailable', detail: `base: ${base.detail}` }
   const head = await runSide(ctx.headGraph, headExports, stubHosts, fixtures.fixtures, options)

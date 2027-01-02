@@ -1,6 +1,6 @@
 {
   "name": "@neat.is/otel-node",
-  "version": "0.14.5",
+  "version": "0.14.6",
   "description": "Attach NEAT's OpenTelemetry call-site instrumentation to a Node app with --require/--import, with no source edit",
   "license": "Apache-2.0",
   "homepage": "https://neat.is",
@@ -21,27 +21,46 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     },
     "./register": {
-      "require": "./register.cjs",
-      "import": "./register.mjs"
+      "import": {
+        "types": "./register.d.ts",
+        "default": "./register.mjs"
+      },
+      "require": {
+        "types": "./register.d.cts",
+        "default": "./register.cjs"
+      }
     },
     "./next": {
-      "types": "./next.d.ts",
-      "import": "./next.mjs",
-      "require": "./next.cjs"
+      "import": {
+        "types": "./next.d.ts",
+        "default": "./next.mjs"
+      },
+      "require": {
+        "types": "./next.d.cts",
+        "default": "./next.cjs"
+      }
     }
   },
   "files": [
     "copies.cjs",
     "dist",
     "next.cjs",
+    "next.d.cts",
     "next.d.ts",
     "next.mjs",
     "register.cjs",
+    "register.d.cts",
+    "register.d.ts",
     "register.mjs"
   ],
   "scripts": {
@@ -67,7 +86,7 @@
     "require-in-the-middle": "^7.4.0"
   },
   "devDependencies": {
-    "@neat.is/types": "0.14.5",
+    "@neat.is/types": "0.14.6",
     "@grpc/grpc-js": "^1.14.3",
     "@koa/router": "^15.7.1",
     "@openfeature/server-sdk": "^1.23.0",

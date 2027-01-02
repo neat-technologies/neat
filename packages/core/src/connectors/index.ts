@@ -488,6 +488,50 @@ const DEFAULT_POLL_INTERVAL_MS = 60_000
  * replaying. A tick that throws logs and leaves `since` where it was, so a
  * transient provider outage doesn't silently skip the gap once it recovers.
  */
+// What one poll of a running loop did, for a caller that asked for it (the manual poll route).
+export type ConnectorTickOutcome =
+  | { outcome: 'ok'; signalCount: number; warning?: string }
+  | { outcome: 'error'; error: string }
+  // A tick already reading didn't finish within the caller's wait, so this one was dropped before it read.
+  | { outcome: 'busy' }
+
+// How long a manual poll waits for a tick already reading before it gives up.
+export const MANUAL_POLL_WAIT_MS = 30_000
+
+// The running loops, by project and connector id, so a manual poll (POST /connectors/:id/poll) polls the same
+// connector, with its baselines and its `since`, instead of a fresh one that has neither (#2637).
+const runningLoops = new Map<string, (cancelled?: () => boolean) => Promise<ConnectorTickOutcome>>()
+const loopKey = (project: string | undefined, id: string): string => `${project ?? ''}\u0000${id}`
+
+/**
+ * Poll a running loop now, in turn with its own ticks; undefined when no loop runs for that connector. When a tick
+ * already reading holds the queue past `waitMs`, this poll is dropped before it reads and answers `busy`.
+ */
+export function pollRunningConnector(
+  project: string | undefined,
+  id: string,
+  waitMs: number = MANUAL_POLL_WAIT_MS,
+): Promise<ConnectorTickOutcome> | undefined {
+  const runTick = runningLoops.get(loopKey(project, id))
+  if (!runTick) return undefined
+  let started = false
+  let gaveUp = false
+  const tick = runTick(() => {
+    if (gaveUp) return true
+    started = true
+    return false
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const wait = new Promise<ConnectorTickOutcome>((resolve) => {
+    timer = setTimeout(() => {
+      if (started) return
+      gaveUp = true
+      resolve({ outcome: 'busy' })
+    }, waitMs)
+  })
+  return Promise.race([tick, wait]).finally(() => clearTimeout(timer))
+}
+
 export function startConnectorPollLoop(
   connector: ObservedConnector,
   ctx: ConnectorContext,
@@ -503,10 +547,17 @@ export function startConnectorPollLoop(
     options.onError ??
     ((err: unknown) => console.error(`[neatd] connector poll failed (${connector.provider})`, err))
 
-  const tick = (): void => {
-    if (stopped) return
-    // A poll runs on a timer, between requests (cpu-hold.ts).
-    void cpuHold.run('connector-poll', async () => {
+  // One poll at a time: a manual poll waits for a tick that is reading, and the next tick waits for it, so a
+  // connector that keeps counts or a window never reads the same calls twice.
+  let queue: Promise<unknown> = Promise.resolve()
+  // Ticks queued or reading. A timer tick is skipped while any is, so a poll slower than its interval never builds a
+  // backlog that then runs back to back; a manual poll still queues and waits.
+  let pending = 0
+  const runTick = (cancelled?: () => boolean): Promise<ConnectorTickOutcome> => {
+    pending++
+    const run = queue.then(async (): Promise<ConnectorTickOutcome> => {
+      // A manual poll that stopped waiting is dropped here, before it reads.
+      if (cancelled?.()) return { outcome: 'busy' }
       const tickStartedAt = new Date().toISOString()
       try {
         // Hosted profile: renew the brokered credential before polling (a no-op refetch when the cached
@@ -518,8 +569,8 @@ export function startConnectorPollLoop(
         // Record the successful tick for the status endpoint (ADR-136). This is
         // additive to the poll — it never changes what the tick mints or how
         // `since` advances.
+        const warning = connector.pollWarning?.()
         if (connectorId) {
-          const warning = connector.pollWarning?.()
           recordConnectorPoll(connectorId, {
             outcome: 'ok',
             at: tickStartedAt,
@@ -527,20 +578,31 @@ export function startConnectorPollLoop(
             ...(warning ? { warning } : {}),
           })
         }
+        return { outcome: 'ok', signalCount: result.signalCount, ...(warning ? { warning } : {}) }
       } catch (err) {
         onError(err)
         // The failed tick becomes a queryable fact instead of only a log line.
         // `sanitizePollError` keeps the recorded message short and secret-free.
-        if (connectorId) {
-          recordConnectorPoll(connectorId, {
-            outcome: 'error',
-            at: tickStartedAt,
-            error: sanitizePollError(err),
-          })
-        }
+        const error = sanitizePollError(err)
+        if (connectorId) recordConnectorPoll(connectorId, { outcome: 'error', at: tickStartedAt, error })
+        return { outcome: 'error', error }
       }
     })
+    queue = run
+    void run.finally(() => {
+      pending--
+    })
+    return run
   }
+
+  const tick = (): void => {
+    if (stopped || pending > 0) return
+    // A poll runs on a timer, between requests (cpu-hold.ts).
+    void cpuHold.run('connector-poll', () => runTick())
+  }
+
+  const key = connectorId ? loopKey(ctx.project, connectorId) : undefined
+  if (key) runningLoops.set(key, runTick)
 
   // Poll once immediately, then on the interval — a freshly-added connector
   // produces OBSERVED data and a queryable status right away instead of sitting
@@ -552,6 +614,7 @@ export function startConnectorPollLoop(
   return () => {
     stopped = true
     clearInterval(interval)
+    if (key && runningLoops.get(key) === runTick) runningLoops.delete(key)
   }
 }
 

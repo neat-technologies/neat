@@ -295,6 +295,11 @@ export const GraphEdgeSchema = z.object({
   ranBy: z.string().optional(),
   confidence: z.number().min(0).max(1).optional(),
   lastObserved: z.string().datetime().optional(),
+  // When an OBSERVED edge was first seen (its first span's time). Absent on edges older than this field (#2645).
+  firstObserved: z.string().datetime().optional(),
+  // An HTTP call that was a data client's database call (compat.json dataClientCalls), not the provider's auth,
+  // storage or queues. Set at ingest; the path itself is never stored (#2645).
+  dataApi: z.boolean().optional(),
   callCount: z.number().int().nonnegative().optional(),
   evidence: EdgeEvidenceSchema.optional(),
   signal: EdgeSignalSchema.optional(),

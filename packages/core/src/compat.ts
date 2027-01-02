@@ -76,6 +76,10 @@ export interface CompatMatrix {
   packageConflicts?: PackageConflict[]
   deprecatedApis?: DeprecatedApi[]
   flagStores?: FlagStoreProvider[]
+  // Client package -> data store engine (null for an ORM over another client), #2645. `_comment` is not a package.
+  dataClients?: Record<string, string | null>
+  // HTTP data client -> what identifies one of its database calls (#2645).
+  dataClientCalls?: Record<string, DataClientCall | string>
   engineAliases?: EngineAlias[]
   dbNamespaceRules?: DbNamespaceRule[]
 }
@@ -352,6 +356,56 @@ export function packageConflicts(): readonly PackageConflict[] {
 
 export function deprecatedApis(): readonly DeprecatedApi[] {
   return currentMatrix().deprecatedApis ?? []
+}
+
+/**
+ * The data store engine a client package talks to (postgresql, redis...), null for an ORM or query builder that
+ * talks through another client, undefined for a package that is no data client (#2645).
+ */
+export function dataClientEngine(pkg: string): string | null | undefined {
+  if (pkg === '_comment') return undefined
+  const clients = currentMatrix().dataClients
+  if (!clients || !(pkg in clients)) return undefined
+  return clients[pkg] ?? null
+}
+
+/** What identifies an HTTP data client's database call (#2645). */
+export interface DataClientCall {
+  // Provider host suffixes.
+  hosts: string[]
+  // Database API path prefixes, when the provider serves other products from the same hosts.
+  paths?: string[]
+  // Host labels that are another product of the provider (Upstash QStash, Vector): never a database call.
+  excludeHosts?: string[]
+}
+
+/** How an HTTP data client's database calls are told apart, or undefined for one that isn't HTTP (#2645). */
+export function dataClientCall(pkg: string): DataClientCall | undefined {
+  if (pkg === '_comment') return undefined
+  const c = currentMatrix().dataClientCalls?.[pkg]
+  return c && typeof c === 'object' && Array.isArray(c.hosts) ? c : undefined
+}
+
+const hostUnder = (h: string, suffixes: readonly string[]): boolean => suffixes.some((s) => h === s || h.endsWith(`.${s}`))
+
+/** Whether a call to `host` at `path` is this client's database call. */
+export function isClientDatabaseCall(call: DataClientCall, host: string, path: string | undefined): boolean {
+  const h = host.toLowerCase()
+  if (!hostUnder(h, call.hosts)) return false
+  const first = h.split('.')[0] ?? ''
+  if ((call.excludeHosts ?? []).some((x) => first === x || first.startsWith(`${x}-`) || first.endsWith(`-${x}`) || first.includes(`-${x}-`))) return false
+  if (!call.paths) return true
+  if (!path) return false
+  return call.paths.some((p) => (p.endsWith('/') ? path.startsWith(p) : path === p || path.startsWith(`${p}/`)))
+}
+
+/** Whether an HTTP call to `host` at `path` is any known data client's database call (#2645). */
+export function isDataApiCall(host: string, path: string | undefined): boolean {
+  for (const [pkg, c] of Object.entries(currentMatrix().dataClientCalls ?? {})) {
+    if (pkg === '_comment' || !c || typeof c !== 'object') continue
+    if (isClientDatabaseCall(c, host, path)) return true
+  }
+  return false
 }
 
 export function flagStoreProviders(): readonly FlagStoreProvider[] {
