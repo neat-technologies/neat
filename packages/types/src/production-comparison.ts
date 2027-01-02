@@ -63,6 +63,8 @@ export const ProductionItemSchema = z.object({
   used: z.boolean(),
   lastSeenAt: time.optional(),
   result: ProductionResultSchema,
+  /** On a removed route NEAT never called, so only the code says it's gone. */
+  notCalled: z.literal(true).optional(),
   why: ProductionWhySchema.optional(),
 })
 export type ProductionItem = z.infer<typeof ProductionItemSchema>

@@ -43,7 +43,7 @@ beforeEach(async () => {
 })
 afterEach(() => fs.rm(root, { recursive: true, force: true }))
 
-async function run(production: ProductionInput, base: Side, head: Side) {
+async function run(production: ProductionInput, base: Side, head: Side, visibility: 'private' | 'public' | 'unknown' = 'private') {
   const sides = { base, head }
   const dirs = { base: path.join(root, 'base'), head: path.join(root, 'head') }
   for (const side of ['base', 'head'] as const) {
@@ -66,7 +66,7 @@ async function run(production: ProductionInput, base: Side, head: Side) {
   }
   let heard: RoutesHeard | undefined
   const { evaluated, notes } = await evaluateGateProviders(
-    [sandboxRoutesProvider({ exec, staysUpMs: 1, onHeard: (h) => void (heard = h) }), productionBreaksProvider({ production, heard: () => heard })],
+    [sandboxRoutesProvider({ exec, staysUpMs: 1, onHeard: (h) => void (heard = h) }), productionBreaksProvider({ production, heard: () => heard, ...(visibility === 'unknown' ? {} : { privateRepository: visibility === 'private' }) })],
     { baseDir: dirs.base, headDir: dirs.head, baseGraph: graphOf(base.routes), headGraph: graphOf(head.routes), changedPaths: [] },
   )
   const by = (name: string) => evaluated.find((e) => e.condition.name === name)
@@ -130,7 +130,9 @@ describe('a change that removes a route', () => {
     const r = await run(list([use('POST', '/orders'), use('GET', '/cart', { page: true })]), base, { routes: SHOP, serves: up })
     expect(r.condition).toMatchObject({ status: 'fail' })
     expect(r.evidence!.items.map((i) => `${i.method} ${i.pathTemplate} ${i.result}`)).toEqual(['GET /cart removed', 'POST /orders removed'])
-    expect(r.condition!.detail).toContain('This change removes the page /cart.')
+    expect(r.condition!.detail).toContain('This change removes the page /cart. It was last used')
+    expect(r.condition!.detail).toContain("This change removes POST /orders. NEAT found this in the code and didn't call it. It was last used in production 2 hours ago.")
+    expect(r.evidence!.items.map((i) => i.notCalled)).toEqual([undefined, true])
     expect(r.condition!.detail!.match(/let it through/g)).toHaveLength(1)
   })
 
@@ -211,6 +213,42 @@ describe('what counts as the same route', () => {
     const serves = { '/orders': 200, '/hook': 200 }
     const r = await run(list([use('GET', '/orders'), use('HEAD', '/orders'), use('POST', '/hook')]), { routes, serves }, { routes: [['GET', '/orders']], serves: { '/orders': 200 } })
     expect(r.evidence).toMatchObject({ used: 2, working: 1, removed: 1, removedUnused: 0 })
+  })
+})
+
+// Section 6: what production uses is never said where anyone can read it.
+describe('what a public repository shows', () => {
+  const base: Side = { routes: [...SHOP, ['POST', '/orders']], serves: up }
+  const wrote = (head: Side): Side => ({ ...head, routes: [...head.routes, ['POST', '/orders']] })
+  const LET = 'An owner or admin can let it through.'
+  const cases: Array<[string, ProductionRoute[], Side, string, string]> = [
+    ['a used route is removed', [use('GET', '/orders')], wrote(without('/orders')), 'fail', `This change removes a route your app needs. ${LET} See NEAT for details.`],
+    ['a used write is removed', [use('POST', '/orders')], { routes: SHOP, serves: up }, 'fail', `This change removes a route your app needs. NEAT found this in the code and didn't call it. ${LET} See NEAT for details.`],
+    ['a used route breaks', [use('GET', '/orders')], { ...base, serves: { ...up, '/orders': 500 } }, 'fail', 'This change breaks a route your app needs. See NEAT for details.'],
+    ['an unused route is removed', [use('GET', '/orders')], wrote(without('/old-export')), 'pass', 'NEAT found nothing here that blocks this change. See NEAT for details.'],
+    ['no used route could be checked', [use('POST', '/orders')], base, 'pass', 'NEAT found nothing here that blocks this change. See NEAT for details.'],
+  ]
+  const old = { lastSeenAt: ago(24 * 12), watchedSince: ago(72) }
+
+  it.each(cases)('keeps the full sentences for a private one when %s', async (_name, routes, head, status) => {
+    const r = await run(list(routes), base, head, 'private')
+    expect(r.condition!.status).toBe(status)
+    expect(r.condition!.detail).toMatch(/NEAT checked \d of the \d routes? used in production/)
+    expect(r.condition!.detail).not.toContain('See NEAT for details')
+  })
+
+  it.each(['public', 'unknown'] as const)('says nothing of production when the repository is %s', async (visibility) => {
+    const passes = new Set<string>()
+    for (const [name, routes, head, status, words] of cases) {
+      const r = await run(list(routes, old), base, head, visibility)
+      expect(r.condition, name).toMatchObject({ status, detail: words })
+      // Everything the run says of this check: its words and its coverage note, which hosted puts on GitHub.
+      expect(JSON.stringify(r.condition), name).not.toMatch(/production|used|last|ago|\d|\/orders|old-export/)
+      if (status === 'pass') passes.add(JSON.stringify(r.condition))
+      // The full answer still reaches NEAT.
+      expect(r.evidence!.used, name).toBe(1)
+    }
+    expect(passes.size).toBe(1)
   })
 })
 

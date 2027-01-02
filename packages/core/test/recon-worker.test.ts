@@ -965,6 +965,21 @@ describe('the routes production used on a hosted run (recon-worker.md rule 13, n
     }
   })
 
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ['private', { privateRepository: true }, true],
+    ['public', { privateRepository: false }, false],
+    ['not known', {}, false],
+    ['said in a way the worker does not know', { privateRepository: 'yes' }, false],
+  ])('asks for the full sentences only when the repository is private: %s', async (_name, said, full) => {
+    // Read as the worker reads it: an odd value is a public repository, and never a refused dispatch.
+    const read = ReconDispatchSchema.parse(dispatch({ production: { url: PRODUCTION_URL, ...said } as never }))
+    const r = await go({ production: read.production }, { status: 200, body: list })
+    expect(r.code).toBe(0)
+    expect(r.seen.args).toContain('--production')
+    expect(r.seen.args!.includes('--private-repository')).toBe(full)
+    expect(r.terminal[0].productionComparison).toEqual(compared)
+  })
+
   it('never takes the credential to another origin', async () => {
     const r = await go({ production: { url: 'https://elsewhere.test/production' } }, { status: 200, body: list }, ran())
     expect(r.cp.calls.some((c) => c.url.startsWith('https://elsewhere.test'))).toBe(false)

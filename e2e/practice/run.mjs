@@ -169,7 +169,7 @@ function production() {
     const file = path.join(OUT, `${log}.json`)
     const list = { state: 'routes', environment: 'production', readAt: ago(0), watchedSince: ago(24 * 90), lastSeenAt: ago(2), leftOut: 0, routes: [...others, ...(used ? [route] : [])].map(entry) }
     writeFileSync(file, JSON.stringify(list, null, 2))
-    checks.push(...judgeProduction(used, route, gate(which, log, ['--production', file])))
+    checks.push(...judgeProduction(used, route, gate(which, log, ['--production', file, '--private-repository'])))
   }
   return checks
 }

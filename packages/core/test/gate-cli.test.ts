@@ -110,6 +110,7 @@ describe('runGateCommand usage', () => {
     expect(await runGateCommand([...base, '--sandbox', '--findings', '/nonexistent/findings.json'])).toBe(2)
     expect(await runGateCommand([...base, '--production', '/tmp/production.json'])).toBe(2)
     expect(await runGateCommand([...base, '--sandbox', '--production', '/nonexistent/production.json'])).toBe(2)
+    expect(await runGateCommand([...base, '--sandbox', '--private-repository'])).toBe(2)
   })
 
   it('exits 2 when a checkout is not a directory', async () => {

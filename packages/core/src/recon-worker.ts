@@ -582,7 +582,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       production = typeof got === 'string' ? { state: 'unreadable' } : got
       const file = path.join(work, 'production routes.json')
       const written = await fs.writeFile(file, JSON.stringify(production), { mode: 0o600 }).then(() => true, () => false)
-      if (written) productionArgs.push('--production', file)
+      if (written) productionArgs.push('--production', file, ...(dispatch.production.privateRepository === true ? ['--private-repository'] : []))
       else {
         err("neat recon worker: production's routes could not be written, so nothing is compared with them\n")
         production = { state: 'unreadable' }

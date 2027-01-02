@@ -92,11 +92,11 @@ function mayStillAnswer(route: { method: string; pathTemplate: string }, head: r
   })
 }
 
-function judge(r: Used, heard: RoutesHeard, head: readonly Declared[], denyWords: readonly string[]): { result: ProductionItem['result']; why?: ProductionWhy } {
+function judge(r: Used, heard: RoutesHeard, head: readonly Declared[], denyWords: readonly string[]): { result: ProductionItem['result']; why?: ProductionWhy; notCalled?: true } {
   const no = (why: ProductionWhy) => ({ result: 'not-checked' as const, why })
   const gone = heard.removed.find((g) => g.service === r.at.service && g.method === r.at.method && g.page === (r.at.page || undefined) && same(g.pathTemplate, r.at.pathTemplate))
   // NEAT didn't call it, so only the code speaks: gone, unless something head declares could answer there.
-  if (gone) return gone.status === undefined && mayStillAnswer(r, head) ? no('not-certain') : { result: 'removed' }
+  if (gone) return gone.status === undefined && mayStillAnswer(r, head) ? no('not-certain') : { result: 'removed', ...(gone.status === undefined ? { notCalled: true as const } : {}) }
   const answer = heard.answers.find((a) => a.method === r.method && same(a.pathTemplate, r.pathTemplate))
   if (!answer) {
     if (r.at.page) return no('page')
@@ -124,7 +124,7 @@ export function compareWithProduction(
   const unused = new Map<string, ProductionItem>()
   for (const g of heard.removed) {
     if (inUse.has(keyOf(g))) continue
-    unused.set(`${g.method} ${g.pathTemplate}`, { method: g.method, pathTemplate: g.pathTemplate, ...(g.page ? { page: true } : {}), used: false, result: 'removed' })
+    unused.set(`${g.method} ${g.pathTemplate}`, { method: g.method, pathTemplate: g.pathTemplate, ...(g.page ? { page: true } : {}), used: false, result: 'removed', ...(g.status === undefined ? { notCalled: true as const } : {}) })
   }
   const of = (result: ProductionItem['result']) => judged.filter((i) => i.result === result)
   const [removed, broken, working] = [of('removed'), of('breaks'), of('works')]
@@ -168,10 +168,28 @@ const WHY: Readonly<Record<ProductionWhy, string>> = {
   'not-certain': "whose answer didn't settle it",
 }
 
-/** Section 5's sentences. Exact names, never a call count. */
+const NOT_CALLED = "NEAT found this in the code and didn't call it."
+const LET_THROUGH = 'An owner or admin can let it through.'
+const SEE_NEAT = 'See NEAT for details'
+
+/**
+ * Section 6's sentences, for a repository that is public or may be. They end up where anyone can read them, so
+ * they name no route, count nothing, and never say what production uses or when.
+ */
+export function publicWords(c: ComparedWithProduction): string {
+  const gone = c.items.filter((i) => i.result === 'removed' && i.used)
+  const said = [
+    ...(c.removed > 0 ? ['This change removes a route your app needs.', ...(gone.length === c.removed && gone.every((i) => i.notCalled) ? [NOT_CALLED] : []), LET_THROUGH] : []),
+    ...(c.broken > 0 ? ['This change breaks a route your app needs.'] : []),
+  ]
+  return [...(said.length > 0 ? said : ['NEAT found nothing here that blocks this change.']), `${SEE_NEAT}.`].join(' ')
+}
+
+/** Section 5's sentences, for a private repository and behind sign-in. Exact names, never a call count. */
 export function comparisonWords(c: ComparedWithProduction): string {
   const name = (i: ProductionItem): string => (i.page ? `the page ${i.pathTemplate}` : `${i.method === 'ALL' ? 'every method of' : i.method} ${i.pathTemplate}`)
   const some = (list: ProductionItem[], say: (i: ProductionItem) => string, total: number): string[] => [...list.slice(0, 5).map(say), ...(total > 5 ? [`${total - 5} more like it.`] : [])]
+  const inCode = (i: ProductionItem): string => (i.notCalled ? ` ${NOT_CALLED}` : '')
   const gone = c.items.filter((i) => i.result === 'removed' && i.used)
   const unused = c.items.filter((i) => i.result === 'removed' && !i.used)
   // The 30 days are said only when NEAT watched for all of them.
@@ -183,10 +201,10 @@ export function comparisonWords(c: ComparedWithProduction): string {
   const unnamed = c.used - c.checked - left.length
   if (unnamed > 0) whys.push(`${unnamed} more`)
   return [
-    ...some(gone, (i) => `This change removes ${name(i)}. It was last used in production ${span(i.lastSeenAt!, c.readAt)} ago.`, c.removed),
-    ...(c.removed > 0 ? ['An owner or admin can let it through.'] : []),
+    ...some(gone, (i) => `This change removes ${name(i)}.${inCode(i)} It was last used in production ${span(i.lastSeenAt!, c.readAt)} ago.`, c.removed),
+    ...(c.removed > 0 ? [LET_THROUGH] : []),
     ...some(c.items.filter((i) => i.result === 'breaks'), (i) => `This change breaks ${name(i)}. It was last used in production ${span(i.lastSeenAt!, c.readAt)} ago.`, c.broken),
-    ...some(unused, (i) => `This change also removes ${name(i)}. NEAT saw no one use it in production${watched}.`, c.removedUnused),
+    ...some(unused, (i) => `This change also removes ${name(i)}.${inCode(i)} NEAT saw no one use it in production${watched}.`, c.removedUnused),
     c.used === 0 ? "NEAT couldn't match the routes used in production to this code, so it couldn't compare them." : `NEAT checked ${c.checked} of the ${plural(c.used, 'route')} used in production.${whys.length > 0 ? ` Not checked: ${whys.join(', ')}.` : ''}`,
     ...(c.old ? [`The newest production data NEAT has is ${span(c.lastSeenAt, c.readAt)} old, so this comparison can miss recent use.`] : []),
   ].join(' ')
@@ -196,7 +214,7 @@ export function comparisonWords(c: ComparedWithProduction): string {
  * `recon-observed-breaks` for a run that was told what production uses. In the run only when there is a list:
  * with no data, or data NEAT couldn't read, a run note says so and nothing is decided.
  */
-export function productionBreaksProvider(options: { production: ProductionInput; heard: () => RoutesHeard | undefined; denyWords?: readonly string[] }): GateConditionProvider {
+export function productionBreaksProvider(options: { production: ProductionInput; heard: () => RoutesHeard | undefined; denyWords?: readonly string[]; privateRepository?: boolean }): GateConditionProvider {
   const { production } = options
   return {
     name: CHECK,
@@ -212,8 +230,11 @@ export function productionBreaksProvider(options: { production: ProductionInput;
         return { name: CHECK, status: 'unknown', reason: heard?.reason ?? 'sandbox-unavailable', detail: "the app's routes couldn't be called, so this change wasn't compared with production" }
       }
       const evidence = compareWithProduction(production, heard, ctx, options.denyWords)
-      const detail = comparisonWords(evidence)
+      const open = options.privateRepository !== true
+      const detail = open ? publicWords(evidence) : comparisonWords(evidence)
       if (evidence.removed + evidence.broken > 0) return { name: CHECK, status: 'fail', detail, evidence }
+      // Every pass reads alike there: which one checked something says whether a used route was.
+      if (open) return emptyPass(CHECK, detail, { note: SEE_NEAT, empty: 'nothing-to-check' }, { evidence })
       if (evidence.checked === 0) return emptyPass(CHECK, detail, { note: 'no route used in production could be checked', empty: 'nothing-to-check' }, { evidence })
       return { name: CHECK, status: 'pass', judged: true, detail, evidence }
     },
