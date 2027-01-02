@@ -6,7 +6,7 @@ import { MultiDirectedGraph } from 'graphology'
 import type { GraphEdge, GraphNode } from '@neat.is/types'
 import { computeDivergences } from '../src/divergences.js'
 import { extractFromDirectory } from '../src/extract.js'
-import { namesInSqlStatement } from '../src/identity/sql-table.js'
+import { columnsFromSqlStatement, namesInSqlStatement } from '../src/identity/sql-table.js'
 import type { NeatGraph } from '../src/graph.js'
 import { handleSpan } from '../src/ingest.js'
 import { parseOtlpRequest } from '../src/otel.js'
@@ -27,6 +27,10 @@ describe('the names in a statement', () => {
     expect(names("INSERT INTO orders (id, total) VALUES ($1, now()), ($2, 3) ON CONFLICT (id) DO UPDATE SET total = $3, seen = true")).toMatchObject({ whole: true, names: expect.arrayContaining(['id', 'seen', 'total']) })
     expect(names('UPDATE orders SET total = $1::numeric, kind = coalesce($2, kind) WHERE id IN ($3, $4) AND paid_at BETWEEN $5 AND $6')).toEqual({ names: ['id', 'kind', 'paid_at', 'total'], whole: true })
     expect(names('SELECT count(*), total * 2 FROM orders -- legacy_total')).toEqual({ names: ['total'], whole: true })
+  })
+
+  it('leave out the type a value is cast to, as production\'s are read', () => {
+    expect(columnsFromSqlStatement('SELECT id FROM orders WHERE ($1::bigint IS NULL OR id < $2::bigint) AND kind::text = ANY($3::text[])')).toEqual(['id', 'kind'])
   })
 
   it.each([

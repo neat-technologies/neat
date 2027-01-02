@@ -712,7 +712,7 @@ function detectColumnDrift(graph: NeatGraph, node: InfraNode): Divergence[] {
           ? `Production touched column ${node.name}.${col.name}, and ${unsure}`
           : anyDeclared
             ? `Production touched column ${node.name}.${col.name} but the schema does not declare it.`
-            : `Production touched column ${node.name}.${col.name}, and no SQL statement the running code reaches names it.`,
+            : `Production touched column ${node.name}.${col.name}, and no SQL statement NEAT can follow from the running code names it.`,
         recommendation: anyDeclared && !unsure ? RECOMMENDATION_COLUMN_MISSING_EXTRACTED : RECOMMENDATION_COLUMN_UNNAMED,
       })
     }

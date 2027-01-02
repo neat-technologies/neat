@@ -1,5 +1,5 @@
 import type Parser from 'tree-sitter'
-import type { SqlClient } from '../../compat.js'
+import { sqlClientOf, type SqlClient } from '../../compat.js'
 import type { ExternalEndpoint } from './shared.js'
 import type { ModuleFile, Modules } from '../modules.js'
 import type { DiscoveredService } from '../shared.js'
@@ -11,7 +11,8 @@ import { endpointsIn, nearestAssignmentValue, rootName, sqlClientIn } from './ra
 //   withTenant(id, (tx) => tx`SELECT name FROM projects`)                    // the caller
 //
 // The caller never names a client. `tx` is one only when the helper is found, and every call it makes
-// to its callback passes a handle its own client gave it. Anything less leaves the statement unread.
+// to its callback passes a handle its own client gave it, or when the helper is a parameter whose type
+// says it does. Anything less leaves the statement unread.
 
 interface Given {
   /** Which argument of the helper is the callback, and which argument of the callback is the handle. */
@@ -24,11 +25,12 @@ const INLINE = new Set(['arrow_function', 'function_expression'])
 // A statement in a template or a string, in a file that names no client itself.
 const SQL_RE = /[`'"]\s*(?:select|insert|update|delete|with)\s/i
 
+const paramNodes = (fn: Parser.SyntaxNode): Parser.SyntaxNode[] => (fn.childForFieldName('parameters')?.namedChildren ?? []).filter((p) => p.type !== 'comment')
+
 function params(fn: Parser.SyntaxNode): Array<string | null> {
   const one = fn.childForFieldName('parameter')
   if (one) return [one.text]
-  return (fn.childForFieldName('parameters')?.namedChildren ?? [])
-    .filter((p) => p.type !== 'comment')
+  return paramNodes(fn)
     .map((p) => (p.type === 'identifier' ? p : p.childForFieldName('pattern')))
     .map((p) => (p?.type === 'identifier' ? p.text : null))
 }
@@ -56,6 +58,40 @@ function functionNamed(root: Parser.SyntaxNode, name: string): Parser.SyntaxNode
     for (const d of node?.namedChildren ?? []) {
       const value = d.type === 'variable_declarator' && d.childForFieldName('name')?.text === name ? d.childForFieldName('value') : null
       if (value && INLINE.has(value.type)) return value
+    }
+  }
+  return null
+}
+
+/** The type a parameter is given, or null when it has none. */
+function typeOf(param: Parser.SyntaxNode | undefined): Parser.SyntaxNode | null {
+  const type = param?.childForFieldName('type')?.namedChild(0) ?? null
+  return type?.type === 'parenthesized_type' ? type.namedChild(0) : type
+}
+
+/** The type of the parameter `name` is at `at`. Undefined when no function around it takes one by that name. */
+function paramType(at: Parser.SyntaxNode, name: string): Parser.SyntaxNode | null | undefined {
+  for (let node = at.parent; node; node = node.parent) {
+    if (!INLINE.has(node.type) && node.type !== 'function_declaration' && node.type !== 'method_definition') continue
+    const index = params(node).indexOf(name)
+    if (index >= 0) return rebound(node, name) ? null : typeOf(paramNodes(node)[index])
+  }
+  return undefined
+}
+
+/** The module `name` is imported from, as a type or a value, and its name there. */
+function importedFrom(root: Parser.SyntaxNode, name: string): { from: string; name: string } | null {
+  for (const node of root.namedChildren) {
+    const from = node.type === 'import_statement' ? node.childForFieldName('source')?.text.slice(1, -1) : undefined
+    const clause = node.namedChildren.find((c) => c.type === 'import_clause')
+    if (!from || !clause) continue
+    for (const part of clause.namedChildren) {
+      if (part.type === 'identifier' && part.text === name) return { from, name: 'default' }
+      if (part.type === 'namespace_import' && part.namedChild(0)?.text === name) return { from, name: '*' }
+      for (const spec of part.type === 'named_imports' ? part.namedChildren : []) {
+        const there = spec.childForFieldName('name')
+        if (there && (spec.childForFieldName('alias') ?? there).text === name) return { from, name: there.text }
+      }
     }
   }
   return null
@@ -125,6 +161,58 @@ class Handles {
     return known
   }
 
+  /** The function type `type` is, as written or in the module that declares it. */
+  private async functionType(id: string, type: Parser.SyntaxNode | null, seen = new Set<string>()): Promise<{ id: string; type: Parser.SyntaxNode } | null> {
+    if (type?.type === 'function_type') return { id, type }
+    const name = type?.type === 'generic_type' ? type.childForFieldName('name') : type
+    return name?.type === 'type_identifier' ? this.aliasNamed(id, name.text, seen) : null
+  }
+
+  private async aliasNamed(id: string | null, name: string, seen: Set<string>): Promise<{ id: string; type: Parser.SyntaxNode } | null> {
+    const file = id === null ? undefined : this.modules.files.get(id)
+    if (!id || !file || seen.has(`${id} ${name}`)) return null
+    seen.add(`${id} ${name}`)
+    const root = this.modules.parse(file)
+    for (const top of root.namedChildren) {
+      const node = top.type === 'export_statement' ? top.childForFieldName('declaration') : top
+      if (node?.type === 'type_alias_declaration' && node.childForFieldName('name')?.text === name) return this.functionType(id, node.childForFieldName('value'), seen)
+    }
+    const from = importedFrom(root, name)
+    if (from) return this.aliasNamed(await this.modules.resolve(file, from.from), from.name, seen)
+    // `export type { X } from` and `export * from`, which the module reader leaves out for a type.
+    for (const top of root.namedChildren) {
+      const source = top.type === 'export_statement' ? top.childForFieldName('source')?.text.slice(1, -1) : undefined
+      const clause = top.namedChildren.find((c) => c.type === 'export_clause')
+      const spec = clause?.namedChildren.find((s) => (s.childForFieldName('alias') ?? s.childForFieldName('name'))?.text === name)
+      if (!source || (clause ? !spec : top.namedChildren.some((c) => c.type === 'namespace_export'))) continue
+      const found = await this.aliasNamed(await this.modules.resolve(file, source), spec?.childForFieldName('name')?.text ?? name, seen)
+      if (found) return found
+    }
+    return null
+  }
+
+  /** What a helper of this type gives its callbacks: a handle where the callback takes a type of a SQL client's. */
+  private async givenByType(id: string, type: Parser.SyntaxNode): Promise<Given[]> {
+    const helper = await this.functionType(id, type)
+    const given: Given[] = []
+    for (const [callback, param] of (helper ? paramNodes(helper.type) : []).entries()) {
+      const takes = await this.functionType(helper!.id, typeOf(param))
+      if (!takes) continue
+      const root = this.modules.parse(this.modules.files.get(takes.id)!)
+      for (const [handle, taken] of paramNodes(takes.type).entries()) {
+        const written = typeOf(taken)
+        const named = written?.type === 'generic_type' ? written.childForFieldName('name') : written
+        const name = named?.type === 'nested_type_identifier' ? named.childForFieldName('module') : named
+        const from = name?.type === 'type_identifier' || name?.type === 'identifier' ? importedFrom(root, name.text) : null
+        const client = from ? sqlClientOf(from.from) : undefined
+        if (!client) continue
+        given.push({ callback, handle, client })
+        break
+      }
+    }
+    return given
+  }
+
   async endpoints(id: string, file: ModuleFile, serviceDir: string): Promise<ExternalEndpoint[]> {
     const out: ExternalEndpoint[] = []
     const root = this.modules.parse(file)
@@ -134,8 +222,10 @@ class Handles {
       const callee = call.childForFieldName('function')
       let given: Given[] = []
       if (callee?.type === 'identifier') {
-        const declared = await this.modules.declarationOf(id, callee.text)
-        if (declared) given = await this.givenBy(declared.id, declared.local)
+        const type = paramType(call, callee.text)
+        const declared = type === undefined ? await this.modules.declarationOf(id, callee.text) : null
+        if (type) given = await this.givenByType(id, type)
+        else if (declared) given = await this.givenBy(declared.id, declared.local)
       } else {
         const client = await this.clientCall(id, call, 'callbacks')
         if (client) given = [{ callback: 0, handle: 0, client }]

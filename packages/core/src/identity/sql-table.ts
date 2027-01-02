@@ -115,8 +115,9 @@ export function columnsFromSqlStatement(sql: string): string[] {
   }
   const isCol = (c: string | null): c is string => c !== null
   const cols = (list: string): string[] => [...new Set(list.split(',').map(bare).filter(isCol))]
+  // `$1::bigint IS NULL` compares a value, and `bigint` is its type.
   const whereCols = (w: string | undefined): string[] =>
-    w ? [...new Set(comparedNames(w).filter((c) => !/^(and|or|not|null)$/i.test(c)))] : []
+    w ? [...new Set(comparedNames(w.replace(/:: ?"?[a-z_][\w$]*"?/gi, '')).filter((c) => !/^(and|or|not|null)$/i.test(c)))] : []
 
   let m: RegExpExecArray | null
   if ((m = /\binsert\s+into\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?\s*\(/i.exec(s))) {
