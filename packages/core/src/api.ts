@@ -511,6 +511,8 @@ interface ReadTarget {
   env?: string
   /** Runtime edges of other environments the narrowing left out. */
   otherEnvEdges?: number
+  /** How many of those name no environment. */
+  unlabelledEdges?: number
 }
 
 // `resolve` picks the environment the way `derived` does but keeps the graph whole,
@@ -551,7 +553,7 @@ async function resolveRead(
   }
   if (mode === 'resolve') return { ...ref, env: resolved.env }
   const narrowed = envView(ref.graph, resolved.env)
-  return { ...ref, graph: narrowed.graph, env: resolved.env, otherEnvEdges: narrowed.otherEnvEdges }
+  return { ...ref, graph: narrowed.graph, env: resolved.env, otherEnvEdges: narrowed.otherEnvEdges, unlabelledEdges: narrowed.unlabelledEdges }
 }
 
 // The ref half of a read: the live graph, or the view a named ref resolves to.
@@ -597,11 +599,12 @@ function refuseEnvironment(reply: FastifyReply, err: EnvironmentRequiredError) {
 function withRef<T extends object>(
   read: ReadTarget,
   body: T,
-): T & { ref?: RefBlock; env?: string; otherEnvEdges?: number } {
+): T & { ref?: RefBlock; env?: string; otherEnvEdges?: number; unlabelledEdges?: number } {
   return {
     ...body,
     ...(read.view ? { ref: read.view.ref } : {}),
     ...(read.env !== undefined ? { ...envField(read.env), otherEnvEdges: read.otherEnvEdges ?? 0 } : {}),
+    ...(read.unlabelledEdges ? { unlabelledEdges: read.unlabelledEdges } : {}),
   }
 }
 

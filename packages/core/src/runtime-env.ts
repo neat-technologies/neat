@@ -1,4 +1,4 @@
-import { ENV_UNKNOWN, Provenance, normalizeEnv, observedEdgeId, type EdgeTypeValue, type GraphEdge } from '@neat.is/types'
+import { ENV_UNKNOWN, EdgeType, Provenance, normalizeEnv, observedEdgeId, type EdgeTypeValue, type GraphEdge } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 
 // The environment dimension of runtime evidence (ADR-280). Code nodes have no
@@ -18,6 +18,41 @@ export function isRuntimeEdge(e: GraphEdge): boolean {
 /** The environment a runtime edge belongs to. `unknown` when it names none. */
 export function edgeEnv(e: GraphEdge): string {
   return e.env ?? ENV_UNKNOWN
+}
+
+/**
+ * The link ingest writes from a part it found to what it belongs to: service to file, file to function. It says
+ * where the part is, not that anything ran, so it is in no environment (env-dimension.md §7, #2744).
+ */
+export function isObservedStructure(e: GraphEdge): boolean {
+  return e.type === EdgeType.CONTAINS && e.provenance === Provenance.OBSERVED && e.env === undefined && e.lastObserved === undefined
+}
+
+/**
+ * Which edges a graph narrowed to `env` leaves out: every other environment's runtime edges, and the link to a part
+ * only other environments have been seen using.
+ */
+export function outsideEnv(graph: NeatGraph, env: string): (e: GraphEdge) => boolean {
+  const here = new Set<string>()
+  const elsewhere = new Set<string>()
+  graph.forEachEdge((_id, attrs) => {
+    const e = attrs as GraphEdge
+    if (!isRuntimeEdge(e) || isObservedStructure(e)) return
+    const seen = edgeEnv(e) === env ? here : elsewhere
+    seen.add(e.source).add(e.target)
+  })
+  // A part is seen where anything it contains is.
+  const anyIn = (seen: ReadonlySet<string>, id: string, path: ReadonlySet<string> = new Set()): boolean =>
+    seen.has(id) ||
+    graph.outboundEdges(id).some((edgeId) => {
+      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+      return e.type === EdgeType.CONTAINS && !path.has(e.target) && anyIn(seen, e.target, new Set([...path, id]))
+    })
+  return (e) => {
+    if (!isRuntimeEdge(e)) return false
+    if (!isObservedStructure(e)) return edgeEnv(e) !== env
+    return !anyIn(here, e.target) && anyIn(elsewhere, e.target)
+  }
 }
 
 /** How long a rollout can run both the version that names its environment and the one that doesn't. */
@@ -64,7 +99,7 @@ export function runtimeEnvironments(graph: NeatGraph): string[] {
   const envs = new Set<string>()
   graph.forEachEdge((_id, attrs) => {
     const e = attrs as GraphEdge
-    if (isRuntimeEdge(e)) envs.add(edgeEnv(e))
+    if (isRuntimeEdge(e) && !isObservedStructure(e)) envs.add(edgeEnv(e))
   })
   return [...envs].sort()
 }

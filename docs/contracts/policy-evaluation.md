@@ -92,7 +92,7 @@ On main, `GET /policies/violations` evaluates the live graph through `currentPol
 
 ## Deterministic ids
 
-Same graph + same policies → same violation ids. A violation from one environment's evidence keeps its id when the graph holds one environment (an edge subject already names a named environment through the edge id, `OBSERVED@<env>`). When the graph holds more than one, a node or path subject's id is qualified with the environment, `${policy.id}:${context}@${env}`, so two environments never share an id; an edge subject is already distinct through its edge id. Append-only `policy-violations.ndjson` keys on `id`; duplicates skipped at write time.
+Same graph + same policies → same violation ids. A violation from one environment's evidence keeps its id when the graph holds one environment (an edge subject already names a named environment through the edge id, `OBSERVED@<env>`). When the graph holds more than one, a node or path subject's id is qualified with the environment, `${policy.id}:${context}@${env}`, so two environments never share an id; an edge subject is already distinct through its edge id. Append-only `policy-violations.ndjson` keys on `id`; duplicates skipped at write time. An environment's violation is a duplicate under either of its ids, with `@${env}` and without, so a project that gains or loses an environment doesn't record or announce a known one again (#2744). The record keeps the id it was written with. The same violation in another environment is a new one.
 
 On main, an id is qualified with `@<env>` unless it already contains `@<env>:` (packages/core/src/policy.ts:559). Dedup is an in-memory id set in `PolicyViolationsLog.append`, hydrated from the file on first append (packages/core/src/policy.ts:864).
 
