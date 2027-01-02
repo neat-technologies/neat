@@ -7,12 +7,12 @@
 // stands in for it yet, since the backup waits behind the same switch as the other stored data.
 
 import path from 'node:path'
-import { NEAT_JSON_PATH, NeatJsonSchema, type NeatJson, type QaConfig, type ReconSuite, type StubFixture } from '@neat.is/types'
+import { NEAT_JSON_PATH, parseNeatJson, unknownKeysNote, type NeatJson, type QaConfig, type ReconSuite, type StubFixture } from '@neat.is/types'
 import { promises as fs } from 'node:fs'
 import { leavesRepository, notReadText } from '../copy-links.js'
 import type { GateConditionProvider } from '../gate-providers.js'
 
-export type NeatJsonState = { state: 'absent' } | { state: 'ok'; value: NeatJson } | { state: 'broken'; reason: string }
+export type NeatJsonState = { state: 'absent' } | { state: 'ok'; value: NeatJson; unknownKeys?: string[] } | { state: 'broken'; reason: string }
 
 // Larger than every part's own limits together (steps, cases and stubs at their caps come to under 4 MB), so a file
 // over it is never a real settings file. It is reported as broken and never parsed.
@@ -21,7 +21,7 @@ export const NEAT_JSON_MAX_BYTES = 4 * 1024 * 1024
 /**
  * `neat.json` at the root of `dir`: absent, valid, or broken. A broken file's reason names only the top-level part and
  * the kind of problem (`neat.json: steps: invalid_type`): deeper keys can be the repo's own (`app.env`, `headers`), so
- * they never reach a run's notes, and neither does any value.
+ * they never reach a run's notes, and neither does any value. A top-level key NEAT doesn't know doesn't break the file.
  */
 export async function neatJsonState(dir: string): Promise<NeatJsonState> {
   const file = path.join(dir, NEAT_JSON_PATH)
@@ -30,19 +30,18 @@ export async function neatJsonState(dir: string): Promise<NeatJsonState> {
   if (!st) return { state: 'absent' }
   if (!st.isFile()) return { state: 'broken', reason: `${NEAT_JSON_PATH} is not a file` }
   if (st.size > NEAT_JSON_MAX_BYTES) return { state: 'broken', reason: `${NEAT_JSON_PATH} is larger than ${NEAT_JSON_MAX_BYTES / 1024} KB` }
-  let raw: unknown
-  try {
-    raw = JSON.parse(await fs.readFile(file, 'utf8'))
-  } catch {
-    return { state: 'broken', reason: `${NEAT_JSON_PATH} is not valid JSON` }
-  }
-  const parsed = NeatJsonSchema.safeParse(raw)
-  if (parsed.success) return { state: 'ok', value: parsed.data }
-  const issue = parsed.error.issues[0]!
-  const part = typeof issue.path[0] === 'string' ? issue.path[0] : '(top level)'
-  // An unknown top-level key is the repo's own text too: say so without naming it.
-  const what = issue.code === 'unrecognized_keys' ? 'unknown key' : issue.code
-  return { state: 'broken', reason: `${NEAT_JSON_PATH}: ${issue.code === 'unrecognized_keys' ? '(top level)' : part}: ${what}` }
+  const text = await fs.readFile(file, 'utf8').catch(() => null)
+  if (text === null) return { state: 'broken', reason: `${NEAT_JSON_PATH} can't be opened` }
+  const read = parseNeatJson(text)
+  if (!read.ok) return { state: 'broken', reason: read.reason }
+  return { state: 'ok', value: read.value, ...(read.unknownKeys.length > 0 ? { unknownKeys: read.unknownKeys } : {}) }
+}
+
+/** What a run says about a side's top-level keys NEAT doesn't know, or undefined. The rest of the file still counts. */
+export async function unknownSettingsNote(dir: string, side: 'base' | 'head'): Promise<string | undefined> {
+  const settings = await neatJsonState(dir)
+  const note = settings.state === 'ok' ? unknownKeysNote(settings.unknownKeys ?? []) : undefined
+  return note && `${side === 'base' ? 'on the base branch' : 'in this pull request'}, ${note}`
 }
 
 // Which part of neat.json stands for which old file. A part neat.json leaves out entirely is still read from the old

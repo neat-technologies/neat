@@ -5,7 +5,7 @@
 
 import { dbJunction } from '../junction.js'
 import { openPostgresClient, readPostgres, type PgClientLike } from '../postgres-read.js'
-import { HIDDEN_STATEMENT_TERM } from '../pg-stat-statements.js'
+import { HIDDEN_STATEMENT_TERM, statementClockColumns } from '../pg-stat-statements.js'
 import type { PgStatStatementsRow } from './types.js'
 
 // Defensive cap, not a documented Postgres limit — see types.ts's
@@ -23,13 +23,13 @@ export const DEFAULT_STATEMENT_LIMIT = 500
 // Rows whose text is hidden from this role come back as one extra row, a count outside the limit (pg-stat-statements.ts,
 // #2637), so they never take a slot from the app's statements.
 export const STATEMENTS_QUERY = `
-  (select queryid, query, calls, total_exec_time, rows, false as hidden_count
-  from pg_stat_statements
+  (select queryid, query, calls, total_exec_time, rows, false as hidden_count, ${statementClockColumns('s')}
+  from pg_stat_statements s
   where query ~* '^\\s*select\\y'
   order by calls desc
   limit $1)
   union all
-  (select null, null, count(*), null, null, true from pg_stat_statements where ${HIDDEN_STATEMENT_TERM})
+  (select null, null, count(*), null, null, true, ${statementClockColumns(null)} from pg_stat_statements where ${HIDDEN_STATEMENT_TERM})
 `
 
 export type { PgClientLike }

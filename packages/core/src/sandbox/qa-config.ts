@@ -60,3 +60,12 @@ export async function readQaConfig(dir: string): Promise<QaConfigResult> {
   if (!read.found) return { ok: true, config: {} }
   return read.ok ? { ok: true, config: read.value } : { ok: false, reason: read.reason }
 }
+
+/** The requests `dir`'s declared steps and cases send: upper-case method, and the path without its query. None for a file that can't be read. */
+export async function declaredRequests(dir: string): Promise<Array<{ method: string; path: string }>> {
+  const qa = await readQaConfig(dir)
+  if (!qa.ok) return []
+  return [...(qa.config.steps ?? []), ...(qa.config.cases ?? [])].flatMap(({ request }) =>
+    request?.path === undefined ? [] : [{ method: (request.method ?? 'GET').toUpperCase(), path: request.path.split(/[?#]/)[0]! }],
+  )
+}

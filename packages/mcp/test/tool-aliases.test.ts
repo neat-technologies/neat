@@ -1,8 +1,7 @@
 // Old tool names (neat#2630, mcp-tools.md "Old tool names"): an old name answers through the tool that
 // replaced it, with its mapped arguments checked against the new tool's schema, is left out of tools/list
 // unless NEAT_MCP_TOOLS names `legacy`, and ends its answer with a line naming the new tool. `legacy` never
-// changes which tools are on. The real table starts empty, so these use their own rows over
-// list_nodes, which stays.
+// changes which tools are on. These use their own rows over `query`; the real rows are in query-tool.test.ts.
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
@@ -11,7 +10,7 @@ import type { HttpClient } from '../src/client.js'
 import { createNeatMcpServer } from '../src/server.js'
 import { hiddenTools } from '../src/session-surface.js'
 import { aliasNote, oldNamesListed, TOOL_ALIASES, type ToolAlias } from '../src/tool-aliases.js'
-import { allTools } from '../src/tools.js'
+import { queryOps } from '../src/tools/query.js'
 import { call, connectTo, expectSamePayload, type Connected } from './support/same-payload.js'
 
 const graph = {
@@ -29,25 +28,25 @@ const graphClient: HttpClient = {
   },
 }
 
-const listNodesSchema = allTools.find((d) => d.name === 'list_nodes')!.schema
+const listNodesSchema = queryOps.find((d) => d.op === 'nodes')!.schema
 
-// Two old names over list_nodes: one with the same arguments, one whose argument was renamed.
+// Two old names over `query`'s nodes op: one with the same arguments, one whose argument was renamed.
 const testAliases: ToolAlias[] = [
   {
     from: 'old_list_nodes',
-    to: 'list_nodes',
+    to: 'query',
     schema: listNodesSchema,
-    description: 'The old name for list_nodes.',
-    args: (input) => input,
-    says: '`list_nodes`',
+    description: 'An old name for the nodes read.',
+    args: (input) => ({ op: 'nodes', ...input }),
+    says: '`query` with `op: "nodes"`',
   },
   {
     from: 'nodes_of_type',
-    to: 'list_nodes',
+    to: 'query',
     schema: { type: z.string().optional(), project: z.string().optional() },
-    description: 'The old name for list_nodes by kind.',
-    args: ({ type, ...rest }) => ({ ...rest, ...(type === undefined ? {} : { kind: type }) }),
-    says: '`list_nodes` with `kind`',
+    description: 'An old name for the nodes read by kind.',
+    args: ({ type, ...rest }) => ({ op: 'nodes', ...rest, ...(type === undefined ? {} : { kind: type }) }),
+    says: '`query` with `op: "nodes"` and `kind`',
   },
 ]
 
@@ -66,11 +65,11 @@ async function server(env: Record<string, string> = {}, aliases: readonly ToolAl
 describe('old tool names', () => {
   it('answers an old name with the new tool payload, then one line naming the new tool', async () => {
     const { client } = await server()
-    await expectSamePayload(client, { name: 'old_list_nodes', args: {} }, { name: 'list_nodes', args: {} })
+    await expectSamePayload(client, { name: 'old_list_nodes', args: {} }, { name: 'query', args: { op: 'nodes' } })
     await expectSamePayload(
       client,
       { name: 'nodes_of_type', args: { type: 'DatabaseNode' } },
-      { name: 'list_nodes', args: { kind: 'DatabaseNode' } },
+      { name: 'query', args: { op: 'nodes', kind: 'DatabaseNode' } },
     )
     const answer = await call(client, 'nodes_of_type', { type: 'DatabaseNode' })
     expect(answer.texts.at(-1)).toBe(aliasNote(testAliases[1]!))
@@ -79,12 +78,12 @@ describe('old tool names', () => {
 
   it('leaves old names out of tools/list, and lists them when NEAT_MCP_TOOLS names legacy', async () => {
     const quiet = (await (await server()).client.listTools()).tools.map((t) => t.name)
-    expect(quiet).toContain('list_nodes')
+    expect(quiet).toContain('query')
     expect(quiet).not.toContain('old_list_nodes')
     expect(quiet).not.toContain('nodes_of_type')
 
     const listed = (await (await server({ NEAT_MCP_TOOLS: 'all,legacy' })).client.listTools()).tools.map((t) => t.name)
-    expect(listed).toEqual(expect.arrayContaining(['list_nodes', 'old_list_nodes', 'nodes_of_type']))
+    expect(listed).toEqual(expect.arrayContaining(['query', 'old_list_nodes', 'nodes_of_type']))
   })
 
   it('lists the same tools as before when there are no old names', async () => {
@@ -94,11 +93,11 @@ describe('old tool names', () => {
   })
 
   it("checks the mapped arguments against the new tool's schema, and names only paths and codes", async () => {
-    const badMapping: ToolAlias = { ...testAliases[0]!, from: 'bad_list', args: () => ({ limit: 'not-a-number-secret' }) }
+    const badMapping: ToolAlias = { ...testAliases[0]!, from: 'bad_list', args: () => ({ op: 'nodes', limit: 'not-a-number-secret' }) }
     const { client } = await server({}, [badMapping])
     const answer = await call(client, 'bad_list', {})
     expect(answer.isError).toBe(true)
-    expect(answer.texts.join('\n')).toMatch(/`bad_list` could not be passed to `list_nodes`: limit: invalid_type/)
+    expect(answer.texts.join('\n')).toMatch(/`bad_list` could not be passed to `query`: limit: invalid_type/)
     expect(answer.texts.join('\n')).not.toContain('not-a-number-secret')
   })
 

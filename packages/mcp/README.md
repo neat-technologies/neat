@@ -130,19 +130,19 @@ It serves `/mcp` on `127.0.0.1` unless you set `NEAT_MCP_HTTP_HOST` (a container
 - `get_incident_card`: compose the incident for an exact node id (a service/file/symbol): locus, cause chain, blast radius, policies, and divergences in one work order, each claim provenance-stamped, the same card NEAT pushes when it detects a failure.
 - `get_root_cause`: trace a failing node up its dependency graph to the likely cause, with a provenance-scored chain.
 - `get_incident_history`: the recorded OTel error events on a node, most recent first.
-- `expand`: walk one evidence-bearing hop from a node ("up" to callers, "down" to callees); each neighbour is classified primary-failure / symptom-only / unrelated.
-- `relate`: test a suspected cause→symptom pair: is there a path, which way, and does the error/latency signal carry end to end?
+- `query` (`op: "step"`): walk one evidence-bearing hop from a node ("up" to callers, "down" to callees); each neighbour is classified primary-failure / symptom-only / unrelated.
+- `query` (`op: "path"`): test a suspected cause→symptom pair: is there a path, which way, and does the error/latency signal carry end to end?
 
 **Understand the structure**
-- `get_dependencies`: what a node depends on across code, data, and infra (transitive, with provenance).
-- `get_observed_dependencies`: only what the node actually called at runtime (`OBSERVED`). Compare with `get_dependencies` to see declared-vs-real.
-- `get_blast_radius`: everything a change to a node could reach. Run it before an edit.
-- `semantic_search`: find candidate nodes by description when you can't name one.
-- `get_graph_diff`: how the architecture changed between a saved snapshot and now.
-- `get_recent_stale_edges`: integrations that were `OBSERVED` and have gone quiet.
+- `query` (`op: "dependencies"`): what a node depends on across code, data, and infra (transitive, with provenance).
+- `query` (`op: "observed"`): only what the node actually called at runtime (`OBSERVED`). Compare with `query` (`op: "dependencies"`) to see declared-vs-real.
+- `query` (`op: "dependents"`): everything a change to a node could reach. Run it before an edit.
+- `query` (`op: "search"`): find candidate nodes by description when you can't name one.
+- `query` (`op: "diff"`): how the architecture changed between a saved snapshot and now.
+- `query` (`op: "stale"`): integrations that were `OBSERVED` and have gone quiet.
 
 **Find drift and policy**
-- `get_divergences`: where declared code/config and observed reality disagree: missing edges, version/host mismatches, compatibility violations, symbol/field mismatches, observed failures. The broad audit before you pick a failing node.
+- `query` (`op: "divergences"`): where declared code/config and observed reality disagree: missing edges, version/host mismatches, compatibility violations, symbol/field mismatches, observed failures. The broad audit before you pick a failing node.
 - `check_policies`: the architectural policies that apply where you're working (advisory, surfaced as context), the current violations, a dry-run of a proposed action, or, with `authored: true`, the authored policy set and its sources. It informs; it does not block.
 
 **Fill instrumentation gaps** (`/neat extend`, ADR-081/086, your agent reasons, NEAT operates; NEAT never calls an LLM)
@@ -158,7 +158,7 @@ It serves `/mcp` on `127.0.0.1` unless you set `NEAT_MCP_HTTP_HOST` (a container
 
 ### A typical flow
 
-For a failure, query the incident (`get_incident_history` and `get_root_cause` on the failing node (or `ask` to find which node), then `expand`/`relate` to confirm the cause; `get_incident_card` composes all of that into one work order, the same one NEAT hands you on detection. For anything else, start with `ask`. Before an edit, `get_blast_radius` and `check_policies`; to find trouble on an unfamiliar codebase, `get_divergences`. Trust a result by its provenance and stop once the fault is localized) a provenance-stamped answer is the answer, not a cue to re-confirm it by reading source.
+For a failure, query the incident (`get_incident_history` and `get_root_cause` on the failing node (or `ask` to find which node), then `query` (`op: "step"`)/`query` (`op: "path"`) to confirm the cause; `get_incident_card` composes all of that into one work order, the same one NEAT hands you on detection. For anything else, start with `ask`. Before an edit, `query` (`op: "dependents"`) and `check_policies`; to find trouble on an unfamiliar codebase, `query` (`op: "divergences"`). Trust a result by its provenance and stop once the fault is localized) a provenance-stamped answer is the answer, not a cue to re-confirm it by reading source.
 
 ### When not to use NEAT
 
