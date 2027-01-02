@@ -188,6 +188,16 @@ describe("query keeps each op in its old tool's family", () => {
     }
   })
 
+  it("lists only the ops the session answers in query's description, so none it would refuse is offered", async () => {
+    const described = async (env: Record<string, string>) =>
+      (await (await session(env)).client.listTools()).tools.find((t) => t.name === 'query')!.description ?? ''
+    const opsOnly = await described({ NEAT_MCP_TOOLS: 'ops' })
+    for (const op of ['edges', 'changes', 'health']) expect(opsOnly).toContain(`- \`${op}\``)
+    for (const op of ['dependencies', 'nodes', 'search', 'sessions']) expect(opsOnly).not.toContain(`- \`${op}\``)
+    const all = await described({ NEAT_MCP_TOOLS: 'all' })
+    for (const op of QUERY_OP_NAMES) expect(all).toContain(`- \`${op}\``)
+  })
+
   it('a session with none of the three families has no query', async () => {
     const s = await session({ NEAT_MCP_TOOLS: 'investigation' })
     expect((await s.client.listTools()).tools.map((t) => t.name)).not.toContain('query')
@@ -204,8 +214,8 @@ describe('the query tool', () => {
     for (const d of queryOps) expect(MCP_TOOL_NAMES as readonly string[]).not.toContain(d.name)
   })
 
-  it('names every op in its description', async () => {
-    const s = await session()
+  it('names every op in its description, with every family on', async () => {
+    const s = await session({ NEAT_MCP_TOOLS: 'all' })
     const tool = (await s.client.listTools()).tools.find((t) => t.name === 'query')!
     for (const op of QUERY_OP_NAMES) expect(tool.description).toContain(`\`${op}\``)
   })

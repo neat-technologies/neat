@@ -29,7 +29,7 @@ describe('ask says when a list is cut', () => {
   it('names how many more there are and the call that returns them all', async () => {
     const deps = await section(graphWith(7), 'what does gateway depend on?', 'Dependencies')
     expect(deps!.facts).toHaveLength(7)
-    expect(deps!.facts.at(-1)!.text).toBe('...and 1 more (6 of 7 shown). For the full list, call get_dependencies with nodeId "service:gateway" and depth 2.')
+    expect(deps!.facts.at(-1)!.text).toBe('...and 1 more (6 of 7 shown). For the full list, call `query` with op "dependencies", nodeId "service:gateway" and depth 2.')
   })
 
   it('says nothing more when the whole list fits', async () => {
@@ -47,6 +47,6 @@ describe('ask says when a list is cut', () => {
     }
     const answer = await askGraph(g, 'what breaks if I change gateway?')
     const facts = answer.sections.flatMap((s) => s.facts.map((f) => f.text))
-    expect(facts.some((t) => /^\.\.\.and 2 more \(6 of 8 shown\)\. .*get_blast_radius with nodeId "service:gateway"/.test(t))).toBe(true)
+    expect(facts.some((t) => /^\.\.\.and 2 more \(6 of 8 shown\)\. .*`query` with op "dependents" and nodeId "service:gateway"/.test(t))).toBe(true)
   })
 })

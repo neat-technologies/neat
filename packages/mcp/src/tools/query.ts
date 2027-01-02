@@ -72,6 +72,23 @@ export const queryTool = defineTool({
   },
 })
 
+/**
+ * `query`'s description for a session that answers only some ops: the ops it leaves off are left out of the list, so an
+ * agent isn't offered a read it would only be refused (a session with only `ops` on used to try `nodes` first). The
+ * full text, every op listed, stays the one literal the skill reads.
+ */
+export function queryDescriptionFor(on: ReadonlySet<QueryOpName> | undefined): string {
+  const full = queryTool.description
+  if (!on || on.size === QUERY_OP_NAMES.length) return full
+  return full
+    .split('\n')
+    .filter((line) => {
+      const op = /^- `([a-z]+)`/.exec(line)?.[1]
+      return op === undefined || on.has(op as QueryOpName)
+    })
+    .join('\n')
+}
+
 /** The old names, each answering through `query` with its op (tool-aliases.ts). */
 export const QUERY_ALIASES: readonly ToolAlias[] = queryOps.map((d) => ({
   from: d.name,

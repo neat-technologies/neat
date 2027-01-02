@@ -17,6 +17,7 @@ import { hiddenTools, queryOpsOn, sessionLeadEnabled } from './session-surface.j
 import { aliasNote, oldNamesListed, TOOL_ALIASES, type ToolAlias } from './tool-aliases.js'
 import { hideFromToolList } from './tool-list-filter.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
+import { queryDescriptionFor } from './tools/query.js'
 import type { ReconToolDeps } from './tools/recon-deps.js'
 
 export { createHttpClient, HttpError, ProjectNotFoundError, RequestTimeoutError, type HttpClient } from './client.js'
@@ -105,7 +106,8 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     // result and error with the project that answered it (format.ts).
     const scoped: typeof handler =
       bindingLine === undefined ? handler : (...args) => runWithBindingLine(bindingLine, () => handler(...args))
-    server.tool(def.name, def.description, def.schema, scoped)
+    // `query` lists only the ops this session answers (tools/query.ts).
+    server.tool(def.name, def.name === 'query' ? queryDescriptionFor(queryOps) : def.description, def.schema, scoped)
     built.set(def.name, { handler: scoped, schema: def.schema })
   }
 
