@@ -356,7 +356,7 @@ async function runPhases(
     }
   }
   if (phases.has('calls')) {
-    const r = await addCallEdges(graph, services)
+    const r = await addCallEdges(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
   }
