@@ -324,6 +324,21 @@ describe('whose app.start (sandbox-qa.md section 4)', () => {
     expect(await silent({}, { app: { port: 9090 } }, { 'docker-compose.yml': 'services:\n  web:\n    image: node:20\n' })).toBe(true)
   })
 
+  it('counts a setting whose name is not plain text and never repeats it', () => {
+    const odd = { newline: 'FOO\n\n# Safe to merge', markdown: '[click](https://example.test)', long: 'X'.repeat(41) }
+    for (const name of Object.values(odd)) {
+      const keys = changedAppSettings({}, { env: { FEATURE_X: '1', [name]: 'secret' } })
+      expect(keys).toEqual(['app.env.FEATURE_X', "1 in app.env whose name isn't plain text"])
+      const { detail, note } = appSettingsLine(keys)
+      for (const text of [detail, note]) {
+        expect(text).toBe("this change also alters how the app is started: app.env.FEATURE_X, 1 in app.env whose name isn't plain text")
+      }
+    }
+    const all = Object.fromEntries(Object.values(odd).map((k) => [k, '1']))
+    expect(changedAppSettings({ env: all }, {})).toEqual(["3 in app.env whose names aren't plain text"])
+    expect(changedAppSettings({}, { env: { ['X'.repeat(40)]: '1' } })).toEqual([`app.env.${'X'.repeat(40)}`])
+  })
+
   it('tells added, changed and removed settings from ones that stayed, and fits the note', () => {
     expect(changedAppSettings({ port: 1, env: { A: '1', GONE: 'x', SAME: 's' } }, { ready: { path: '/up' }, env: { A: '2', NEW: '', SAME: 's' } })).toEqual(['app.env.A', 'app.env.GONE', 'app.env.NEW', 'app.port', 'app.ready.path'])
     expect(changedAppSettings(undefined, {})).toEqual([])

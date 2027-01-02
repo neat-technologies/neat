@@ -1,4 +1,4 @@
-import { QaConfigSchema, type QaConfig } from '@neat.is/types'
+import { QaConfigSchema, isPlainKey, type QaConfig } from '@neat.is/types'
 import { readRepoJson } from './repo-json.js'
 import { neatJsonState, qaFromNeatJson } from './neat-json-read.js'
 
@@ -47,9 +47,12 @@ export async function namesAppStart(baseDir: string): Promise<boolean> {
 /** Said by every check that starts the app when a change adds, changes or removes `app.start`. */
 export const APP_START_AFTER_MERGE = 'the change to app.start takes effect after the merge'
 
+const ENV_PREFIX = 'app.env.'
+
 /**
  * The `app` settings head changes and its run uses, as keys and never values, sorted (sandbox-qa.md section 4). None when
  * the start command differs, since base's whole block is used then, or when `compose` starts the app and none is used.
+ * An `app.env` name is the repo's own text, so one that isn't a plain name is counted and not repeated.
  */
 export function changedAppSettings(base: AppConfig = {}, head: AppConfig = {}, compose = false): string[] {
   if (base.start !== head.start || (compose && base.start === undefined)) return []
@@ -58,11 +61,14 @@ export function changedAppSettings(base: AppConfig = {}, head: AppConfig = {}, c
       ['app.port', a.port],
       ['app.ready.path', a.ready?.path],
       ['app.ready.timeoutSeconds', a.ready?.timeoutSeconds],
-      ...Object.entries(a.env ?? {}).map(([k, v]): [string, unknown] => [`app.env.${k}`, v]),
+      ...Object.entries(a.env ?? {}).map(([k, v]): [string, unknown] => [`${ENV_PREFIX}${k}`, v]),
     ])
   const was = flat(base)
   const is = flat(head)
-  return [...new Set([...was.keys(), ...is.keys()])].filter((k) => was.get(k) !== is.get(k)).sort()
+  const changed = [...new Set([...was.keys(), ...is.keys()])].filter((k) => was.get(k) !== is.get(k)).sort()
+  const plain = changed.filter((k) => !k.startsWith(ENV_PREFIX) || isPlainKey(k.slice(ENV_PREFIX.length)))
+  const odd = changed.length - plain.length
+  return odd === 0 ? plain : [...plain, `${odd} in app.env whose ${odd === 1 ? "name isn't" : "names aren't"} plain text`]
 }
 
 // A coverage note holds 200 characters, and the check's own words go first.

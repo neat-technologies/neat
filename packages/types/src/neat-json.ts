@@ -104,8 +104,9 @@ export type NeatJsonRead = { ok: true; value: NeatJson; unknownKeys: string[] } 
 
 const KNOWN_KEYS: ReadonlySet<string> = new Set(Object.keys(NeatJsonSchema.shape))
 
-// A key as it may be repeated in a run's text: only a plain name, since a run's text can be public.
-const sayKey = (key: string): string => (/^[A-Za-z_$][\w$-]{0,39}$/.test(key) ? `"${key}"` : 'one whose name is not plain text')
+/** Whether a key may be repeated in a run's text: only a plain name, since a run's text can be public. */
+export const isPlainKey = (key: string): boolean => /^[A-Za-z_$][\w$-]{0,39}$/.test(key)
+const sayKey = (key: string): string => (isPlainKey(key) ? `"${key}"` : 'one whose name is not plain text')
 
 // A top-level key that isn't `policies` and seems meant to be: leaving it out would switch the rules off.
 const meantAsPolicies = (key: string, value: unknown): boolean => {
