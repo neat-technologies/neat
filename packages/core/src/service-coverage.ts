@@ -227,6 +227,9 @@ function whyUnreached(via: string | undefined, clients: Map<string, string | nul
     const entry = resolveRegistry(via)
     if (!entry) return 'unknown'
     if (entry.coverage === 'gap') return 'client-not-covered'
+    // Traced only over HTTP (Neon: neon() is seen, its websocket Pool isn't, #2728): a store it didn't reach may have
+    // been reached the unseen way, so NEAT can't say it wasn't.
+    if (entry.coverage === 'http-only') return 'unknown'
     return 'not-reached'
   }
   // An ORM, or no client known: it goes through whatever driver the service has.
