@@ -96,7 +96,7 @@ describe('a part found from live traffic', () => {
     expect(runtimeEnvironments(graph)).toEqual(['staging'])
     const { status, body } = await divergences()
     expect({ status, env: body.env }).toEqual({ status: 200, env: 'staging' })
-    expect(envView(graph, 'staging')).toEqual({ graph, otherEnvEdges: 0 })
+    expect(envView(graph, 'staging')).toEqual({ graph, otherEnvEdges: 0, unlabelledEdges: 0 })
   })
 
   it('does not come into an environment that has not seen it', async () => {

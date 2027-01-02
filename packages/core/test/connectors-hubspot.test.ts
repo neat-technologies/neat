@@ -6,10 +6,12 @@ import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { MultiDirectedGraph } from 'graphology'
 import { EdgeType, Provenance, type GraphEdge, type GraphNode, type InfraNode, type NoRegressionGateVerdict, type WorkflowNode } from '@neat.is/types'
+import { buildApi } from '../src/api.js'
 import { computeDivergences } from '../src/divergences.js'
 import { getBlastRadius } from '../src/traverse.js'
 import type { NeatGraph } from '../src/graph.js'
 import { markConnectorWrite, runConnectorPoll, type ConnectorContext, type startConnectorPollLoop } from '../src/connectors/index.js'
+import { upsertObservedEdge } from '../src/ingest/edges.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
 import { PROVIDER_DISPATCH } from '../src/connectors/registry.js'
 import { startHostedConnectors } from '../src/connectors/hosted.js'
@@ -517,6 +519,66 @@ describe('HubSpot workflows as WorkflowNodes (ADR-301)', () => {
     await poll(graph, config())
     expect(workflow(graph, '5001').name).toBe('from an export')
     expect(edgesBetween(graph, hubspotPortalNodeId(PORTAL), wid, EdgeType.CONTAINS)).toEqual([])
+  })
+})
+
+describe("a HubSpot workflow's environment (#2747)", () => {
+  const WELCOME = hubspotWorkflowNodeId(PORTAL, '5001')
+  const CONTACTS = hubspotObjectNodeId(PORTAL, 'contacts')
+  const STAGING_PORTAL = '654321'
+
+  async function pollAs(graph: NeatGraph, env?: string, portalId = PORTAL): Promise<void> {
+    const { connector, resolveTarget } = createHubspotConnector(config({ portalId }))
+    await runConnectorPoll(connector, { projectDir: '/repo', credentials: { token: TOKEN }, ...(env ? { env } : {}) }, graph, resolveTarget)
+  }
+
+  // As a customer gets it: through the route, which answers for production when none is named.
+  async function ask(graph: NeatGraph, node: string, env?: string) {
+    const api = await buildApi({ graph })
+    try {
+      const res = await api.inject({ url: `/graph/blast-radius/${encodeURIComponent(node)}${env ? `?env=${env}` : ''}` })
+      const body = res.json() as { affectedNodes: Array<{ nodeId: string }>; env?: string; unlabelledEdges?: number }
+      return { env: body.env, unlabelled: body.unlabelledEdges, reached: body.affectedNodes.map((n) => n.nodeId).filter((id) => id.startsWith('workflow:') || id.includes('hubspot-portal')).sort() }
+    } finally {
+      await api.close()
+    }
+  }
+
+  it('keeps its owner and the objects it acts on in the answer for its environment', async () => {
+    const graph = newGraph()
+    await pollAs(graph, 'production')
+    expect(await ask(graph, CONTACTS)).toEqual({ env: 'production', unlabelled: undefined, reached: [hubspotPortalNodeId(PORTAL), WELCOME] })
+  })
+
+  it('never answers for production with a staging workflow', async () => {
+    const graph = newGraph()
+    await pollAs(graph, 'production')
+    for (const answer of ['GET /account-info/v3/details']) overrides[answer] = { status: 200, body: { ...(FIXTURES[answer]?.body as object), portalId: Number(STAGING_PORTAL) } }
+    await pollAs(graph, 'staging', STAGING_PORTAL)
+    const contacts = hubspotObjectNodeId(STAGING_PORTAL, 'contacts')
+    expect((await ask(graph, contacts)).reached).toEqual([])
+    expect((await ask(graph, contacts, 'staging')).reached).toEqual([hubspotPortalNodeId(STAGING_PORTAL), hubspotWorkflowNodeId(STAGING_PORTAL, '5001')])
+    expect((await ask(graph, CONTACTS, 'staging')).reached).toEqual([])
+  })
+
+  it("says it can't tell when neither HubSpot nor the connection names one", async () => {
+    const graph = newGraph()
+    await pollAs(graph)
+    graph.addNode('service:shop', { id: 'service:shop', type: 'ServiceNode', name: 'shop' } as GraphNode)
+    upsertObservedEdge(graph, EdgeType.CALLS, 'service:shop', CONTACTS, '2026-12-08T10:00:00.000Z', false, { env: 'production' })
+    const answer = await ask(graph, CONTACTS)
+    expect(answer.env).toBe('production')
+    expect(answer.reached).toEqual([])
+    expect(answer.unlabelled).toBe(graph.filterEdges((_id, e) => e.provenance === Provenance.OBSERVED && e.env === undefined).length)
+    expect(answer.unlabelled).toBeGreaterThan(0)
+  })
+
+  it('replaces the links it wrote before its connection had an environment', async () => {
+    const graph = newGraph()
+    await pollAs(graph)
+    await pollAs(graph, 'production')
+    const links = graph.edges().map((id) => graph.getEdgeAttributes(id)).filter((e) => e.source === WELCOME || e.target === WELCOME)
+    expect(links.map((e) => e.env)).toEqual(['production', 'production'])
   })
 })
 

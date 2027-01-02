@@ -1,7 +1,7 @@
-import type { GraphEdge } from '@neat.is/types'
+import { ENV_UNKNOWN, type GraphEdge } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { mutationCount } from './ref-registry.js'
-import { edgeEnv, isObservedStructure, isRuntimeEdge, outsideEnv } from './runtime-env.js'
+import { edgeEnv, isObservedStructure, isRuntimeEdge, isRuntimeEdgeIn, outsideEnv } from './runtime-env.js'
 
 // `?env=` on the graph reads (env-dimension.md §7, neat-infra#529). A read narrowed
 // to one environment answers from a graph that keeps only that environment's runtime
@@ -12,6 +12,8 @@ export interface EnvView {
   graph: NeatGraph
   /** Runtime edges of other environments the view left out. Narrowing is never silent. */
   otherEnvEdges: number
+  /** How many of those name no environment, so nothing says they aren't this one's. */
+  unlabelledEdges: number
 }
 
 /** Runtime edges of an environment other than `env`, optionally only those touching `scope`. */
@@ -26,16 +28,20 @@ export function countOtherEnvEdges(graph: NeatGraph, env: string, scope?: Readon
   return n
 }
 
+function runtimeEdgesOf(graph: NeatGraph, env: string): number {
+  return graph.filterEdges((_id, e) => isRuntimeEdgeIn(e as GraphEdge, env) && !isObservedStructure(e as GraphEdge)).length
+}
+
 /** The graph narrowed to `env`. Pure: `graph` is read, never written. */
 export function narrowToEnv(graph: NeatGraph, env: string): EnvView {
   const otherEnvEdges = countOtherEnvEdges(graph, env)
-  if (otherEnvEdges === 0) return { graph, otherEnvEdges }
+  if (otherEnvEdges === 0) return { graph, otherEnvEdges, unlabelledEdges: 0 }
   const view = graph.copy() as NeatGraph
   const outside = outsideEnv(graph, env)
   graph.forEachEdge((key, attrs) => {
     if (outside(attrs as GraphEdge)) view.dropEdge(key)
   })
-  return { graph: view, otherEnvEdges }
+  return { graph: view, otherEnvEdges, unlabelledEdges: env === ENV_UNKNOWN ? 0 : runtimeEdgesOf(graph, ENV_UNKNOWN) }
 }
 
 // The last view per source graph and environment, reused while the graph hasn't
