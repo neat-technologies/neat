@@ -59,7 +59,7 @@ describe('recon_suite_configure', () => {
   })
 
   it('refuses an edit that would make the file malformed, and writes nothing', async () => {
-    for (const edits of [[{ path: 'checks.tests', value: 'warn' }], [{ path: 'budgets.minutes', value: 'soon' }], [{ path: 'flows.add', value: ['flow:aaaaaaaaaaaa'] }], [{ path: 'nope', value: 1 }]]) {
+    for (const edits of [[{ path: 'checks.security', value: 'warn' }], [{ path: 'budgets.minutes', value: 'soon' }], [{ path: 'flows.add', value: ['flow:aaaaaaaaaaaa'] }], [{ path: 'nope', value: 1 }]]) {
       const r = await reconSuiteConfigure(inProject(), { dir: repo, edits })
       expect(r.isError).toBe(true)
       expect(text(r)).toMatch(/Nothing was written/)

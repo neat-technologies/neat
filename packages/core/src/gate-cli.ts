@@ -167,6 +167,8 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * has an `openapi` rule covering `violated`.
  */
 export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number, production?: ProductionInput): Promise<GateConditionProvider[]> {
+  // What the environment says about this run is read here, before the first await.
+  const named = gateSuiteFromBase()
   // The app's own answers first, then what its people use, then declared checks, then traffic (ADR-348).
   const providers: GateConditionProvider[] = []
   const base = await readQaConfig(baseDir)
@@ -174,7 +176,6 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
   // a change can't skip routes for itself (recon-suite.md section 5). A relaxation is taken only from a known base.
   const baseRead = await readReconSuite(baseDir)
-  const named = gateSuiteFromBase()
   const baseSuite = named ? baseRead : suiteFromUnnamedBase(baseRead)
   const guarded = (list: GateConditionProvider[]) => (named ? list : withholdUnnamedSkips(list, baseSuite))
   // Base's methods can only add to what the routes check calls here.
