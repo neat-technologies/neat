@@ -1,12 +1,14 @@
 // Policies from neat.json (ADR-333): every reader of policy.json reads a valid neat.json beside it instead,
 // the policy loop reloads when neat.json changes, and the gate's policy proof runs for policies in neat.json.
-// A broken neat.json, a symbolic link included, falls back to policy.json.
+// A broken neat.json, a symbolic link included, falls back to policy.json for the daemon and the reads, never in the gate.
 
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { sandboxProviders } from '../src/gate-cli.js'
 import { evaluateGateProviders } from '../src/gate-providers.js'
+import { LeanUnavailableError } from '../src/formal/lean.js'
 import { formalGateProviders, policyProofProvider } from '../src/formal/gate-providers.js'
 import { getGraph, makeGraph } from '../src/graph.js'
 import { loadPolicyFile, loadPolicySources } from '../src/policy.js'
@@ -19,6 +21,9 @@ import { classifyChange } from '../src/watch.js'
 const policy = (id: string) => ({ id, name: id, severity: 'warning', rule: { type: 'blast-radius', nodeType: 'ServiceNode', maxAffected: 5 } })
 const policyJson = JSON.stringify({ version: 1, policies: [policy('from-policy-json')] })
 const neatJson = (ids: string[]) => JSON.stringify({ version: 1, policies: ids.map(policy) })
+
+// The prover isn't what these tests are about.
+const noLean = { lean: async () => { throw new LeanUnavailableError('offline') } }
 
 const made: string[] = []
 afterEach(async () => {
@@ -87,7 +92,7 @@ describe('policies from neat.json', () => {
 
   // The gate's own list of checks, and what each one answers, for a base and a head.
   async function gateChecks(baseDir: string | undefined, headDir: string) {
-    const providers = await formalGateProviders({ headDir, headConditions: null, ...(baseDir ? { baseDir } : {}) })
+    const providers = await formalGateProviders({ headDir, headConditions: null, prove: noLean, ...(baseDir ? { baseDir } : {}) })
     const { evaluated } = await evaluateGateProviders(providers, { baseDir: baseDir ?? headDir, headDir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
     return evaluated.map((e) => ({ name: e.condition.name, status: e.condition.status, reason: e.condition.reason, required: e.required, detail: e.condition.detail }))
   }
@@ -95,7 +100,8 @@ describe('policies from neat.json', () => {
 
   it.each([
     ['invalid JSON', '{ not json', 'is not valid JSON'],
-    ['a misspelled key', JSON.stringify({ version: 1, policys: [] }), '(top level): unknown key'],
+    ['a misspelled key', JSON.stringify({ version: 1, policys: [] }), 'unknown key "policys", which looks like "policies"'],
+    ['the rules under another key', JSON.stringify({ rules: [policy('p1')] }), 'unknown key "rules", which looks like "policies"'],
     ['a policy that is not one', JSON.stringify({ version: 1, policies: [{ id: 'x' }] }), 'policies: '],
   ])('keeps the policy check in the gate when neat.json is broken and there is no policy.json: %s', async (_what, text, why) => {
     const head = await repo({ 'neat.json': text })
@@ -105,6 +111,49 @@ describe('policies from neat.json', () => {
       expect(checks).toEqual([{ ...notAPass, required: true }])
       expect(checks[0]!.detail).toContain(why)
     }
+  })
+
+  it.each([
+    ['a trailing comma', `${neatJson(['new-rule']).slice(0, -1)},}`],
+    ['a wrong type', '{"policies":{}}'],
+    ['a misspelled key', '{"policys":[]}'],
+  ])('never judges the gate on the policy.json beside a broken neat.json: %s', async (_what, text) => {
+    const base = await repo({ 'neat.json': neatJson(['new-rule']), 'policy.json': policyJson })
+    const head = await repo({ 'neat.json': text, 'policy.json': policyJson })
+    // The daemon's read still takes policy.json, and says so.
+    expect(ids(await loadPolicyFile(path.join(head, 'policy.json')))).toEqual(['from-policy-json'])
+    // Base on policy.json alone, and base as broken as head, had those rules to hold head to as well.
+    for (const from of [base, await repo({ 'policy.json': policyJson }), head, undefined]) {
+      expect(await gateChecks(from, head)).toEqual([{ ...notAPass, required: true }])
+    }
+    expect(await gateChecks(await repo({}), head)).toEqual([{ ...notAPass, required: false }])
+  })
+
+  it("takes no openapi rules for the sandbox from the policy.json beside a broken neat.json", async () => {
+    const withRule = JSON.stringify({ version: 1, policies: [{ id: 'api', name: 'api', severity: 'warning', rule: { type: 'openapi', spec: 'openapi.yaml', checks: ['violated'] } }] })
+    const names = async (files: Record<string, string>) => {
+      const head = await repo(files)
+      return (await sandboxProviders(await repo({}), head, undefined)).map((p) => p.name)
+    }
+    expect(await names({ 'policy.json': withRule })).toContain('openapi')
+    expect(await names({ 'policy.json': withRule, 'neat.json': '{ not json' })).not.toContain('openapi')
+  })
+
+  it('reads the rules of a neat.json with a top-level key it does not know, and names the key', async () => {
+    const note = `neat.json has a key this version of NEAT doesn't know, left out: "fromANewerNeat"`
+    const own = await repo({ 'neat.json': JSON.stringify({ fromANewerNeat: true, policies: [policy('own')] }) })
+    expect(await loadPolicySources(path.join(own, 'policy.json'))).toMatchObject({ policies: [{ id: 'own' }], notice: note })
+    const beside = await repo({ 'neat.json': '{"fromANewerNeat":true}', 'policy.json': policyJson })
+    expect(await loadPolicySources(path.join(beside, 'policy.json'))).toMatchObject({ policies: [{ id: 'from-policy-json' }], notice: `the policies come from policy.json: neat.json has no policies key; ${note}` })
+    for (const head of [own, beside]) {
+      const [check] = await gateChecks(head, head)
+      expect(check).toMatchObject({ name: 'proven-policies', required: true })
+      expect(check!.detail).toContain(note)
+      expect(check!.detail).not.toContain("can't be read")
+    }
+    // Inside a policy, an unknown key is still an error.
+    const inside = await repo({ 'neat.json': JSON.stringify({ policies: [{ ...policy('own'), sevrity: 'error' }] }) })
+    expect(await gateChecks(inside, inside)).toMatchObject([{ status: 'unknown', reason: 'no-runtime-plan' }])
   })
 
   it('says it in the gate without blocking when base had no policies, or could not be read either', async () => {
