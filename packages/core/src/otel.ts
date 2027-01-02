@@ -25,7 +25,7 @@ import {
 } from './otel-redact.js'
 import { limitOtlpRequest, refusedMessage, type SpanCut } from './otlp-limits.js'
 import { capText, cutNote } from './text-cap.js'
-import { noteSpanParent, noteTraceRoute } from './trace-routes.js'
+import { noteSpan } from './trace-routes.js'
 import { redactSecretValues } from './credential-scrub.js'
 import { MAX_STATEMENT_CHARS, statementsAreMasked, type DbErrorMessages } from '@neat.is/types/redact'
 
@@ -738,11 +738,11 @@ export function parseOtlpRequest(request: OtlpTracesRequest, opts: ParseOtlpOpti
           flagEvaluations: extractFlagEvaluations(span.events),
         }
         out.push(parsed)
-        // The route this trace serves, noted before any span of the request is handled (neat#2674).
-        noteSpanParent(parsed.traceId, parsed.spanId, parsed.parentSpanId)
-        noteTraceRoute(parsed.traceId, {
+        // The request each span ran in and its route, noted before any span of this batch is handled (neat#2674).
+        noteSpan(parsed.traceId, {
           service: parsed.service,
-          ...(parsed.spanId ? { spanId: parsed.spanId } : {}),
+          spanId: parsed.spanId,
+          parentSpanId: parsed.parentSpanId,
           kind: parsed.kind,
           name: parsed.name,
           ...(typeof attrs['next.span_name'] === 'string' ? { nextSpanName: attrs['next.span_name'] as string } : {}),

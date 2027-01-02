@@ -6,6 +6,7 @@ import type {
   GraphEdge,
   GraphNode,
   ObservedVia,
+  RouteNode,
   ServiceNode,
   SymbolNode,
 } from '@neat.is/types'
@@ -24,9 +25,10 @@ import {
   codeLinenoOf,
 } from '../otel-code-attrs.js'
 import { addRuntimePlane, makeObservedEdgeId } from './edges.js'
-import { findRouteNodeByHttpRoute, nextApiRouteTemplate } from './route.js'
+import { nextApiRouteTemplate, routeMatchesTemplate } from './route.js'
 import { routeHintForSpan } from '../trace-routes.js'
 import { isBuildOutputPath } from '../build-output.js'
+import { normalizePathTemplate } from '../identity/route.js'
 
 // Call-site capture (file-awareness.md §4): code.* to a service-relative file,
 // source maps, and the observed FileNode/SymbolNode an edge originates from.
@@ -233,28 +235,34 @@ export function callSiteIsBuildOutput(span: ParsedSpan, serviceNode?: ServiceNod
   return raw !== null && isBuildOutputPath(raw.relPath)
 }
 
-
 /**
  * The source file of the route a span's request was serving, for a span whose call site named only a build chunk
  * (neat#2674), marked approximate. Only a route the graph has, with a source file the extractor minted; otherwise
  * null, and the call stays at service level.
  */
 export function routeFallbackCallSite(graph: NeatGraph, span: ParsedSpan): CallSite | null {
-  const hint = routeHintForSpan(span.traceId, span.spanId, span.parentSpanId, span.service)
-  for (const h of hint ? [hint] : []) {
-    const template =
-      nextApiRouteTemplate({ name: h.name ?? '', attributes: h.nextSpanName ? { 'next.span_name': h.nextSpanName } : {} } as unknown as ParsedSpan) ??
-      h.httpRoute
-    if (!template) continue
-    const routeId = findRouteNodeByHttpRoute(graph, span.service, h.httpMethod, template)
-    if (!routeId) continue
-    const route = graph.getNodeAttributes(routeId) as { service?: string; path?: string; line?: number }
-    if (!route.path || !route.service || isBuildOutputPath(route.path)) continue
-    const file = graph.hasNode(fileId(route.service, route.path)) ? (graph.getNodeAttributes(fileId(route.service, route.path)) as FileNode) : undefined
-    if (!file || file.discoveredVia === 'otel') continue
-    return { relPath: route.path, ...(route.line !== undefined ? { line: route.line } : {}), approximate: true }
-  }
-  return null
+  const hint = routeHintForSpan(span.traceId, span.spanId, span.service)
+  if (!hint) return null
+  const template =
+    nextApiRouteTemplate({ name: hint.name ?? '', attributes: hint.nextSpanName ? { 'next.span_name': hint.nextSpanName } : {} } as unknown as ParsedSpan) ??
+    hint.httpRoute
+  if (!template) return null
+  const normalised = normalizePathTemplate(template)
+  const files = new Map<string, Set<number | undefined>>()
+  graph.forEachNode((_id, attrs) => {
+    const route = attrs as RouteNode & { type?: string }
+    if (route.type !== NodeType.RouteNode || !route.path || isBuildOutputPath(route.path)) return
+    if (!routeMatchesTemplate(route, span.service, hint.httpMethod, normalised)) return
+    const id = fileId(route.service, route.path)
+    if (!graph.hasNode(id) || (graph.getNodeAttributes(id) as FileNode).discoveredVia === 'otel') return
+    files.set(route.path, (files.get(route.path) ?? new Set()).add(route.line))
+  })
+  // Two files could serve it: no telling which. Two handlers in one file (GET and POST, the method unknown): the file
+  // without a line, so the call never lands on the other method's handler.
+  if (files.size !== 1) return null
+  const [relPath, lines] = [...files][0]!
+  const line = lines.size === 1 ? [...lines][0] : undefined
+  return { relPath, ...(line !== undefined ? { line } : {}), approximate: true }
 }
 
 function rawCallSiteFromSpan(

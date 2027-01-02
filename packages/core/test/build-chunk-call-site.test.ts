@@ -9,7 +9,7 @@ import { extractFromDirectory } from '../src/extract.js'
 import { parseOtlpRequest } from '../src/otel.js'
 import { handleSpan, readErrorEvents, resetParentSpanCache } from '../src/ingest.js'
 import { incidentAffectedNode } from '../src/ingest/error-events.js'
-import { resetTraceRoutes } from '../src/trace-routes.js'
+import { noteSpan, resetTraceRoutes, routeHintForSpan, traceRouteCounts } from '../src/trace-routes.js'
 import { isBuildOutputPath, mergeEdgeRecords, withoutBuildOutputFiles, withoutBuildOutputLocus } from '../src/build-output.js'
 import { loadGraphFromDisk, saveGraphToDisk } from '../src/persist.js'
 
@@ -272,5 +272,162 @@ describe('a call site in a build chunk (neat#2674)', () => {
     const kept = withoutBuildOutputFiles(graph(false))
     expect(kept.dropped).toBe(0)
     expect(kept.graph.edges).toHaveLength(1)
+  })
+})
+
+// Review of #2683: a request never takes another request's route, however many share a trace.
+describe('many requests in one trace (neat#2674)', () => {
+  const TRACE = 'bbbb0000000000000000000000000001'
+  const ROUTES = ['runs', 'users', 'orders', 'carts', 'items', 'plans', 'teams', 'tasks']
+  const hex = (kind: string, i: number) => `${kind}${i.toString(16).padStart(16 - kind.length, '0')}`
+
+  async function app(): Promise<{ root: string; g: NeatGraph }> {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'neat-2683-')))
+    dirs.push(root)
+    const write = async (rel: string, body: string) => {
+      await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true })
+      await fs.writeFile(path.join(root, rel), body)
+    }
+    await write('package.json', JSON.stringify({ name: 'mono', private: true, workspaces: ['apps/*'] }))
+    await write('apps/web/package.json', JSON.stringify({ name: 'web', version: '1.0.0', dependencies: { next: '15.5.4' } }))
+    for (const r of ROUTES) await write(`apps/web/app/api/${r}/route.ts`, 'export async function GET() {\n  return Response.json([])\n}\n\nexport async function POST() {\n  return Response.json([])\n}\n')
+    const g: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
+    await extractFromDirectory(g, root)
+    return { root, g }
+  }
+
+  const raw = (id: string, parent: string | undefined, name: string, kind: number, attributes: Attr[] = [], more = {}) => ({
+    traceId: TRACE, spanId: id, ...(parent ? { parentSpanId: parent } : {}), name, kind,
+    startTimeUnixNano: T0.toString(), endTimeUnixNano: (T0 + 2_000_000n).toString(), attributes, ...more,
+  })
+  type Raw = ReturnType<typeof raw>
+  const call = (i: number, parent = hex('b', i), host = `db${i}.internal`) =>
+    raw(hex('d', i), parent, 'pg.query', 3, [s('db.system', 'postgresql'), s('server.address', host), s('code.file.path', CHUNK), n('code.line.number', 1)])
+  const routeSpan = (i: number, r: string) => raw(hex('b', i), hex('a', i), `executing api route (app) /api/${r}`, 1, [s('next.span_name', `executing api route (app) /api/${r}`)])
+  const server = (i: number, r: string | undefined, parent?: string, method = 'GET') =>
+    raw(hex('a', i), parent, method, 2, [s('http.request.method', method), ...(r ? [s('http.route', `/api/${r}`)] : [])])
+
+  async function send(g: NeatGraph, root: string, batches: Raw[][], service = 'web'): Promise<string> {
+    const errorsPath = path.join(root, 'errors.ndjson')
+    for (const spans of batches) {
+      const req = { resourceSpans: [{ resource: { attributes: [s('service.name', service)] }, scopeSpans: [{ spans }] }] }
+      for (const span of parseOtlpRequest(req as never)) await handleSpan({ graph: g, errorsPath, scanPath: root }, span)
+    }
+    return errorsPath
+  }
+  const landed = (g: NeatGraph, i: number) => {
+    const e = dbEdges(g).filter((x) => x.target.endsWith(`:db${i}.internal`))
+    expect(e).toHaveLength(1)
+    return /app\/api\/(\w+)\/route\.ts/.exec(e[0]!.source)?.[1] ?? e[0]!.source
+  }
+  /** A fixed shuffle, the same on every run. */
+  const shuffled = <T,>(list: T[], seed: number): T[] => {
+    const out = [...list]
+    for (let i = out.length - 1; i > 0; i--) {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      const j = seed % (i + 1)
+      ;[out[i], out[j]] = [out[j]!, out[i]!]
+    }
+    return out
+  }
+
+  it('lands 40 requests to 8 routes each on its own, in any order', async () => {
+    for (const seed of [1, 2, 3]) {
+      resetTraceRoutes()
+      resetParentSpanCache()
+      const { root, g } = await app()
+      const all = Array.from({ length: 40 }, (_, i) => [call(i), routeSpan(i, ROUTES[i % 8]!), server(i, ROUTES[i % 8])]).flat()
+      await send(g, root, [shuffled(all, seed)])
+      for (let i = 0; i < 40; i++) expect([i, landed(g, i)]).toEqual([i, ROUTES[i % 8]])
+    }
+  })
+
+  it('never names another route when the spans come one batch at a time, in any order', async () => {
+    let own = 0
+    for (const seed of [1, 2, 3, 4]) {
+      resetTraceRoutes()
+      resetParentSpanCache()
+      const { root, g } = await app()
+      const all = Array.from({ length: 24 }, (_, i) => [call(i), routeSpan(i, ROUTES[i % 8]!), server(i, ROUTES[i % 8])]).flat()
+      await send(g, root, shuffled(all, seed).map((x) => [x]))
+      for (let i = 0; i < 24; i++) {
+        const at = landed(g, i)
+        expect([ROUTES[i % 8], 'service:web']).toContain(at)
+        if (at !== 'service:web') own++
+      }
+    }
+    expect(own).toBeGreaterThan(0)
+  })
+
+  it('gives no route to a call whose parents come later, though the trace names one so far', async () => {
+    const { root, g } = await app()
+    await send(g, root, [[call(1), routeSpan(1, 'runs'), server(1, 'runs')], [call(2)], [routeSpan(2, 'users'), server(2, 'users')]])
+    expect(landed(g, 1)).toBe('runs')
+    expect(landed(g, 2)).toBe('service:web')
+  })
+
+  it('never takes the route of the request that called it', async () => {
+    const { root, g } = await app()
+    const fetchFrom = (i: number) => raw(hex('c', i), hex('b', i), 'fetch', 3)
+    await send(g, root, [[
+      routeSpan(1, 'runs'), server(1, 'runs'), fetchFrom(1),
+      // 2 names no route, and its server span is the boundary.
+      server(2, undefined, hex('c', 1)), call(2, hex('a', 2)),
+      // 3 starts with a span that isn't a server span.
+      raw(hex('e', 3), hex('c', 1), 'handler', 1), call(3, hex('e', 3)),
+      // 4 is a queue message the first request sent.
+      raw(hex('e', 4), hex('b', 1), 'process', 5), call(4, hex('e', 4)),
+      // 5 names its own.
+      server(5, 'users', hex('c', 1)), call(5, hex('a', 5)),
+      // 6 is a driver's query under an ORM's, in the first request.
+      raw(hex('c', 6), hex('b', 1), 'prisma:client:db_query', 3), call(6, hex('c', 6)),
+    ]])
+    expect([2, 3, 4, 5, 6].map((i) => landed(g, i))).toEqual(['service:web', 'service:web', 'service:web', 'users', 'runs'])
+  })
+
+  it("puts a failing request's incident on its own route or its service, never its caller's", async () => {
+    const { root, g } = await app()
+    const failed = { status: { code: 2, message: 'boom' } }
+    const failing = raw(hex('a', 2), hex('c', 1), 'GET', 2, [s('http.request.method', 'GET'), s('code.file.path', CHUNK), n('code.line.number', 1)], failed)
+    const errorsPath = await send(g, root, [[routeSpan(1, 'runs'), server(1, 'runs'), raw(hex('c', 1), hex('b', 1), 'fetch', 3), failing]])
+    const events = await readErrorEvents(errorsPath)
+    expect(events.length).toBeGreaterThan(0)
+    expect(events.map((e) => e.affectedNode).filter((id) => id.includes('runs'))).toEqual([])
+  })
+
+  it("lands on the request method's handler, and on the file alone when the method isn't known", async () => {
+    const { root, g } = await app()
+    await send(g, root, [[call(1), routeSpan(1, 'runs'), server(1, undefined, undefined, 'POST')]])
+    const e1 = dbEdges(g).find((e) => e.target.endsWith(':db1.internal'))!
+    expect(e1.evidence).toMatchObject({ file: 'app/api/runs/route.ts', line: 5 })
+    await send(g, root, [[call(2), routeSpan(2, 'runs')]])
+    const e2 = dbEdges(g).find((e) => e.target.endsWith(':db2.internal'))!
+    expect(e2.source).toBe('file:web:app/api/runs/route.ts')
+    expect(e2.evidence?.line).toBeUndefined()
+  })
+
+  it('gives no route for a span id two different spans share, and one for a span sent twice', async () => {
+    const { root, g } = await app()
+    await send(g, root, [[call(1), routeSpan(1, 'runs'), server(1, 'runs'), routeSpan(1, 'runs')], [{ ...routeSpan(2, 'runs') }, { ...routeSpan(2, 'users') }, call(2)]])
+    expect(landed(g, 1)).toBe('runs')
+    expect(landed(g, 2)).toBe('service:web')
+  })
+
+  it('keeps its limits, and a request past one gets no route', () => {
+    const route = (service: string, i: number) => ({ service, spanId: `r${i}`, kind: 2, httpRoute: `/api/${i}`, httpMethod: 'GET' })
+    for (let i = 0; i < 600; i++) noteSpan('one', route('web', i))
+    expect(traceRouteCounts()).toEqual({ traces: 1, spans: 512, routes: 512 })
+    expect(routeHintForSpan('one', 'r511', 'web')?.httpRoute).toBe('/api/511')
+    for (let i = 512; i < 600; i++) expect(routeHintForSpan('one', `r${i}`, 'web')).toBeUndefined()
+    for (let t = 0; t < 300; t++) for (let i = 0; i < 400; i++) noteSpan(`t${t}`, route('web', i))
+    expect(traceRouteCounts().routes).toBeLessThanOrEqual(80_000)
+    for (let t = 0; t < 30_000; t++) noteSpan(`u${t}`, { service: 'web', spanId: 'x', kind: 1 })
+    expect(traceRouteCounts().traces).toBeLessThanOrEqual(20_000)
+    for (let t = 0; t < 500; t++) for (let i = 0; i < 500; i++) noteSpan(`v${t}`, { service: 'web', spanId: `s${i}`, parentSpanId: `s${i + 1}`, kind: 1 })
+    expect(traceRouteCounts().spans).toBeLessThanOrEqual(200_000)
+    resetTraceRoutes()
+    noteSpan('old', route('web', 1), 0)
+    expect(routeHintForSpan('old', 'r1', 'web', 1_000)?.httpRoute).toBe('/api/1')
+    expect(routeHintForSpan('old', 'r1', 'web', 5 * 60_000)).toBeUndefined()
   })
 })
