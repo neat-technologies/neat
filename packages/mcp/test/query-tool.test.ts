@@ -10,6 +10,10 @@ import { createNeatMcpServer } from '../src/server.js'
 import { TOOL_ALIASES } from '../src/tool-aliases.js'
 import { QUERY_OP_NAMES } from '../src/tools/registry.js'
 import { queryOps } from '../src/tools/query.js'
+import { navigationOps } from '../src/tools/navigation.js'
+import { opsOps } from '../src/tools/ops.js'
+import { sessionOps } from '../src/tools/sessions.js'
+import { QUERY_OP_FAMILIES } from '../src/session-surface.js'
 import { call, connectTo, type Connected } from './support/same-payload.js'
 
 const graph = {
@@ -102,7 +106,8 @@ describe('query answers as each old tool did', () => {
 
   for (const [oldName, args, op] of CASES) {
     it(`${oldName} is query with op ${op}`, async () => {
-      const s = await session()
+      // Every family on, so the ops that come with `ops` and `sessions` are on too.
+      const s = await session({ NEAT_MCP_TOOLS: 'all' })
       const before = await call(s.client, oldName, args)
       const asked = s.paths.splice(0)
       const after = await call(s.client, 'query', { op, ...args })
@@ -114,6 +119,63 @@ describe('query answers as each old tool did', () => {
       expect(before.texts.slice(0, -1)).toEqual(after.texts)
     })
   }
+})
+
+// Each op keeps its old tool's family (session-surface.ts QUERY_OP_FAMILIES): a session reads what it read
+// before `query`, by its op or its old name, and nothing more.
+describe("query keeps each op in its old tool's family", () => {
+  const OPS_FAMILY = ['edges', 'changes', 'health']
+  const byOp = new Map(CASES.map(([name, args, op]) => [op, { name, args }]))
+
+  it('matches the ops each family file defines', () => {
+    const family = (op: string) => QUERY_OP_FAMILIES[op as keyof typeof QUERY_OP_FAMILIES]
+    expect(navigationOps.map((d) => d.op).every((op) => family(op) === 'navigation')).toBe(true)
+    expect(opsOps.map((d) => d.op).every((op) => family(op) === 'ops')).toBe(true)
+    expect(sessionOps.map((d) => d.op).every((op) => family(op) === 'sessions')).toBe(true)
+  })
+
+  for (const tools of ['ops', 'investigation,ops']) {
+    it(`NEAT_MCP_TOOLS=${tools} lists query and answers the ops that came with ops, as on main`, async () => {
+      const s = await session({ NEAT_MCP_TOOLS: tools })
+      expect((await s.client.listTools()).tools.map((t) => t.name)).toContain('query')
+      for (const op of OPS_FAMILY) {
+        const { name, args } = byOp.get(op)!
+        const byQuery = await call(s.client, 'query', { op, ...args })
+        expect(byQuery.isError, byQuery.texts.join('\n')).toBe(false)
+        const byOldName = await call(s.client, name, args)
+        expect(byOldName.isError, byOldName.texts.join('\n')).toBe(false)
+      }
+      const off = await call(s.client, 'query', { op: 'dependencies', nodeId: 'service:api' })
+      expect(off.isError).toBe(true)
+      expect(off.texts.join('\n')).toContain('add `navigation` to NEAT_MCP_TOOLS')
+    })
+  }
+
+  for (const tools of ['sessions', 'investigation,sessions']) {
+    it(`NEAT_MCP_TOOLS=${tools} answers the sessions op and get_file_sessions, as on main`, async () => {
+      const s = await session({ NEAT_MCP_TOOLS: tools })
+      const { name, args } = byOp.get('sessions')!
+      expect((await call(s.client, 'query', { op: 'sessions', ...args })).isError).toBe(false)
+      expect((await call(s.client, name, args)).isError).toBe(false)
+      const off = await call(s.client, 'query', { op: 'health' })
+      expect(off.isError).toBe(true)
+      expect(off.texts.join('\n')).toContain('add `ops` to NEAT_MCP_TOOLS')
+    })
+  }
+
+  it('the default session reads the navigation ops and leaves the ops and sessions ones off, as on main', async () => {
+    const s = await session()
+    expect((await call(s.client, 'query', { op: 'dependencies', nodeId: 'service:api' })).isError).toBe(false)
+    for (const op of [...OPS_FAMILY, 'sessions']) {
+      const { args } = byOp.get(op)!
+      expect((await call(s.client, 'query', { op, ...args })).isError, op).toBe(true)
+    }
+  })
+
+  it('a session with none of the three families has no query', async () => {
+    const s = await session({ NEAT_MCP_TOOLS: 'investigation' })
+    expect((await s.client.listTools()).tools.map((t) => t.name)).not.toContain('query')
+  })
 })
 
 describe('the query tool', () => {

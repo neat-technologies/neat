@@ -284,12 +284,12 @@ export async function getEdges(client: HttpClient, input: EdgesInput): Promise<T
       const outbound = cap(
         r.outbound.slice(0, MAX_LINES).map((e) => `  → ${e.target} (${edgeTags(e)})`),
         r.outbound.length,
-        'Use get_dependencies for a deeper walk.',
+        'Use `query` with op "dependencies" for a deeper walk.',
       )
       const inbound = cap(
         r.inbound.slice(0, MAX_LINES).map((e) => `  ← ${e.source} (${edgeTags(e)})`),
         r.inbound.length,
-        'Use get_blast_radius for dependents.',
+        'Use `query` with op "dependents" for dependents.',
       )
       const block = [
         `Outbound (${r.outbound.length}):`,
@@ -409,7 +409,7 @@ const opsDefs: Array<ToolDef | QueryOpDef> = [
     op: 'edges',
     name: 'get_edges',
     description:
-      "One node's raw inbound and outbound edges, finer than the get_dependencies and get_blast_radius rollups: each edge with its type and provenance. Use it when you want the exact edge set on a node rather than a traversal summary.",
+      "One node's raw inbound and outbound edges, finer than the `dependencies` and `dependents` rollups: each edge with its type and provenance. Use it when you want the exact edge set on a node rather than a traversal summary.",
     schema: {
       nodeId: z.string().describe('Graph node id to read edges for.'),
       project: projectField,
