@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { skippedAppNote } from './installers/javascript.js'
 import { printPythonEndpointNotes } from './installers/python-otel-note.js'
 import { readDaemonRecord } from './daemon.js'
 import { runAssessCommand } from './assess-cli.js'
@@ -946,6 +947,9 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
           alreadyInstrumented++
         } else if (outcome.outcome === 'lib-only') {
           libOnly++
+          // An app init found nothing to attach to is never skipped in silence (#2711).
+          const note = await skippedAppNote(section.plan.serviceDir)
+          if (note) console.warn(note)
         } else if (outcome.outcome === 'start-unplaced') {
           startUnplaced++
         } else if (outcome.outcome === 'browser-bundle') {

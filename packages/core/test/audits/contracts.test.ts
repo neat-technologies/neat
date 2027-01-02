@@ -4752,8 +4752,11 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
       const tally = await applyInstallersOver(services, 'proj', stubInstall)
       expect(tally.libOnly).toBe(1)
       const joined = warn.mock.calls.map((c) => String(c[0])).join('\n')
-      expect(joined).toContain("runtime layer won't engage")
-      expect(joined).toContain('no entry point found')
+      // The one plain sentence a skipped app gets (#2718): it won't be traced, why, and what to add.
+      expect(joined).toContain("looks like an app (it depends on express), but NEAT found nothing there it can attach to, so it won't be traced.")
+      expect(joined).toContain('Add a start script that runs `node <entry file>`, then re-run `neat init --apply`.')
+      // Names the service, by its folder, as the old warning did.
+      expect(joined).toContain(`${dir} looks like an app`)
     } finally {
       warn.mockRestore()
       await cleanup()
@@ -4769,8 +4772,9 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
       const services = await discoverServices(dir)
       const tally = await applyInstallersOver(services, 'proj', stubInstall)
       expect(tally.libOnly).toBe(1)
-      const joined = warn.mock.calls.map((c) => String(c[0])).join('\n')
-      expect(joined).not.toContain("runtime layer won't engage")
+      // Nothing at all about this library, however it's worded or split across arguments (#545).
+      const said = warn.mock.calls.map((c) => c.map(String).join(' '))
+      expect(said.filter((line) => line.includes(dir) || line.includes('pure-lib'))).toEqual([])
     } finally {
       warn.mockRestore()
       await cleanup()
@@ -4930,8 +4934,11 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
       const tally = await applyInstallersOver(services, 'proj', stubInstall)
       expect(tally.libOnly).toBe(1)
       const joined = warn.mock.calls.map((c) => String(c[0])).join('\n')
-      expect(joined).toContain("runtime layer won't engage")
-      expect(joined).toContain('no entry point found')
+      // The one plain sentence a skipped app gets (#2718): it won't be traced, why, and what to add.
+      expect(joined).toContain("looks like an app (it depends on bullmq), but NEAT found nothing there it can attach to, so it won't be traced.")
+      expect(joined).toContain('Add a start script that runs `node <entry file>`, then re-run `neat init --apply`.')
+      // Names the service, by its folder, as the old warning did.
+      expect(joined).toContain(`${dir} looks like an app`)
       expect(joined).toContain('bullmq')
     } finally {
       warn.mockRestore()
