@@ -646,17 +646,21 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const got = there.ok ? there.value : null
           return new Set(open.filter((a, i) => is2xx(got?.[i]) && got![i]!.contentType === answers[calls.indexOf(from.get(a)!)]!.contentType))
         }
+        const uncompared: RouteCall[] = []
         // An error says nothing of the app, on base too or not, and neither does a 404.
         appAnswers = asked.filter((r) => !isError(r.status) && r.status !== 404).map(({ call, status }) => {
           const services = plan.owners.get(`${call.method} ${call.path}`)
           const never = stood.never.includes(call)
-          // HTML may be an error page. A route that is new in this change has no answer on base to hold it against.
-          const html = servesPage({ template: call.pathTemplate, status, contentType: answers[calls.indexOf(call)]!.contentType ?? undefined }) && onBasePlan.has(`${call.method} ${call.path}`)
-          const askBase = !never && (html || stood.perhaps.includes(call))
+          // HTML may be an error page. A route that is new in this change has no answer on base to hold it against, and the result says so.
+          const html = servesPage({ template: call.pathTemplate, status, contentType: answers[calls.indexOf(call)]!.contentType ?? undefined })
+          const isOnBase = onBasePlan.has(`${call.method} ${call.path}`)
+          const askBase = !never && ((html && isOnBase) || stood.perhaps.includes(call))
+          if (html && !isOnBase && !never && !askBase) uncompared.push(call)
           const answer: AppAnswer = { ran: status! < 300 && !never, method: call.method, path: call.pathTemplate, ...(never ? { anyAddress: true } : {}), ...(askBase ? { askBase: true } : {}), ...(services && services.size > 0 ? { services: [...services] } : {}) }
           from.set(answer, call)
           return answer
         })
+        if (uncompared.length > 0) notes.add(`${named(uncompared)}: new ${uncompared.length === 1 ? 'route' : 'routes'}, nothing to compare ${uncompared.length === 1 ? 'its page' : 'their pages'} with`)
         const notCertain = `${unsure.length} not checked for certain, because NEAT can't read the prefix ${unsure.length === 1 ? 'it is' : 'they are'} served under (${named(unsure.map((r) => r.call), false)})`
         const locked = asked
           .map(({ call, status }): LockedRoute | null => {

@@ -31,7 +31,7 @@ const HTML = 'text/html; charset=utf-8'
 const page = (words: string): { type: string; body: string } => ({ type: HTML, body: `<html><body>${words}</body></html>` })
 const json = (v: unknown): { type: string; body: string } => ({ type: 'application/json', body: JSON.stringify(v) })
 
-async function answersOf(app: App, routes: Array<[string, string]>, fresh: string[] = []): Promise<{ answers: readonly AppAnswer[]; asked: string[]; started: string[] }> {
+async function answersOf(app: App, routes: Array<[string, string]>, fresh: string[] = []): Promise<{ answers: readonly AppAnswer[]; asked: string[]; started: string[]; detail: string }> {
   for (const side of ['base', 'head']) {
     await fs.mkdir(path.join(root, side))
     await fs.writeFile(path.join(root, side, 'package.json'), JSON.stringify({ name: 'svc', scripts: { start: 'node server.js' } }))
@@ -77,7 +77,7 @@ async function answersOf(app: App, routes: Array<[string, string]>, fresh: strin
   expect(started).toEqual(['head'])
   const open = (r.answers ?? []).filter((a) => a.askBase)
   const same = open.length > 0 ? await r.sameOnBase!(open) : new Set()
-  return { answers: (r.answers ?? []).map((a) => (a.askBase && !same.has(a) ? { ...a, ran: false } : a)), asked: open.map((a) => a.path!), started }
+  return { answers: (r.answers ?? []).map((a) => (a.askBase && !same.has(a) ? { ...a, ran: false } : a)), asked: open.map((a) => a.path!), started, detail: r.detail }
 }
 const ran = (answers: readonly AppAnswer[]): string[] => answers.filter((a) => a.ran).map((a) => a.path!)
 
@@ -128,14 +128,17 @@ describe('a route a catch-all may have answered', () => {
     ["hasn't run when base gave an error there", { ...page('broken'), status: 500 }, []],
   ])('an HTML answer with nothing else at other addresses %s', async (_name, onBase, expected) => {
     const app: App = (url, side) => (url !== '/orders' ? null : side === 'base' ? onBase : page('sorry, or your orders'))
-    const { answers, asked } = await answersOf(app, [['GET', '/orders']])
+    const { answers, asked, detail } = await answersOf(app, [['GET', '/orders']])
     expect(asked).toEqual(['/orders'])
     expect(ran(answers)).toEqual(expected)
+    expect(detail).not.toContain('new route')
   })
 
-  it('takes the page of a route that is new in this change, which base has nothing to say of', async () => {
-    const { answers, asked } = await answersOf((url) => (url === '/orders' ? page('your orders') : null), [['GET', '/orders']], ['/orders'])
-    expect([ran(answers), asked]).toEqual([['/orders'], []])
+  it('takes the page of a route that is new in this change, and says there was nothing to compare it with', async () => {
+    const app: App = (url) => (url === '/orders' ? page('your orders') : url === '/api/orders' ? json([]) : null)
+    const { answers, asked, detail } = await answersOf(app, [['GET', '/orders'], ['GET', '/api/orders']], ['/orders', '/api/orders'])
+    expect([ran(answers), asked]).toEqual([['/api/orders', '/orders'], []])
+    expect(detail).toContain('GET /orders: new route, nothing to compare its page with')
   })
 
   it("has run when its media type isn't the catch-all's", async () => {

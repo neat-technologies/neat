@@ -202,6 +202,12 @@ describe('a change to code needs an answer that leads to it', () => {
     expect((await run([...providers.slice(0, 2), check('ui', { answers: pageAnswers({ side: { runs: [visit('chromium')] } }) })], ['page.ts'])).status).toBe('pass')
   })
 
+  it("keeps another page's answer when the start page goes to sign-in", async () => {
+    const [start] = [visit('chromium', 'sign-in')]
+    const ui = check('ui', { answers: pageAnswers({ side: { runs: [{ ...start, pages: [{ ...start.pages[0]!, page: { kind: 'route', template: '/health' } }] }] } }) })
+    expect((await run([check('routes', { answers: [ok('/health'), ok('/page')] }), ui], ['page.ts'])).status).toBe('pass')
+  })
+
   it('reads what a deleted file led to from base', async () => {
     expect((await run([check('routes', { answers: [ok('/page')] })], [], ['deep.ts'])).status).toBe('pass')
     expect((await run([check('routes', { answers: [ok('/other/1')] })], [], ['deep.ts'])).status).toBe('unknown')
