@@ -488,7 +488,7 @@ function buildDependenciesSection(graph: NeatGraph, node: string): AskSection | 
       // edges, so the tag is on the fact, not asserted for the whole section.
       provenance: d.provenance,
     }))
-  facts.push(...moreFact(result.dependencies.length, facts.length, `For the full list, call get_dependencies with nodeId "${node}" and depth 2.`))
+  facts.push(...moreFact(result.dependencies.length, facts.length, `For the full list, call \`query\` with op "dependencies", nodeId "${node}" and depth 2.`))
   return { heading: 'Dependencies', facts }
 }
 
@@ -511,7 +511,7 @@ function buildObservedSection(graph: NeatGraph, node: string): AskSection | null
       confidence: confidenceForEdge(e),
     })
   }
-  facts.push(...moreFact(result.dependencies.length, Math.min(result.dependencies.length, MAX_FACTS_PER_SECTION), `For the full list, call get_observed_dependencies with nodeId "${node}".`))
+  facts.push(...moreFact(result.dependencies.length, Math.min(result.dependencies.length, MAX_FACTS_PER_SECTION), `For the full list, call \`query\` with op "observed" and nodeId "${node}".`))
   if (facts.length === 0) {
     if (result.observed && result.inboundObservedCount > 0) {
       // Pure receiver: seen by OTel, but calls nothing downstream.
@@ -536,7 +536,7 @@ function buildBlastSection(graph: NeatGraph, node: string): AskSection | null {
       provenance: n.edgeProvenance,
       confidence: n.confidence,
     }))
-  facts.push(...moreFact(result.affectedNodes.length, facts.length, `For the full list, call get_blast_radius with nodeId "${node}".`))
+  facts.push(...moreFact(result.affectedNodes.length, facts.length, `For the full list, call \`query\` with op "dependents" and nodeId "${node}".`))
   return {
     heading: `Blast radius — ${result.totalAffected} dependent${result.totalAffected === 1 ? '' : 's'}`,
     facts,
@@ -564,7 +564,7 @@ function buildDatabaseCallersSection(graph: NeatGraph, node: string): AskSection
             provenance: item.edgeProvenance,
             confidence: item.confidence,
           })),
-          ...moreFact(callers.length, Math.min(callers.length, MAX_FACTS_PER_SECTION), `For every dependent, call get_blast_radius with nodeId "${node}".`),
+          ...moreFact(callers.length, Math.min(callers.length, MAX_FACTS_PER_SECTION), `For every dependent, call \`query\` with op "dependents" and nodeId "${node}".`),
         ]
       : [{ text: `No inbound service callers found for ${node}.` }],
   }
@@ -646,7 +646,7 @@ function buildDivergenceSection(
     // A divergence is composite by construction (EXTRACTED vs OBSERVED), so it
     // carries no single provenance — the fact leaves it unset.
   }))
-  facts.push(...moreFact(result.divergences.length, facts.length, `For the full list, call get_divergences with node "${node}".`))
+  facts.push(...moreFact(result.divergences.length, facts.length, `For the full list, call \`query\` with op "divergences" and node "${node}".`))
   return {
     heading: `Divergences (EXTRACTED vs OBSERVED) — ${result.totalAffected}`,
     facts,
@@ -689,7 +689,7 @@ function buildGlobalDivergenceSection(
     confidence: d.confidence,
     // Composite by construction (EXTRACTED vs OBSERVED), so no single provenance.
   }))
-  facts.push(...moreFact(visible.length, facts.length, 'For the full list, call get_divergences.'))
+  facts.push(...moreFact(visible.length, facts.length, 'For the full list, call `query` with op "divergences".'))
   if (pending && facts.length < MAX_FACTS_PER_SECTION) facts.push({ text: pending })
   return {
     heading: `Divergences (EXTRACTED vs OBSERVED) — ${visible.length}`,

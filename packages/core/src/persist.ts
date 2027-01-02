@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs'
+import { withoutBuildOutputFiles } from './build-output.js'
 import path from 'node:path'
 import {
   ENV_UNKNOWN,
@@ -788,12 +789,15 @@ export async function loadGraphFromDisk(
   // A snapshot never carries the session layer; one written before the split
   // existed has it dropped here rather than loaded from a file that may be synced.
   const split = splitAgentSessionLayer(payload.graph)
-  graph.import(split.rest)
+  // Build chunks an older NEAT made into file nodes, with what was seen through them moved to their service (neat#2674).
+  const cleaned = withoutBuildOutputFiles(split.rest)
+  const chunks = cleaned.dropped
+  graph.import(cleaned.graph)
   if (opts.agentSessions) await loadAgentSessionLayer(graph, outPath)
   // A snapshot written before the edge scrub existed still holds the raw text on
   // disk. Save it back once so the file at rest is clean too, not only the graph
   // in memory; a clean snapshot is left untouched.
-  if (scrubbed > 0 || split.layer.nodes.length > 0) await saveGraphToDisk(graph, outPath)
+  if (scrubbed > 0 || split.layer.nodes.length > 0 || chunks > 0) await saveGraphToDisk(graph, outPath)
 }
 
 export interface PersistLoopOptions {

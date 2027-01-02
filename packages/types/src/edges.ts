@@ -63,8 +63,10 @@ export const EdgeEvidenceSchema = z.object({
   // interpolation sat in a load-bearing position and was not statically
   // resolvable — so the resolved target rests on shape, not literal evidence.
   // `reason` names why. Present only on a `reconstructed-approximate` CALLS
-  // candidate the route matcher graded below the precision floor; absent on a
-  // fully-resolved match and on every other edge.
+  // candidate the route matcher graded below the precision floor. Also on an
+  // OBSERVED edge whose call site named only a build chunk, where `file` is the
+  // source file of the route the request was serving, with `reason`
+  // 'build-chunk' (neat#2674). Absent on every other edge.
   approximate: z.boolean().optional(),
   reason: z.string().optional(),
   // A first-party import of a package (ADR-274, dependency-inventory.md §4).
