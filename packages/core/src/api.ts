@@ -1,7 +1,8 @@
 import { graphSize } from './graph-size.js'
 import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
-import { envView } from './env-view.js'
-import { notCounted, onlyUnlabelled } from './not-counted.js'
+import { countOtherEnvEdges, envView, withUnlabelled } from './env-view.js'
+import { CODE_ONLY, codeOnly, elsewhere, environmentAsked, failuresFor, namedEnvironments, partsBetween, type ElsewhereInput, type FailuresFor } from './env-answer.js'
+import { notCounted, onlyUnlabelled, unlabelledSentence } from './not-counted.js'
 import { evidenceLine } from './evidence-line.js'
 import { serviceCoverage } from './service-coverage.js'
 import { readProductionEnv } from './project-environments.js'
@@ -26,6 +27,7 @@ import type {
 import {
   CullProposalsRequestSchema,
   DivergenceTypeSchema,
+  ENV_UNKNOWN,
   NodeType,
   RefuseProposalRequestSchema,
   StageProposalRequestSchema,
@@ -43,7 +45,7 @@ import { ReconExploreFindingsFileError, ReconExploreSessions, ReconExploreSuiteE
 import { NotAGitCheckoutError, readSubject } from './recon-subject.js'
 import { mineFlows, proposeFlows, readSessionSteps } from './recon-flows.js'
 import { refusedSessions } from './ingest/session-sequence.js'
-import type { DivergenceType, GateRunRecord } from '@neat.is/types'
+import type { AskResult, DivergenceType, GateRunRecord } from '@neat.is/types'
 import { ExternalQaTooLargeError, parseExternalQaRun, placeExternalChecks, readExternalQaRuns, storeExternalQaRun, viewExternalQaRuns } from './recon-external.js'
 import { ConditionsCheckRequestSchema, EXTERNAL_QA_RUN_MAX_BYTES, EdgeType, type ExternalQaPostAnswer, type ExternalQaRunRow, type ExternalQaRunsAnswer, GateRunRecordSchema, SubmittedSessionSchema, isAgentSessionNodeId } from '@neat.is/types'
 import { checkConditions, dirInProject } from './formal/conditions-check.js'
@@ -536,18 +538,25 @@ async function resolveRead(
   req: FastifyRequest,
   reply: FastifyReply,
   mode: ReadMode,
+  // #2759: `hint` is used when no `env` is named (an incident's own environment, or one `ask` read from the
+  // question); `codeAlone` answers from the code alone where the default would be the refusal.
+  opts: { hint?: string; codeAlone?: boolean } = {},
 ): Promise<ReadTarget | null> {
   const ref = resolveRef(refs, proj, req, reply)
   if (!ref) return null
-  const named = (req.query as { env?: unknown } | undefined)?.env
-  if (named !== undefined && typeof named !== 'string') {
+  const asked = (req.query as { env?: unknown } | undefined)?.env
+  if (asked !== undefined && typeof asked !== 'string') {
     void reply.code(400).send({ error: 'env must be a single environment name' })
     return null
   }
+  const named = asked ?? opts.hint
   if (named === undefined && mode === 'raw') return ref
   const resolved = resolveEnvironment(ref.graph, {
     ...(named !== undefined ? { env: named } : { productionEnv: await readProductionEnv(proj.scanPath) }),
   })
+  if ('refused' in resolved && opts.codeAlone) {
+    return { ...ref, graph: codeOnly(ref.graph), env: CODE_ONLY, otherEnvEdges: countOtherEnvEdges(ref.graph, CODE_ONLY) }
+  }
   if ('refused' in resolved) {
     void refuseEnvironment(reply, new EnvironmentRequiredError(resolved.environments))
     return null
@@ -605,14 +614,49 @@ function withRef<T extends object>(
   return {
     ...body,
     ...(read.view ? { ref: read.view.ref } : {}),
-    ...(read.env !== undefined ? { ...envField(read.env), otherEnvEdges: read.otherEnvEdges ?? 0 } : {}),
+    ...(read.env === CODE_ONLY ? { codeOnly: true, otherEnvEdges: read.otherEnvEdges ?? 0 } : read.env !== undefined ? { ...envField(read.env), otherEnvEdges: read.otherEnvEdges ?? 0 } : {}),
     ...(leftOut ? { notCounted: leftOut } : {}),
   }
 }
 
-/** What the answer to `ask` left out because nothing names its environment. */
-function leftOutOf(read: ReadTarget, ask: (graph: NeatGraph) => Iterable<string>): string | undefined {
-  return read.env !== undefined && read.unlabelled ? notCounted(read.whole, read.graph, read.env, ask) : undefined
+/**
+ * `withRef` for the reads that took no environment before #2759 (ask, expand, relate): a project that labels nothing,
+ * with nothing left out, gets the answer exactly as before, with no environment fields.
+ */
+function answered<T extends object>(read: ReadTarget, body: T, leftOut?: string): T {
+  if (read.env === ENV_UNKNOWN && !read.otherEnvEdges && !leftOut && !read.view) return body
+  return withRef(read, body, leftOut)
+}
+
+/** What the answer to `ask` left out because nothing names its environment, or because only another one has it. */
+function leftOutOf(
+  read: ReadTarget,
+  ask: (graph: NeatGraph) => Iterable<string>,
+  more: Omit<ElsewhereInput, 'whole' | 'env' | 'ask'> = {},
+): string | undefined {
+  if (read.env === undefined) return undefined
+  const unlabelled = read.unlabelled ? notCounted(read.whole, read.graph, read.env, ask) : undefined
+  const other = elsewhere({ whole: read.whole, env: read.env, ask, ...more })
+  return [unlabelled, other].filter(Boolean).join(' ') || undefined
+}
+
+/** The recorded failures `read`'s answer uses (env-dimension.md §7, #2759). */
+function failuresOf(read: ReadTarget, incidents: ErrorEvent[]): FailuresFor {
+  if (read.env === undefined) return { kept: incidents, unplaced: 0, elsewhere: new Map() }
+  return failuresFor(incidents, read.env, namedEnvironments(read.whole))
+}
+
+/** Every node id an `ask` answer names, in its matches or in its facts' text: what the answer reaches. */
+function nodesNamed(graph: NeatGraph, answer: AskResult): Set<string> {
+  const out = new Set(answer.matched.map((m) => m.nodeId).filter((id) => graph.hasNode(id)))
+  const text = answer.sections.flatMap((s) => s.facts.map((f) => f.text)).join('\n')
+  // An id counts where it stands whole: `service:shop` isn't named by `service:shop-api`.
+  const whole = (at: number, id: string) => !/[\w./:@-]/.test(text[at + id.length] ?? ' ') && !/[\w./:@-]/.test(text[at - 1] ?? ' ')
+  graph.forEachNode((id) => {
+    if (out.has(id)) return
+    for (let at = text.indexOf(id); at !== -1; at = text.indexOf(id, at + 1)) if (whole(at, id)) { out.add(id); return }
+  })
+  return out
 }
 
 const reachedFrom = (graph: NeatGraph, nodeId: string, depth?: number): string[] => getBlastRadius(graph, nodeId, depth).affectedNodes.map((n) => n.nodeId)
@@ -1405,7 +1449,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/root-cause/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
+    // A named incident's root cause is for that incident's environment, unless `env` is named (#2759).
+    const epathFirst = errorsPathFor(proj)
+    const namedIncident = req.query.errorId && epathFirst ? (await readErrorEvents(epathFirst)).find((e) => e.id === req.query.errorId) : undefined
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived', namedIncident?.env ? { hint: namedIncident.env } : {})
     if (!read) return
     const { nodeId } = req.params
     if (!read.graph.hasNode(nodeId)) {
@@ -1416,18 +1463,23 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     // named incident colours the reason; the full set is the fallback the graph
     // walk consults when no edge carried an incompatibility.
     const epath = errorsPathFor(proj)
-    const incidents = epath ? await readErrorEvents(epath) : []
+    const all = epath ? await readErrorEvents(epath) : []
     let errorEvent: ErrorEvent | undefined
     if (req.query.errorId) {
-      errorEvent = incidents.find((e) => e.id === req.query.errorId)
+      errorEvent = all.find((e) => e.id === req.query.errorId)
       if (!errorEvent) {
         return reply
           .code(404)
           .send(withRef(read, { error: 'error event not found', id: req.query.errorId }))
       }
     }
+    // The failures of the answer's environment (#2759); a named incident is used whatever its environment.
+    const failures = failuresOf(read, all)
+    const incidents = failures.kept
     const result = getRootCause(read.graph, nodeId, errorEvent, incidents)
-    const leftOut = leftOutOf(read, (g) => getRootCause(g, nodeId, errorEvent, incidents)?.traversalPath ?? [nodeId])
+    const leftOut = leftOutOf(read, (g) => getRootCause(g, nodeId, errorEvent, incidents)?.traversalPath ?? [nodeId], {
+      failures, about: [nodeId], aboutFailures: true,
+    })
     if (!result) return reply.code(404).send(withRef(read, { error: 'no root cause found', id: nodeId }, leftOut))
     return withRef(read, result, leftOut)
   })
@@ -1525,18 +1577,23 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/incident-card/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
+    const epath = errorsPathFor(proj)
+    const all = epath ? await readErrorEvents(epath) : []
+    // The card for one incident is for that incident's environment, unless `env` is named (#2759).
+    const named = req.query.errorId
+      ? all.find((e) => e.id === req.query.errorId) ?? (epath ? await readErrorEventById(epath, req.query.errorId) : undefined)
+      : undefined
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived', named?.env ? { hint: named.env } : {})
     if (!read) return
     const { nodeId } = req.params
     if (!read.graph.hasNode(nodeId)) {
       return reply.code(404).send(withRef(read, { error: 'node not found', id: nodeId }))
     }
-    const epath = errorsPathFor(proj)
-    const incidents = epath ? await readErrorEvents(epath) : []
+    const failures = failuresOf(read, all)
+    const incidents = failures.kept
     let errorEvent: ErrorEvent | undefined
     if (req.query.errorId) {
-      errorEvent = incidents.find((e) => e.id === req.query.errorId)
-        ?? (epath ? await readErrorEventById(epath, req.query.errorId) : undefined)
+      errorEvent = named
       if (!errorEvent) {
         return reply.code(404).send(withRef(read, { error: 'error event not found', id: req.query.errorId }))
       }
@@ -1581,7 +1638,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       errorEvent
         ? buildIncidentCard(read.graph, errorEvent, incidents, policies, changes, externalRuns)
         : composeNodeCard(read.graph, nodeId, incidents, policies, changes, externalRuns),
-      leftOutOf(read, (g) => reachedFrom(g, nodeId)),
+      leftOutOf(read, (g) => reachedFrom(g, nodeId), { failures, about: [nodeId], aboutFailures: true }),
     )
   })
 
@@ -1642,8 +1699,11 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/expand/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
+    // For one environment, the default with no new argument; the code alone where the default would refuse (#2759).
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived', { codeAlone: true })
+    if (!read) return
     const { nodeId } = req.params
-    if (!proj.graph.hasNode(nodeId)) {
+    if (!read.graph.hasNode(nodeId)) {
       return reply.code(404).send({ error: 'node not found', id: nodeId })
     }
     const direction = req.query.direction
@@ -1651,8 +1711,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(400).send({ error: 'direction must be "up" or "down"' })
     }
     const epath = errorsPathFor(proj)
-    const incidents = epath ? await readErrorEvents(epath) : []
-    return expandNode(proj.graph, nodeId, direction, incidents)
+    const failures = failuresOf(read, epath ? await readErrorEvents(epath) : [])
+    const step = (g: NeatGraph) => expandNode(g, nodeId, direction, failures.kept).neighbours.map((n) => n.node)
+    return answered(read, expandNode(read.graph, nodeId, direction, failures.kept), leftOutOf(read, step, { failures, about: [nodeId] }))
   })
 
   // Relate — pairwise directed link-confirmation (ADR-189). Does a path run
@@ -1671,7 +1732,14 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (maxDepth !== undefined && (!Number.isFinite(maxDepth) || maxDepth < 1)) {
       return reply.code(400).send({ error: 'maxDepth must be a positive integer' })
     }
-    return relate(proj.graph, a, b, maxDepth)
+    // For one environment, as expand (#2759).
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived', { codeAlone: true })
+    if (!read) return
+    const onPath = (g: NeatGraph) => {
+      const r = relate(g, a, b, maxDepth)
+      return r.related ? [...new Set((r.paths ?? []).flatMap((p) => p.nodes ?? []))] : []
+    }
+    return answered(read, relate(read.graph, a, b, maxDepth), leftOutOf(read, onPath))
   })
 
   scope.get<{
@@ -1722,13 +1790,35 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (!proj) return
     const question = (req.query.q ?? '').trim()
     if (!question) return reply.code(400).send({ error: 'query parameter `q` is required' })
+    // For one environment (#2759): the one the question names exactly, else the default, else the code alone.
+    const hint = environmentAsked(question, namedEnvironments(proj.graph))
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived', { codeAlone: true, ...(hint ? { hint } : {}) })
+    if (!read) return
     const epath = errorsPathFor(proj)
-    const incidents = epath ? await readErrorEvents(epath) : []
-    return askGraph(proj.graph, question, {
+    const all = epath ? await readErrorEvents(epath) : []
+    const failures = failuresOf(read, all)
+    const asking = (graph: NeatGraph, incidents: ErrorEvent[]) => askGraph(graph, question, {
       ...(proj.searchIndex ? { searchIndex: proj.searchIndex } : {}),
       incidents,
       project: proj.name,
     })
+    const result = await asking(read.graph, failures.kept)
+    if (read.env === undefined || (read.otherEnvEdges ?? 0) === 0 && failures.elsewhere.size === 0 && failures.unplaced === 0) return answered(read, result)
+    // What it would have said with the unlabelled links in, and from every environment, taken apart.
+    const here = nodesNamed(read.whole, result)
+    const withUnl = read.unlabelled && read.env !== CODE_ONLY ? nodesNamed(read.whole, await asking(withUnlabelled(read.whole, read.env), failures.kept)) : here
+    const unl = read.unlabelled ? unlabelledSentence(read.whole, new Set([...withUnl].filter((id) => !here.has(id)))) : undefined
+    const everywhere = (read.otherEnvEdges ?? 0) > 0 ? nodesNamed(read.whole, await asking(read.whole, all)) : here
+    const other = elsewhere({
+      whole: read.whole,
+      env: read.env,
+      parts: partsBetween(read.whole, read.env, everywhere, withUnl),
+      failures,
+      about: result.matched.map((m) => m.nodeId),
+      aboutFailures: result.intent === 'root-cause' || result.intent === 'incidents',
+      askAs: (env) => `"${question.replace(/[?.!\s]+$/, '')} in ${env}?"`,
+    })
+    return answered(read, result, [unl, other].filter(Boolean).join(' ') || undefined)
   })
 
   scope.get<{ Params: { project?: string }; Querystring: { against?: string } }>(

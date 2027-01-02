@@ -9,6 +9,10 @@ import { isObservedStructure, isRuntimeEdge } from './runtime-env.js'
 const unlabelled = (e: GraphEdge): boolean => isRuntimeEdge(e) && e.env === undefined && !isObservedStructure(e)
 
 /** The sentence for the parts `ids`, or undefined when there are none. */
+export function unlabelledSentence(whole: NeatGraph, ids: ReadonlySet<string>): string | undefined {
+  return say(whole, ids)
+}
+
 function say(whole: NeatGraph, ids: ReadonlySet<string>): string | undefined {
   const edgesOf = (id: string) => whole.edges(id).map((e) => whole.getEdgeAttributes(e) as GraphEdge)
   // An owner comes along with the part it owns.
