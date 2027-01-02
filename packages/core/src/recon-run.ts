@@ -8,6 +8,7 @@
 // binding is `hosted`. An unreachable control plane, or a 401, throws (TransportError, HttpError):
 // it is never folded into a verdict. `unknown` is kept for runs the control plane answered for.
 
+import { localTokenFor } from './local-token.js'
 import {
   RECON_YML_STARTER,
   ReconRunViewSchema,
@@ -297,7 +298,7 @@ export async function startReconRun(target: ReconTarget, input: StartReconRunInp
     const daemon = localDaemon(target)
     const r = await call(fetchImpl, `${base(daemon.endpoint)}/recon/runs`, {
       method: 'POST',
-      headers: authHeaders(daemon.authToken, true),
+      headers: authHeaders(daemon.authToken ?? localTokenFor(daemon.endpoint), true),
       body: JSON.stringify({ scope: input.scope }),
     })
     // 409: one run is in flight already, and the answer is that run.
@@ -355,7 +356,7 @@ export async function readReconRun(
   const fetchImpl = deps.fetchImpl ?? fetch
   if (target.kind === 'local') {
     const daemon = localDaemon(target)
-    const r = await call(fetchImpl, `${base(daemon.endpoint)}/recon/runs/current`, { headers: authHeaders(daemon.authToken) })
+    const r = await call(fetchImpl, `${base(daemon.endpoint)}/recon/runs/current`, { headers: authHeaders(daemon.authToken ?? localTokenFor(daemon.endpoint)) })
     if (r.status === 404 && !missingRoute(r)) return null
     if (r.status !== 200) return fail(r)
     const v = ReconRunViewSchema.parse(r.body)

@@ -3,6 +3,7 @@ import { isDataApiCall } from '../compat.js'
 import { requestPathFromAttrs } from './route.js'
 import type { NeatGraph } from '../graph.js'
 import { databaseIdentity } from '../identity/database.js'
+import { plainHost } from '../identity/host.js'
 import type { ParsedSpan } from '../otel.js'
 import { knownDatastoreEngine } from '../extract/infra/shared.js'
 import type { SpanIngest } from './context.js'
@@ -33,8 +34,9 @@ export function datastoreTarget(
   span: ParsedSpan,
 ): { id: string; host: string; engine: string } | undefined {
   const engine = knownDatastoreEngine(span.peerService)
-  if (!engine || !span.peerHostname) return undefined
-  return { id: databaseIdentity(engine, span.peerHostname).id, host: span.peerHostname, engine }
+  const host = plainHost(span.peerHostname)
+  if (!engine || !host) return undefined
+  return { id: databaseIdentity(engine, host).id, host, engine }
 }
 
 // The gRPC method a CLIENT span invoked (#1413).

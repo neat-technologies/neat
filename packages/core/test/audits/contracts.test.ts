@@ -28,6 +28,7 @@ import {
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { parse as parseYaml } from 'yaml'
 import type { NeatGraph } from '../../src/graph.js'
 import { getBlastRadius, getRootCause } from '../../src/traverse.js'
 
@@ -7723,6 +7724,28 @@ describe('Publish system contract (ADR-052)', () => {
     expect(positions).toEqual(sorted)
   })
 
+  it('publishes nothing before the practice gate passes, unless the tag says security goes first (ADR-346)', () => {
+    const jobs = (file: string) => {
+      const yml = readFileSync(join(REPO_ROOT, '.github/workflows', file), 'utf8')
+      return (parseYaml(yml) as { jobs: Record<string, { needs?: string | string[]; if?: string; uses?: string; with?: Record<string, unknown> }> }).jobs
+    }
+    const publish = jobs('publish.yml')
+    expect(publish.publish!.needs).toContain('practice_gate')
+    // A condition of its own could let it run after a red gate.
+    expect(publish.publish!.if).toBeUndefined()
+    expect(publish.practice_gate!.if).toBeUndefined()
+    expect(publish.practice_gate!.uses).toBe('./.github/workflows/practice-gate.yml')
+    expect(publish.practice_gate!.with).toEqual({ skip: "${{ needs.practice_gate_choice.outputs.skip == 'true' }}" })
+    expect(publish.practice_gate_after!.needs).toContain('publish')
+    expect(publish.practice_gate_after!.with).toBeUndefined()
+    const sh = readFileSync(join(REPO_ROOT, 'scripts/publish.sh'), 'utf8')
+    const gateAt = sh.indexOf('then practice_gate; fi')
+    expect(gateAt).toBeGreaterThan(-1)
+    expect(gateAt).toBeLessThan(sh.indexOf('&& npm publish )'))
+    // A skipped job skips every job after it in the caller, so the gate skips its steps instead.
+    for (const [name, job] of Object.entries(jobs('practice-gate.yml'))) expect(job.if, name).toBeUndefined()
+  })
+
   it('publish workflow no longer references the removed @neat.is/web package (ADR-289)', () => {
     // The local web UI was removed in 0.13.0. A lingering `packages/web` entry
     // in the lockstep check, a publish loop, or an e2e pack loop fails a real
@@ -7889,7 +7912,7 @@ describe('Publish system contract (ADR-052)', () => {
     }
     expect(job(img, 'manifest')).toMatch(/Container auth smoke/)
     // npm can't take a version back, so the image is checked before npm gets anything (#2514).
-    expect(job(yml, 'publish')).toMatch(/needs:\s*image_build/)
+    expect(job(yml, 'publish')).toMatch(/needs:\s*\[image_build, practice_gate\]/)
     expect(job(yml, 'image')).toMatch(/needs:\s*publish/)
     expect(job(yml, 'release')).toMatch(/needs:\s*image/)
     expect(job(yml, 'release')).toMatch(/gh release create/)
@@ -10503,7 +10526,7 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
   })
 
   it('ADR-073 §3 — auth middleware mounts before any project router (no per-project bypass)', async () => {
-    // The middleware sits as a global preHandler on the Fastify app — every
+    // The middleware sits as a global onRequest hook on the Fastify app — every
     // route, default mount or `/projects/:project/` mount, gets the same
     // bearer check. Smoke that with the project-scoped /graph route.
     const { buildApi } = await import('../../src/api.js')
@@ -13850,11 +13873,14 @@ describe('extend-skill contract', () => {
     dependencies: { '@prisma/client': '^6.1.0', express: '^4.18.0' },
   })
 
-  async function makeFixture(files: Record<string, string>): Promise<string> {
+  // A project whose packages are installed, as an apply requires (extend-skill.md); pass
+  // installed: false for one that isn't.
+  async function makeFixture(files: Record<string, string>, opts: { installed?: boolean } = {}): Promise<string> {
     const { promises: fs2 } = await import('node:fs')
     const os2 = await import('node:os')
     const path2 = await import('node:path')
     const dir = await fs2.mkdtemp(path2.join(os2.tmpdir(), 'extend-contract-'))
+    if (opts.installed !== false) await fs2.mkdir(path2.join(dir, 'node_modules'), { recursive: true })
     for (const [rel, content] of Object.entries(files)) {
       const abs = path2.join(dir, rel)
       await fs2.mkdir(path2.dirname(abs), { recursive: true })
@@ -13862,6 +13888,31 @@ describe('extend-skill contract', () => {
     }
     return dir
   }
+
+  it('refuses a project whose packages are not installed, with the plain message, and changes no file', async () => {
+    const { applyExtension } = await import('../../src/extend/index.js')
+    const { promises: fs2 } = await import('node:fs')
+    const path2 = await import('node:path')
+    const dir = await makeFixture({ 'package.json': PRISMA_PKG, 'otel-init.js': OTEL_INIT_CONTENT }, { installed: false })
+    const prev = process.env.NEAT_EXTEND_LOG
+    process.env.NEAT_EXTEND_LOG = path2.join(dir, 'extend-log.ndjson')
+    try {
+      let installs = 0
+      await expect(
+        applyExtension(
+          { project: 'p', scanPath: dir },
+          { library: '@prisma/client', instrumentation_package: '@prisma/instrumentation', version: '6.19.3', registration_snippet: 'new PrismaInstrumentation()' },
+          { runInstall: async (cmd) => (installs++, { pm: cmd.pm, cwd: cmd.cwd, args: cmd.args, exitCode: 0, stderr: '' }) },
+        ),
+      ).rejects.toThrow("this project's packages aren't installed yet: run `npm install` first")
+      expect(installs).toBe(0)
+      expect(await fs2.readFile(path2.join(dir, 'package.json'), 'utf8')).toBe(PRISMA_PKG)
+      expect(await fs2.readFile(path2.join(dir, 'otel-init.js'), 'utf8')).toBe(OTEL_INIT_CONTENT)
+    } finally {
+      if (prev === undefined) delete process.env.NEAT_EXTEND_LOG
+      else process.env.NEAT_EXTEND_LOG = prev
+    }
+  })
 
   it('listUninstrumented filters to first-party/third-party/gap only (no bundled, no http-only)', async () => {
     const { listUninstrumented } = await import('../../src/extend/index.js')

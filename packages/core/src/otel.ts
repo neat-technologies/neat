@@ -4,7 +4,8 @@ import zlib from 'node:zlib'
 import type { Transform } from 'node:stream'
 import Fastify, { type FastifyInstance } from 'fastify'
 import protobuf from 'protobufjs'
-import { mountBearerAuth, type PreviousToken } from './auth.js'
+import { mountBearerAuth, type BearerCheck, type PreviousToken } from './auth.js'
+import { mountLocalGuard } from './local-guard.js'
 import { cpuHold } from './cpu-hold.js'
 import { incidentRetry, UNRESOLVED_INCIDENT_PROJECT } from './incident-retry.js'
 import {
@@ -764,6 +765,9 @@ export interface OtelReceiver {
   // Empty both queues and return pendingCount() as it was. A handler already
   // running can't be cancelled; this only stops the spans behind it.
   dropPending: () => number
+  // The ingest token check, for another listener that serves these routes and has to
+  // make it before it reads a body. Undefined when the receiver takes spans without one.
+  checkBearer: BearerCheck | undefined
 }
 
 /** The receiver plus its queue controls, as buildOtelReceiver returns it. */
@@ -947,7 +951,10 @@ export async function buildOtelReceiver(
       '[neatd] rejecting OTLP spans on /v1/traces — missing or invalid bearer token (set NEAT_OTEL_TOKEN on the instrumented app)',
     )
   }
-  mountBearerAuth(app, {
+  // A tokenless receiver takes spans from the app's exporter, never from a page in
+  // the developer's browser (local-guard.ts). Before the bearer, before the body.
+  if (!opts.authToken && opts.trustProxy !== true) mountLocalGuard(app)
+  const checkBearer = mountBearerAuth(app, {
     token: opts.authToken,
     previous: opts.previousAuthToken,
     trustProxy: opts.trustProxy,
@@ -1219,6 +1226,7 @@ export async function buildOtelReceiver(
     }
   }
   decorated.pendingCount = () => queue.length + projectQueue.length + inFlight
+  decorated.checkBearer = checkBearer
   decorated.dropPending = () => {
     const n = decorated.pendingCount()
     queue.length = 0

@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { authorityHost } from '../../identity/host.js'
 
 export interface DbConfig {
   host: string
@@ -51,17 +52,22 @@ export function schemeToEngine(scheme: string): string | null {
 // the parser's own file path on top. Type makes that contract explicit.
 export type ParsedConnectionConfig = Omit<DbConfig, 'sourceFile'>
 
+// The user name and password are never kept. The host is read by
+// `authorityHost` (identity/host.ts), which keeps one only when the string can
+// be read exactly one way, so a password holding a raw `@` or `/` never leaves
+// part of itself in the host.
 export function parseConnectionString(url: string): ParsedConnectionConfig | null {
-  const m = url.match(
-    /^(?<scheme>[a-z][a-z+]*):\/\/(?:[^@/]+(?::[^@]*)?@)?(?<host>[^:/?]+)(?::(?<port>\d+))?(?:\/(?<db>[^?#]*))?/i,
-  )
-  if (!m || !m.groups) return null
-  const engine = schemeToEngine(m.groups.scheme!)
+  const m = /^([a-z][a-z+]*):\/\//i.exec(url)
+  if (!m) return null
+  const engine = schemeToEngine(m[1]!)
   if (!engine) return null
+  const authority = authorityHost(url.slice(m[0].length))
+  if (!authority) return null
+  const db = /^\/([^?#]*)/.exec(authority.rest)?.[1] ?? ''
   return {
-    host: m.groups.host!,
-    port: m.groups.port ? Number(m.groups.port) : undefined,
-    database: m.groups.db ?? '',
+    host: authority.host,
+    port: authority.port,
+    database: db,
     engine,
     engineVersion: 'unknown',
   }
