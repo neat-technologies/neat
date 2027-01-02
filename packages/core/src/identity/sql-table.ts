@@ -143,3 +143,58 @@ export function columnsFromSqlStatement(sql: string): string[] {
   }
   return []
 }
+
+// Words a bare column can't be. One missing here only adds a name no column has.
+const SQL_WORDS = new Set(
+  (
+    'select from where and or not null is in like ilike between insert into values update set delete returning order by group having ' +
+    'limit offset as on do distinct all any some exists case when then else end asc desc union intersect except with for true false default using only cast'
+  ).split(' '),
+)
+const SQL_TOKEN = /'[^']*(?:'|$)|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"[^"]*(?:"|$)|\$\d+|[A-Za-z_][\w$]*|\d[\w.]*|\?+|::|\S/g
+const COMPARISON = /^(?:[=<>+\-/|%]|like|ilike|in|limit|offset|between|values)$/
+
+/**
+ * Every column a statement in the code names, wherever it stands, and whether that is all it can use. `whole` is
+ * false when it reads or writes every column, or a placeholder stands where a column or a piece of SQL can. Broader
+ * than `columnsFromSqlStatement`, which says what a statement touches for sure: this one says what the code mentions.
+ */
+export function namesInSqlStatement(sql: string): { names: string[]; whole: boolean } {
+  const tokens = (normalizeSqlQuotes(sql).match(SQL_TOKEN) ?? []).filter((t) => !t.startsWith('--') && !t.startsWith('/*'))
+  const names = new Set(columnsFromSqlStatement(sql))
+  // A quoted word is always a name.
+  const word = (t: string | undefined): string => (t !== undefined && SQL_WORDS.has(t.toLowerCase()) ? t.toLowerCase() : '')
+  const isName = (t: string | undefined): boolean => t !== undefined && /^["A-Za-z_]/.test(t) && !word(t)
+  let whole = !sql.includes('$$')
+  let table = false
+  // What opened each bracket: the token before it, and whether it lists an INSERT's columns.
+  const open: { columns: boolean }[] = []
+  tokens.forEach((t, i) => {
+    const prev = tokens[i - 1]
+    const next = tokens[i + 1]
+    if (t === '(') open.push({ columns: isName(prev) && tokens.slice(Math.max(0, i - 4), i).some((x) => word(x) === 'into') })
+    else if (t === ')') open.pop()
+    else if (t === '*') {
+      // `count(*)` and a product read no column by it.
+      if (prev !== '(' && !isName(prev) && prev !== ')' && !/^[\d$?]/.test(prev ?? '')) whole = false
+    } else if (/^(?:\$\d+|\?+)$/.test(t)) {
+      const at = open[open.length - 1]
+      const value = COMPARISON.test((prev ?? '').toLowerCase()) || (word(prev) === 'and' && tokens[i - 3]?.toLowerCase() === 'between') || (at !== undefined && !at.columns && (prev === '(' || prev === ','))
+      if (!value || t.length > 1 && t.startsWith('?')) whole = false
+    } else if (word(t)) {
+      const w = word(t)
+      if (w === 'from' || w === 'into' || (w === 'update' && (prev === undefined || prev === ')' || prev === ';'))) table = true
+    } else if (isName(t)) {
+      if (next === '.') return
+      if (table) {
+        table = false
+        const into = tokens.slice(Math.max(0, i - 3), i).some((x) => word(x) === 'into')
+        if (into && next !== '(' && word(next) !== 'set') whole = false
+        return
+      }
+      const alias = word(prev) === 'as' || prev === ')' || isName(prev)
+      if (!alias && prev !== '::' && next !== '(') names.add(t.replace(/"/g, '').toLowerCase())
+    }
+  })
+  return { names: [...names].sort(), whole }
+}

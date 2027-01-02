@@ -36,6 +36,10 @@ describe('the statements a Postgres client is handed', () => {
     expect(endpoint).toMatchObject({ infraId: ORDERS, edgeType: 'CALLS', evidence: { confirmsOnly: true } })
     // A query names the columns it uses; it isn't the table's schema.
     expect(endpoint!.columns).toBeUndefined()
+    expect(endpoint!.evidence).toMatchObject({ namedColumns: ['customer_id', 'id', 'state', 'total'] })
+    const unread = (statement: string) => rawSqlJsEndpointsFromFile({ path: '/svc/q.ts', content: js + statement }, '/svc')[0]!.evidence.columnsUnread === true
+    expect(unread('await sql`SELECT id FROM orders WHERE id IN ${sql(ids)}`')).toBe(false)
+    for (const s of ['SELECT id FROM orders WHERE id = 1 ${more}', 'SELECT ${sql(columns)} FROM orders', 'UPDATE orders SET ${sql(row)}', 'SELECT id FROM orders WHERE total = ${sql`legacy_total`}']) expect(unread('await sql`' + s + '`'), s).toBe(true)
     // The join comes after a value: read whole, it names no single table, as production's text doesn't.
     expect(tables(js + 'await sql`SELECT ${cols} FROM orders JOIN items ON true`')).toEqual([])
     expect(tables(js + 'await sql`SELECT id FROM ${sql(table)}`')).toEqual([])
@@ -48,6 +52,7 @@ describe('the statements a Postgres client is handed', () => {
       const [endpoint] = rawSqlJsEndpointsFromFile({ path: '/svc/q.ts', content: client + "await pool.query('INSERT INTO orders (id, total) VALUES (1, 2)')" }, '/svc')
       expect(endpoint!.evidence.confirmsOnly).toBe(true)
       expect(endpoint!.columns).toBeUndefined()
+      expect(endpoint!.evidence.namedColumns).toEqual(['id', 'total'])
     }
   })
 

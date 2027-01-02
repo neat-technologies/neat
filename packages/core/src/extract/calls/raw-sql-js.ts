@@ -3,7 +3,7 @@ import Parser from 'tree-sitter'
 import JavaScript from 'tree-sitter-javascript'
 import { infraId } from '@neat.is/types'
 import { sqlClientOf, type SqlClient } from '../../compat.js'
-import { tableFromSqlStatement } from '../../identity/sql-table.js'
+import { namesInSqlStatement, tableFromSqlStatement } from '../../identity/sql-table.js'
 import { GRAMMAR_BY_EXT, parseSource } from '../symbols.js'
 import { collectJsImports, resolveJsImport, type RawImport, type TsPathConfig } from '../imports.js'
 import { isTestOrFixturePath } from '../shared.js'
@@ -203,12 +203,43 @@ export function nearestAssignmentValue(
   return found ? found.value : null
 }
 
-// A tagged statement with a placeholder for each value, the text the client sends.
-function taggedText(template: Parser.SyntaxNode): string {
+/** A statement's text, and whether it is all there: false when part of it is only known as it runs. */
+interface Statement {
+  text: string
+  whole: boolean
+}
+
+// A tagged statement with a placeholder for each value, the text the client sends. A value made by the tag
+// itself is a piece of SQL (`${sql`AND paid`}`, `${sql(columns)}`), except a list after IN or VALUES.
+function taggedStatement(template: Parser.SyntaxNode, tag: string): Statement {
   let text = ''
   let values = 0
-  for (const c of namedChildren(template)) text += c.type === 'template_substitution' ? `$${++values}` : c.text
-  return text
+  let whole = true
+  for (const c of namedChildren(template)) {
+    if (c.type !== 'template_substitution') {
+      text += c.text
+      continue
+    }
+    const list = /\b(?:in|values)\s*$/i.test(text)
+    for (const call of c.descendantsOfType('call_expression')) {
+      const piece = call.childForFieldName('arguments')?.type === 'template_string'
+      if (piece || (call.childForFieldName('function')?.text === tag && !list)) whole = false
+    }
+    text += `$${++values}`
+  }
+  return { text, whole }
+}
+
+// Whether an expression's text is all in the code. A string with an escape is read only up to it.
+const isWhole = (node: Parser.SyntaxNode): boolean => pureLiteral(node) !== null && node.descendantsOfType('escape_sequence').length === 0
+
+// Whether a variable gets its value in one place, so the assignment found is the statement that runs.
+function setOnce(scope: Parser.SyntaxNode, name: string): boolean {
+  const sets = scope.descendantsOfType(['variable_declarator', 'assignment_expression', 'augmented_assignment_expression']).filter((n) => {
+    const to = n.type === 'variable_declarator' ? n.childForFieldName('name') : n.childForFieldName('left')
+    return to?.text === name && (n.type !== 'variable_declarator' || n.childForFieldName('value') !== null)
+  })
+  return sets.length === 1
 }
 
 // The name a call starts from: `pool` in `pool.query`, `(await pool.connect()).query`.
@@ -226,7 +257,7 @@ export function rootName(node: Parser.SyntaxNode | null): string | undefined {
 
 // The statement a call hands the client, or null. `imported` holds the names a file
 // imports from the module that makes the client; absent, the file imports it itself.
-function statementOf(call: Parser.SyntaxNode, root: Parser.SyntaxNode, client: SqlClient, imported?: ReadonlySet<string>): string | null {
+function statementOf(call: Parser.SyntaxNode, root: Parser.SyntaxNode, client: SqlClient, imported?: ReadonlySet<string>): Statement | null {
   // The grammar reads `await pool.query<Row>(…)` as a call of `await pool.query`.
   const callee = call.childForFieldName('function')
   const fn = callee?.type === 'await_expression' ? callee.namedChild(0) : callee
@@ -234,27 +265,33 @@ function statementOf(call: Parser.SyntaxNode, root: Parser.SyntaxNode, client: S
   if (!fn || !args) return null
   if (imported && !imported.has(rootName(fn) ?? '')) return null
   if (args.type === 'template_string') {
-    const text = client.tag ? taggedText(args) : ''
-    return STATEMENT_RE.test(text) ? text : null
+    const tagged = client.tag ? taggedStatement(args, fn.text) : null
+    return tagged && STATEMENT_RE.test(tagged.text) ? tagged : null
   }
   const method = fn.type === 'member_expression' ? fn.childForFieldName('property')?.text : undefined
   const takesSql = method !== undefined ? client.methods.includes(method) : imported !== undefined && fn.type === 'identifier'
   const first = takesSql ? namedChildren(args)[0] : undefined
   if (!first) return null
   let head = literalHead(first)
+  let whole = isWhole(first)
   if (head === null && first.type === 'identifier') {
-    const val = nearestAssignmentValue(enclosingFunction(call) ?? root, first.text, call.startIndex)
-    if (val) head = literalHead(val)
+    const scope = enclosingFunction(call) ?? root
+    const val = nearestAssignmentValue(scope, first.text, call.startIndex)
+    if (val) {
+      head = literalHead(val)
+      whole = isWhole(val) && setOnce(scope, first.text)
+    }
   }
-  return head !== null && imported && !STATEMENT_RE.test(head) ? null : head
+  return head === null || (imported && !STATEMENT_RE.test(head)) ? null : { text: head, whole }
 }
 
 export function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.SyntaxNode, client: SqlClient, imported?: ReadonlySet<string>): ExternalEndpoint[] {
   const out: ExternalEndpoint[] = []
   const walk = (node: Parser.SyntaxNode): void => {
     const statement = node.type === 'call_expression' ? statementOf(node, root, client, imported) : null
-    const table = statement !== null ? tableFromSqlStatement(statement) : null
+    const table = statement !== null ? tableFromSqlStatement(statement.text) : null
     if (statement !== null && table) {
+      const { names, whole } = namesInSqlStatement(statement.text)
       const line = node.startPosition.row + 1
       out.push({
         infraId: infraId('sql-table', table),
@@ -266,8 +303,10 @@ export function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.S
           file: toPosix(path.relative(serviceDir, file.path)),
           line,
           snippet: snippet(file.content, line),
-          // A query names the columns it uses, which isn't the table's schema, so none are claimed (#2684).
+          // A query names the columns it uses, which isn't the table's schema, so they stay on the edge (#2684, #2716).
           confirmsOnly: true,
+          ...(names.length > 0 ? { namedColumns: names } : {}),
+          ...(whole && statement.whole ? {} : { columnsUnread: true as const }),
         },
       })
     }
