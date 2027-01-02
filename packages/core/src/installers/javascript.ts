@@ -94,6 +94,7 @@ import {
   nextVersion,
   renderNextHook,
   serverExternalLine,
+  sourceUsesNames,
   tracedPackagesToKeepExternal,
 } from './next-hook.js'
 
@@ -1600,11 +1601,16 @@ async function planNextHook(
   const traced = await tracedPackagesToKeepExternal(serviceDir, existingDeps, keptOutOfBundles)
   const externals = [NEXT_HOOK_PACKAGE, ...traced.names]
   const warnings: string[] = customServerNotes(serviceDir, pkg)
+  warnings.push(...traced.problems)
   // What NEAT can't see yet for a library the app uses, directly or through a workspace package, said plainly rather
   // than left to look like a working setup (#2728: Neon's websocket Pool). The sentence is the registry's.
-  for (const name of traced.used) {
-    const unseen = resolveRegistry(name)?.unseen
-    if (unseen) warnings.push(`${serviceDir}: ${unseen}`)
+  // An entry can name the imports that reach the unseen path (Neon: Pool and Client), so the sentence shows only where
+  // the source uses one of them.
+  for (const [name, dirs] of Object.entries(traced.usedIn)) {
+    const entry = resolveRegistry(name)
+    if (!entry?.unseen) continue
+    if (entry.unseen_imports && !(await sourceUsesNames(dirs, name, entry.unseen_imports))) continue
+    warnings.push(`${serviceDir}: ${entry.unseen}`)
   }
   warnings.push(...traced.unread.map(
     (name) =>

@@ -378,9 +378,10 @@ export const onRequestError: Instrumentation.onRequestError = async (
           dependencies: { next: '^16.5.3', '@mono/db': 'workspace:*', pg: '^8.13.1', 'drizzle-orm': '^0.38.3', stripe: '^17.0.0' },
         },
         'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { postgres: '^3.4.7', ioredis: '>=4' } },
-        // What the install put under the workspace package: the app gets these versions, never what \`>=4\` resolves to.
-        'node_modules/postgres/package.json': { name: 'postgres', version: '3.4.7' },
-        'node_modules/ioredis/package.json': { name: 'ioredis', version: '5.4.1' },
+        // What the install put under the workspace package (pnpm: only it can resolve them): the app gets these
+        // versions, never what \`>=4\` resolves to.
+        'node_modules/@mono/db/node_modules/postgres/package.json': { name: 'postgres', version: '3.4.7' },
+        'node_modules/@mono/db/node_modules/ioredis/package.json': { name: 'ioredis', version: '5.4.1' },
         'node_modules/next/package.json': { name: 'next', version: '16.5.3' },
         'node_modules/next/dist/lib/server-external-packages.jsonc': '[\n  // Next keeps these external itself\n  "pg",\n  "@prisma/client"\n]\n',
       }),
@@ -433,9 +434,110 @@ export const onRequestError: Instrumentation.onRequestError = async (
       'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@neondatabase/serverless': '^0.10.0' } },
       'next.config.mjs': 'export default {}\n',
       'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+      'app/api/db/route.ts': "import { Pool } from '@neondatabase/serverless'\nexport const pool = new Pool()\n",
     })
     const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
     expect((plan.warnings ?? []).join('\n')).toContain("NEAT can't see queries made with @neondatabase/serverless's Pool or Client in this setup yet, only those made with neon() (#2728).")
+  })
+
+  it('says nothing about Neon for an app that only uses neon(), which NEAT sees (#2728)', async () => {
+    const root = await tree({
+      'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@neondatabase/serverless': '^0.10.0' } },
+      'next.config.mjs': 'export default {}\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+      'app/api/db/route.ts': "import { neon } from '@neondatabase/serverless'\nexport const sql = neon(process.env.DATABASE_URL!)\n",
+    })
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect((plan.warnings ?? []).join('\n')).not.toContain('@neondatabase/serverless')
+  })
+
+  it('never reads a package linked in from outside the repository as a workspace package (#2727)', async () => {
+    const outside = await tree({ 'package.json': { name: '@me/tools', version: '1.0.0', dependencies: { postgres: '^3.4.7' } } })
+    const root = await tree({
+      'package-lock.json': '{}',
+      'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@me/tools': '*' } },
+      'next.config.mjs': 'export default {}\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+    })
+    await fs.mkdir(path.join(root, 'node_modules/@me'), { recursive: true })
+    await fs.symlink(outside, path.join(root, 'node_modules/@me/tools'))
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node'])
+  })
+
+  it('says so when an npm workspace package is not installed yet, rather than skipping it (#2727)', async () => {
+    const root = await tree({
+      'package.json': { name: 'mono', private: true, workspaces: ['apps/*', 'packages/*'] },
+      'apps/web/package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@mono/db': '*' } },
+      'apps/web/next.config.mjs': 'export default {}\n',
+      'packages/db/package.json': { name: '@mono/db', version: '1.0.0', dependencies: { postgres: '^3.4.7' } },
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+    })
+    const plan = await javascriptInstaller.plan(path.join(root, 'apps/web'), { project: 'shop', serviceName: 'web' })
+    expect((plan.warnings ?? []).join('\n')).toContain("the workspace package @mono/db isn't installed")
+  })
+
+  it('adds a driver Next keeps external itself to the app when only a workspace package declares it (#2704)', async () => {
+    const root = await tree(
+      app({
+        'package.json': { name: 'web', dependencies: { next: '15.5.4', '@mono/db': 'workspace:*' } },
+        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { pg: '8.13.1', mongodb: '^6.12.0', '@prisma/client': '^6.2.1' } },
+        'node_modules/@mono/db/node_modules/pg/package.json': { name: 'pg', version: '8.13.1' },
+        'node_modules/@mono/db/node_modules/mongodb/package.json': { name: 'mongodb', version: '6.12.0' },
+        'node_modules/@mono/db/node_modules/@prisma/client/package.json': { name: '@prisma/client', version: '6.2.1' },
+        'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+        'node_modules/next/dist/lib/server-external-packages.json': JSON.stringify(['pg', 'mongodb', '@prisma/client']),
+      }),
+    )
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    // Next keeps them external itself, so no serverExternalPackages entry...
+    expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node'])
+    // ...but webpack does so only when they resolve from the app, so the app gets them, at the installed versions.
+    expect(plan.dependencyEdits.filter((d) => d.name !== '@neat.is/otel-node').map((d) => [d.kind, d.name, d.version])).toEqual([
+      ['add', '@prisma/client', '^6.2.1'],
+      ['add', 'mongodb', '^6.12.0'],
+      ['add', 'pg', '8.13.1'],
+    ])
+  })
+
+  describe('never a guess about the driver the app gets (#2704 review)', () => {
+    const base = (extra: Record<string, unknown>, deps: Record<string, string> = { '@mono/db': 'workspace:*' }) =>
+      tree(app({
+        'package.json': { name: 'web', dependencies: { next: '15.5.4', ...deps } },
+        'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+        'node_modules/next/dist/lib/server-external-packages.json': JSON.stringify(['pg']),
+        ...extra,
+      }))
+    const added = async (root: string) => {
+      const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+      return { deps: plan.dependencyEdits.filter((d) => d.name !== '@neat.is/otel-node').map((d) => `${d.name}@${d.version}`), warnings: plan.warnings ?? [] }
+    }
+
+    it('adds nothing when the driver already resolves from the app, as npm and Yarn hoist it', async () => {
+      const r = await added(await base({
+        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { pg: '^8.13.1', postgres: '^3.4.7' } },
+        'node_modules/pg/package.json': { name: 'pg', version: '8.13.1' },
+        'node_modules/postgres/package.json': { name: 'postgres', version: '3.4.7' },
+      }))
+      expect(r.deps).toEqual([])
+    })
+
+    it('adds nothing for two workspace packages on different majors, and says what to do', async () => {
+      const r = await added(await base({
+        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { pg: '^8.13.1' } },
+        'node_modules/@mono/db/node_modules/pg/package.json': { name: 'pg', version: '8.13.1' },
+        'node_modules/@mono/legacy/package.json': { name: '@mono/legacy', dependencies: { pg: '^7.18.2' } },
+        'node_modules/@mono/legacy/node_modules/pg/package.json': { name: 'pg', version: '7.18.2' },
+      }, { '@mono/db': 'workspace:*', '@mono/legacy': 'workspace:*' }))
+      expect(r.deps).toEqual([])
+      expect(r.warnings.join('\n')).toMatch(/@mono\/db uses pg 8\.13\.1 and @mono\/legacy uses pg 7\.18\.2, so NEAT couldn't pick one/)
+    })
+
+    it('writes no loose range for a driver that is not installed: it asks for an install', async () => {
+      const r = await added(await base({ 'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { pg: '>=8' } } }))
+      expect(r.deps).toEqual([])
+      expect(r.warnings.join('\n')).toMatch(/pg, which @mono\/db uses, isn't installed.*Install, then re-run `neat init --apply`/)
+    })
   })
 
   it('says so when a workspace package is not installed yet, since its drivers could not be checked', async () => {

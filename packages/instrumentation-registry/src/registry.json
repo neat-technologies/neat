@@ -41,7 +41,7 @@
   },
   "@neondatabase/serverless": {
     "versions": [
-      { "range": "*", "coverage": "http-only", "notes": "Queries made with neon() are HTTP calls to the Neon host, traced by the HTTP instrumentation. Queries over the websocket Pool or Client aren't traced yet.", "unseen": "NEAT can't see queries made with @neondatabase/serverless's Pool or Client in this setup yet, only those made with neon() (#2728)." }
+      { "range": "*", "coverage": "http-only", "notes": "Queries made with neon() are HTTP calls to the Neon host, traced by the HTTP instrumentation. Queries over the websocket Pool or Client aren't traced yet.", "unseen": "NEAT can't see queries made with @neondatabase/serverless's Pool or Client in this setup yet, only those made with neon() (#2728).", "unseen_imports": ["Pool", "Client"] }
     ]
   },
   "postgres": {

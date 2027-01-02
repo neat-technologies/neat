@@ -9,6 +9,8 @@ const VersionEntryBaseSchema = z.object({
   // What NEAT can't see yet for this library in a usual setup, as the one sentence neat init prints when an app uses
   // it (#2728). Absent when there is nothing to say.
   unseen: z.string().optional(),
+  // The named imports that reach what isn't seen; the sentence shows only where the source uses one. Absent: always.
+  unseen_imports: z.array(z.string()).optional(),
 })
 
 const VersionEntryInstallSchema = VersionEntryBaseSchema.extend({
@@ -40,6 +42,7 @@ export interface RegistryEntry {
   registration?: string
   notes?: string
   unseen?: string
+  unseen_imports?: string[]
 }
 
 const RegistrySchema = z.record(z.object({ versions: z.array(VersionEntrySchema) }))
@@ -47,8 +50,13 @@ const RegistrySchema = z.record(z.object({ versions: z.array(VersionEntrySchema)
 // Validate the seed JSON at module load time — catches malformed entries fast.
 const _validated = RegistrySchema.parse(registryJson)
 
+// unseen_imports is the one list-valued field; the rest are strings.
+function importsOf(v: Record<string, string>): string[] | undefined {
+  return (v as unknown as { unseen_imports?: string[] }).unseen_imports
+}
+
 export function resolve(library: string, installedVersion?: string): RegistryEntry | null {
-  const entry = (registryJson as Record<string, { versions: Array<Record<string, string>> }>)[library]
+  const entry = (registryJson as unknown as Record<string, { versions: Array<Record<string, string>> }>)[library]
   if (!entry) return null
   for (const v of entry.versions) {
     const coerced = installedVersion ? semver.coerce(installedVersion)?.version : undefined
@@ -63,6 +71,7 @@ export function resolve(library: string, installedVersion?: string): RegistryEnt
         registration: v['registration'],
         notes: v['notes'],
         ...(v['unseen'] ? { unseen: v['unseen'] } : {}),
+        ...(importsOf(v) ? { unseen_imports: importsOf(v)! } : {}),
       }
     }
   }
@@ -71,7 +80,7 @@ export function resolve(library: string, installedVersion?: string): RegistryEnt
 
 export function list(): RegistryEntry[] {
   return Object.entries(
-    registryJson as Record<string, { versions: Array<Record<string, string>> }>,
+    registryJson as unknown as Record<string, { versions: Array<Record<string, string>> }>,
   ).map(([library, { versions }]) => {
     const first = versions[0]!
     return {
@@ -82,6 +91,7 @@ export function list(): RegistryEntry[] {
       registration: first['registration'],
       notes: first['notes'],
       ...(first['unseen'] ? { unseen: first['unseen'] } : {}),
+      ...(importsOf(first) ? { unseen_imports: importsOf(first)! } : {}),
     }
   })
 }

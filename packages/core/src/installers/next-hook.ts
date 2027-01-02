@@ -9,6 +9,7 @@ import semver from 'semver'
 import Parser from 'tree-sitter'
 import JavaScript from 'tree-sitter-javascript'
 import TypeScript from 'tree-sitter-typescript'
+import { detectPackageManager } from './package-manager.js'
 
 export const NEXT_HOOK_PACKAGE = '@neat.is/otel-node'
 const HOOK_IMPORT = '@neat.is/otel-node/next'
@@ -460,43 +461,173 @@ export async function tracedPackagesToKeepExternal(
   serviceDir: string,
   deps: Record<string, string>,
   traced: (name: string) => boolean,
-): Promise<{ names: string[]; unread: string[]; viaWorkspace: Record<string, string>; used: string[] }> {
+): Promise<{
+  names: string[]
+  unread: string[]
+  viaWorkspace: Record<string, string>
+  problems: string[]
+  // Each package the app uses, directly or through a workspace package, with the folders whose source uses it.
+  usedIn: Record<string, string[]>
+}> {
   const used = new Set(Object.keys(deps))
+  const usedIn = new Map<string, Set<string>>(Object.keys(deps).map((d) => [d, new Set([path.resolve(serviceDir)])]))
+  const repo = await repositoryRoot(serviceDir)
+  const workspaceNames = await workspacePackageNames(repo)
   const unread: string[] = []
-  // A package only a workspace package declares, with the range it declares. Webpack (Next 15, or
+  // Each traced package only workspace packages declare, as each declares it. Webpack (Next 15, or
   // \`next build --webpack\`) keeps a package external only when it resolves from the app's own folder, which under
   // pnpm it doesn't, so the planner adds it to the app's dependencies too (measured: bundled until then).
-  const viaWorkspace: Record<string, string> = {}
+  const declared = new Map<string, Array<{ from: string; range: string; version?: string }>>()
   // One level into the workspace packages the app depends on, read where the install put them.
   for (const [name, spec] of Object.entries(deps)) {
     // A workspace package: its range says so (pnpm's `workspace:`, a `file:` or `link:` path), or it is linked into
-    // the repository, as npm and Yarn workspaces do for a plain range like "*" (#2727): its installed path resolves
-    // outside any node_modules.
+    // the repository, as npm and Yarn workspaces do for a plain range like "*" (#2727): its installed path is inside
+    // the repository and outside any node_modules. A package linked from elsewhere (`npm link`) is not one.
     const installed = await readInstalledManifest(serviceDir, name)
-    const linked = installed !== null && !installed.dir.split(path.sep).includes('node_modules')
-    if (!/^(?:workspace:|file:|link:|portal:)/.test(spec) && !linked) continue
+    const linked = installed !== null && isInside(repo, installed.dir) && !path.relative(repo, installed.dir).split(path.sep).includes('node_modules')
+    // Not installed yet, with a plain range: still a workspace package when the repository's workspaces name it.
+    const unlinkedWorkspace = installed === null && workspaceNames.has(name)
+    if (!/^(?:workspace:|file:|link:|portal:)/.test(spec) && !linked && !unlinkedWorkspace) continue
     if (!installed) unread.push(name)
     const manifest = installed?.manifest
     for (const [dep, range] of Object.entries({ ...(manifest?.peerDependencies ?? {}), ...(manifest?.dependencies ?? {}) })) {
       used.add(dep)
-      if (dep in deps || dep in viaWorkspace) continue
-      // The version really installed under the workspace package, so the app gets the same major, never whatever a
-      // broad range (\`>=8\`) resolves to today. A workspace: or catalog: reference stays as written.
-      if (/^(?:workspace:|catalog:)/.test(range)) viaWorkspace[dep] = range
-      else {
-        const version = (await readInstalledManifest(installed!.dir, dep))?.manifest.version
-        viaWorkspace[dep] = version && semver.valid(version) ? (range.trim().startsWith('~') ? `~${version}` : semver.valid(range.trim()) ? version : `^${version}`) : range
-      }
+      usedIn.set(dep, (usedIn.get(dep) ?? new Set()).add(installed!.dir))
+      if (dep in deps) continue
+      // The version really installed under the workspace package, so the app gets the same one.
+      const version = /^(?:workspace:|catalog:)/.test(range) ? undefined : (await readInstalledManifest(installed!.dir, dep))?.manifest.version
+      declared.set(dep, [...(declared.get(dep) ?? []), { from: name, range, ...(version ? { version } : {}) }])
     }
   }
   const builtIn = await nextBuiltInExternals(serviceDir)
   const builtins = new Set(builtinModules)
-  const names = [...used]
-    .filter((n) => n !== 'next' && n !== NEXT_HOOK_PACKAGE && !builtins.has(n) && !builtIn.has(n) && traced(n))
-    .sort()
+  const tracedUsed = [...used].filter((n) => n !== 'next' && n !== NEXT_HOOK_PACKAGE && !builtins.has(n) && traced(n)).sort()
+  // A package Next keeps external on its own needs no serverExternalPackages entry.
+  const names = tracedUsed.filter((n) => !builtIn.has(n))
+  // But webpack keeps even those external only when they resolve from the app's folder, so one only a workspace
+  // package declares still goes into the app's dependencies (#2704: pg, mongodb, mongoose and @prisma/client were
+  // bundled and untraced). Never a guess: nothing is added when the package already resolves from the app (npm and
+  // Yarn hoist it), and when it isn't installed or the workspace packages disagree, the person is told what to do.
   const kept: Record<string, string> = {}
-  for (const n of names) if (viaWorkspace[n] !== undefined) kept[n] = viaWorkspace[n]!
-  return { names, unread: unread.sort(), viaWorkspace: kept, used: [...used].sort() }
+  const problems: string[] = []
+  for (const n of tracedUsed) {
+    const from = declared.get(n)
+    if (!from) continue
+    if (await readInstalledManifest(serviceDir, n)) continue
+    const refs = from.filter((f) => /^(?:workspace:|catalog:)/.test(f.range))
+    if (refs.length === from.length) {
+      if (new Set(refs.map((f) => f.range)).size === 1) kept[n] = refs[0]!.range
+      else problems.push(`${serviceDir}: ${from.map((f) => `${f.from} declares ${n} as ${f.range}`).join(', ')}, so NEAT added no ${n} to the app, and its calls may go unseen. Add ${n} to the app's dependencies at the version you want, then install and build again.`)
+      continue
+    }
+    const missing = from.filter((f) => !f.version || !semver.valid(f.version))
+    if (missing.length > 0) {
+      problems.push(`${serviceDir}: ${n}, which ${missing.map((f) => f.from).join(' and ')} uses, isn't installed, so NEAT couldn't tell which version the app should get and added none, and its calls may go unseen. Install, then re-run \`neat init --apply\`.`)
+      continue
+    }
+    const majors = new Set(from.map((f) => semver.major(f.version!)))
+    if (majors.size > 1) {
+      problems.push(`${serviceDir}: ${from.map((f) => `${f.from} uses ${n} ${f.version}`).join(' and ')}, so NEAT couldn't pick one for the app and added none, and its calls may go unseen. Use one major version in both, or add ${n} to the app's dependencies yourself, then install and build again.`)
+      continue
+    }
+    const f = from[0]!
+    kept[n] = f.range.trim().startsWith('~') ? `~${f.version}` : semver.valid(f.range.trim()) ? f.version! : `^${f.version}`
+  }
+  return {
+    names,
+    unread: unread.sort(),
+    viaWorkspace: kept,
+    problems,
+    usedIn: Object.fromEntries([...usedIn].map(([k, v]) => [k, [...v].sort()])),
+  }
+}
+
+function isInside(root: string, dir: string): boolean {
+  const rel = path.relative(root, dir)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
+// The repository an app sits in: the folder that owns its install (the lockfile's, or the nearest `packageManager`
+// field's), or, before any install, the nearest folder that declares workspaces or has a `.git`. Falls back to the
+// app's own folder.
+async function repositoryRoot(serviceDir: string): Promise<string> {
+  const pm = await detectPackageManager(serviceDir)
+  const app = path.resolve(serviceDir)
+  if (pm.cwd !== app) return await fs.realpath(pm.cwd).catch(() => pm.cwd)
+  const has = (p: string) => fs.stat(p).then(() => true, () => false)
+  for (let dir = app; ; ) {
+    const declares = await fs.readFile(path.join(dir, 'package.json'), 'utf8').then((t) => (JSON.parse(t) as { workspaces?: unknown }).workspaces !== undefined, () => false)
+    if (declares || (await has(path.join(dir, 'pnpm-workspace.yaml'))) || (await has(path.join(dir, '.git')))) return await fs.realpath(dir).catch(() => dir)
+    const parent = path.dirname(dir)
+    if (parent === dir) return await fs.realpath(app).catch(() => app)
+    dir = parent
+  }
+}
+
+// The names of the repository's own workspace packages, from the root's `workspaces` (npm, Yarn, Bun) and
+// `pnpm-workspace.yaml`. Only plain folders and one-level `dir/*` globs are read; anything else is left out.
+async function workspacePackageNames(repo: string): Promise<Set<string>> {
+  const patterns: string[] = []
+  try {
+    const pkg = JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8')) as { workspaces?: unknown }
+    const ws = Array.isArray(pkg.workspaces) ? pkg.workspaces : (pkg.workspaces as { packages?: unknown } | undefined)?.packages
+    if (Array.isArray(ws)) patterns.push(...ws.filter((w): w is string => typeof w === 'string'))
+  } catch {
+    // no package.json, or not JSON
+  }
+  try {
+    const yaml = await fs.readFile(path.join(repo, 'pnpm-workspace.yaml'), 'utf8')
+    for (const m of yaml.matchAll(/^\s*-\s*['"]?([^'"#\n]+?)['"]?\s*$/gm)) patterns.push(m[1]!)
+  } catch {
+    // no pnpm workspace file
+  }
+  const dirs: string[] = []
+  for (const raw of patterns) {
+    if (raw.startsWith('!')) continue
+    const p = raw.replace(/\/+$/, '')
+    if (/^[^*?{[]+\/\*{1,2}$/.test(p)) {
+      const base = path.join(repo, p.replace(/\/\*{1,2}$/, ''))
+      const entries = await fs.readdir(base, { withFileTypes: true }).catch(() => [])
+      for (const e of entries) if (e.isDirectory()) dirs.push(path.join(base, e.name))
+    } else if (!/[*?{[]/.test(p)) dirs.push(path.join(repo, p))
+  }
+  const names = new Set<string>()
+  for (const dir of dirs) {
+    try {
+      const name = (JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8')) as { name?: unknown }).name
+      if (typeof name === 'string') names.add(name)
+    } catch {
+      // no package here
+    }
+  }
+  return names
+}
+
+const SOURCE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/
+const SKIPPED_DIRS = new Set(['node_modules', '.next', '.vercel', 'dist', 'build', 'out', '.git', '.turbo', 'coverage'])
+
+// Whether any source file under these folders imports one of `names` from `pkg`: the file names the package and
+// one of the names as a whole word (#2728: Neon's Pool and Client, where neon() alone is seen). At most 2000 files.
+export async function sourceUsesNames(dirs: string[], pkg: string, names: string[]): Promise<boolean> {
+  const word = new RegExp(`\\b(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`)
+  let budget = 2000
+  const walk = async (dir: string): Promise<boolean> => {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const e of entries) {
+      if (budget <= 0) return false
+      const at = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        if (!SKIPPED_DIRS.has(e.name) && (await walk(at))) return true
+      } else if (e.isFile() && SOURCE_FILE.test(e.name)) {
+        budget--
+        const text = await fs.readFile(at, 'utf8').catch(() => '')
+        if (text.includes(pkg) && word.test(text)) return true
+      }
+    }
+    return false
+  }
+  for (const dir of dirs) if (await walk(dir)) return true
+  return false
 }
 
 interface InstalledManifest {
