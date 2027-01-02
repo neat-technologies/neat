@@ -29,16 +29,19 @@ async function reached(entry: string): Promise<{ files: string[]; packages: stri
 }
 
 describe('the /next entry is reachable by a static tracer (neat#2658)', () => {
-  it('next.mjs reaches next.cjs, register.cjs and the OpenTelemetry SDK', async () => {
+  // The Next entry starts from the lean bundle (neat#2687): register-lean.cjs, then dist/lean.cjs and the wiring in
+  // dist/index.cjs, each by a literal require a tracer follows.
+  it('next.mjs reaches next.cjs, register-lean.cjs, the lean bundle and the wiring', async () => {
     const { files, packages } = await reached('next.mjs')
-    expect(files).toEqual(expect.arrayContaining(['next.mjs', 'next.cjs', 'register.cjs', 'copies.cjs']))
-    expect(packages).toEqual(expect.arrayContaining(['@opentelemetry/sdk-node', '@opentelemetry/auto-instrumentations-node', './dist/index.cjs']))
+    expect(files).toEqual(expect.arrayContaining(['next.mjs', 'next.cjs', 'register-lean.cjs', 'copies.cjs']))
+    expect(packages).toEqual(expect.arrayContaining(['./dist/lean.cjs', './dist/index.cjs', '@opentelemetry/api']))
   })
 
-  it('next.cjs, the form a CommonJS hook loads, reaches the same', async () => {
+  it('next.cjs, the form a CommonJS hook loads, reaches the same, and no longer needs sdk-node', async () => {
     const { files, packages } = await reached('next.cjs')
-    expect(files).toEqual(expect.arrayContaining(['next.cjs', 'register.cjs', 'copies.cjs']))
-    expect(packages).toEqual(expect.arrayContaining(['@opentelemetry/sdk-node', './dist/index.cjs']))
+    expect(files).toEqual(expect.arrayContaining(['next.cjs', 'register-lean.cjs', 'copies.cjs']))
+    expect(packages).toEqual(expect.arrayContaining(['./dist/lean.cjs', './dist/index.cjs']))
+    expect(packages).not.toContain('@opentelemetry/sdk-node')
   })
 
   it('both forms load and give registerNeat', async () => {

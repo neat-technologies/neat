@@ -102,4 +102,39 @@ describe('the lean start (neat#2687)', () => {
     expect(sent).toContain('"lean-app"')
     expect(sent).toMatch(/"kind":\s*3/) // the outgoing call, a CLIENT span from the bundled http instrumentation
   }, 30000)
+
+  it("sends a request's spans before the platform pauses, through the lean entry (#2667)", async () => {
+    const bodies: string[] = []
+    const otlp = await listen((r, res) => {
+      const chunks: Buffer[] = []
+      r.on('data', (c) => chunks.push(c))
+      r.on('end', () => {
+        bodies.push(Buffer.concat(chunks).toString('utf8'))
+        res.end('{}')
+      })
+    })
+    const child = spawn(process.execPath, [path.join(FIXTURES, 'lean-pause.cjs')], {
+      env: {
+        ...process.env,
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${otlp}/projects/p/v1/traces`,
+        OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+        OTEL_TRACES_EXPORTER: '',
+        OTEL_SERVICE_NAME: '',
+        // A minute: only the pause flush can send within the fixture's 2.5 s.
+        OTEL_BSP_SCHEDULE_DELAY: '60000',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let out = ''
+    child.stdout!.on('data', (d) => (out += String(d)))
+    const code = await new Promise<number | null>((r) => child.on('exit', (c) => r(c)))
+    expect(code).toBe(0)
+    const seen = JSON.parse(out.trim().split('\n').at(-1)!) as { asked: number; released: number; lean: boolean }
+    expect(seen.lean).toBe(true)
+    expect(seen.asked).toBeGreaterThanOrEqual(1)
+    expect(seen.released).toBe(seen.asked)
+    const sent = bodies.join('\n')
+    expect(sent).toContain('"lean-pause"')
+    expect(sent).toMatch(/"kind":\s*2/) // the request's SERVER span, sent by the pause flush
+  }, 30000)
 })
