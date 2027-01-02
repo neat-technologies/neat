@@ -333,3 +333,70 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     expect(all).not.toMatch(/postgresql call failed|connection to localhost|500 on GET|500 from/)
   })
 })
+
+// fixtures/otel-node-signin: one real request that calls a sign-in provider through its SDK, then a database.
+// The capture's provider answered 401; each side below sets the status it needs.
+describe("a provider's 5xx (recon-oracles.md section 3, neat#2670)", () => {
+  const SIGNIN = path.join(__dirname, 'fixtures', 'otel-node-signin')
+  let app: string
+  let appStat: NeatGraph
+  beforeAll(async () => {
+    app = path.join(dir, 'signin')
+    await fs.cp(path.join(SIGNIN, 'shop'), app, { recursive: true })
+    appStat = await extract(app)
+  })
+  interface Wire { kind: number; attributes: { key: string; value: { stringValue?: string; intValue?: number } }[]; status: { code: number } }
+  async function run(provider: number | 'not called', route = 200): Promise<ScratchSide> {
+    const lines = (await fs.readFile(path.join(SIGNIN, 'healthy.otlp.ndjson'), 'utf8')).trim().split('\n')
+    const text = lines.map((l) => {
+      const body = JSON.parse(l.replaceAll('__SHOP__', app)) as { resourceSpans: { scopeSpans: { spans: Wire[] }[] }[] }
+      for (const rs of body.resourceSpans) for (const ss of rs.scopeSpans) {
+        const isProvider = (s: Wire) => s.attributes.some((a) => a.key === 'server.address' && a.value.stringValue === 'api.clerk.com')
+        if (provider === 'not called') ss.spans = ss.spans.filter((s) => !isProvider(s))
+        for (const s of ss.spans) {
+          const code = isProvider(s) ? (provider as number) : s.kind === 2 ? route : undefined
+          const status = s.attributes.find((a) => a.key === 'http.response.status_code')
+          if (code === undefined || !status) continue
+          status.value = { intValue: code }
+          s.status = { code: code >= (s.kind === 2 ? 500 : 400) ? 2 : 0 }
+        }
+      }
+      return JSON.stringify(body)
+    }).join('\n') + '\n'
+    return side(appStat, text, app)
+  }
+
+  it('fails both checks when the same call worked on base', async () => {
+    const [base, head] = [await run(200), await run(503)]
+    expect(head.incidents.some((e) => e.attributes?.['server.address'] === 'api.clerk.com' && e.httpStatusCode === 503)).toBe(true)
+    expect(reconErrors(base, head).status).toBe('fail')
+    expect(reconDivergences(base, head).status).toBe('fail')
+  })
+
+  it('is listed and never fails when base never made the call, or its own call failed', async () => {
+    const head = await run(503)
+    for (const base of [await run('not called'), await run(401)]) {
+      const errors = reconErrors(base, head)
+      expect(errors.status).toBe('pass')
+      expect(errors.evidence).toMatchObject({ providerErrors: [expect.objectContaining({ affectedNode: 'file:shop:server.js', dependencyNode: 'frontier:api.clerk.com' })] })
+      expect(errors.coverage?.note).toContain('1 provider 5xx on head, not seen working on base')
+      const divergences = reconDivergences(base, head)
+      expect(divergences.status).toBe('pass')
+      expect((divergences.evidence as { listed: { type: string }[] }).listed.map((d) => d.type)).toContain('observed-failing')
+    }
+  })
+
+  it('judges a refusal from the provider as before', async () => {
+    const errors = reconErrors(await run('not called'), await run(401))
+    expect(errors.status).toBe('fail')
+    expect(errors.evidence).not.toHaveProperty('providerErrors')
+  })
+
+  it("still fails on the app's own 5xx that follows", async () => {
+    const errors = reconErrors(await run('not called'), await run(503, 500))
+    expect(errors.status).toBe('fail')
+    const { newErrors, providerErrors } = errors.evidence as { newErrors: { affectedNode: string; dependencyNode?: string }[]; providerErrors: unknown[] }
+    expect(newErrors.length > 0 && newErrors.every((e) => e.dependencyNode === undefined)).toBe(true)
+    expect(providerErrors).toHaveLength(1)
+  })
+})
