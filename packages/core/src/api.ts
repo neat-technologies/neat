@@ -1798,7 +1798,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // calls it is the only model.
   scope.get<{
     Params: { project?: string }
-    Querystring: { q?: string }
+    Querystring: { q?: string; env?: string }
   }>('/graph/ask', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -1819,9 +1819,11 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     const result = await asking(read.graph, failures.kept)
     // A word for an environment the graph has no evidence in: the answer says it has seen nothing there.
     const unseenWord = hint ? undefined : environmentUnseen(question, namedEnvironments(proj.graph))
-    const unseen = unseenWord && read.env !== undefined
+    // An environment the question's words picked is always said: its name may be an ordinary word.
+    const picked = hint && req.query.env === undefined && read.env === normalizeEnv(hint) ? `This answer is for ${read.env}, named in the question.` : undefined
+    const unseen = picked ?? (unseenWord && read.env !== undefined
       ? `NEAT has seen no traffic labelled "${unseenWord}", so this answer is ${read.env === CODE_ONLY ? 'from the code alone' : read.env === ENV_UNKNOWN ? 'for traffic that names no environment' : `for ${read.env}`}.`
-      : undefined
+      : undefined)
     if (read.env === undefined || (read.otherEnvEdges ?? 0) === 0 && failures.elsewhere.size === 0 && failures.unplaced === 0) return answered(read, result, unseen)
     // What it would have said with the unlabelled links in, and from every environment, taken apart.
     const here = nodesNamed(read.whole, result)

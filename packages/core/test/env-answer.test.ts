@@ -101,6 +101,7 @@ describe('an answer for one environment', () => {
     await send('failing', 'staging')
     const { body } = await ask('why is shop failing in staging?')
     expect(body.env).toBe('staging')
+    expect(body.notCounted).toMatch(/^This answer is for staging, named in the question\./)
     expect(text(body.sections)).toContain(STAGING_DB)
     // A word that only looks like one is no environment: the default stands.
     expect((await ask('why is shop failing in stage?')).body.env).toBe('production')
