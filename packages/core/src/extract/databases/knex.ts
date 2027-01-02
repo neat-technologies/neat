@@ -5,6 +5,7 @@ import {
   resolveEnvVar,
   type DbConfig,
 } from './shared.js'
+import { standInHost } from '../../identity/database.js'
 
 const CLIENT_TO_ENGINE: Record<string, string> = {
   pg: 'postgresql',
@@ -74,7 +75,7 @@ export async function parse(serviceDir: string): Promise<DbConfig[]> {
     ]
   }
 
-  return [{ host: `${engine}-knex`, database: '', engine, engineVersion: 'unknown', sourceFile: filePath }]
+  return [{ host: standInHost(engine, 'knex'), database: '', engine, engineVersion: 'unknown', sourceFile: filePath }]
 }
 
 export const knexParser = { name: 'knex', parse }

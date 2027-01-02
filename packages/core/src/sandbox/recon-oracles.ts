@@ -1,4 +1,4 @@
-import { incidentKindOf } from '@neat.is/types'
+import { EdgeType, Provenance, frontierId, incidentKindOf, type GraphEdge } from '@neat.is/types'
 import { computeDivergences, newDivergences } from '../divergences.js'
 import type { NeatGraph } from '../graph.js'
 import { withNote, type GateProviderResult } from '../gate-providers.js'
@@ -7,6 +7,8 @@ import { exercised } from '../recon-coverage.js'
 import { productionSet } from '../production-edges.js'
 import { environmentFor } from '../runtime-env.js'
 import { owningService } from '../traffic-source.js'
+import { resolveOwningService } from '../traverse.js'
+import { peerAddressFromAttrs } from '../ingest/span.js'
 import { spanKey, type ObservedKinds, type ScratchSide } from './recon-scratch.js'
 
 // Recon's graph oracles (recon-oracles.md section 3, neat#1982), pure over the two scratch
@@ -78,6 +80,33 @@ function saw(base: ScratchSide, head: ScratchSide): { line: string; observed: { 
 const errorKey = (e: ScratchSide['incidents'][number]): string =>
   `${e.affectedNode}\u0000${incidentKindOf(e)}\u0000${e.dependencyNode ?? ''}`
 
+// A provider's own 5xx, when no base run shows the same call working: it says nothing of the
+// change, so it is listed and never counted (section 3, #2670). The app's 5xx that follows from
+// it carries no provider, and is judged as any other error.
+function unprovenProviderError(bases: readonly ScratchSide[], head: ScratchSide, e: ScratchSide['incidents'][number]): string | undefined {
+  const status = e.httpStatusCode
+  if (typeof status !== 'number' || status < 500 || status > 599) return undefined
+  // An incident names no dependency for a host outside the project, so the host is read off the call itself.
+  const host = peerAddressFromAttrs(e.attributes ?? {})
+  if (!host) return undefined
+  const provider = frontierId(host)
+  const calls = ({ graph }: ScratchSide, caller: string): GraphEdge[] =>
+    graph.hasNode(provider)
+      ? graph.inboundEdges(provider)
+          .map((id) => graph.getEdgeAttributes(id) as GraphEdge)
+          .filter((c) => c.type === EdgeType.CALLS && c.provenance === Provenance.OBSERVED && ownerIn(graph, c.source) === caller)
+      : []
+  const caller = ownerIn(head.graph, e.affectedNode)
+  if (calls(head, caller).length === 0) return undefined
+  const worked = bases.some((base) => {
+    const before = calls(base, caller)
+    return before.length > 0 && before.every((c) => (c.signal?.errorCount ?? 0) === 0)
+  })
+  return worked ? undefined : provider
+}
+
+const ownerIn = (graph: NeatGraph, id: string): string => (graph.hasNode(id) ? resolveOwningService(graph, id)?.id : undefined) ?? id
+
 interface NewError {
   affectedNode: string
   kind: string
@@ -88,11 +117,13 @@ interface NewError {
 /**
  * What head raised and no base run did, by key. `onRoute` holds those base raised too, but never on that route,
  * and `unreached` the ones of those where head failed to reach what base failed to reach as well.
+ * `provider` holds a provider's 5xx no base run shows the same call working for.
  */
 interface NewErrors {
   fresh: Map<string, NewError>
   onRoute: Map<string, NewError>
   unreached: Map<string, NewError>
+  provider: Map<string, NewError>
 }
 
 function newErrors(bases: readonly ScratchSide[], head: ScratchSide): NewErrors {
@@ -117,7 +148,7 @@ function newErrors(bases: readonly ScratchSide[], head: ScratchSide): NewErrors 
       seen.add(onRouteKey(e, route?.key ?? '*'))
     }
   }
-  const out: NewErrors = { fresh: new Map(), onRoute: new Map(), unreached: new Map() }
+  const out: NewErrors = { fresh: new Map(), onRoute: new Map(), unreached: new Map(), provider: new Map() }
   for (const e of head.incidents) {
     const route = routed(head, e)
     const item: NewError = {
@@ -127,15 +158,18 @@ function newErrors(bases: readonly ScratchSide[], head: ScratchSide): NewErrors 
       ...(route ? { route: route.name } : {}),
     }
     if (!seen.has(errorKey(e))) {
-      if (!out.fresh.has(errorKey(e))) out.fresh.set(errorKey(e), item)
+      const provider = unprovenProviderError(bases, head, e)
+      if (provider) out.provider.set(`${errorKey(e)}${provider}`, { ...item, dependencyNode: provider })
+      else if (!out.fresh.has(errorKey(e))) out.fresh.set(errorKey(e), item)
       continue
     }
     // Only a route base served says that base didn't raise it there: a new or renamed one may reach an old error.
     if (!route || !served.has(route.key) || seen.has(onRouteKey(e, '*'))) continue
     const key = onRouteKey(e, route.key)
     const address = tried(head, e)
-    const kept = address !== undefined && notReached.has(address) ? out.unreached : out.onRoute
-    if (!seen.has(key) && !kept.has(key)) kept.set(key, item)
+    const provider = unprovenProviderError(bases, head, e)
+    const kept = address !== undefined && notReached.has(address) ? out.unreached : provider ? out.provider : out.onRoute
+    if (!seen.has(key) && !kept.has(key)) kept.set(key, provider ? { ...item, dependencyNode: provider } : item)
   }
   return out
 }
@@ -159,9 +193,10 @@ function routesNamed(items: Iterable<NewError>, room = 300): string {
 }
 
 // What a pass says of the errors only their route tells apart: whole in a coverage note (gate-providers.ts).
-function routeNote({ onRoute, unreached }: NewErrors): string {
-  const room = onRoute.size > 0 && unreached.size > 0 ? 30 : 110
+function routeNote({ onRoute, unreached, provider }: NewErrors): string {
+  const room = [onRoute, unreached, provider].filter((m) => m.size > 0).length > 1 ? 30 : 110
   return [
+    ...(provider.size > 0 ? [`${provider.size} provider 5xx on head, not seen working on base`] : []),
     ...(onRoute.size > 0 ? [`head raised an error on ${routesNamed(onRoute.values(), room)} that base raised only elsewhere, not confirmed`] : []),
     ...(unreached.size > 0 ? [`head failed to reach on ${routesNamed(unreached.values(), room)} what base failed to reach elsewhere`] : []),
   ].join('; ')
@@ -186,10 +221,11 @@ export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderR
   const unknown = noSpans(name, base, head)
   if (unknown) return unknown
   const found = newErrors([base], head)
-  const { fresh, onRoute, unreached } = found
+  const { fresh, onRoute, unreached, provider } = found
   const apart = {
     ...(onRoute.size > 0 ? { unconfirmed: errorList([...onRoute.values()]).newErrors } : {}),
     ...(unreached.size > 0 ? { unreached: errorList([...unreached.values()]).newErrors } : {}),
+    ...(provider.size > 0 ? { providerErrors: errorList([...provider.values()]).newErrors } : {}),
   }
   if (fresh.size > 0) {
     const { newErrors: list, on } = errorList([...fresh.values()])
@@ -197,7 +233,7 @@ export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderR
   }
   const { line, observed } = saw(base, head)
   const pass: GateProviderResult = { name, status: 'pass', judged: true, detail: `no error the base run did not raise (${line})`, evidence: { observed } }
-  if (onRoute.size + unreached.size === 0) return passOrIndistinct(pass, base, head)
+  if (onRoute.size + unreached.size + provider.size === 0) return passOrIndistinct(pass, base, head)
   return passOrIndistinct(withNote({ ...pass, evidence: { observed, ...apart } } as GateProviderResult, routeNote(found)), base, head)
 }
 
@@ -234,13 +270,15 @@ export function reconDivergences(base: ScratchSide, head: ScratchSide): GateProv
   const name = 'recon-divergences'
   const unknown = noSpans(name, base, head)
   if (unknown) return unknown
-  const introduced = newDivergences(
-    computeDivergences(base.graph, { incidents: base.incidents }).divergences,
-    computeDivergences(head.graph, { incidents: head.incidents }).divergences,
-  )
-  const counted = introduced.filter(isCountedDivergence)
+  const before = computeDivergences(base.graph, { incidents: base.incidents }).divergences
+  const introducedBy = (incidents: ScratchSide['incidents']) => newDivergences(before, computeDivergences(head.graph, { incidents }).divergences)
+  const introduced = introducedBy(head.incidents)
+  // Counted only when it is still there without the provider answers that say nothing of the change.
+  const judged = head.incidents.filter((e) => !unprovenProviderError([base], head, e))
+  const provider = judged.length === head.incidents.length ? [] : newDivergences(introducedBy(judged), introduced)
+  const counted = introduced.filter((d) => isCountedDivergence(d) && !provider.includes(d))
   const shape = (d: (typeof introduced)[number]) => ({ type: d.type, source: d.source, target: d.target })
-  const evidence = { counted: counted.map(shape), listed: introduced.filter((d) => !isCountedDivergence(d)).map(shape) }
+  const evidence = { counted: counted.map(shape), listed: introduced.filter((d) => !counted.includes(d)).map(shape) }
   if (counted.length === 0) {
     const { line, observed } = saw(base, head)
     return passOrIndistinct({ name, status: 'pass', judged: true, detail: `no counted divergence introduced (${evidence.listed.length} listed; ${line})`, evidence: { ...evidence, observed } }, base, head)

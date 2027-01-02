@@ -236,12 +236,17 @@ describe('streamable HTTP transport', () => {
     try {
       const tools = await c.listTools()
       const names = tools.tools.map((t) => t.name)
-      expect(names).toContain('get_dependencies')
+      expect(names).toContain('query')
       // The extend tools write the server's disk, not the caller's: off by default here.
       expect(names).not.toContain('neat_apply_extension')
-      const res = await c.callTool({ name: 'get_dependencies', arguments: { nodeId: 'service:checkout' } })
+      const res = await c.callTool({ name: 'query', arguments: { op: 'dependencies', nodeId: 'service:checkout' } })
       expect(res.isError).toBeFalsy()
       expect(textOf(res)).toContain('database:orders')
+      // An old name still answers over HTTP, through `query`.
+      const old = await c.callTool({ name: 'get_dependencies', arguments: { nodeId: 'service:checkout' } })
+      expect(old.isError).toBeFalsy()
+      expect(textOf(old)).toContain('database:orders')
+      expect(textOf(old)).toContain('`get_dependencies` is now `query` with `op: "dependencies"`')
     } finally {
       await c.close()
     }

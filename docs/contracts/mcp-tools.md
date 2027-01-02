@@ -203,7 +203,7 @@ Tool description reflects the ADR-025 embedder chain (Ollama → MiniLM → subs
 A broad opening question that names no entity ("give me an overview", "any divergences?", "recent incidents") is answered graph-wide rather than dead-ending: `overview` returns a system summary, `divergence` runs the divergence query over the whole graph, `incidents` aggregates the incident store across all nodes. A subject-less **failure** question (`root-cause` with no entity named, e.g. "what is failing right now and why?", the most natural on-call opener and the one the `## neat` directive sends through `ask`) answers graph-wide too: the ranked incident store, leading with the top culprit and pointing at `investigate` for its card, instead of dead-ending on a node it never named. The ranking is core's incident lead (ADR-264, `incident-lead.ts`, `GET /incidents/lead`), the same one the MCP session-start lead (ADR-260) and the search hook read, so every surface names the same culprit. It ranks by onset, before volume: a node whose incidents started or rose sharply in the recent window leads, and steady-state noise sits below it. A traffic source is never a culprit, and root cause never names one as the load origin (the same predicate, `traffic-source.ts`). That is a node no runtime edge calls and that consumes from no queue, with at least as many errors on its outbound calls as incidents of its own, such as a load generator. It is listed apart, naming the callees whose calls failed. The remaining intents (dependencies / blast-radius / observed) need a subject and return naming guidance when none resolves. The result carries an optional `scope` (`'node'` | `'global'`) recording which path answered; `sections` / `primaryNode` are unchanged, so the shape stays back-compatible.
 
 
-**A cut list says it is cut (#2679).** A section shows at most six facts; a node's own recent incidents show four. When it has more, its last fact says how many more there are and names the call that returns them all (`get_dependencies` with the same node and depth, `get_observed_dependencies`, `get_blast_radius`, `get_divergences`, `get_root_cause`, or `get_incident_history`), so a short list never reads as the whole answer. That note is never counted towards the limit, and it never takes the place of a fact about the cause: the incidents across the system still name a traffic source before the note, and the root cause section keeps its recommended fix and cuts candidates instead. The overview's busiest services are a top six, and the heading says so.
+**A cut list says it is cut (#2679).** A section shows at most six facts; a node's own recent incidents show four. When it has more, its last fact says how many more there are and names the call that returns them all (`query` with op `dependencies` and the same node and depth, op `observed`, op `dependents` or op `divergences`; or `get_root_cause` or `get_incident_history`), so a short list never reads as the whole answer. That note is never counted towards the limit, and it never takes the place of a fact about the cause: the incidents across the system still name a traffic source before the note, and the root cause section keeps its recommended fix and cuts candidates instead. The overview's busiest services are a top six, and the heading says so.
 ## `investigate` — the first call for a failing system (ADR-258)
 
 `investigate` is the obvious entry tool for a failing, slow, or crashing system. It takes a `target` (a service name, a symptom, or a node id; `symptom`, `service` and `nodeId` are read as `target` too, the names agents reach for, so a call with one of them is answered rather than rejected by input validation, #2271) and returns the composed incident card (the ADR-244 pull side) for the node it resolves, so the entry point to incident work does not require a node id in hand. It exists because, under Claude Code's deferred MCP tools, the agent's first impression is the server `instructions` and the tool names/descriptions it searches; a tool literally named `investigate` and described as the first call is what an SRE agent's search lands on, and it leads to the composed card in one call rather than losing the comparison to `kubectl get pods`.
@@ -252,6 +252,35 @@ A host that serves many projects from one process, such as the hosted control pl
 - **Installing it installs no engine.** `@neat.is/mcp` depends on the MCP SDK, zod and `@neat.is/types`. The few `@neat.is/core` helpers its tools use (incident phrasing, project resolution, the daemon registry, the binding line) are bundled into `dist` at build time, so a host that only builds servers doesn't install tree-sitter, its grammars, grpc or pg. The source still imports them from core, as `substrate.md` allows.
 - **The binding line belongs to the server.** Each server's tool calls run with its own binding line (`format.ts`, an AsyncLocalStorage scope), so two servers in one process, for two projects, never stamp each other's project on a result or an error. The process-wide line `setBindingLine` sets is only the fallback outside any server's call.
 - **The host owns what the HTTP transport owns here.** That covers the inbound bearer and its check, the session cap, idle close and TLS. The rules above still hold: the inbound token stops at the host and never reaches the daemon or the graph, the extend family is off for a remote server, and the tools reach the daemon only over REST with the client the host built.
+
+## The one query tool
+
+`query` is one tool for every exact read of the graph, for when the agent already holds a node id or a kind (`packages/mcp/src/tools/query.ts`). It takes an `op` and the arguments of that read. `ask` stays the front door for a question in plain words; `query` is separate because `ask` can't take a depth, an edge type, a confidence floor or two node ids.
+
+- **Each op keeps its old tool's family** (`QUERY_OP_FAMILIES` in `session-surface.ts`). `query` is listed whenever `navigation`, `ops` or `sessions` is on, and answers only the ops of the families that are; one that is off answers with the family to add. Its description lists only the ops the session answers, so an agent is never offered a read it would be refused. With every family on, it lists all fourteen, the text the skill carries.
+- **Fourteen reads are its ops.** Each was a tool of its own and keeps its arguments and its handler:
+
+  | op | was | arguments |
+  |---|---|---|
+  | `dependencies` | `get_dependencies` | `nodeId`, `depth` |
+  | `dependents` | `get_blast_radius` | `nodeId`, `depth` |
+  | `observed` | `get_observed_dependencies` | `nodeId` |
+  | `edges` | `get_edges` | `nodeId` |
+  | `step` | `expand` | `nodeId`, `direction` |
+  | `path` | `relate` | `a`, `b`, `maxDepth` |
+  | `nodes` | `list_nodes` | `kind`, `limit` |
+  | `search` | `semantic_search` | `query` |
+  | `divergences` | `get_divergences` | `type`, `minConfidence`, `node` |
+  | `stale` | `get_recent_stale_edges` | `limit`, `edgeType` |
+  | `diff` | `get_graph_diff` | `againstSnapshot` |
+  | `changes` | `get_changes` | `from`, `at` |
+  | `health` | `graph_trust` | (none) |
+  | `sessions` | `get_file_sessions` | `nodeId` |
+
+  The sections above that name an old tool (`get_dependencies`, `semantic_search`, `list_nodes` and the rest) describe its op.
+- **An op answers exactly as its old tool did.** `query`'s schema is every op's arguments, each optional; a name two ops share takes the wider bound (`depth` up to 20, `limit` up to 500). Each call is then checked against the op's own schema, so `dependencies` still refuses a `depth` above 10 and `step` still requires `direction`. A call that doesn't fit is a tool error naming the argument paths and codes, never the values, and reaches no daemon route.
+- **Nothing is hidden.** `get_changes`, `graph_trust`, `get_edges` and `get_file_sessions` were in the opt-in `ops` and `sessions` families. As ops of `query`, which is in `navigation`, every session has them. `ops` keeps `get_logs`, `get_incident_lead` and `connector_health`; `sessions` keeps `submit_session`.
+- **The old names still answer,** each through `query` with its op, under the rules below. A test calls every old name and `query` with its op on the same fixture and asserts the same answer and the same daemon paths (`packages/mcp/test/query-tool.test.ts`).
 
 ## Old tool names (neat#2630)
 

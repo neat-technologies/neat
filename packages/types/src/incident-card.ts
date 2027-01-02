@@ -116,6 +116,10 @@ export type IncidentPolicy = z.infer<typeof IncidentPolicySchema>
 export const IncidentDivergenceSchema = z.object({
   type: z.string(),
   summary: z.string(),
+  // NEAT can't tell whether the code means this one (divergence-query.md §5d-1), and why. A reader
+  // never words such an entry as missing from the code.
+  cannotTell: z.literal(true).optional(),
+  reason: z.string().optional(),
 })
 export type IncidentDivergence = z.infer<typeof IncidentDivergenceSchema>
 
