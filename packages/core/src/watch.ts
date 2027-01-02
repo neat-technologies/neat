@@ -918,8 +918,9 @@ export async function startWatch(
     await api.close()
     await otelHttp.close()
     if (grpcReceiver) await grpcReceiver.stop()
-    // Incidents still held for retry can't outlive the process: log them as lost (#1678).
-    incidentRetry.shutdown()
+    // Incidents still held for retry can't outlive the process: try them once more, then log
+    // what is left as lost (#1678, #2677).
+    await incidentRetry.shutdown()
     // Reconcile the self-description on shutdown (project-daemon §2) so a
     // stopped watch never leaves a `running` record pointing an app at a
     // receiver nothing is listening on.

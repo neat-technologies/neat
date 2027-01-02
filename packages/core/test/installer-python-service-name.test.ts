@@ -75,7 +75,7 @@ describe('the service name on the start path', () => {
     ])
     // A second pass over the result changes nothing.
     const again = planProcfileStartPath('Procfile', `${r.edits.map((e) => e.after).join('\n')}\n`, 'shop')
-    expect(again).toEqual({ edits: [], unplaced: [] })
+    expect(again).toEqual({ edits: [], unplaced: [], carried: 2 })
   })
 
   it('Makefile: `$$` so make passes the shell expansion through, and a second pass is a no-op', () => {
@@ -83,7 +83,7 @@ describe('the service name on the start path', () => {
     expect(r.edits.map((e) => e.after)).toEqual([
       '\t@OTEL_SERVICE_NAME=$${OTEL_SERVICE_NAME:-api} opentelemetry-instrument uvicorn app.main:app --reload',
     ])
-    expect(planMakefileStartPath('M', `run:\n${r.edits[0]!.after}\n`, 'api')).toEqual({ edits: [], unplaced: [] })
+    expect(planMakefileStartPath('M', `run:\n${r.edits[0]!.after}\n`, 'api')).toEqual({ edits: [], unplaced: [], carried: 1 })
   })
 
   it('Dockerfile: ENV after the final stage\'s FROM, not after an earlier stage\'s', () => {
