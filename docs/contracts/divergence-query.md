@@ -153,6 +153,16 @@ So the two are one access when the service's running code reaches the place that
 
 **A statement confirms; it doesn't accuse (#2684).** A `sql-table` edge read from SQL text handed to a Node client carries `evidence.confirmsOnly`. Such an edge answers "does the code use this table", so it settles a `missing-extracted` when the running code reaches it. It isn't reported as `missing-observed` while no service that reaches it has been seen calling the table: a code base names many more statements than one day's traffic runs, and each would outrank the findings that matter. Once one has, and that traffic goes STALE, it is reported as any declared edge is.
 
+**Its columns confirm too (#2716).** A query names the columns it uses, which isn't the table's schema, so a column only statements name is never `missing-observed`. The edge keeps them as `evidence.namedColumns`, and they answer one question: does the code use this column. So for a column production touched and no schema declares:
+
+- **A statement that names it settles it**, when the code of a service seen calling the table reaches that statement. A script's statement doesn't.
+- **No statement names it: `missing-extracted`.** An old deployment may still use it, or another program.
+- **NEAT can't tell, and says so** (`cannotTell: true`, with the reason), when one of those statements reads every column (`SELECT *`, an `INSERT` with no column list), when one can't be read in full (`evidence.columnsUnread`: part of the text is put together as it runs), when code uses the table in a way that names no columns to NEAT (a query builder), or when the only statement naming it is in code NEAT can't tell is what runs (`evidence.perhapsReachedFrom`).
+
+Where a schema does declare the table's columns, a column it lacks is reported as before unless a statement names it. An unread statement doesn't soften that finding, since the schema still says what the table has.
+
+With no schema and no statement known to run, the table says nothing about columns; when NEAT can't tell whether any of that code runs, the finding on the table says it once (section 5c-1a). A column is kept as seen without a date, so one the code stopped using stays seen after production stopped too.
+
 **The limit.** A file whose query never runs isn't reported while another part of the same service reads the same table.
 
 ### 5c-1a. When a warning goes away
