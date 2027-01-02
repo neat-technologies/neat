@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { guardPrismaInstrumentation } from './prisma-guard.js'
 
 type Env = Record<string, string | undefined>
 
@@ -296,7 +297,10 @@ export function loadExtraInstrumentations(
       const mod = req(pkg) as Record<string, unknown>
       const Ctor = (exportName ? mod[exportName] : mod.default ?? mod) as new () => unknown
       if (typeof Ctor !== 'function') throw new Error(`${exportName || 'default'} is not a constructor`)
-      out.push(new Ctor())
+      const instance = new Ctor()
+      // Prisma's tracing runs inside the query engine's callback, where an error stops the app (#2752).
+      if (pkg === '@prisma/instrumentation') guardPrismaInstrumentation(instance, warn)
+      out.push(instance)
     } catch (err) {
       warn(`[neat] skipping instrumentation ${entry}: ${String((err as Error)?.message ?? err)}`)
     }

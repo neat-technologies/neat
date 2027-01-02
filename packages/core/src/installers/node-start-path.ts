@@ -942,6 +942,8 @@ export function applyStartPathEdit(raw: string, edit: StartPathEdit): string {
     const fields = JSON.parse(edit.after) as Record<string, unknown>
     const cur = map[key] && typeof map[key] === 'object' && !Array.isArray(map[key]) ? (map[key] as Record<string, unknown>) : {}
     const merged: Record<string, unknown> = { ...cur, ...fields }
+    // The instrumentation list is NEAT's: an entry that no longer names any drops the old list (#2752).
+    if (!('instrumentations' in fields)) delete merged.instrumentations
     const ordered: Record<string, unknown> = {}
     for (const k of ['name', 'instrumentations', 'nxProject']) if (k in merged) ordered[k] = merged[k]
     for (const k of Object.keys(merged).sort()) if (!(k in ordered)) ordered[k] = merged[k]
