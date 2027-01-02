@@ -1,4 +1,6 @@
+import { existsSync } from 'node:fs'
 import path from 'node:path'
+import { keepEdgesOfUnreadFile } from '../keep-unread.js'
 import { callOptionsOf } from './call-options.js'
 import type Parser from 'tree-sitter'
 import type { DependencyNode, GraphEdge, SymbolKind } from '@neat.is/types'
@@ -402,6 +404,9 @@ export async function writeCallsIntoPackages(
     if (owner) stale.add(id)
   })
 
+  // Which files this pass read, as `<service>:<relPath>`, and each service's directory.
+  const loaded = new Set<string>()
+  const serviceDirs = new Map<string, string>()
   for (const service of services) {
     const svcName = service.pkg.name
     if (!svcName) continue
@@ -413,6 +418,8 @@ export async function writeCallsIntoPackages(
       })
     }
     const sourceFiles = await loadSourceFiles(service.dir, service.excludeDirs)
+    serviceDirs.set(svcName, service.dir)
+    for (const f of sourceFiles) loaded.add(`${svcName}:${toPosix(path.relative(service.dir, f.path))}`)
     // Go resolves against the whole service: a call's caller and the file's bindings come
     // from the service's own index, the target from the located module (ADR-290).
     if (goResolve && importing.size > 0) {
@@ -424,6 +431,8 @@ export async function writeCallsIntoPackages(
           inputs.push({ relPath, content: file.content, root: parseSource(goParser(), file.content).rootNode })
         } catch (err) {
           recordExtractionError('calls into dependencies', file.path, err)
+          // Unread, not empty: its earlier calls stay (neat#2745).
+          keepEdgesOfUnreadFile(stale, graph, svcName, relPath)
         }
       }
       if (inputs.length > 0) {
@@ -469,6 +478,8 @@ export async function writeCallsIntoPackages(
         }
       } catch (err) {
         recordExtractionError('calls into dependencies', file.path, err)
+        // Unread, not empty: its earlier calls stay (neat#2745).
+        keepEdgesOfUnreadFile(stale, graph, svcName, relPath)
         continue
       }
       for (const edge of edges) if (graph.hasNode(edge.source)) svcEdges.push(edge)
@@ -495,6 +506,24 @@ export async function writeCallsIntoPackages(
       }
     }
   }
-  for (const id of stale) graph.dropEdge(id)
-  return { edgesAdded, edgesRemoved: stale.size }
+  // A call goes only when the pass can say it's gone: its file was read and no longer makes it, or the file is gone
+  // from disk. A file it couldn't read (unreadable, left out after a crashed parser, a spent scan budget) counts as
+  // unchanged (neat#2745).
+  let removed = 0
+  for (const id of stale) {
+    const at = fileOfSource(graph.source(id))
+    if (at && !loaded.has(`${at.service}:${at.rel}`)) {
+      const dir = serviceDirs.get(at.service)
+      if (dir === undefined || existsSync(path.join(dir, at.rel))) continue
+    }
+    graph.dropEdge(id)
+    removed++
+  }
+  return { edgesAdded, edgesRemoved: removed }
+}
+
+/** The service and file a first-party file or symbol id sits in, or undefined for anything else. */
+function fileOfSource(id: string): { service: string; rel: string } | undefined {
+  const m = /^(?:file|symbol):([^:]+):(.+?)(?:#.*)?$/.exec(id)
+  return m ? { service: m[1]!, rel: m[2]! } : undefined
 }

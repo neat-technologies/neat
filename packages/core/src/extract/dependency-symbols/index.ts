@@ -129,20 +129,25 @@ export async function extractDependencyCode(
       }
     }
     let internal: GraphEdge[]
+    let callsRead = true
     try {
       internal = await dependencySymbolEdges(dep, located.files)
     } catch (err) {
       recordExtractionError('dependency symbols', path.join(depId, '(calls)'), err)
       internal = []
+      callsRead = false
     }
     // The package's own edges among its symbols, replaced as a set: one from an
     // earlier pass that this pass doesn't mint again is dropped.
     const wantedEdges = new Set([...built.edges, ...internal].map((e) => e.id))
     const staleEdges: string[] = []
-    for (const sym of graph.outNeighbors(depId).filter(isDependencySymbolId)) {
-      graph.forEachOutEdge(sym, (id, attrs) => {
-        if ((attrs as GraphEdge).provenance === Provenance.EXTRACTED && !wantedEdges.has(id)) staleEdges.push(id)
-      })
+    // The package's calls couldn't be read this pass: the ones it had stay, as unread, not empty (neat#2745).
+    if (callsRead) {
+      for (const sym of graph.outNeighbors(depId).filter(isDependencySymbolId)) {
+        graph.forEachOutEdge(sym, (id, attrs) => {
+          if ((attrs as GraphEdge).provenance === Provenance.EXTRACTED && !wantedEdges.has(id)) staleEdges.push(id)
+        })
+      }
     }
     for (const id of staleEdges) graph.dropEdge(id)
     result.edgesRemoved += staleEdges.length

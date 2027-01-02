@@ -48,6 +48,12 @@ const sink: ExtractionError[] = []
 // Record a per-file extraction failure. Preserves the visible warn line so
 // existing scripts/CI consumers still see a per-file message; appends to the
 // process-local sink so the aggregate count + sidecar write can fire later.
+/** The same as `recordExtractionError`, once per producer and file in a pass: for a read several producers repeat. */
+export function recordExtractionErrorOnce(producer: string, file: string, err: unknown): void {
+  if (sink.some((e) => e.producer === producer && e.file === file)) return
+  recordExtractionError(producer, file, err)
+}
+
 export function recordExtractionError(
   producer: string,
   file: string,
