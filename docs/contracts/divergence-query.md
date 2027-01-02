@@ -166,7 +166,7 @@ With no schema and no statement known to run, the table says nothing about colum
 **A column the code stopped naming (#2743).** An observed column keeps when production last used it (`lastObserved`), and when a code read stopped naming it (`unnamedSince`). Renaming a column in the code isn't a finding once production has moved on too. A deploy comes after its commit, so one of these holds for a column nothing names any more:
 
 - **Settled**, when every service seen calling the table has gone on calling it for a day past both dates, and none of that traffic used the column. A day, so a daily job is seen.
-- **NEAT can't tell yet** (`cannotTell: true`), when production hasn't used the column since the code stopped naming it, and that day of traffic isn't there yet. Silence from a service isn't evidence, so a service that's down settles nothing.
+- **NEAT can't tell yet** (`cannotTell: true`), when production hasn't used the column since the code stopped naming it, and that day of traffic isn't there yet. Silence from a service isn't evidence, so a service that's down, or that seldom reads the table, settles nothing however long it takes. The finding names the services it's waiting for.
 - **`missing-extracted`**, when production used it after the code stopped naming it. The finding says since when.
 
 Production going quiet settles nothing by itself: a column NEAT never saw the code name stays reported. A column recorded before these dates existed has no `lastObserved`, so NEAT says it can't tell until production uses it again. If a settled column is used again, it's reported again.

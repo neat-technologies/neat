@@ -1,4 +1,5 @@
-import { EdgeType, NodeType, Provenance, type GraphEdge, type GraphNode } from '@neat.is/types'
+import { EdgeType, NodeType, Provenance, type ColumnAttr, type GraphEdge, type GraphNode } from '@neat.is/types'
+import { columnIsDeclared, columnIsObserved } from './columns.js'
 import type { NeatGraph } from './graph.js'
 import { settlesQuietCall } from './runtime-env.js'
 import { resolveOwningService } from './traverse.js'
@@ -91,4 +92,42 @@ export function statementColumns(graph: NeatGraph, table: string): StatementColu
     if (!isStatement || e.evidence?.columnsUnread) out.unread = true
   }
   return statements ? out : null
+}
+
+/** For each table production touched, the columns the code names now, in a schema or a statement (section 5c-1, #2743). */
+export function columnNames(graph: NeatGraph): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>()
+  graph.forEachNode((id, attrs) => {
+    const node = attrs as GraphNode
+    if (node.type !== NodeType.InfraNode || !node.columns?.some(columnIsObserved)) return
+    const said = statementColumns(graph, id)
+    out.set(id, new Set([...node.columns.filter(columnIsDeclared).map((c) => c.name), ...(said?.named ?? []), ...(said?.perhaps ?? [])]))
+  })
+  return out
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+export type UnnamedColumn =
+  | { is: 'undated' | 'settled' | 'still-used' | 'never-named' }
+  /** The services whose traffic hasn't shown yet that they stopped using it. */
+  | { is: 'waiting'; on: string[] }
+
+/** What production says about a column it touched and nothing in the code names now (section 5c-1, #2743). */
+export function unnamedColumn(graph: NeatGraph, table: string, column: ColumnAttr): UnnamedColumn {
+  if (!column.lastObserved) return { is: 'undated' }
+  if (!column.unnamedSince) return { is: 'never-named' }
+  const used = Date.parse(column.lastObserved)
+  const since = Date.parse(column.unnamedSince)
+  // When each service seen calling the table last did.
+  const seen = new Map<string, number>()
+  graph.forEachInEdge(table, (_id, attrs) => {
+    const e = attrs as GraphEdge
+    if (e.type !== EdgeType.CALLS || (e.provenance !== Provenance.OBSERVED && e.provenance !== Provenance.STALE)) return
+    const service = resolveOwningService(graph, e.source)?.id ?? e.source
+    seen.set(service, Math.max(seen.get(service) ?? 0, Date.parse(e.lastObserved ?? '') || 0))
+  })
+  const on = [...seen].filter(([, at]) => at - Math.max(used, since) < DAY_MS).map(([id]) => (graph.getNodeAttributes(id) as { name?: string }).name ?? id).sort()
+  if (seen.size > 0 && on.length === 0) return { is: 'settled' }
+  return used > since ? { is: 'still-used' } : { is: 'waiting', on }
 }

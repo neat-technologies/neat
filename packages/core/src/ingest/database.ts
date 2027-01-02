@@ -264,7 +264,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
       // attributes (parsed in `parseOtlpRequest` via `columnsFromSqlStatement`).
       // A statement that recovers no columns (`SELECT *`, a join/subquery
       // degrade) grows nothing.
-      mergeObservedColumns(ctx.graph, tableId, span.dbColumns)
+      mergeObservedColumns(ctx.graph, tableId, span.dbColumns, ts)
     }
   }
 }
@@ -293,7 +293,7 @@ function fillPairedDbCall(s: SpanIngest, group: DbCallGroup): void {
     })
     if (r) group.edges.push(r.edge.id)
   }
-  mergeObservedColumns(ctx.graph, tableId, span.dbColumns)
+  mergeObservedColumns(ctx.graph, tableId, span.dbColumns, ts)
 }
 
 // A Prisma engine query span with no `db.system` (otel-ingest.md, #2271). Prisma
@@ -354,6 +354,6 @@ export function ingestPrismaQuerySpan(s: SpanIngest): void {
   if (span.dbTable) {
     const tableId = ensureInfraNode(ctx.graph, 'sql-table', span.dbTable, 'self')
     upsertObservedEdge(ctx.graph, EdgeType.CALLS, observedSource(), tableId, ts, isError, opts)
-    mergeObservedColumns(ctx.graph, tableId, span.dbColumns)
+    mergeObservedColumns(ctx.graph, tableId, span.dbColumns, ts)
   }
 }

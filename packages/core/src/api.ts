@@ -65,6 +65,7 @@ import {
 } from './extend/index.js'
 import { instrumentationVerdict } from './extend/verdict.js'
 import { computeDivergences } from './divergences.js'
+import { columnNames } from './table-use.js'
 import { sessionsTouchingFile, filesTouchedBySession } from './sessions/query.js'
 import { ingestSubmittedSession } from './sessions/submit.js'
 import { servicesForRecorder } from './sessions/recorder-loop.js'
@@ -110,7 +111,7 @@ import { mountDebugRecorder } from './debug-recorder.js'
 import { changesSinceHealthy, failureOnset } from './healthy-baseline.js'
 import { incidentLead, isRecoveredK8sIncident } from './incident-lead.js'
 import { computeGraphDiff, loadSnapshotForDiff } from './diff.js'
-import { cullProposals, refuseCandidate, replaceStaticLayer, SnapshotValidationError, stageProposal } from './ingest.js'
+import { cullProposals, dateUnnamedColumns, refuseCandidate, replaceStaticLayer, SnapshotValidationError, stageProposal } from './ingest.js'
 import { linkN8nCrmSteps } from './extract/n8n/crm.js'
 import { GRAPH_COMMIT_RETRY_AFTER_SECONDS, graphCommitterFromEnv, type GraphCommitter } from './durable-graph.js'
 import { SCHEMA_VERSION, migrateSnapshot, type PersistedGraph } from './persist.js'
@@ -1799,7 +1800,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       })
     }
     try {
+      const named = columnNames(proj.graph)
       const result = replaceStaticLayer(proj.graph, migrated, proj.name)
+      dateUnnamedColumns(proj.graph, named, columnNames(proj.graph), new Date().toISOString())
       // The CLI extracts without the daemon's HubSpot nodes, so its snapshot never
       // holds the n8n step to HubSpot object edges: rejoin them here (ADR-304).
       linkN8nCrmSteps(proj.graph)

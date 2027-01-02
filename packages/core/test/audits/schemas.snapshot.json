@@ -6691,6 +6691,9 @@
                         "min"
                       ]
                     },
+                    "lastObserved": {
+                      "_optional": "_string"
+                    },
                     "name": "_string",
                     "provenances": {
                       "_array": {
@@ -6712,6 +6715,9 @@
                           ]
                         }
                       }
+                    },
+                    "unnamedSince": {
+                      "_optional": "_string"
                     }
                   }
                 }

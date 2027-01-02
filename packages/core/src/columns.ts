@@ -45,6 +45,7 @@ export function foldColumns(
   names: readonly string[],
   provenance: ProvenanceValue,
   confidence: number,
+  observedAt?: string,
 ): ColumnAttr[] {
   const out: ColumnAttr[] = (existing ?? []).map((c) => ({
     ...c,
@@ -55,7 +56,7 @@ export function foldColumns(
     const name = raw.toLowerCase()
     const prior = byName.get(name)
     if (!prior) {
-      const col: ColumnAttr = { name, provenances: [provenance], confidence }
+      const col: ColumnAttr = { name, provenances: [provenance], confidence, ...(observedAt ? { lastObserved: observedAt } : {}) }
       byName.set(name, col)
       out.push(col)
       continue
@@ -64,6 +65,8 @@ export function foldColumns(
       prior.provenances = normalizeProvenances([...prior.provenances, provenance])
     }
     if (confidence > prior.confidence) prior.confidence = confidence
+    // Spans can arrive out of order, so the later date stays.
+    if (observedAt && !(Date.parse(prior.lastObserved ?? '') > Date.parse(observedAt))) prior.lastObserved = observedAt
   }
   return out
 }

@@ -240,6 +240,10 @@ export const ColumnAttrSchema = z.object({
   name: z.string(),
   provenances: z.array(ProvenanceSchema),
   confidence: z.number().min(0).max(1),
+  // When production last used the column, and when a code read stopped naming it (#2743,
+  // divergence-query.md section 5c-1). Absent on a column saved before these existed.
+  lastObserved: z.string().optional(),
+  unnamedSince: z.string().optional(),
   // Which SDK wrote this field, for a `firestore-collection` node (ADR-167): a
   // deduped set, the write-side analog of `provenances`. `client` =
   // firebase/firestore (governed by security rules), `admin` =

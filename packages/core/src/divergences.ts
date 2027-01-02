@@ -63,7 +63,7 @@ import { detectConfigMismatches } from './config-drift.js'
 import { declaredUse, isStandInHost, type DeclaredUse, type Unaddressed } from './declared-use.js'
 import { edgeEnv, settlesQuietCall } from './runtime-env.js'
 import { computeSpecDivergences, type SpecCoverage } from './spec-divergences.js'
-import { statementColumns, tableUse } from './table-use.js'
+import { statementColumns, tableUse, unnamedColumn } from './table-use.js'
 
 export interface DivergenceQueryOpts {
   // Filter the result to a subset of divergence types. Undefined keeps all of
@@ -646,6 +646,8 @@ const RECOMMENDATION_COLUMN_MISSING_OBSERVED =
 const RECOMMENDATION_COLUMN_MISSING_EXTRACTED =
   'The schema or migration is likely behind the code: production writes a column the declared schema does not carry. Check for a field rename that updated the query but not the model.'
 
+const day = (iso: string | undefined): string => (iso ?? '').slice(0, 10)
+
 const RECOMMENDATION_COLUMN_UNNAMED =
   'Check what still uses this column before you change or drop it: an older deployment, another program on the same database, or SQL put together as it runs.'
 
@@ -695,11 +697,20 @@ function detectColumnDrift(graph: NeatGraph, node: InfraNode): Divergence[] {
         recommendation: RECOMMENDATION_COLUMN_MISSING_OBSERVED,
       })
     } else if (observed && !declared && !statements?.named.has(col.name)) {
-      const unsure = statements?.perhaps.has(col.name)
-        ? `a statement in the code names it, and NEAT can't tell where the service starts, so it can't tell whether that code is what runs.`
+      let unsure = statements?.perhaps.has(col.name)
+        ? `and a statement in the code names it, and NEAT can't tell where the service starts, so it can't tell whether that code is what runs.`
         : !anyDeclared && statements?.unread
-          ? `the code uses this table in a way that doesn't say which columns it reads or writes, so NEAT can't tell whether it uses this one.`
+          ? `and the code uses this table in a way that doesn't say which columns it reads or writes, so NEAT can't tell whether it uses this one.`
           : undefined
+      const use = unnamedColumn(graph, node.id, col)
+      if (use.is === 'settled' && !statements?.perhaps.has(col.name)) continue
+      unsure ??=
+        use.is === 'undated'
+          ? `and NEAT didn't keep when, so it can't tell whether production still uses it. It can once production uses it again.`
+          : use.is === 'waiting'
+            ? `but not since the code stopped naming it on ${day(col.unnamedSince)}. NEAT can't tell yet whether production has stopped: it needs a day of traffic on this table from every service that used it${use.on.length > 0 ? `, and is waiting for ${use.on.join(', ')}` : ''}.`
+            : undefined
+      const still = use.is === 'still-used' ? ` The code stopped naming it on ${day(col.unnamedSince)}, and production used it after that.` : ''
       out.push({
         type: 'missing-extracted',
         source: node.id,
@@ -709,10 +720,10 @@ function detectColumnDrift(graph: NeatGraph, node: InfraNode): Divergence[] {
         confidence: clampConfidence(col.confidence),
         ...(unsure ? { cannotTell: true as const } : {}),
         reason: unsure
-          ? `Production touched column ${node.name}.${col.name}, and ${unsure}`
+          ? `Production touched column ${node.name}.${col.name}, ${unsure}`
           : anyDeclared
-            ? `Production touched column ${node.name}.${col.name} but the schema does not declare it.`
-            : `Production touched column ${node.name}.${col.name}, and no SQL statement NEAT can follow from the running code names it.`,
+            ? `Production touched column ${node.name}.${col.name} but the schema does not declare it.${still}`
+            : `Production touched column ${node.name}.${col.name}, and no SQL statement NEAT can follow from the running code names it.${still}`,
         recommendation: anyDeclared && !unsure ? RECOMMENDATION_COLUMN_MISSING_EXTRACTED : RECOMMENDATION_COLUMN_UNNAMED,
       })
     }
