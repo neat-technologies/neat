@@ -1,0 +1,13 @@
+diff --git a/apps/web/app/api/loans/route.ts b/apps/web/app/api/loans/route.ts
+deleted file mode 100644
+index 5cbde0b..0000000
+--- a/apps/web/app/api/loans/route.ts
++++ /dev/null
+@@ -1,7 +0,0 @@
+-import { createLoan, parseLoanRequest } from '@toolshed/db'
+-
+-export async function POST(request: Request) {
+-  const loan = parseLoanRequest(await request.json().catch(() => null))
+-  if (!loan) return Response.json({ error: 'toolId and borrower are required' }, { status: 400 })
+-  return Response.json({ id: await createLoan(loan) }, { status: 201 })
+-}

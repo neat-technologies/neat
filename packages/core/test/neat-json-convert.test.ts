@@ -178,6 +178,6 @@ describe('NeatJsonSchema', () => {
     const fixture = stubs.fixtures[0]
     expect(NeatJsonSchema.safeParse({ stubs: [fixture, fixture] }).success).toBe(false)
     expect(NeatJsonSchema.safeParse({ policies: [policy.policies[0], policy.policies[0]] }).success).toBe(false)
-    expect(NeatJsonSchema.safeParse({ recon: { checks: { tests: 'warn' } } }).success).toBe(false)
+    expect(NeatJsonSchema.safeParse({ recon: { checks: { security: 'warn' } } }).success).toBe(false)
   })
 })

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import type { GateRunRecord, NoRegressionGateVerdict, SecurityDiff } from '@neat.is/types'
-import { runGateCommand, sandboxProviders } from '../src/gate-cli.js'
+import { TESTS_LEFT_TO_CI, runGateCommand, sandboxProviders } from '../src/gate-cli.js'
 import { advisoryConditionNames, gateFromCheckouts, type GateCheckoutsDeps } from '../src/pr-verdict.js'
 import type { EvaluatedCondition } from '../src/gate-providers.js'
 import { findingsAdvisoryOf } from '../src/recon-worker.js'
@@ -93,9 +93,8 @@ describe('runGateCommand usage', () => {
     ).toBe(2)
   })
 
-  it('exits 2 when --sandbox is combined with a reported test outcome, or given twice', async () => {
+  it('exits 2 when --sandbox is given twice', async () => {
     const base = ['--base', '/tmp', '--head', '/tmp', '--max-files', '10', '--max-services', '10']
-    expect(await runGateCommand([...base, '--sandbox', '--tests', 'pass'])).toBe(2)
     expect(await runGateCommand([...base, '--sandbox', '--sandbox'])).toBe(2)
   })
 
@@ -179,7 +178,7 @@ describe('gateFromCheckouts (ADR-277, CI path)', () => {
     expect(verdict.passed).toBe(false)
   })
 
-  it('leaves the tests condition unknown when no outcome is supplied', async () => {
+  it('leaves the tests condition unknown when no outcome is supplied, and out when that is asked for (ADR-348)', async () => {
     const verdict = await gateFromCheckouts({
       baseDir,
       headDir,
@@ -188,6 +187,21 @@ describe('gateFromCheckouts (ADR-277, CI path)', () => {
     })
     expect(verdict.conditions.find((c) => c.name === 'tests')!.status).toBe('unknown')
     expect(verdict.passed).toBe(false)
+    const left = await gateFromCheckouts({
+      baseDir,
+      headDir,
+      gate: { tests: 'none', blastRadius: { maxFiles: 50, maxServices: 10 } },
+      deps: { extract: emptyExtract, scanDiff: async () => cleanDiff() },
+    })
+    expect(left.conditions.map((c) => c.name)).toEqual(['blast-radius', 'no-new-divergence', 'security'])
+    expect(left.passed).toBe(true)
+    const red = await gateFromCheckouts({
+      baseDir,
+      headDir,
+      gate: { tests: 'fail', blastRadius: { maxFiles: 50, maxServices: 10 } },
+      deps: { extract: emptyExtract, scanDiff: async () => cleanDiff() },
+    })
+    expect(red.passed).toBe(false)
   })
 })
 
@@ -260,6 +274,33 @@ describe('runGateCommand, the ref form', () => {
     expect(run.verdict.passed).toBe(true)
     // The scratch checkout is gone afterwards.
     expect(await fs.readdir(tmpRoot)).toEqual([])
+  })
+
+  it('says that only the code was checked when nothing was run, and not when something was (ADR-348)', async () => {
+    const said = async (args: string[], evaluated: EvaluatedCondition[] = []) => {
+      const out: string[] = []
+      await runGateCommand(args, { cwd: repo, tmpRoot, out: (s) => out.push(s), err: () => undefined, gate: async (input) => { input.onEvaluated?.(evaluated); return { conditions: [{ name: 'security', status: 'pass', detail: 'ok' }], findings: [], passed: true } } })
+      return out.join('').includes('Only the code was checked. No app was run.')
+    }
+    const ran: EvaluatedCondition = { condition: { name: 'routes', status: 'pass', detail: 'x' }, required: true, section: 'sandbox', evidence: { called: 1 } }
+    expect(await said([])).toBe(true)
+    expect(await said(['--tests', 'none'])).toBe(true)
+    expect(await said(['--tests', 'pass'])).toBe(false)
+    expect(await said(['--sandbox'], [ran])).toBe(false)
+    expect(await said(['--sandbox', '--tests', 'pass'], [ran])).toBe(false)
+  })
+
+  it('asks for no tests condition only with --tests none or --sandbox (ADR-348)', async () => {
+    const asked = async (args: string[]) => {
+      let tests: string | undefined
+      await runGateCommand(args, { cwd: repo, tmpRoot, out: () => undefined, err: () => undefined, gate: async (input) => { tests = input.gate?.tests; return greenVerdict() } })
+      return tests
+    }
+    // An older neat-action hands in nothing for a cancelled test job, and runs this engine.
+    expect(await asked([])).toBeUndefined()
+    expect(await asked(['--tests', 'none'])).toBe('none')
+    expect(await asked(['--sandbox'])).toBe('none')
+    expect(await asked(['--sandbox', '--tests', 'fail'])).toBe('fail')
   })
 
   it('gives a sandboxed run the whole tree on base and head alike, and makes every condition capacity past the cap (neat#2375)', async () => {
@@ -519,10 +560,10 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     // The oracles, ui and visual are always registered; each decides whether it applies
     // (recon-oracles.md section 3: only with traffic to send; recon-ui.md).
     // ui-replay (ADR-320) is registered too, and applies only when a side holds a recorded UI flow.
-    expect(seen).toEqual([['tests', 'routes', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'ui-replay', 'stated-conditions']])
+    expect(seen).toEqual([['routes', 'ui', 'visual', 'ui-replay', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'stated-conditions']])
   })
 
-  it('adds the openapi check after routes with --sandbox when a head openapi rule covers violated, required for a block rule', async () => {
+  it('adds the openapi check before the traffic checks with --sandbox when a head openapi rule covers violated, required for a block rule', async () => {
     const policy = (onViolation: string, checks?: string[]) =>
       headWith([{ id: 'spec', name: 'spec', severity: 'info', onViolation, rule: { type: 'openapi', spec: 'openapi.yaml', ...(checks ? { checks } : {}) } }])
     const seen: Array<Array<{ name: string; required: boolean }>> = []
@@ -537,7 +578,7 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     const openapi = seen.map((list) => list.find((p) => p.name === 'openapi'))
     expect(openapi).toEqual([{ name: 'openapi', required: true }, { name: 'openapi', required: false }, undefined, undefined])
     const names = seen[0]!.map((p) => p.name)
-    expect(names.indexOf('openapi')).toBe(names.indexOf('routes') + 1)
+    expect(names.indexOf('openapi')).toBe(names.indexOf('n8n-workflows') - 1)
     expect(names.at(-1)).toBe('proven-policies')
   })
 
@@ -641,12 +682,12 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
 
   it('with no file every one of them blocks', async () => {
     const none = await side('none')
-    expect(await required(none, none)).toMatchObject({ tests: true, routes: true, steps: true, cases: true, 'n8n-workflows': true, 'recon-errors': true })
+    expect(await required(none, none)).toMatchObject({ routes: true, steps: true, cases: true, 'n8n-workflows': true, 'recon-errors': true })
   })
 
   it('a warn on base makes the named ones non-required and leaves the rest', async () => {
     const warned = await side('warned', 'version: 1\nchecks: { routes: warn, cases: warn, recon-errors: warn }\n')
-    expect(await required(warned, warned)).toMatchObject({ tests: true, routes: false, steps: true, cases: false, 'recon-errors': false })
+    expect(await required(warned, warned)).toMatchObject({ routes: false, steps: true, cases: false, 'recon-errors': false })
   })
 
   it('takes a relaxation only from a known base (neat#2477)', async () => {
@@ -677,9 +718,10 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
     docker.asked.length = 0
     expect(await run('base')).toEqual({ ui: true, steps: 'pass', sent: 'all-denied', routes: 'none-callable' })
     expect(docker.asked).toEqual([])
-    // The routes check plans its calls whatever such a base lists: here it gets as far as Docker, and stops at an app with no way to start.
+    // The routes check plans its calls whatever such a base lists: here it gets as far as Docker, and stops at an app with no way to start,
+    // on head and then on base, which says whether the change is why.
     expect(await run('none')).toEqual({ ui: true, steps: 'unknown', sent: 'all-denied', routes: 'no-start-command' })
-    expect(docker.asked).toEqual(['docker version', 'docker info'])
+    expect(docker.asked).toEqual(['docker version', 'docker info', 'docker version', 'docker info'])
   })
 
   it("only base's recon-repro: warn reaches a hosted callback as findingsAdvisory (recon-worker.md rule 12, neat#2475)", async () => {
@@ -697,7 +739,7 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
     const block = await side('repro-block', 'version: 1\nchecks: { recon-repro: block }\n')
     expect(await advisoryFor(warned, block)).toEqual({})
     // A malformed base suite loosens nothing.
-    const bad = await side('repro-bad', 'version: 1\nchecks: { tests: warn, recon-repro: warn }\n')
+    const bad = await side('repro-bad', 'version: 1\nchecks: { security: warn, recon-repro: warn }\n')
     expect(await advisoryFor(bad, bad)).toEqual({})
     expect(await advisoryFor(plain, plain)).toEqual({})
   })
@@ -710,8 +752,26 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
     expect((await required(warned, block)).routes).toBe(true)
   })
 
-  it("a warn on tests makes the file malformed, so nothing in it loosens the run", async () => {
-    const bad = await side('bad', 'version: 1\nchecks: { tests: warn, routes: warn }\n')
-    expect(await required(bad, bad)).toMatchObject({ tests: true, routes: true, ui: true })
+  it("a warn on a built-in makes the file malformed, so nothing in it loosens the run", async () => {
+    const bad = await side('bad', 'version: 1\nchecks: { security: warn, routes: warn }\n')
+    expect(await required(bad, bad)).toMatchObject({ routes: true, ui: true })
+  })
+
+  it("a suite that still names tests is valid, runs none of them, and is told once (ADR-348)", async () => {
+    const ctx = (base: string, head: string) => ({ baseDir: base, headDir: head, baseGraph: new MultiDirectedGraph(), headGraph: new MultiDirectedGraph(), changedPaths: [] }) as never
+    const plain = await side('no-tests-setting')
+    for (const level of ['block', 'warn']) {
+      const named = await side(`tests-${level}`, `version: 1\nchecks: { tests: ${level}, cases: warn }\n`)
+      for (const [base, head] of [[named, named], [named, plain], [plain, named]] as const) {
+        const providers = await sandboxProviders(base, head, undefined)
+        expect(providers.map((p) => p.name)).not.toContain('tests')
+        const said = await Promise.all(providers.filter((p) => ['routes', 'ui-replay'].includes(p.name)).map(async (p) => [p.name, (await p.run(ctx(base, head))).detail.includes(TESTS_LEFT_TO_CI)]))
+        expect(said).toEqual([['routes', true], ['ui-replay', false]])
+      }
+      // The rest of the file still counts.
+      expect((await required(named, named)).cases).toBe(false)
+    }
+    const routes = (await sandboxProviders(plain, plain, undefined)).find((p) => p.name === 'routes')!
+    expect((await routes.run(ctx(plain, plain))).detail).not.toContain(TESTS_LEFT_TO_CI)
   })
 })

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { buildImage, createInternalNetwork, removeBuild, removeContainer, removeNetwork, spawnExec } from '../src/sandbox/docker.js'
 import { OTEL_PREFIX, attachDockerfile, otlpEnv } from '../src/sandbox/recon-oracle-run.js'
-import { browserDockerfile, planImage, withBuildStep } from '../src/sandbox/runtime.js'
+import { planImage, withBuildStep } from '../src/sandbox/runtime.js'
 import { POSTGRES_IMAGE } from '../src/sandbox/seeded-postgres.js'
 import { readSink, startSink } from '../src/sandbox/sink.js'
 
@@ -74,27 +74,6 @@ afterAll(async () => {
 }, 120_000)
 
 describe.skipIf(!run)('the layers NEAT builds for itself, in real Docker', () => {
-  // Node 26 with an older Playwright is the pair whose own install never ends (neat#2504).
-  it.each([['22', '1.63.0'], ['26', '1.58.2']])('gives the unprivileged user a Chromium that launches with no network, on Node %s with Playwright %s', async (node, version) => {
-    const root = await scratch()
-    const empty = path.join(root, 'empty')
-    await fs.mkdir(empty)
-    const base = `neat-e2e-${id}-browsers-${node}`
-    const b = await build(browserDockerfile(`node:${node}-slim`, { browsers: ['chromium'], version, why: null }), empty, base)
-    expect(b.code, b.stderr).toBe(0)
-    // What the tests image adds on top: the repo's own install, as node, of the same version.
-    const app = path.join(root, 'app')
-    await fs.mkdir(app)
-    const testsImage = `neat-e2e-${id}-tests-${node}`
-    const t = await build(`FROM ${base}\nRUN mkdir /app && chown node:node /app\nWORKDIR /app\nUSER node\nRUN npm install --no-audit --no-fund playwright-core@${version}\n`, app, testsImage)
-    expect(t.code, t.stderr).toBe(0)
-    const launched = await docker(['run', '--rm', '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', testsImage, 'node', '-e',
-      "require('playwright-core').chromium.launch().then(async (b) => { const p = await b.newPage(); await p.setContent('<p>ok</p>'); console.log('launched', await p.textContent('p')); await b.close() })"], 180_000)
-    expect(launched.stdout + launched.stderr).toContain('launched ok')
-    const owner = await docker(['run', '--rm', base, 'sh', '-c', 'test ! -e /opt/neat-playwright && test ! -e /opt/neat-node && echo tool-removed'])
-    expect(owner.stdout).toContain('tool-removed')
-  }, 900_000)
-
   it("loads otel-node from outside a pnpm workspace's tree and traces the app's own http and pg", async () => {
     const root = await scratch()
     const repo = path.join(root, 'repo')

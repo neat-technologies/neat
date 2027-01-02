@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { GateUnknownReason, Policy } from '@neat.is/types'
-import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
+import { type AppAnswer, emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import { normalizePathTemplate } from '../identity/route.js'
 import { loadOpenApiSpec, normalizeSpecPath, type OpenApiOperation, type OpenApiSpec } from '../openapi.js'
 import { resolveOnViolation } from '../policy.js'
@@ -185,6 +185,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
     section: 'sandbox',
     async run(ctx) {
       const notes = new Set<string>()
+      let answers: AppAnswer[] = []
       const out = await (async (): Promise<GateProviderResult> => {
         const base: SandboxOpenApiEvidence = {
           outcome: 'passed',
@@ -262,6 +263,11 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         if (responses === null) {
           return result('unknown', 'the app booted, but the operation calls could not be made', { ...base, outcome: 'calls-failed' }, { reason: 'sandbox-unavailable' })
         }
+
+        answers = planned.flatMap(({ op }, i): AppAnswer[] => {
+          const status = responses[i]?.status ?? null
+          return status === null || status >= 500 || status === 404 ? [] : [{ ran: status < 300, method: op.method, path: op.template }]
+        })
 
         // Judge head. Each answer is used here and dropped: only what the judge says is kept.
         const judges = new Map([...head.specs].map(([file, spec]) => [file, new OpenApiResponseJudge(spec)]))
@@ -341,7 +347,8 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         }
         return result('fail', `${failing.length} of ${planned.length} operations violate their spec on head and did not on base${advisoryNote}`, { ...evidence, outcome: 'failed' }, { note })
       })()
-      return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
+      const answered: GateProviderResult = out.status === 'pass' ? { ...out, answers } : out
+      return notes.size === 0 ? answered : { ...answered, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
   }
 }

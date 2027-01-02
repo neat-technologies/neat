@@ -286,7 +286,7 @@ describe('whose app.start (sandbox-qa.md section 4)', () => {
     const ctx = context(await checkout('base', APP), await checkout('head', { app: { start: 'node other.js', port: 9090 } }))
     ctx.headGraph.addNode('route:x', { id: 'route:x', type: NodeType.RouteNode, name: 'GET /x', service: 'web', method: 'GET', pathTemplate: '/x', path: 's.js' } as never)
     await sandboxRoutesProvider({ exec: d.exec }).run(ctx)
-    expect(d.starts).toEqual(['head app node app.js PORT=8080'])
+    expect(d.starts[0]).toBe('head app node other.js PORT=9090')
   })
 
   it('says a changed app.start takes effect after the merge, on every check that starts the app and only then', async () => {
@@ -294,10 +294,10 @@ describe('whose app.start (sandbox-qa.md section 4)', () => {
     const details = async (base: unknown, head: unknown) => {
       const ctx = context(await checkout('base', { ...(base as object), steps: [step('home')] }), await checkout('head', { ...(head as object), steps: [step('home')] }))
       ctx.headGraph.addNode('route:x', { id: 'route:x', type: NodeType.RouteNode, name: 'GET /x', service: 'web', method: 'GET', pathTemplate: '/x', path: 's.js' } as never)
-      const providers = (await sandboxProviders(ctx.baseDir, ctx.headDir, undefined)).filter((p) => ['tests', 'routes', 'steps', 'replay', 'recon-errors'].includes(p.name))
+      const providers = (await sandboxProviders(ctx.baseDir, ctx.headDir, undefined)).filter((p) => ['routes', 'steps', 'replay', 'recon-errors'].includes(p.name))
       return Promise.all(providers.map(async (p) => [p.name, await p.run(ctx).then((r) => r.detail.includes(APP_START_AFTER_MERGE) && r.coverage!.note.endsWith(APP_START_AFTER_MERGE))]))
     }
-    const said = [['tests', false], ['routes', true], ['steps', true], ['replay', true], ['recon-errors', true]]
+    const said = [['routes', false], ['steps', true], ['replay', true], ['recon-errors', true]]
     for (const [base, head] of [[{}, APP], [APP, {}], [APP, { app: { ...APP.app, start: 'node other.js' } }]]) expect(await details(base, head)).toEqual(said)
     expect((await details(APP, { app: { ...APP.app, port: 9090 } })).every(([, s]) => s === false)).toBe(true)
   })

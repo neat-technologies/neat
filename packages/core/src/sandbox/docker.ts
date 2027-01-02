@@ -21,14 +21,12 @@ export interface ExecResult {
 // sit on a command line (a case's expected recipients) reaches a container. Otherwise stdin is closed.
 // `outputCap` raises how much of stdout and stderr is kept, for a caller that reads data back (the
 // request container's `json` answers, app.ts).
-// `keepTail`: past the cap, keep the last `outputCap` characters as well as the first, joined by a
-// marker line, so a run's closing summary survives a chatty run (the tests check reads it).
-export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string; outputCap?: number; keepTail?: boolean }) => Promise<ExecResult>
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string; outputCap?: number }) => Promise<ExecResult>
 
-// Enough to read an exit summary, small enough that a chatty test run cannot fill memory.
+// Enough to read why something stopped, small enough that a chatty build cannot fill memory.
 const OUTPUT_CAP = 64 * 1024
 
-export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPUT_CAP, keepTail = false }) =>
+export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPUT_CAP }) =>
   new Promise((resolve) => {
     // Once a stop signal has arrived nothing new is started and no call returns (cleanup.ts):
     // the run stays where it is while everything it made is removed, and the process then
@@ -38,9 +36,6 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPU
     const started = Date.now()
     let stdout = ''
     let stderr = ''
-    // With keepTail, what came past the cap, cut to its last `outputCap` characters.
-    let stdoutTail = ''
-    let stderrTail = ''
     let timedOut = false
     let settled = false
     const finish = (code: number | null): void => {
@@ -48,8 +43,7 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPU
       settled = true
       clearTimeout(timer)
       if (sandboxStopping()) return
-      const joined = (head: string, tail: string): string => (tail ? `${head}\n[... output cut ...]\n${tail}` : head)
-      resolve({ code, timedOut, stdout: joined(stdout, stdoutTail), stderr: joined(stderr, stderrTail), durationMs: Date.now() - started })
+      resolve({ code, timedOut, stdout, stderr, durationMs: Date.now() - started })
     }
     // Its own process group, so that ending it ends what it started too. `docker build` hands
     // the work to a separate plugin process, which outlives a client killed on its own and
@@ -69,13 +63,11 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPU
       const text = chunk.toString('utf8')
       const room = outputCap - stdout.length
       if (room > 0) stdout += text.slice(0, room)
-      if (keepTail && text.length > Math.max(room, 0)) stdoutTail = (stdoutTail + text.slice(Math.max(room, 0))).slice(-outputCap)
     })
     child.stderr!.on('data', (chunk: Buffer) => {
       const text = chunk.toString('utf8')
       const room = outputCap - stderr.length
       if (room > 0) stderr += text.slice(0, room)
-      if (keepTail && text.length > Math.max(room, 0)) stderrTail = (stderrTail + text.slice(Math.max(room, 0))).slice(-outputCap)
     })
     child.on('error', () => finish(null))
     child.on('close', (code) => finish(code))
@@ -91,6 +83,9 @@ export interface SandboxLimits {
   runTimeoutMs: number
 }
 
+/** Kept back from the run's deadline by a check that starts an app again, so its containers are gone before it. */
+export const RERUN_RESERVE_MS = 20_000
+
 export const DEFAULT_LIMITS: SandboxLimits = {
   memoryMb: 2048,
   cpus: 2,
@@ -101,50 +96,29 @@ export const DEFAULT_LIMITS: SandboxLimits = {
 
 const HOUSEKEEPING_TIMEOUT_MS = 30_000
 
-// What the machine keeps back from a test run, and what one test worker is counted at.
+// What the machine keeps back from a run.
 const RESERVED_MB = 2048
-const WORKER_MB = 1024
 
 /**
- * A test run's memory and CPUs (sandbox-qa.md section 1): the machine Docker runs on, less what the
- * gate's own process needs, since checks run one at a time and nothing else of the run is up. The
- * defaults when Docker can't say.
+ * The memory a run has (sandbox-qa.md section 1): the machine Docker runs on, less what the gate's own
+ * process needs, since checks run one at a time. The default when Docker can't say.
  */
-export async function testRunSize(exec: Exec): Promise<Pick<SandboxLimits, 'memoryMb' | 'cpus'>> {
-  const info = await exec('docker', ['info', '--format', '{{.MemTotal}} {{.NCPU}}'], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
-  const m = info.code === 0 ? /^(\d+) (\d+)$/.exec(info.stdout.trim()) : null
-  const totalMb = m ? Math.floor(Number(m[1]) / (1024 * 1024)) : 0
-  const cpus = m ? Number(m[2]) : 0
-  if (totalMb <= 0 || cpus <= 0) return { memoryMb: DEFAULT_LIMITS.memoryMb, cpus: DEFAULT_LIMITS.cpus }
-  return { memoryMb: Math.max(DEFAULT_LIMITS.memoryMb, totalMb - Math.max(RESERVED_MB, Math.ceil(totalMb / 4))), cpus }
+async function runMemoryMb(exec: Exec): Promise<number> {
+  const info = await exec('docker', ['info', '--format', '{{.MemTotal}}'], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  const totalMb = info.code === 0 && /^\d+$/.test(info.stdout.trim()) ? Math.floor(Number(info.stdout.trim()) / (1024 * 1024)) : 0
+  return Math.max(DEFAULT_LIMITS.memoryMb, totalMb - Math.max(RESERVED_MB, Math.ceil(totalMb / 4)))
 }
 
-// The app's share of the test run's memory: its bounds, and what the containers beside it may take.
+// The app's share of it: its bounds, and what the containers beside it may take.
 const APP_MEMORY = { floorMb: DEFAULT_LIMITS.memoryMb, ceilingMb: 4096, browserMb: 2048, driverMb: 256 } as const
 
 /**
- * The app container's memory (sandbox-qa.md section 1): the test run's, less a browser or a database, the driver
+ * The app container's memory (sandbox-qa.md section 1): the run's, less a browser or a database, the driver
  * and what else the caller starts beside it.
  */
 export async function appMemoryMb(exec: Exec, besideMb = 0): Promise<number> {
-  const { memoryMb } = await testRunSize(exec)
+  const memoryMb = await runMemoryMb(exec)
   return Math.max(APP_MEMORY.floorMb, Math.min(APP_MEMORY.ceilingMb, memoryMb - APP_MEMORY.browserMb - APP_MEMORY.driverMb - besideMb))
-}
-
-/** How many test workers fit: one per WORKER_MB, never more than the CPUs. */
-export function testWorkers(limits: Pick<SandboxLimits, 'memoryMb' | 'cpus'>): number {
-  return Math.max(1, Math.min(Math.floor(limits.cpus), Math.floor(limits.memoryMb / WORKER_MB)))
-}
-
-/**
- * The variables that go with a worker cap. The cap itself is the CPUs the container sees (`pinCpus`),
- * which every runner sizes itself by, because Vitest's maximum is an override: it would raise a repo
- * that asks for one worker. Its minimum is lowered to 1, since a minimum above the maximum makes
- * Vitest 2 run nothing. pytest-xdist's applies only to `-n auto`, which may count the
- * machine's CPUs instead.
- */
-export function workerEnv(workers: number): Record<string, string> {
-  return { VITEST_MIN_THREADS: '1', VITEST_MIN_FORKS: '1', PYTEST_XDIST_AUTO_NUM_WORKERS: String(workers) }
 }
 
 export async function dockerAvailable(exec: Exec): Promise<boolean> {
@@ -280,67 +254,6 @@ export async function buildImageRetryingFetch(
   return { ...(await buildImage(exec, opts)), retried: true }
 }
 
-// The flags every sandboxed run gets. No network, no added capabilities, no volumes and no
-// host environment: the container sees the image and nothing else, but for `env`, which NEAT sets
-// (workerEnv). `pinCpus` shows it only that many CPUs, for a runner that counts them. The file system stays
-// writable because test runners write caches and snapshots; it is thrown away with the
-// container.
-export function runArgs(opts: { image: string; name: string; command: string[]; limits: SandboxLimits; env?: Record<string, string>; pinCpus?: number }): string[] {
-  const { limits } = opts
-  return [
-    'run',
-    '--name',
-    opts.name,
-    '--network',
-    'none',
-    '--memory',
-    `${limits.memoryMb}m`,
-    '--memory-swap',
-    `${limits.memoryMb}m`,
-    '--cpus',
-    String(limits.cpus),
-    '--pids-limit',
-    String(limits.pids),
-    '--cap-drop',
-    'ALL',
-    '--security-opt',
-    'no-new-privileges',
-    ...(opts.pinCpus ? ['--cpuset-cpus', `0-${opts.pinCpus - 1}`] : []),
-    ...Object.entries(opts.env ?? {}).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
-    opts.image,
-    ...opts.command,
-  ]
-}
-
-export interface SandboxRunResult extends ExecResult {
-  // True when the kernel killed the container at its memory cap.
-  outOfMemory: boolean
-}
-
-/**
- * Run a command in a fresh container and remove the container afterwards, whatever happened.
- * Killing the docker client on timeout leaves the container running, so the removal is forced.
- */
-export async function runInSandbox(
-  exec: Exec,
-  opts: { image: string; name: string; command: string[]; limits: SandboxLimits; env?: Record<string, string>; pinCpus?: number; keepTail?: boolean },
-): Promise<SandboxRunResult> {
-  reportStep('run')
-  try {
-    const result = await exec('docker', runArgs(opts), { timeoutMs: opts.limits.runTimeoutMs, ...(opts.keepTail ? { keepTail: true } : {}) })
-    let outOfMemory = false
-    if (!result.timedOut) {
-      const inspect = await exec('docker', ['inspect', '--format', '{{.State.OOMKilled}}', opts.name], {
-        timeoutMs: HOUSEKEEPING_TIMEOUT_MS,
-      })
-      outOfMemory = inspect.code === 0 && inspect.stdout.trim() === 'true'
-    }
-    return { ...result, outOfMemory }
-  } finally {
-    await exec('docker', ['rm', '--force', '--volumes', opts.name], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
-  }
-}
-
 const listed = (result: ExecResult): string[] => (result.code === 0 ? result.stdout.split(/\s+/).filter(Boolean) : [])
 
 /**
@@ -378,7 +291,7 @@ export async function removeContainer(exec: Exec, name: string): Promise<void> {
   await exec('docker', ['rm', '--force', '--volumes', name], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
 }
 
-// The flags for the app under test: the same caps as a test run, on the internal network
+// The flags for the app under test: the run's caps, on the internal network
 // rather than none, started in the background. `env` is what the repo's own QA file declares,
 // never the host's environment.
 export function appArgs(opts: {

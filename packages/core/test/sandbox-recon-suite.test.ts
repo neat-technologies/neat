@@ -126,7 +126,7 @@ describe('parseReconSuite: strict, quiet, never quoting a value', () => {
     ['an auto-merge class core lacks', 'autoMerge:\n  classes: [docs-only]', '.neat/recon.yml: autoMerge.classes.0: invalid_enum_value'],
     ['a flow reference with no prefix', 'flows:\n  skip: [checkout]', '.neat/recon.yml: flows.skip.0: invalid_string'],
     ['a flow id that is not 12 hex', 'flows:\n  add: ["flow:checkout"]', '.neat/recon.yml: flows.add.0: invalid_string'],
-    ['warn on a built-in', 'checks:\n  tests: warn', '.neat/recon.yml: checks.tests: cannot be set to warn'],
+    ['warn on a built-in', 'checks:\n  security: warn', '.neat/recon.yml: checks.security: cannot be set to warn'],
     ['warn on a proof condition', 'checks:\n  proven-policies: warn', '.neat/recon.yml: checks.proven-policies: cannot be set to warn'],
     ['text that is not YAML', 'budgets: [unclosed', '.neat/recon.yml: not valid YAML'],
     ['a duplicate key', 'personas: [idiot]\npersonas: [expert]', '.neat/recon.yml: not valid YAML'],
@@ -363,7 +363,7 @@ describe('a relaxation only from a known base (recon-suite.md section 5, neat#24
     expect(suite.platforms).toContain('web')
     expect(suite.testData.accounts).toEqual(['admin'])
     expect(suite.flows).toMatchObject({ deny: ['orders'], skip: ['step:a'] })
-    const bad = parseReconSuite('version: 1\nchecks: { tests: warn }\n')
+    const bad = parseReconSuite('version: 1\nchecks: { security: warn }\n')
     expect(suiteFromUnnamedBase(bad)).toBe(bad)
   })
 

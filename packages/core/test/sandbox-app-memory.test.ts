@@ -11,12 +11,12 @@ import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 // The app's memory, and an app that runs out of it (sandbox-qa.md sections 1 and 3). Docker is a stand-in.
 
 const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1, ...over })
-const machine = (mb: number): Exec => async () => ok({ stdout: `${mb * 1024 * 1024} 8\n` })
+const machine = (mb: number): Exec => async () => ok({ stdout: `${mb * 1024 * 1024}\n` })
 
 describe("the app's memory", () => {
   it.each<[string, Exec, number]>([
     ['the floor on a small machine', machine(4096), 2048],
-    ["the test run's, less the browser and the driver", machine(8192), 6144 - 2048 - 256],
+    ["the run's, less the browser and the driver", machine(8192), 6144 - 2048 - 256],
     ['the ceiling on a big machine', machine(65_536), 4096],
     ['the floor when Docker cannot size the machine', async () => ok({ code: 1 }), 2048],
     ['the floor when Docker says something else', async () => ok({ stdout: 'unknown' }), 2048],
@@ -47,7 +47,7 @@ describe('an app that runs out of memory', () => {
   function docker(state: string) {
     const starts: string[][] = []
     const exec: Exec = async (_c, args) => {
-      if (args[0] === 'info') return ok({ stdout: `${8192 * 1024 * 1024} 8\n` })
+      if (args[0] === 'info') return ok({ stdout: `${8192 * 1024 * 1024}\n` })
       if (args[0] === 'inspect') return ok({ stdout: `${state}\n` })
       if (args[0] === 'run' && args.includes('--detach')) starts.push(args)
       else if (args[0] === 'run') return ok({ stdout: '[null]\n' })

@@ -1,5 +1,5 @@
 import type { GateUnknownReason } from '@neat.is/types'
-import { emptyPass, providerStatus, withNote, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
+import { type AppAnswer, emptyPass, providerStatus, withNote, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { namesAppStart, namesCompose, QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
@@ -62,6 +62,11 @@ export interface SandboxStepsEvidence {
   // On a compose topology: steps whose target couldn't be judged (a service that isn't in the
   // topology, runs only under a profile, or isn't ready). Absent with none.
   unjudged?: Array<{ name: string; service: string }>
+}
+
+/** What the app answered to requests the repository declares, once each answered as declared. */
+export function declaredAnswers(list: ReadonlyArray<{ request: { method?: string; path: string } }>): AppAnswer[] {
+  return list.map(({ request }) => ({ ran: true, method: (request.method ?? 'GET').toUpperCase(), path: request.path.split(/[?#]/)[0]! }))
 }
 
 /** A QA step's (or a case's, or a Recon finding's) request as the driver sends it: JSON for a non-string body. One owner, shared with `cases` and `recon-repro`, so a case and a finding are sent exactly as a step is. */
@@ -220,7 +225,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
               reason: first.reason ?? 'sandbox-unavailable',
             }, mayBeWhy)
           }
-          return result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { ...evidence, outcome: 'passed' })
+          return { ...result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { ...evidence, outcome: 'passed' }), answers: declaredAnswers(steps.map((s) => s.step)) }
         }
 
         const runOnApp = async (steps: PlannedStep[]): Promise<GateProviderResult> => {
@@ -243,7 +248,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           const failed = graded.filter((step) => step.status === 'fail')
           const noun = steps.length === 1 ? 'step' : 'steps'
           if (failed.length === 0) {
-            return result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed', ...flowsRun })
+            return { ...result('judged', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed', ...flowsRun }), answers: declaredAnswers(steps.map((s) => s.step)) }
           }
           const fails = `${failed.length} of ${steps.length} QA ${noun} failed in the sandbox: ${failed[0]!.name}`
           const evidence = { steps: graded, bootMs, ...flowsRun }
@@ -304,7 +309,8 @@ function bothParts(app: GateProviderResult, compose: GateProviderResult, order: 
   const evidence: SandboxStepsEvidence = { ...c, ...a, outcome: (decides.evidence as SandboxStepsEvidence).outcome, steps }
   // Each part's note says something the other's doesn't, so both are kept.
   const coverage = app.coverage && compose.coverage ? withNote(compose, app.coverage.note).coverage : (app.coverage ?? compose.coverage)
-  return { ...decides, detail: `the app: ${app.detail}; the compose services: ${compose.detail}`, evidence, ...(coverage ? { coverage } : {}) } as GateProviderResult
+  const answers = [...(app.answers ?? []), ...(compose.answers ?? [])]
+  return { ...decides, ...(answers.length > 0 ? { answers } : {}), detail: `the app: ${app.detail}; the compose services: ${compose.detail}`, evidence, ...(coverage ? { coverage } : {}) } as GateProviderResult
 }
 
 /** The reason a steps outcome carries when it leaves the check unknown (neat#2238). */

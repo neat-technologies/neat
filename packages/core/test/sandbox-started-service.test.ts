@@ -7,6 +7,7 @@ import type { GateContext } from '../src/gate-providers.js'
 import { coverageOf } from '../src/recon-worker.js'
 import { makeGraph, type NeatGraph } from '../src/graph.js'
 import type { Exec } from '../src/sandbox/docker.js'
+import { NOWHERE } from '../src/sandbox/routes-both-sides.js'
 import { sandboxRoutesProvider, type SandboxRoutesEvidence } from '../src/sandbox/routes-provider.js'
 import { startedServices } from '../src/sandbox/started-service.js'
 
@@ -51,8 +52,8 @@ async function run(services: Record<string, Service>, o: Parameters<typeof check
     if (args[0] === 'inspect') return ok('true 0\n')
     if (args[0] !== 'run' || args.includes('--detach')) return ok()
     const requests = JSON.parse(args.at(-1)!) as Array<{ path: string }>
-    sent.push(...requests.map((r) => r.path))
-    return ok(`${JSON.stringify(requests.map((r) => (r.path === '/' ? 200 : answers(r.path, side))))}\n`)
+    sent.push(...requests.map((r) => r.path).filter((p) => !p.includes(NOWHERE)))
+    return ok(`${JSON.stringify(requests.map((r) => (r.path === '/' ? 200 : r.path.includes(NOWHERE) ? 404 : answers(r.path, side))))}\n`)
   }
   const [baseDir, headDir] = [await checkout(o), await checkout(o)]
   await fs.writeFile(path.join(baseDir, 'side'), 'base')

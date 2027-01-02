@@ -421,3 +421,24 @@ export function isContainerFile(file: string): boolean {
 // keep their import path. Wire format lives in @neat.is/types/identity.ts per
 // ADR-029.
 export { extractedEdgeId as makeEdgeId } from '@neat.is/types'
+
+// Config and migrations written in a source language. Extraction classifies config by
+// extension and a curated JSON list (isConfigFile), and has no list for these, so they are
+// named here: a `*.config.*` file (next.config.js, vite.config.ts) and anything under a
+// migrations directory (Rails db/migrate, Django, Prisma, Knex, Laravel). A shared-table
+// migration can break another service's flows, so either runs the full suite.
+const SOURCE_LANGUAGE_CONFIG = /\.config\.[a-z]+$/i
+const MIGRATION_DIRS = new Set(['migrations', 'migrate'])
+
+/**
+ * A changed path that isn't source NEAT maps (recon-selection.md section 2): configuration,
+ * a lockfile, a Dockerfile, compose, a migration, policy, .neat/, CI, documentation. Any of
+ * them runs the full suite, the safe direction. `alsoSource` adds extensions NEAT doesn't extract.
+ */
+export function isNonSourcePath(p: string, alsoSource: ReadonlySet<string> = new Set()): boolean {
+  const base = path.basename(p)
+  const ext = path.extname(p).toLowerCase()
+  if (!SERVICE_FILE_EXTENSIONS.has(ext) && !alsoSource.has(ext)) return true
+  if (isConfigFile(base).match || SOURCE_LANGUAGE_CONFIG.test(base)) return true
+  return p.split('/').slice(0, -1).some((seg) => MIGRATION_DIRS.has(seg.toLowerCase()))
+}

@@ -16,11 +16,12 @@ export const ReconNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
 export const ReconFlowRefSchema = z.string().regex(/^(?:flow:[0-9a-f]{12}|step:.{1,100})$/)
 
 /**
- * Conditions another contract holds required, which `checks` can never set to `warn`: the four
- * built-ins (ADR-277) and the two proof conditions (formal-proofs.md section 1).
+ * Conditions another contract holds required, which `checks` can never set to `warn`: the
+ * built-ins (ADR-277) and the two proof conditions (formal-proofs.md section 1). `tests` takes
+ * either level and neither does anything: Recon runs no repository's own tests (ADR-348).
  */
 export const RECON_UNWARNABLE_CONDITIONS: readonly string[] = [
-  ...GateConditionNameSchema.options,
+  ...GateConditionNameSchema.options.filter((n) => n !== 'tests'),
   'proven-policies',
   'stated-conditions',
 ]

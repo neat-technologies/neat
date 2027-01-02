@@ -18,7 +18,7 @@ import {
 import { extractFromDirectory } from '../src/extract.js'
 import { makeGraph } from '../src/graph.js'
 import { gateFromCheckouts } from '../src/pr-verdict.js'
-import { monorepoGlobs } from '../src/sandbox/test-scope.js'
+import { monorepoGlobs } from '../src/sandbox/package-files.js'
 import { parseReconSuite } from '../src/sandbox/recon-suite.js'
 import { coverageNote, configureScanGuard, scanCoverage } from '../src/extract/scan-guard.js'
 

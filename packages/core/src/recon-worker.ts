@@ -573,7 +573,6 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       NEAT_TELEMETRY: '0',
       NEAT_GATE_PROGRESS: '1',
       NEAT_GATE_DEADLINE: String(gateDeadline),
-      NEAT_GATE_SCOPE: dispatch.scope === 'full' ? 'full' : 'blast-radius',
       // A relaxation is taken only from a known base, and never when the dispatch says otherwise (rule 5).
       NEAT_GATE_SUITE_FROM: dispatch.baseCommit && dispatch.suiteFrom === undefined ? 'base' : 'none',
     }

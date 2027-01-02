@@ -4,7 +4,7 @@ description: How a Recon run on a pull request picks the flows in the change's b
 governs:
   - "packages/core/src/recon-selection.ts"
   - "packages/core/test/recon-selection*.test.ts"
-adr: [ADR-291, ADR-277, ADR-263, ADR-140]
+adr: [ADR-291, ADR-277, ADR-263, ADR-140, ADR-348]
 enforcement: [review]
 ---
 
@@ -18,7 +18,7 @@ On a pull request a Recon run walks only the flows the change can affect. On a m
 - soundness is shown empirically first;
 - a flow with no footprint always runs.
 
-The code is `packages/core/src/recon-selection.ts`, in the queries layer, a pure function. It doesn't exist yet; this contract comes first.
+The code is `packages/core/src/recon-selection.ts`, in the queries layer, a pure function. It is built and tested, and **no run calls it yet**: section 8 is what wires it in.
 
 ## What already exists
 
@@ -96,6 +96,25 @@ So one hop would have skipped the flow the change breaks, and the forward footpr
 
 ## 7. Not built
 
-- The selection function.
+- Section 8: no run uses the selection.
 - The replay.
 - The Lean property.
+
+## 8. The change steers the run (ADR-348)
+
+Not built yet. It comes as its own pull request, after the removal of the tests check.
+
+On a pull request the reach of the change decides what the real-app checks do first, on base and on head. Nothing here adds a walker: the radius and the fallbacks are sections 1 and 2.
+
+- **What can be reached.** `selectFlows` already answers for anything with a method and a path. The run gives it every route and page `routes` and `ui` would open, one flow each, beside the recorded journeys (`uiSelectionFlows`) and the accepted flows.
+- **The order.**
+  1. Every route, page and journey the change can reach.
+  2. A safety net for what the graph can't see: the home page, every journey the repository wrote or accepted itself (cases, steps, recordings), and up to five more routes, the ones production calls most when NEAT has its traces, else the first by path.
+  3. Nothing else. What was left out is counted and named in the detail, as not opened for this change. It is never counted as passing.
+- **The reach is unknown.** On any fallback of section 2 (a config, a dependency, a shared file NEAT couldn't link) the run opens everything, as it does today, and the detail says why in plain words.
+- **A change that can't reach the app.** When every changed path is documentation, the run is the safety net alone. Documentation is a README, a CHANGELOG, a LICENSE, or a Markdown or text file in a top-level `docs` folder, when no extracted file refers to it and the folder isn't itself a service. Any other Markdown may be a page the app serves, and falls back to everything. This narrows section 2, where documentation ran everything.
+- **A regression** is what worked on base and doesn't on head. What base already got wrong is counted and never blamed on the change (sandbox-qa.md section 5).
+- **It names the changed code that leads there.** The detail of a failing route or page names the changed file and the path from it in the graph: `web/lib/price.ts, used by web/app/cart/page.tsx`. When the radius holds no path, it says that NEAT doesn't know which changed file did it.
+- **Merge, publish and deploy** open everything, as before.
+
+**Before it may leave anything out**, the practice apps show it: a broken change whose break is on a page far from the edited file is still caught, and the time is given with and without the steering. Until then the order may change and nothing is left out.

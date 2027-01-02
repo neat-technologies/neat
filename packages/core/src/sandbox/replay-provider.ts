@@ -1,4 +1,4 @@
-import { providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
+import { type AppAnswer, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { GateUnknownReason } from '@neat.is/types'
 import { bootFailureReason, type AppRequest, type BootFailure } from './app.js'
 import { sendToSide, withWhy } from './compose-run.js'
@@ -127,11 +127,15 @@ export function sandboxReplayProvider(options: SandboxReplayOptions = {}): GateC
           .filter((r) => r.baseStatus !== r.headStatus)
         const noun = requests.length === 1 ? 'request' : 'requests'
         if (changed.length === 0) {
-          return result('judged', `replayed ${requests.length} recorded ${noun} in the sandbox, head answered each as base did`, {
+          const answers = requests.flatMap((r, i): AppAnswer[] => {
+            const status = headAnswers[i]?.status ?? null
+            return status === null || status >= 500 || status === 404 ? [] : [{ ran: status < 300, method: r.method, path: r.path.split(/[?#]/)[0]! }]
+          })
+          return { ...result('judged', `replayed ${requests.length} recorded ${noun} in the sandbox, head answered each as base did`, {
             replayed: requests.length,
             changed: [],
             outcome: 'passed',
-          })
+          }), answers }
         }
         return result('fail', `head answered ${changed.length} of ${requests.length} recorded ${noun} with a different status than base`, {
           replayed: requests.length,
