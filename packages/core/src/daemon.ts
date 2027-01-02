@@ -24,6 +24,7 @@
  *  - Auto-restart on crash. PID file is the supervisor handoff.
  */
 
+import { graphChangeLine, graphHoldings, isQuiet, trackGraphChanges } from './graph-changes.js'
 import { daemonLocalToken } from './local-token.js'
 import { projectIdentityAtRoot } from './project-resolve.js'
 import {
@@ -741,6 +742,13 @@ async function bootstrapProject(
   // A daemon is starting on this graph file, so a marker left by the last one no longer holds (final-save.ts).
   if (finalSaveMarkerEnabled()) await clearFinalSaveMarker(outPath).catch(() => {})
   await loadGraphFromDisk(graph, outPath, { agentSessions: sessionRecordingEnabled() })
+  // What the graph holds as loaded, and from here on what each moment adds and removes, as counts (#2742).
+  console.log(graphChangeLine(entry.name, 'after loading', null, graphHoldings(graph)))
+  const changes = trackGraphChanges(graph)
+  const report = (moment: string, always = false): void => {
+    const c = changes.take()
+    if (always || !isQuiet(c)) console.log(graphChangeLine(entry.name, moment, c, graphHoldings(graph)))
+  }
   // #475 — wire graph mutations into the event bus (ADR-051) before extract
   // begins so the initial pass also produces node/edge events, mirroring
   // startWatch. Without this the daemon's SSE stream carries heartbeats and
@@ -765,6 +773,7 @@ async function bootstrapProject(
       source: entry.name,
       errorsPath: paths.errorsPath,
     })
+    report("after the start's reading", true)
     // The policy loop (policy-evaluation.md, Triggers). Its first evaluation is
     // the boot extraction's post-extract trigger, so the slot's violations are on
     // disk before the receiver opens; after that it runs on each stale tick, each
@@ -801,7 +810,7 @@ async function bootstrapProject(
     // on a signal — that would end us before `stop()` clears the daemon.json,
     // discovery copy, and pid file. `stop()` flushes this graph one last time
     // as it tears the slot down (see below).
-    const stopPersist = startPersistLoop(graph, outPath, { exitOnSignal: false })
+    const stopPersist = startPersistLoop(graph, outPath, { exitOnSignal: false, afterSave: () => report('at a save') })
     // Keep the STALE provenance state maintained on the shipped daemon path,
     // the same way `neat watch` does. Once OBSERVED traffic quiets, this loop
     // ticks markStaleEdges so edges past their threshold decay to STALE and the
@@ -903,7 +912,8 @@ async function bootstrapProject(
         console.warn(`neatd: repo-sync "${repo}" failed for project "${entry.name}" — ${err.message}`),
       // A repo-sync pass announces its extraction under no project name, so the
       // findings loop and the policy loop are told here that the graph may have moved.
-      onExtracted: () => {
+      onExtracted: (repo) => {
+        report(`after the sync of ${repo}`, true)
         findings.schedule()
         policyLoop.schedule()
       },

@@ -805,6 +805,8 @@ export interface PersistLoopOptions {
   // interval and unhooks cleanly on teardown, but the daemon decides when the
   // process exits.
   exitOnSignal?: boolean
+  /** Called after each periodic save that wrote the snapshot (#2742). Never throws into the loop. */
+  afterSave?: () => void
 }
 
 // Periodic save + (optionally) a best-effort save-and-exit on SIGTERM/SIGINT.
@@ -855,6 +857,11 @@ export function startPersistLoop(
           if (await upToDate()) return
         }
         await saveGraphToDisk(graph, outPath)
+        try {
+          opts.afterSave?.()
+        } catch {
+          // A report that fails never stops the saves.
+        }
       } finally {
         done()
       }
