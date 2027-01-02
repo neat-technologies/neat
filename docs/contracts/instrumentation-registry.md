@@ -14,7 +14,7 @@ enforcement: [lint, review]
 
 ## 1. Schema is flat-map + nested versions (Option C)
 
-The dataset is a flat map keyed by library name. Each entry holds a `versions` array; each version entry carries a semver `range`, a `coverage` value, and `notes`. When `coverage` is `first-party` or `third-party`, the entry must also carry `instrumentation_package`, `package_version`, and `registration`.
+The dataset is a flat map keyed by library name. Each entry holds a `versions` array; each version entry carries a semver `range`, a `coverage` value, and `notes`. When `coverage` is `first-party` or `third-party`, the entry must also carry `instrumentation_package`, `package_version`, and `registration`. It may carry `package_version_exact`: one exact release, checked against the npm registry when it is added, that lies inside `package_version`. It is the only version NEAT ever installs; an entry without it is listed and looked up but never installed.
 
 ```json
 {

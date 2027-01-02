@@ -1,0 +1,13 @@
+diff --git a/packages/db/src/index.ts b/packages/db/src/index.ts
+index 7306169..23c55bf 100644
+--- a/packages/db/src/index.ts
++++ b/packages/db/src/index.ts
+@@ -22,7 +22,7 @@ export async function listLoans(): Promise<Loan[]> {
+ 
+ export async function createLoan(loan: LoanRequest): Promise<number> {
+   const { rows } = await db().query<{ id: number }>(
+-    `INSERT INTO loans (tool_id, borrower) VALUES ($1, $2) RETURNING id`,
++    `INSERT INTO loans (tool_id, borrower, due_at) VALUES ($1, $2, now() + interval '14 days') RETURNING id`,
+     [loan.toolId, loan.borrower],
+   )
+   return rows[0]!.id
