@@ -131,7 +131,7 @@ describe('a launcher given by path', () => {
 
   it('a path launcher already wrapped from its directory is left alone', () => {
     const raw = 'FROM python:3.12\nCMD ["/opt/venv/bin/opentelemetry-instrument", "/opt/venv/bin/gunicorn", "app:app"]\n'
-    expect(planDockerfileStartPath('D', raw)).toEqual({ edits: [], unplaced: [] })
+    expect(planDockerfileStartPath('D', raw)).toEqual({ edits: [], unplaced: [], carried: 1 })
   })
 })
 
@@ -281,7 +281,7 @@ describe('Makefile start path', () => {
   it('lists a run target that is not trivial', () => {
     expect(planMakefileStartPath('M', 'run:\n\t$(PY) -m uvicorn app:app\n').unplaced[0]!.reason).toMatch(/make variables/)
     expect(planMakefileStartPath('M', 'run:\n\tpip install -e .\n\tuvicorn app:app\n').unplaced[0]!.reason).toMatch(/single command/)
-    expect(planMakefileStartPath('M', 'test:\n\tpytest\n')).toEqual({ edits: [], unplaced: [] })
+    expect(planMakefileStartPath('M', 'test:\n\tpytest\n')).toEqual({ edits: [], unplaced: [], carried: 0 })
   })
 })
 

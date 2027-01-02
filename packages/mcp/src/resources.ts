@@ -21,6 +21,7 @@ import type {
   ReadResourceResult,
 } from '@modelcontextprotocol/sdk/types.js'
 import type { ErrorEvent, GraphEdge, GraphNode, PolicyViolation } from '@neat.is/types'
+import { newestFirst } from '@neat.is/core/incidents-render'
 import { HttpError, type HttpClient } from './client.js'
 
 interface EdgesResponse {
@@ -182,16 +183,14 @@ export async function readRecentIncidentsResource(
   const body = await client.get<{ count: number; total: number; events: ErrorEvent[] }>(
     `${corePrefix(project)}/incidents`,
   )
-  const events = body.events
-  // ndjson order is append-time = oldest first. Reverse so most-recent leads.
-  const ordered = [...events].reverse().slice(0, limit)
+  const ordered = newestFirst(body.events).slice(0, limit)
   return {
     contents: [
       {
         uri: INCIDENTS_URI,
         mimeType: NODE_RESOURCE_MIME,
         text: JSON.stringify(
-          { count: ordered.length, total: events.length, events: ordered },
+          { count: ordered.length, total: body.total, events: ordered },
           null,
           2,
         ),
@@ -336,10 +335,9 @@ export function registerResources(
       const incidents = await pollClient.get<{ count: number; total: number; events: ErrorEvent[] }>(
         `${corePrefix(project)}/incidents`,
       )
-      const events = incidents.events
       const next = {
         total: incidents.total,
-        lastId: events.at(-1)?.id,
+        lastId: newestFirst(incidents.events)[0]?.id,
       }
       if (incidentsChanged(lastIncidents, next)) {
         await server.server.sendResourceUpdated({ uri: INCIDENTS_URI }).catch(() => {})

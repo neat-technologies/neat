@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { convertToNeatJson } from '../src/sandbox/neat-json-convert.js'
-import { brokenNeatJsonNote, brokenSettingsDetail, keepsNeatJson, NEAT_JSON_MAX_BYTES, neatJsonState, settingsSourceNotes } from '../src/sandbox/neat-json-read.js'
+import { brokenNeatJsonNote, brokenSettingsDetail, keepsNeatJson, NEAT_JSON_MAX_BYTES, neatJsonState, settingsSourceNotes, unknownSettingsNote } from '../src/sandbox/neat-json-read.js'
 import { sayAlways } from '../src/gate-cli.js'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../src/gate-providers.js'
 import { readQaConfig } from '../src/sandbox/qa-config.js'
@@ -206,8 +206,18 @@ describe('reading settings through neat.json', () => {
     expect(reason).toMatch(/^neat\.json: (app|steps): /)
     expect(reason).not.toContain(envKey)
     expect(reason).not.toContain('X-Secret-Header-Name')
-    const unknownKey = await neatJsonState(await repo({ 'neat.json': JSON.stringify({ myOwnKeyName: 1 }) }))
-    expect(unknownKey).toEqual({ state: 'broken', reason: 'neat.json: (top level): unknown key' })
+  })
+
+  it('reads the rest of a neat.json with a top-level key it does not know, and says the key on every run', async () => {
+    const dir = await repo({ 'neat.json': JSON.stringify({ fromANewerNeat: { x: 'sk_live_x' }, app: { port: 3000 } }) })
+    expect(await neatJsonState(dir)).toEqual({ state: 'ok', value: { app: { port: 3000 } }, unknownKeys: ['"fromANewerNeat"'] })
+    expect(await readQaConfig(dir)).toMatchObject({ ok: true, config: { app: { port: 3000 } } })
+    expect(await unknownSettingsNote(dir, 'head')).toBe(`in this pull request, neat.json has a key this version of NEAT doesn't know, left out: "fromANewerNeat"`)
+    expect(await brokenNeatJsonNote(dir, 'head')).toBeUndefined()
+    expect(await brokenSettingsDetail(await repo({ 'neat.json': '{"version":1}' }), dir)).toBeUndefined()
+    // A name that could carry markup or a mention is not repeated.
+    const odd = await repo({ 'neat.json': JSON.stringify({ '](http://x) @someone': 1, a: 1, b: 1, c: 1, d: 1, e: 1 }) })
+    expect(await unknownSettingsNote(odd, 'base')).toBe(`on the base branch, neat.json has keys this version of NEAT doesn't know, left out: one whose name is not plain text, "a", "b", "c", "d" and 1 more`)
   })
 
   it('reports a neat.json over the size cap as broken without parsing it', async () => {
