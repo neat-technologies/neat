@@ -2,6 +2,7 @@
 // instead of fetch() directly so tests can swap in a stub implementation
 // without monkey-patching globals.
 
+import { localTokenFor } from '@neat.is/core/project-resolve'
 import { liveDaemons, PROJECT_FIX } from './base-url.js'
 
 export interface HttpClient {
@@ -118,9 +119,11 @@ export function createHttpClient(
 ): HttpClient {
   const root = baseUrl.replace(/\/$/, '')
   const deadline = resolveTimeoutMs(timeoutMs)
+  // With no operator token, a loopback daemon gets the local token (core local-token.ts).
+  const bearer = bearerToken && bearerToken.length > 0 ? bearerToken : localTokenFor(root)
   const authHeader: Record<string, string> = {
     'x-neat-client': clientTag,
-    ...(bearerToken && bearerToken.length > 0 ? { authorization: `Bearer ${bearerToken}` } : {}),
+    ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
   }
   return {
     async get<T>(path: string): Promise<T> {

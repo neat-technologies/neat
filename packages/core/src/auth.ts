@@ -8,9 +8,10 @@
  *     token is set, the daemon refuses to bind on any non-loopback address.
  *     Loopback-only without a token stays unauthenticated (laptop dev path).
  *
- *   - `mountBearerAuth(app, opts)` — Fastify `preHandler` that requires
+ *   - `mountBearerAuth(app, opts)` — Fastify `onRequest` hook that requires
  *     `Authorization: Bearer <token>` on every request other than the
- *     unauthenticated health/readiness probes. Constant-time comparison.
+ *     unauthenticated health/readiness probes. Constant-time comparison. It
+ *     runs before the body is read, unzipped or parsed.
  *
  * The same shape covers both the REST host and the OTLP receivers; the OTLP
  * side passes a different token (`NEAT_OTEL_TOKEN ?? NEAT_AUTH_TOKEN`) so the
@@ -115,6 +116,9 @@ export function previousTokenBuffer(
 // and keeps the bearer requirement.
 const PUBLIC_READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS'])
 
+// A probe is a read with no body. Any other method on a probe's path is checked like the rest.
+const PROBE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD'])
+
 // Probes that always stay open. `/health` is dual-mounted under
 // `/projects/:project/` too (registerRoutes mounts it both unprefixed and
 // inside the `/projects/:project` plugin scope) — that's the one project-
@@ -154,9 +158,16 @@ function isBearerDelegated(req: FastifyRequest): boolean {
   return config?.bearerDelegated === true
 }
 
-export function mountBearerAuth(app: FastifyInstance, opts: AuthOptions): void {
-  if (!opts.token || opts.token.length === 0) return
-  if (opts.trustProxy) return
+/** The check `mountBearerAuth` puts on an app: it answers 401 itself, or calls `done`. */
+export type BearerCheck = (req: FastifyRequest, reply: FastifyReply, done: (err?: Error) => void) => void
+
+/**
+ * Returns the check it mounted, or undefined when this app takes requests without a token. The returned check
+ * applies to whatever request it is handed: standing aside for a delegated route is the mounted hook's part.
+ */
+export function mountBearerAuth(app: FastifyInstance, opts: AuthOptions): BearerCheck | undefined {
+  if (!opts.token || opts.token.length === 0) return undefined
+  if (opts.trustProxy) return undefined
 
   const expected = Buffer.from(opts.token, 'utf8')
   const previous = previousTokenBuffer(opts.previous, opts.token)
@@ -167,18 +178,9 @@ export function mountBearerAuth(app: FastifyInstance, opts: AuthOptions): void {
   ])
   const publicRead = opts.publicRead === true
 
-  app.addHook('preHandler', (req: FastifyRequest, reply: FastifyReply, done: (err?: Error) => void) => {
+  const check: BearerCheck = (req, reply, done) => {
     const path = (req.url.split('?')[0] ?? '').replace(/\/+$/, '')
-    if (exactUnauthPaths.has(path) || PROJECT_SCOPED_UNAUTH_PATTERN.test(path)) {
-      done()
-      return
-    }
-
-    // A route that checks a different bearer itself. The OTLP routes served on
-    // the REST listener are gated by the ingest token, not this one, so this
-    // hook stands aside and the receiver behind them decides (ADR-073 §4). The
-    // flag lives on the route, so no path string can claim it by resemblance.
-    if (isBearerDelegated(req)) {
+    if (PROBE_METHODS.has(req.method) && (exactUnauthPaths.has(path) || PROJECT_SCOPED_UNAUTH_PATTERN.test(path))) {
       done()
       return
     }
@@ -206,7 +208,92 @@ export function mountBearerAuth(app: FastifyInstance, opts: AuthOptions): void {
       return
     }
     done()
+  }
+  app.addHook('onRequest', (req: FastifyRequest, reply: FastifyReply, done: (err?: Error) => void) => {
+    // A route that checks a different bearer itself. The OTLP routes served on
+    // the REST listener are gated by the ingest token, not this one, so this
+    // hook stands aside and the receiver's check decides (ADR-073 §4). The
+    // flag lives on the route, so no path string can claim it by resemblance.
+    if (isBearerDelegated(req)) done()
+    else check(req, reply, done)
   })
+  return check
+}
+
+export interface LocalWriteTokenOptions {
+  // The local token (local-token.ts). Undefined: nothing is mounted. `unavailable`:
+  // the daemon couldn't make one, so every change is refused with that reason.
+  token: string | { unavailable: string } | undefined
+  // Refuse every token-less write. Off for one release line, so a client from
+  // before the local token keeps working; NEAT_LOCAL_TOKEN_STRICT=1 turns it on.
+  strict: boolean
+  // Called once per client name for a token-less write let through.
+  onTokenless?: (client: string, method: string, path: string) => void
+}
+
+const WRITE_EXEMPT_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+/**
+ * On a daemon with no NEAT_AUTH_TOKEN (loopback only), require the local token on
+ * every request that can change something: any method but GET, HEAD and OPTIONS.
+ * Routes that check their own bearer (the OTLP routes on the REST listener) stand
+ * aside, as they do for the operator token. A wrong token is always refused. A
+ * missing one is let through, outside strict mode, only for a request with no
+ * Origin and no Sec-Fetch-Site; it is logged once per client name.
+ */
+export function mountLocalWriteToken(app: FastifyInstance, opts: LocalWriteTokenOptions): void {
+  if (opts.token === undefined) return
+  if (typeof opts.token !== 'string') {
+    const reason = opts.token.unavailable
+    app.addHook('onRequest', (req: FastifyRequest, reply: FastifyReply, done: (err?: Error) => void) => {
+      if (WRITE_EXEMPT_METHODS.has(req.method) || isBearerDelegated(req)) {
+        done()
+        return
+      }
+      void reply.code(503).send({ error: 'unavailable', reason })
+    })
+    return
+  }
+  if (opts.token.length === 0) return
+  const expected = Buffer.from(opts.token, 'utf8')
+  const warned = new Set<string>()
+  app.addHook('onRequest', (req: FastifyRequest, reply: FastifyReply, done: (err?: Error) => void) => {
+    if (WRITE_EXEMPT_METHODS.has(req.method) || isBearerDelegated(req)) {
+      done()
+      return
+    }
+    const header = req.headers.authorization
+    if (typeof header === 'string' && header.startsWith('Bearer ')) {
+      const provided = Buffer.from(header.slice('Bearer '.length).trim(), 'utf8')
+      if (provided.length === expected.length && timingSafeEqual(provided, expected)) {
+        done()
+        return
+      }
+      void reply.code(401).send({ error: 'unauthorized' })
+      return
+    }
+    // A browser sends Origin on every POST and Sec-Fetch-Site on every request. Node's own
+    // fetch sends Sec-Fetch-Mode too, so that one says nothing.
+    const browserish = req.headers.origin !== undefined || req.headers['sec-fetch-site'] !== undefined
+    if (opts.strict || browserish) {
+      void reply.code(401).send({
+        error: 'unauthorized',
+        reason: 'this daemon needs its local token for changes; upgrade the neat client that sent this',
+      })
+      return
+    }
+    const ua = req.headers['x-neat-client'] ?? req.headers['user-agent'] ?? 'unknown client'
+    const client = Array.isArray(ua) ? ua[0] ?? 'unknown client' : ua
+    if (!warned.has(client)) {
+      warned.add(client)
+      opts.onTokenless?.(client, req.method, (req.url.split('?')[0] ?? ''))
+    }
+    done()
+  })
+}
+
+export function localTokenStrictFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBoolEnv(env.NEAT_LOCAL_TOKEN_STRICT)
 }
 
 // Read both tokens from the environment in one place so server.ts, daemon.ts,

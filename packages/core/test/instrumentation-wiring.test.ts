@@ -276,14 +276,14 @@ describe('coverage gaps on a wired project', () => {
     expect(res.diagnosis).toBeUndefined()
   })
 
-  it('a gap never sends a project with no hook file to neat extend', async () => {
+  it('a gap never sends a project with no hook file to neat_apply_extension', async () => {
     await write({ 'package.json': node('api', { dependencies: { hono: '^4.0.0' } }), 'server.js': SERVER })
     await init()
     const res = await ask()
     expect(res.engaged).toBe(true)
     expect(res.diagnosis?.reason).toContain('hono')
     expect(res.diagnosis?.fixCommand).toBeUndefined()
-    expect(JSON.stringify(res)).not.toContain('neat extend')
+    expect(JSON.stringify(res)).not.toContain('neat_apply_extension')
   })
 
   it('a library added after init, which a re-run would load, says neat init', async () => {

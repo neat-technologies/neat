@@ -82,7 +82,6 @@ export interface OtelGrpcReceiver {
 export async function startOtelGrpcReceiver(
   opts: BuildOtelGrpcReceiverOptions & { host?: string; port?: number },
 ): Promise<OtelGrpcReceiver> {
-  const server = new grpc.Server()
   const service = loadTraceService()
 
   const requiresAuth = !opts.trustProxy && !!opts.authToken && opts.authToken.length > 0
@@ -91,21 +90,28 @@ export async function startOtelGrpcReceiver(
   const previousHeader = prev ? { token: Buffer.from(`Bearer ${prev.token.toString('utf8')}`, 'utf8'), until: prev.until } : undefined
   const now = opts.now ?? Date.now
 
+  // ADR-073 §4 — same bearer shape as the HTTP receiver, carried in the
+  // `authorization` gRPC metadata header. Constant-time comparison. Checked on
+  // the metadata, before grpc-js reads, unzips or decodes the message: the
+  // handler asks for the message only once this passes the metadata on.
+  const checkBearer: grpc.ServerInterceptor = (_method, call) =>
+    new grpc.ServerInterceptingCall(call, {
+      start: (next) =>
+        next({
+          onReceiveMetadata: (metadata, pass) => {
+            const got = String(metadata.get('authorization')[0] ?? '')
+            if (bearerMatches(Buffer.from(got, 'utf8'), expectedHeader, previousHeader, now())) pass(metadata)
+            else call.sendStatus({ code: grpc.status.UNAUTHENTICATED, details: 'unauthorized' })
+          },
+        }),
+    })
+  const server = new grpc.Server(requiresAuth ? { interceptors: [checkBearer] } : {})
+
   server.addService(service, {
     Export: (
       call: grpc.ServerUnaryCall<GrpcExportRequest, unknown>,
       callback: grpc.sendUnaryData<{ partial_success: object }>,
     ) => {
-      // ADR-073 §4 — same bearer shape as the HTTP receiver, carried in the
-      // `authorization` gRPC metadata header. Constant-time comparison.
-      if (requiresAuth) {
-        const meta = call.metadata.get('authorization')
-        const got = meta.length > 0 ? String(meta[0]) : ''
-        if (!bearerMatches(Buffer.from(got, 'utf8'), expectedHeader, previousHeader, now())) {
-          callback({ code: grpc.status.UNAUTHENTICATED, message: 'unauthorized' })
-          return
-        }
-      }
       void (async () => {
         try {
           let refused = 0

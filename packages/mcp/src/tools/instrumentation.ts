@@ -304,6 +304,17 @@ export async function neatRollbackExtension(
   }
 }
 
+const REMOTE_NOTE = 'This NEAT is reached over HTTP, so nothing was written on its machine. Make these changes in your own checkout and install the packages it lists.'
+const REMOTE_ROLLBACK =
+  "This NEAT is reached over HTTP, so it changes no files on its machine. Remove the package from package.json and its line from the OTel hook in your own checkout, then run your package manager."
+
+// The apply tool over HTTP: the dry run's diff, said plainly to be unapplied.
+export async function diffInsteadOfApply(client: HttpClient, input: DryRunExtensionInput): Promise<ToolResponse> {
+  const preview = await neatDryRunExtension(client, input)
+  if (preview.isError) return preview
+  return { ...preview, content: [{ type: 'text', text: REMOTE_NOTE }, ...preview.content] }
+}
+
 export const instrumentationTools = [
   defineTool({
     name: 'neat_list_uninstrumented',
@@ -347,7 +358,11 @@ export const instrumentationTools = [
         ),
       project: projectField,
     },
-    build: (ctx) => async (input) => neatApplyExtension(ctx.client, { ...input, project: ctx.projectFor(input) }),
+    // Over HTTP the project's files are on the server, not the caller's machine: return the diff instead.
+    build: (ctx) => async (input) =>
+      ctx.remote
+        ? diffInsteadOfApply(ctx.client, { ...input, project: ctx.projectFor(input) })
+        : neatApplyExtension(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
   defineTool({
     name: 'neat_dry_run_extension',
@@ -374,6 +389,7 @@ export const instrumentationTools = [
       library: z.string().describe('The library whose instrumentation should be rolled back'),
       project: projectField,
     },
-    build: (ctx) => async (input) => neatRollbackExtension(ctx.client, { ...input, project: ctx.projectFor(input) }),
+    build: (ctx) => async (input) =>
+      ctx.remote ? formatErrorResponse(REMOTE_ROLLBACK) : neatRollbackExtension(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
 ]

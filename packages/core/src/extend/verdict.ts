@@ -15,7 +15,7 @@ export interface InstrumentationVerdict {
 }
 
 interface Gap extends LibraryCoverageResult {
-  // The service has a hook `neat extend` can edit.
+  // The service has a hook neat_apply_extension can edit.
   extendable: boolean
 }
 
@@ -97,8 +97,8 @@ export async function instrumentationVerdict(ctx: ExtendContext): Promise<Instru
       engaged: false,
       diagnosis: {
         reason: `${listed(names(extendable))} isn't in the auto-instrumentation set, so spans from it won't reach the graph.`,
-        fixCommand: 'neat extend',
-        detail: `Not traced yet: ${names(extendable).join(', ')}. Run \`neat extend\` to wire the missing instrumentation.`,
+        fixCommand: 'neat_apply_extension',
+        detail: `Not traced yet: ${names(extendable).join(', ')}. Ask your agent to run neat_apply_extension for each; it applies the instrumentation NEAT's registry lists.`,
       },
       services,
     }
