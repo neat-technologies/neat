@@ -8491,6 +8491,7 @@ A repo tunes NEAT through up to six files today: `.neat/qa.json`, `.neat/recon.y
    - **Amended (2027-01-02, review of neat#2656):**
      - The gate never judges a pull request on `policy.json` when `neat.json` is broken. `proven-policies` is `unknown`, and blocks when the default branch had policies. The old file can hold older rules than `neat.json` did.
      - An unknown top-level key is left out and named, and the rest of the file counts. Before, it broke the whole file, so one setting from a newer NEAT switched an older one's rules off. Keys inside a part stay strict, and a key that looks like `policies`, by its name or by what it holds, still breaks the file. So does a top-level key written twice.
+   - **Amended (orchestrator, 2027-01-02, neat#2715):** decision 3 holds for `policies` on the gate. Before, the gate read the pull request's policies only, so deleting `policy.json` took the check out of the run and the gate passed. Base's policies now always apply to the change, and the result names each one it removes or changes. A project's first policies are checked and named, and don't decide the pull request that adds them. Still open: whether removing a policy also needs a person's approval.
 6. **NEAT moves a repo over.**
    - Both are read for at least two releases: `neat.json` if present, otherwise the old files as today.
    - With both present, `neat.json` wins and every run names the old files as no longer read.
