@@ -340,6 +340,8 @@ export type PolicyStatusRow = z.infer<typeof PolicyStatusRowSchema>
 export const PolicyStatusResponseSchema = z.object({
   evaluatedAt: z.string().datetime(),
   policies: z.array(PolicyStatusRowSchema),
+  // Where the policies came from when neat.json and policy.json are both in play (ADR-333): which was read.
+  notice: z.string().optional(),
 })
 export type PolicyStatusResponse = z.infer<typeof PolicyStatusResponseSchema>
 
@@ -375,5 +377,7 @@ export const PoliciesResponseSchema = z.object({
     errors: z.array(PolicySourceErrorSchema),
     skipped: z.array(PolicySourceErrorSchema),
   }),
+  // Where the policies came from when neat.json and policy.json are both in play (ADR-333): which was read.
+  notice: z.string().optional(),
 })
 export type PoliciesResponse = z.infer<typeof PoliciesResponseSchema>
