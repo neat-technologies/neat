@@ -139,6 +139,50 @@ describe('visitAll and visitWindows', () => {
     expect(shots).toEqual(['/out/web-chromium-000.png', '/out/web-chromium-001.png'])
   })
 
+  it('leaves a page that will not close behind, keeps what it has, and opens the next in a fresh context', async () => {
+    const never = () => new Promise<void>(() => {})
+    const made: string[] = []
+    const guarded: string[] = []
+    const browser = {
+      async newContext() {
+        const id = `context ${made.length + 1}`
+        made.push(id)
+        // The first context's page never closes, and neither does the context.
+        const stuck = made.length === 1
+        const page = () => Object.assign(fakePage({ status: 200 }), { url: () => 'http://app:3000/shop/1', close: stuck ? never : async () => {} })
+        return { route: async () => void guarded.push(id), newPage: async () => page(), close: stuck ? never : async () => {} }
+      },
+    }
+    const plan = { platform: 'web', baseUrl: 'http://app:3000', loadTimeoutMs: 1000, idleTimeoutMs: 500, closeTimeoutMs: 20, pages: [route, route, route], report: { budgetMs: 60_000, deny: [] } }
+    const run = await driver.visitAll(browser, plan, { engine: 'chromium' }, '/out', path.posix.join)
+    expect(run.pages.map((p: { outcome: string }) => p.outcome)).toEqual(['loaded', 'loaded', 'loaded'])
+    // One fresh context, guarded like the first, and not one per page after it.
+    expect(made).toEqual(['context 1', 'context 2'])
+    expect(guarded).toEqual(made)
+    // A judged run's last context may not close either.
+    const judged = { newContext: async () => ({ newPage: async () => fakePage({ status: 200 }), close: never }) }
+    expect((await driver.visitAll(judged, { ...plan, report: undefined }, { engine: 'chromium' }, '/out', path.posix.join)).pages).toHaveLength(3)
+  }, 5000)
+
+  it('says a page kept going back and forth, and only when it did', async () => {
+    const visit = async (trips: string[]) => {
+      let at = ''
+      const main = { url: () => `http://app:3000${at}` }
+      const seen: Handler[] = []
+      const page = Object.assign(fakePage({ status: 200 }), { url: main.url, mainFrame: () => main, close: async () => {}, on: (ev: string, h: Handler) => void (ev === 'framenavigated' && seen.push(h)) })
+      page.waitForLoadState = async () => { for (at of trips) for (const h of seen) h(main) }
+      const browser = { newContext: async () => ({ route: async () => {}, newPage: async () => page, close: async () => {} }) }
+      const plan = { platform: 'web', baseUrl: 'http://app:3000', loadTimeoutMs: 1, idleTimeoutMs: 1, pages: [route], report: { budgetMs: 60_000, deny: [] } }
+      return (await driver.visitAll(browser, plan, { engine: 'chromium' }, '/out', path.posix.join)).pages[0].landed
+    }
+    expect(await visit(['/shop/1', '/b', '/shop/1', '/b', '/shop/1'])).toBe('loop')
+    expect(await visit(['/shop/1', '/b', '/shop/1', '/b', '/shop/1', '/b'])).toBe('loop')
+    expect(await visit(['/shop/1', '/b', '/shop/1', '/b', '/shop/1', '/login'])).toBe('sign-in')
+    // Once there and back, or a page that only changes its own query, isn't a loop.
+    expect(await visit(['/shop/1', '/b', '/shop/1'])).toBeUndefined()
+    expect(await visit(['/shop/1', '/shop/1?a=1', '/shop/1', '/shop/1?a=2', '/shop/1'])).toBeUndefined()
+  })
+
   it('uses the device descriptor for mobile-web and names the device', async () => {
     let contextOpts: Record<string, unknown> = {}
     const browser = { async newContext(o: Record<string, unknown>) { contextOpts = o; return { newPage: async () => fakePage({}), close: async () => {} } } }

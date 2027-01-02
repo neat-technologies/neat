@@ -193,6 +193,12 @@ describe('what ui says', () => {
     expect(r.coverage).toEqual({ note: '5 pages found: 2 opened, 1 broke on head, opened on base (reported, not blocking): /about, 1 needs a value for :id, 1 redirects to sign-in', covered: 2, total: 5 })
   })
 
+  it('says why a page that never settled was not opened', () => {
+    const r = withDeclaredPages(none, [page('/a'), page('/b')], new Map<string, PageOutcome>([['/a', 'opened'], ['/b', 'loop']]), null)
+    expect(r.detail).toContain('2 pages found: 1 opened, 1 kept sending the browser back and forth between two addresses')
+    expect(r.coverage).toMatchObject({ covered: 1, total: 2 })
+  })
+
   it('keeps what broke in a note the control plane takes, however many pages there are', () => {
     const many = Array.from({ length: 90 }, (_, i) => page(`/a-rather-long-section-name/page-number-${i}`))
     const all: PageOutcome[] = ['broke', 'opened', 'sign-in', 'redirect', 'client-error', 'not-html', 'denied', 'past-cap', 'no-time']

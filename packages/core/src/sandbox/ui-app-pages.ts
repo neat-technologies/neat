@@ -28,6 +28,7 @@ export type PageOutcome =
   | 'needs-value'
   | 'sign-in'
   | 'redirect'
+  | 'loop'
   | 'client-error'
   | 'not-html'
   | 'denied'
@@ -125,7 +126,7 @@ export interface PageOpener {
   origin: string
   send(requests: AppRequest[]): Promise<AppResponse[] | null>
   /** Each page's outcome by template; a page left out was out of time. Null when the browser gave no answer. */
-  browse(plan: PageBrowserPlan): Promise<Map<string, 'opened' | 'broke' | 'sign-in' | 'redirect' | 'client-error'> | null>
+  browse(plan: PageBrowserPlan): Promise<Map<string, 'opened' | 'broke' | 'sign-in' | 'redirect' | 'loop' | 'client-error'> | null>
 }
 
 /**
@@ -231,6 +232,7 @@ function sentence(pages: readonly DeclaredPage[], head: ReadonlyMap<string, Page
     ['needs-value', valueWords, valueWords],
     ['sign-in', 'redirects to sign-in', 'redirect to sign-in'],
     ['redirect', 'redirects to another page', 'redirect to another page'],
+    ['loop', 'kept sending the browser back and forth between two addresses', 'kept sending the browser back and forth between two addresses'],
     ['client-error', 'answered 4xx', 'answered 4xx'],
     ['not-html', "isn't HTML", "aren't HTML"],
     ['denied', 'left out as a destructive GET', 'left out as destructive GETs'],
