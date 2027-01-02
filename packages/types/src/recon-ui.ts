@@ -84,7 +84,10 @@ export const UiPageResultSchema = z.object({
   captured: z.boolean(),
   /** The screenshot's file name, when captured: a bare name, never a path. Pairing reads it, never the result's position. */
   shot: z.string().regex(/^[a-z]+(?:-[a-z]+)*-\d{3}\.png$/).optional(),
-  /** A declared page that ended on another path: at sign-in, or elsewhere (neat#2452). Never the path. */
+  /**
+   * Where the page went: `sign-in` when it was sent there at any point while open, judged pages included (neat#2751).
+   * `redirect` is a declared page that ended on another path (neat#2452). Never the path.
+   */
   landed: z.enum(['sign-in', 'redirect']).optional(),
 })
 export type UiPageResult = z.infer<typeof UiPageResultSchema>
