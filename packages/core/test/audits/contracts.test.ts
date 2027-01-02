@@ -7741,7 +7741,14 @@ describe('Publish system contract (ADR-052)', () => {
     const sh = readFileSync(join(REPO_ROOT, 'scripts/publish.sh'), 'utf8')
     const gateAt = sh.indexOf('then practice_gate; fi')
     expect(gateAt).toBeGreaterThan(-1)
-    expect(gateAt).toBeLessThan(sh.indexOf('&& npm publish )'))
+    expect(gateAt).toBeLessThan(sh.indexOf('npm publish "$file"'))
+    // npm gets files, never a folder, which would be built again: the ones compared with what passed (#2681).
+    const publishYml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
+    const compared = publishYml.indexOf('node scripts/same-packages.mjs')
+    expect(compared).toBeGreaterThan(-1)
+    expect(compared).toBeLessThan(publishYml.indexOf('npm publish "$(packed'))
+    expect(publishYml).not.toMatch(/cd "\$pkg_dir" && npm publish/)
+    expect(sh).not.toMatch(/cd "\$pkg_dir" && npm publish/)
     // A skipped job skips every job after it in the caller, so the gate skips its steps instead.
     for (const [name, job] of Object.entries(jobs('practice-gate.yml'))) expect(job.if, name).toBeUndefined()
   })
@@ -7912,7 +7919,7 @@ describe('Publish system contract (ADR-052)', () => {
     }
     expect(job(img, 'manifest')).toMatch(/Container auth smoke/)
     // npm can't take a version back, so the image is checked before npm gets anything (#2514).
-    expect(job(yml, 'publish')).toMatch(/needs:\s*\[image_build, practice_gate\]/)
+    expect(job(yml, 'publish')).toMatch(/needs:\s*\[image_build, practice_gate_choice, practice_gate\]/)
     expect(job(yml, 'image')).toMatch(/needs:\s*publish/)
     expect(job(yml, 'release')).toMatch(/needs:\s*image/)
     expect(job(yml, 'release')).toMatch(/gh release create/)

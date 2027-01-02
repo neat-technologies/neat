@@ -4,7 +4,8 @@
 //
 //   Skip-practice-gate: security release
 //
-// The wording is fixed and has no room for a reason: a tag is public the moment it's pushed, and a
+// That line and the version are then all the tag may hold, so text that only mentions the line, such as
+// release notes, can't set it off. The wording is fixed and has no room for a reason: a tag is public the moment it's pushed, and a
 // reason could describe the hole. Logs the answer and writes `skip` to GITHUB_OUTPUT. A line written any
 // other way stops the release, so a typo is never read as either answer. publish.yml and publish.sh ask it.
 import { execFileSync } from 'node:child_process'
@@ -13,13 +14,14 @@ import { pathToFileURL } from 'node:url'
 
 export const SKIP_LINE = 'Skip-practice-gate: security release'
 
-/** What a ref's message says. `type` is git's: only an annotated tag (`tag`) can skip the gate. */
-export function readSkip(type, message) {
+/** What a ref's message says. `type` is git's: only an annotated tag (`tag`) can skip the gate. `version` is the tag's own name. */
+export function readSkip(type, message, version) {
   if (type !== 'tag') return { skip: false }
   const lines = message.split('\n').filter((l) => /^\s*skip[-_ ]practice[-_ ]gate\b/i.test(l))
   if (lines.length === 0) return { skip: false }
   // The line itself is never repeated in the log: it may say what the fixed wording keeps out.
   if (lines.length > 1 || lines[0].trimEnd() !== SKIP_LINE) return { error: `the tag has a Skip-practice-gate line that isn't exactly "${SKIP_LINE}"` }
+  if (message.split('\n').some((l) => ![version, SKIP_LINE, ''].includes(l.trimEnd()))) return { error: `the tag skips the practice gate and holds more than its version and "${SKIP_LINE}"` }
   return { skip: true }
 }
 
@@ -32,7 +34,8 @@ function main() {
     // actions/checkout can leave an annotated tag as a plain ref to its commit, so it is fetched again.
     git('fetch', '--quiet', '--force', '--depth=1', 'origin', `${ref}:${ref}`)
     const read = (format) => git('for-each-ref', ref, `--format=${format}`).trim()
-    said = readSkip(read('%(objecttype)'), read('%(contents)'))
+    const signature = read('%(contents:signature)')
+    said = readSkip(read('%(objecttype)'), read('%(contents)').replace(signature, ''), ref.slice('refs/tags/'.length))
     who = read('%(taggername) on %(taggerdate:iso-strict)')
   }
   if (said.error) {
