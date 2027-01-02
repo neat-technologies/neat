@@ -47,6 +47,14 @@ describe('visitPage', () => {
     expect(page.calls[2]).toEqual({ op: 'shot', opts: { fullPage: true, animations: 'disabled', caret: 'hide', path: '/out/web-chromium-000.png' } })
   })
 
+  it('still loads and captures a judged page that went to sign-in', async () => {
+    const frame = { url: () => 'http://app:3000/sign-in' }
+    const page = Object.assign(fakePage({ status: 200 }), { mainFrame: () => frame, waitForLoadState: async () => {} })
+    const on = page.on.bind(page)
+    page.on = (ev: string, h: Handler) => (ev === 'framenavigated' ? h(frame) : on(ev, h))
+    expect(await driver.visitPage(page, route, opts)).toEqual({ page: route.page, outcome: 'loaded', statusClass: '2xx', consoleErrors: 0, captured: true, landed: 'sign-in' })
+  })
+
   it('breaks on a 5xx, no answer, a navigation error or an uncaught page error, and takes no screenshot', async () => {
     for (const script of [{ status: 503 }, { status: null }, { throwsOnGoto: true }, { status: 200, pageError: true }]) {
       const page = fakePage(script)
@@ -63,7 +71,7 @@ describe('visitPage', () => {
   })
 
   it('counts a page that went to sign-in as sign-in, even when it is back at its own address', async () => {
-    const visit = async (trips: string[], frame?: object) => {
+    const visit = async (trips: string[], frame?: object, asked = route, more: object = { report: true }) => {
       let at = ''
       const main = { url: () => at }
       const navigated: Handler[] = []
@@ -78,7 +86,7 @@ describe('visitPage', () => {
           }
         },
       })
-      return (await driver.visitPage(page, route, { ...opts, report: true })).landed
+      return (await driver.visitPage(page, asked, { ...opts, ...more })).landed
     }
     expect(await visit(['/shop/1', '/sign-in?redirect_url=/shop/1', '/shop/1'])).toBe('sign-in')
     expect(await visit(['/shop/1', '/sign-in'])).toBe('sign-in')
@@ -88,6 +96,18 @@ describe('visitPage', () => {
     expect(await visit(['/shop/1', '/welcome'])).toBe('redirect')
     // A frame inside the page is not the page.
     expect(await visit(['/shop/1'], { url: () => 'http://app:3000/sign-in' })).toBeUndefined()
+    // A judged page says it in the same field, and only that: where else it ended isn't its to say.
+    expect(await visit(['/shop/1', '/sign-in', '/shop/1'], undefined, route, {})).toBe('sign-in')
+    expect(await visit(['/shop/1', '/welcome'], undefined, route, {})).toBeUndefined()
+    // The sign-in page, asked for itself, and a start page that is one: being there is right.
+    const at = (path: string) => ({ page: { kind: 'route', template: path }, path })
+    for (const more of [{}, { report: true }]) {
+      expect(await visit(['/login'], undefined, at('/login'), more)).toBeUndefined()
+      expect(await visit(['/login', '/login/password'], undefined, at('/login'), more)).toBeUndefined()
+      expect(await visit(['/'], undefined, at('/'), more)).toBeUndefined()
+      // A page with a sign-in word in its path, sent to the real sign-in, was not let in.
+      expect(await visit(['/auth/settings', '/login', '/auth/settings'], undefined, at('/auth/settings'), more)).toBe('sign-in')
+    }
   })
 
   it('never puts a URL, a path or an error message in the result', async () => {

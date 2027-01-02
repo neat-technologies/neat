@@ -67,6 +67,8 @@ export function landedAt(baseUrl, wanted, url) {
   const from = new URL(wanted, baseUrl)
   const home = to.origin === from.origin
   if (home && bare(to.pathname) === bare(from.pathname)) return null
+  // A sign-in page that moves on within itself, `/login` to `/login/password`, is still the page that was asked for.
+  if (home && SIGN_IN.test(from.pathname) && to.pathname.startsWith(`${bare(from.pathname)}/`)) return null
   return SIGN_IN.test(home ? to.pathname : to.hostname + to.pathname) ? 'sign-in' : 'redirect'
 }
 
@@ -155,7 +157,8 @@ export async function visitPage(page, entry, opts) {
   }
   const broke = !navigated || status === null || status >= 500 || threw
   let captured = false
-  const landed = opts.report && !broke ? (wentToSignIn ? 'sign-in' : landedAt(opts.baseUrl, entry.path, page.url())) : null
+  // A judged page says it too: it still loaded and is still compared, but nobody was let in.
+  const landed = broke ? null : wentToSignIn ? 'sign-in' : opts.report ? landedAt(opts.baseUrl, entry.path, page.url()) : null
   if (!broke && !opts.report) {
     try {
       await page.screenshot({ ...SCREENSHOT_OPTIONS, path: opts.shotPath })
