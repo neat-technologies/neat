@@ -5,7 +5,7 @@ governs:
   - "packages/types/src/recon-worker.ts"
   - "packages/core/src/recon-worker.ts"
   - "packages/core/test/recon-worker.test.ts"
-adr: [ADR-282, ADR-313, ADR-325]
+adr: [ADR-282, ADR-313, ADR-325, ADR-349]
 enforcement: [review]
 ---
 
@@ -33,6 +33,10 @@ The worker is core's half of hosted Recon's runner. The control plane's half is 
     - **Never as conditions.** `recon-agent` and `recon-repro` are left out of the callback's conditions, whether or not the gate filed them: the control plane files both from the outcomes and refuses them from the worker (neat-infra `recon-api.md`, "Agent findings").
     - **An older control plane.** The outcomes are dropped last. A terminal callback carrying `findings` that is answered 400 goes through rule 7's fallbacks keeping them, down to the conditions alone with the outcomes, and only then without them: a control plane that dispatches findings takes their outcomes, so a 400 is more likely about something else, and a run that loses them has `recon-repro` filed unknown.
     - **Base's `warn` (neat#2475, neat-infra 769).** When the gate run record's `advisory` list holds `recon-repro`, the terminal callback carries `findingsAdvisory: true` beside `findings`, and never without them. Only base's `.neat/recon.yml` can put it there: the gate resolves the suite, and head can turn a `warn` into `block` but never add one ([`recon-suite.md`](./recon-suite.md) section 5). It is sent only when the dispatch names `baseCommit`: a relaxation is taken only from a known base. It fails closed. With the field absent, anything but `true`, sent without `findings`, or dropped, the control plane files `recon-repro` as required. It is the newest field, so a 400 drops it first and resends the rest whole, and no later fallback carries it. An older control plane that refuses it therefore files `recon-repro` required, as before; an older worker never sends it, so a newer control plane does the same.
+13. **The production list (neat#2626, ADR-349).** When the dispatch carries `production: { url }`, the worker fetches `url` with the run's credential before it runs the gate, under rule 12's limits: the callback's origin only, no redirect, at most 2 MB, and the shape of [`production-comparison.md`](./production-comparison.md) section 1. It writes the answer to a file in its work directory, outside the checkout and readable by the worker only, and adds `--production <file>` to rule 5's fixed arguments.
+    - **When it can't be read.** Any refusal, an unreachable route, another origin, an answer too large or outside the shape: the file says `{ "state": "unreadable" }`, the log says which, and no condition changes. A file that can't be written leaves the flag out.
+    - **What goes back.** The terminal callback carries `productionComparison` (section 4 there): the gate's own evidence when it compared, `no-data` or `unreadable` when the list said so, and nothing when the gate made no comparison. The names of routes are in it, and no call count.
+    - **An older control plane.** It is the newest field, so a 400 drops it first and resends the rest whole, and no later fallback carries it.
 
 ## Why
 
