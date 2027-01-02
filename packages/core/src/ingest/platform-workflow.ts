@@ -35,6 +35,8 @@ export interface PlatformWorkflowSync {
   at: string
   // The environment of the connection that read them. The platform doesn't say which one a workflow is for.
   env?: string
+  // Leave links that name no environment alone: another connection to this account writes them.
+  keepUnlabelled?: boolean
 }
 
 export interface PlatformWorkflowSyncResult {
@@ -82,7 +84,7 @@ export function syncPlatformWorkflows(graph: NeatGraph, input: PlatformWorkflowS
     const via = `connector:${input.platform}` as const
     const unlabelled = observedEdgeId(input.ownerNodeId, id, EdgeType.CONTAINS)
     // The link an earlier read wrote, before the connection had an environment.
-    if (env && graph.hasEdge(unlabelled)) graph.dropEdge(unlabelled)
+    if (env && !input.keepUnlabelled && graph.hasEdge(unlabelled)) graph.dropEdge(unlabelled)
     upsertObservedEdge(graph, EdgeType.CONTAINS, input.ownerNodeId, id, input.at, false, { via, ...(env ? { env } : {}) })
 
     // Dependencies: renew the ones named, drop OBSERVED ones the read no longer names.
@@ -90,7 +92,7 @@ export function syncPlatformWorkflows(graph: NeatGraph, input: PlatformWorkflowS
     for (const edgeId of graph.outboundEdges(id)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.type !== EdgeType.DEPENDS_ON || e.provenance === Provenance.EXTRACTED) continue
-      if (e.env !== undefined && e.env !== env) continue
+      if (e.env !== env && (e.env !== undefined || input.keepUnlabelled)) continue
       if (!wanted.has(e.target) || e.env !== env) graph.dropEdge(edgeId)
     }
     for (const target of wanted) upsertObservedEdge(graph, EdgeType.DEPENDS_ON, id, target, input.at, false, { via, ...(env ? { env } : {}) })

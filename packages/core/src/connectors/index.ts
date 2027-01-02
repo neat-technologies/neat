@@ -293,6 +293,7 @@ export async function runConnectorPoll(
         workflows: signal.workflows.present,
         at: signal.lastObservedIso,
         ...(ctx.env ? { env: ctx.env } : {}),
+        keepUnlabelled: ctx.accountReadUnlabelled?.() === true,
       })
       continue
     }

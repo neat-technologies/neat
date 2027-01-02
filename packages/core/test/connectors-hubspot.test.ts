@@ -576,6 +576,45 @@ describe("a HubSpot workflow's environment (#2747)", () => {
     expect((await ask(graph, 'service:shop')).unlabelled).toBeUndefined()
   })
 
+  it('leaves the links of a connection without an environment on the same account alone (#2755)', async () => {
+    let listed = [
+      { provider: 'hubspot', connectionId: 'con_prod', environment: 'Production', runtimeEnv: 'production', projectRef: PORTAL },
+      { provider: 'hubspot', connectionId: 'con_plain', projectRef: PORTAL },
+    ]
+    const loops = new Map<string, () => Promise<unknown>>()
+    const graph = newGraph()
+    const connect = () =>
+      startHostedConnectors({
+        deps: { cpUrl: 'https://cp.example', projectId: 'prj_1', daemonToken: 'not-real', fetchImpl: (async () => new Response(JSON.stringify(listed))) as unknown as typeof fetch },
+        graph,
+        projectDir: '/repo',
+        project: 'app',
+        startLoop: ((_c, ctx, g, _resolve, options) => {
+          // A fresh reader each time, since one reads an account at most once in a while.
+          loops.set(options!.connectorId!, async () => {
+            const { connector, resolveTarget } = createHubspotConnector(config())
+            await runConnectorPoll(connector, { ...ctx, credentials: { token: TOKEN } }, g, resolveTarget)
+          })
+          return () => {}
+        }) as typeof startConnectorPollLoop,
+      })
+    const links = () => edgesBetween(graph, hubspotPortalNodeId(PORTAL), WELCOME, EdgeType.CONTAINS).concat(edgesBetween(graph, WELCOME, CONTACTS, EdgeType.DEPENDS_ON)).map((e) => `${e.type} ${e.env ?? 'no label'}`).sort()
+    const both = ['CONTAINS no label', 'CONTAINS production', 'DEPENDS_ON no label', 'DEPENDS_ON production']
+    let stop = await connect()
+    await loops.get('hosted:hubspot:con_plain')!()
+    for (const turn of ['con_prod', 'con_plain', 'con_prod']) {
+      await loops.get(`hosted:hubspot:${turn}`)!()
+      expect(links(), `after ${turn}`).toEqual(both)
+    }
+    // Once that connection is gone, its links are the ones left from before.
+    stop()
+    listed = listed.slice(0, 1)
+    stop = await connect()
+    await loops.get('hosted:hubspot:con_prod')!()
+    expect(links()).toEqual(['CONTAINS production', 'DEPENDS_ON production'])
+    stop()
+  })
+
   it('replaces the links it wrote before its connection had an environment', async () => {
     const graph = newGraph()
     await pollAs(graph)
