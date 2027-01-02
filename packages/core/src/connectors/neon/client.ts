@@ -1,6 +1,6 @@
 import { dbJunction } from '../junction.js'
 import { openPostgresClient, readPostgres, type PgClientLike } from '../postgres-read.js'
-import { HIDDEN_STATEMENT_TERM } from '../pg-stat-statements.js'
+import { HIDDEN_STATEMENT_TERM, statementClockColumns } from '../pg-stat-statements.js'
 import type { NeonStatementRow } from './types.js'
 
 export const DEFAULT_NEON_STATEMENT_LIMIT = 500
@@ -31,13 +31,14 @@ export const NEON_STATEMENTS_QUERY = `
     calls,
     (userid = (select oid from pg_roles where rolname = current_user)) as own_login,
     (userid = (select oid from pg_roles where rolname = current_user) and query !~* '\\ypg_stat_statements\\y') as own_app,
-    false as hidden_count
+    false as hidden_count,
+    ${statementClockColumns('app')}
   from app
   where query ~* '^\\s*(select|insert|update|delete)\\y'
   order by calls desc
   limit $1)
   union all
-  (select null, null, count(*), false, false, true from app where ${HIDDEN_STATEMENT_TERM})
+  (select null, null, count(*), false, false, true, ${statementClockColumns(null)} from app where ${HIDDEN_STATEMENT_TERM})
 `
 
 export type NeonPgClientLike = PgClientLike

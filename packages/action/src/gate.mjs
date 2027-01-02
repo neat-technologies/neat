@@ -30,14 +30,27 @@ const CONDITION_LABEL = {
 /**
  * The workflow's test-job result, mapped to what the gate's `--tests` flag takes.
  * `success` is a green suite; `failure` is a red one. Anything else (a cancelled
- * or skipped job, or no value) maps to '' (omit the flag), which leaves the tests
- * condition `unknown` and fails the gate closed when it blocks.
+ * or skipped job, or no value) maps to '' (omit the flag). See `holdForTests`.
  */
 export function mapTestsResult(raw) {
   const v = String(raw || '').trim().toLowerCase()
   if (v === 'success' || v === 'pass' || v === 'passed') return 'pass'
   if (v === 'failure' || v === 'fail' || v === 'failed') return 'fail'
   return ''
+}
+
+/**
+ * The verdict, held when the workflow wired a test job whose result is neither green nor red (cancelled,
+ * skipped). An engine from ADR-348 on leaves `tests` out of a verdict it was given no outcome for, so the
+ * action says it here: a test job that gave no answer never reads as a pass. An older engine lists `tests`
+ * as unknown itself. With no `tests-result` at all, the verdict stands.
+ */
+export function holdForTests(verdict, raw) {
+  const given = String(raw || '').trim().toLowerCase()
+  if (!verdict || !Array.isArray(verdict.conditions) || given === '' || mapTestsResult(given) !== '') return verdict
+  if (verdict.conditions.some((c) => c.name === 'tests')) return verdict
+  const why = given === 'cancelled' || given === 'skipped' ? `the test job was ${given}` : 'the test job gave no result'
+  return { ...verdict, passed: false, conditions: [...verdict.conditions, { name: 'tests', status: 'unknown', detail: why }] }
 }
 
 /**
@@ -94,14 +107,18 @@ export function renderGate(verdict, mode) {
  *
  * - The check concludes `success` only on a verdict that passed. A verdict that did not pass, or
  *   none at all, is `failure` when the gate blocks (`fail`) and `neutral` when it only reports.
- * - Merge on pass enables auto-merge only on a verdict that passed, and disables it otherwise, so a
- *   later commit that fails can't merge on an earlier enable. With merge-on-pass off it does nothing.
+ * - Merge on pass enables auto-merge only on a verdict that passed and lists the tests as passed, and
+ *   disables it otherwise, so a later commit that fails can't merge on an earlier enable. The gate alone
+ *   read the code and ran nothing, so without the workflow's own green tests it never merges. With
+ *   merge-on-pass off it does nothing.
  */
 // The conditions that count toward `passed`: those the verdict doesn't list in `advisory`.
 const blocking = (verdict) => {
   const advisory = new Set(Array.isArray(verdict.advisory) ? verdict.advisory : [])
   return verdict.conditions.filter((c) => !advisory.has(c.name))
 }
+
+const testsPassed = (verdict) => verdict.conditions.some((c) => c.name === 'tests' && c.status === 'pass')
 
 export function gateOutcome(verdict, mode, mergeOnPass) {
   const rendered = renderGate(verdict, mode)
@@ -115,6 +132,6 @@ export function gateOutcome(verdict, mode, mergeOnPass) {
         : 'Passed'
       : `Did not pass: ${blocking(verdict).filter((c) => c.status !== 'pass').length} condition(s) not passing`
   const summary = rendered.body.replace(GATE_MARKER, '').trim()
-  const merge = mergeOnPass !== 'auto' ? 'none' : passed ? 'enable' : 'disable'
+  const merge = mergeOnPass !== 'auto' ? 'none' : passed && testsPassed(verdict) ? 'enable' : 'disable'
   return { rendered, conclusion, title, summary, merge }
 }

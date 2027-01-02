@@ -302,6 +302,13 @@ describe('gate runs in the feed', () => {
     expect(buildFeed({ gateRunsPath }, { limit: 10 }).items.map((i) => i.id)).toEqual(page.items.map((i) => i.id))
   })
 
+  it('says what nothing tested ahead of a pass (ADR-347)', async () => {
+    const gateRunsPath = path.join(dir, 'gate-runs.ndjson')
+    const verdict = { conditions: [{ name: 'routes', status: 'pass', detail: 'x', coverage: { note: 'y', untested: "1 write wasn't tested: POST /loans" } }], findings: [], passed: true }
+    await writeFile(gateRunsPath, run('2026-11-30T10:00:00.000Z', true, { verdict }) + '\n')
+    expect(buildFeed({ gateRunsPath }, { limit: 10 }).items[0]!.summary).toBe("1 write wasn't tested: POST /loans. The rest of the gate passed")
+  })
+
   it('reports gate runs unavailable when a row is not a gate run', async () => {
     const gateRunsPath = path.join(dir, 'gate-runs.ndjson')
     await writeFile(gateRunsPath, JSON.stringify({ not: 'a run' }) + '\n')
