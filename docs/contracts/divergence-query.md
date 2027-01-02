@@ -173,6 +173,7 @@ What a service uses is read from its own manifest (`ServiceNode.dependencies`, p
 
 - **A database.** `missing-extracted` on a `DatabaseNode` is not reported when the service has a client for that engine and the code gives no address for that engine. Which package is a client of which engine is data: `dataClients` and the driver `pairs` in `compat.json`. A Prisma schema, Drizzle config or Knex config that names the engine counts the same way.
 - **More than one.** The code explains one database of an engine, not two. Once a service has reached a second address of that engine in the same environment, `missing-extracted` is reported on every one of them, with `cannotTell: true` and a reason that lists the addresses and says that NEAT can't tell which one the code means. A read replica and a pooled address of the same database look like a second one, and the reason says so. No reader words such a finding as missing from the code.
+  - Each environment the address was reached in is checked. One that is alone in staging and the second in production is reported, for production.
   - An address reached before and quiet now (STALE) counts: a service that moved to the wrong database has one of each.
   - Two addresses a provider gives the same customer, such as its direct and its pooled one (`tenantHosts` in `compat.json`), are one. Evidence that names no environment counts in every one.
   - The same holds for a provider's customer addresses, when the code names none.
