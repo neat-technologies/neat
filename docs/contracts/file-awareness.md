@@ -70,6 +70,12 @@ Ingest joins the runtime path against the service root, resolving `dist/...js` t
 
 The running service is recorded on the file as `runtimeServices`, and gets an OBSERVED `CONTAINS` to it marked `ran: true`. Traversals follow that link from the service into what the code did: observed dependencies, root cause, and blast radius back to the service. An owner lookup skips it, so the file stays the package's. Coverage credits runtime evidence from such a file to the services that ran it, not to the package, so a package entry reads observed only when a process of its own reports ([`service-coverage.md`](./service-coverage.md)).
 
+**Each service shows only its own runs of a shared file.** Several services can run the same file, so an OBSERVED edge that leaves it names the service that ran it, `ranBy`, and its id carries that service ([`provenance.md`](./provenance.md)). Two services running one file hold two edges with their own counts and errors, even to the same database. The package that owns the file needs no name on its edges: one without `ranBy` is its own.
+- **Asked about a service,** every answer that reads what it does at runtime (observed dependencies, node context, root cause, expand, dependencies, relate, blast radius, coverage) leaves out another service's runs. What the code declares applies to every service that runs it.
+- **Asked about the file,** the answer shows every service's runs.
+- **Walking back to callers,** an edge leads only to the service that made it: a service that ran the file is in a database's blast radius when its own run reached that database, or when the code declares the connection. The owning package is always reached, since its file is.
+- **What calls or imports the shared file** belongs to the file and its package, not to a service that only ran it.
+
 On main, the raw dist path is kept on the FileNode as `originalPath`, not as a `code.original_filepath` attribute (`packages/core/src/ingest/call-site.ts:341`, `packages/types/src/nodes.ts:346`).
 
 A NEAT-emitted span without `code.*` is a capture-mechanism bug; ingest surfaces it via a loud audit for diagnostic.
