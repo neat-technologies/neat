@@ -75,6 +75,17 @@ describe('POST /connectors/:id/poll uses the running connector', () => {
     // The next read finds nothing new: the manual poll moved the same baseline.
     const again = await app.inject({ method: 'POST', url: '/connectors/db/poll' })
     expect(again.json()).toMatchObject({ outcome: 'ok', signalsLastPoll: 0 })
+    // It says why it counted nothing, as a note, and the connector stays healthy (#2637).
+    expect(again.json().note).toMatch(/^no statement ran since the last read/)
+    expect(again.json().status.state).toBe('healthy')
+  })
+
+  it('a poll that left a warning reads as warning, not healthy (#2637)', async () => {
+    const { recordConnectorPoll } = await import('../src/connectors/status.js')
+    recordConnectorPoll('w', { outcome: 'ok', at: new Date().toISOString(), signalsLastPoll: 0, warning: "connected, but pg_stat_statements has no statement from the app" })
+    expect(getConnectorStatus('w').state).toBe('warning')
+    recordConnectorPoll('w', { outcome: 'ok', at: new Date().toISOString(), signalsLastPoll: 3 })
+    expect(getConnectorStatus('w').state).toBe('healthy')
   })
 
   it('gives up with a clear message when a background poll is stuck, and never reads after giving up', async () => {

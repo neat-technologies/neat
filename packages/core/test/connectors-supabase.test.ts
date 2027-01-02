@@ -206,13 +206,13 @@ describe('Supabase connector — pg_stat_statements mapping and delta diffing (d
     expect(profiles?.columns?.slice().sort()).toEqual(['id', 'user_id'])
   })
 
-  it('treats a decreased calls count as a counter reset, establishing a fresh baseline rather than a negative delta', () => {
+  it('treats a decreased calls count as an entry that restarted since the last read: all its calls are new, never a negative delta (#2637)', () => {
     const baselines = new Map<string, StatementBaseline>([['1234567890123456789', { calls: 100 }]])
     const signals = diffPgStatStatementsToSignals(STATEMENT_ROWS, baselines, '2026-07-03T10:00:00.000Z')
 
-    // calls (42) < prior baseline (100) — pg_stat_statements_reset() or a
-    // restart, not 42 fewer calls than before.
-    expect(signals.find((s) => s.targetName === 'orders')).toBeUndefined()
+    // calls (42) < prior baseline (100): pg_stat_statements_reset() or a restart since the last read, which had 100,
+    // so the 42 all ran after it.
+    expect(signals.find((s) => s.targetName === 'orders')?.callCount).toBe(42)
     expect(baselines.get('1234567890123456789')).toEqual({ calls: 42 })
   })
 

@@ -165,7 +165,7 @@ describe('neat codex --apply', () => {
       // The shared directive leads with the npx-compatible ask command.
       expect(agentsRaw).toMatch(/Let NEAT investigate before you search files/)
       expect(agentsRaw).toMatch(/npx neat\.is ask/)
-      expect(agentsRaw).toMatch(/semantic_search/)
+      expect(agentsRaw).toMatch(/`query`/)
     })
   })
 

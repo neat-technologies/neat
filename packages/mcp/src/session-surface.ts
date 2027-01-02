@@ -11,7 +11,7 @@
 // tool schema stays flat as the surface grows: tools added into an opt-in family
 // (one not in DEFAULT_FAMILIES) do not inflate the default session.
 
-import type { MCPToolName } from '@neat.is/types'
+import type { MCPToolName, QueryOpName } from '@neat.is/types'
 
 // The /neat extend and hosted connector groups, kept as named exports because
 // other call sites and tests refer to them directly.
@@ -35,19 +35,8 @@ export const TOOL_GROUPS = {
 // to the manifest must be placed in a family here.
 export const TOOL_FAMILIES = {
   investigation: ['get_root_cause', 'get_incident_history', 'get_incident_card', 'investigate'],
-  navigation: [
-    'ask',
-    'get_blast_radius',
-    'get_dependencies',
-    'get_observed_dependencies',
-    'expand',
-    'relate',
-    'semantic_search',
-    'list_nodes',
-    'get_graph_diff',
-    'get_recent_stale_edges',
-    'get_divergences',
-  ],
+  // A question in plain words, and an exact read by op (tools/query.ts), which took over fourteen reads.
+  navigation: ['ask', 'query'],
   // One policy tool (ADR-297 decision 8): check_policies also reads the authored set.
   policy: ['check_policies'],
   security: ['get_reachable_cves', 'is_reachable', 'scan_diff', 'security_fix_plan'],
@@ -59,17 +48,38 @@ export const TOOL_FAMILIES = {
   recon: ['recon_run', 'recon_status', 'recon_suite_get', 'recon_suite_propose', 'recon_suite_configure', 'recon_evidence', 'recon_cases_propose', 'recon_explore_start', 'recon_explore_http', 'recon_explore_end'],
   // Opt-in operational reads (#1694): left out of DEFAULT_FAMILIES, so an agent
   // opts in with NEAT_MCP_TOOLS=...,ops (or =all) and the default surface stays flat.
-  ops: ['get_logs', 'get_changes', 'graph_trust', 'get_incident_lead', 'get_edges', 'connector_health'],
+  ops: ['get_logs', 'get_incident_lead', 'connector_health'],
   // Opt-in agent-session tools (ADR-287): read which sessions touched a file, and
   // submit this agent's own session. Left out of DEFAULT_FAMILIES like `ops`, so a
   // session that records (NEAT_RECORD_SESSIONS) opts the tools in with
   // NEAT_MCP_TOOLS=...,sessions (or =all) and the default surface stays flat.
-  sessions: ['get_file_sessions', 'submit_session'],
+  sessions: ['submit_session'],
   extend: TOOL_GROUPS.extend,
   connectors: TOOL_GROUPS.connectors,
 } as const satisfies Record<string, readonly MCPToolName[]>
 
 type Family = keyof typeof TOOL_FAMILIES
+
+// `query` is listed in `navigation`, but its ops keep the family their old tool had, so a session that names
+// `ops` or `sessions` still reads what it read before `query` existed, and no more. `query` is listed whenever
+// one of these families is on, and answers only the ops of the families that are. query-tool.test.ts checks
+// this map against the ops each family file defines.
+export const QUERY_OP_FAMILIES = {
+  dependencies: 'navigation',
+  dependents: 'navigation',
+  observed: 'navigation',
+  step: 'navigation',
+  path: 'navigation',
+  search: 'navigation',
+  diff: 'navigation',
+  nodes: 'navigation',
+  stale: 'navigation',
+  divergences: 'navigation',
+  edges: 'ops',
+  changes: 'ops',
+  health: 'ops',
+  sessions: 'sessions',
+} as const satisfies Record<QueryOpName, Family>
 
 // Families a session exposes when NEAT_MCP_TOOLS is unset. A family in TOOL_FAMILIES
 // but left out of here is opt-in: its tools are hidden by default and ride only
@@ -139,13 +149,7 @@ function namesExtend(raw: string | undefined): boolean {
   return value.split(',').some((s) => s.trim() === 'extend')
 }
 
-/**
- * The tools this session leaves out. NEAT_MCP_TOOLS selects the families to
- * expose (unset keeps every tool, `core` drops the extend and connector groups,
- * a comma-list exposes exactly the named families); every tool outside the
- * selected families is hidden.
- */
-export function hiddenTools(env: Env = process.env, opts: { remote?: boolean } = {}): ReadonlySet<MCPToolName> {
+function sessionFamilies(env: Env, opts: { remote?: boolean }): readonly Family[] {
   // `legacy` only lists old tool names (tool-aliases.ts, neat#2630). It never changes which tools are on, so it
   // is taken out before anything else reads the value: `legacy` alone reads as unset, `all,legacy` as `all`.
   const tools = withoutLegacy(env.NEAT_MCP_TOOLS)
@@ -154,11 +158,29 @@ export function hiddenTools(env: Env = process.env, opts: { remote?: boolean } =
   // that falls back to the default set never brings them in. Read after `legacy` is
   // taken out, so `all,legacy` counts as `all`.
   const selected = selectedFamilies(tools, env)
-  const families = opts.remote && !namesExtend(tools) ? selected.filter((f) => f !== 'extend') : selected
+  return opts.remote && !namesExtend(tools) ? selected.filter((f) => f !== 'extend') : selected
+}
+
+/** The `query` ops this session answers: those whose family it has on (QUERY_OP_FAMILIES). */
+export function queryOpsOn(env: Env = process.env, opts: { remote?: boolean } = {}): ReadonlySet<QueryOpName> {
+  const families = new Set(sessionFamilies(env, opts))
+  return new Set((Object.keys(QUERY_OP_FAMILIES) as QueryOpName[]).filter((op) => families.has(QUERY_OP_FAMILIES[op])))
+}
+
+/**
+ * The tools this session leaves out. NEAT_MCP_TOOLS selects the families to
+ * expose (unset keeps every tool, `core` drops the extend and connector groups,
+ * a comma-list exposes exactly the named families); every tool outside the
+ * selected families is hidden.
+ */
+export function hiddenTools(env: Env = process.env, opts: { remote?: boolean } = {}): ReadonlySet<MCPToolName> {
+  const families = sessionFamilies(env, opts)
   const shown = new Set<MCPToolName>()
   for (const family of families) {
     for (const tool of TOOL_FAMILIES[family]) shown.add(tool)
   }
+  // `query` rides with any family that has an op in it.
+  if (queryOpsOn(env, opts).size > 0) shown.add('query')
   const hidden = new Set<MCPToolName>()
   for (const tools of Object.values(TOOL_FAMILIES)) {
     for (const tool of tools) if (!shown.has(tool)) hidden.add(tool)

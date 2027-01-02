@@ -4,10 +4,10 @@
 // "A hosted project's policy set", #2230) and policy.ts's loader shares the spec read.
 
 import { createHash } from 'node:crypto'
-import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { PolicyFileSchema, type Policy } from '@neat.is/types'
 import { leavesRepository, notReadText } from './copy-links.js'
+import { readPolicyText } from './policy-text.js'
 import { loadOpenApiSpec, normalizeSpecPath, type OpenApiSpec, type OpenApiSpecError } from './openapi.js'
 
 /** The specs a set of policies name, as read: the ones that loaded, and what failed. */
@@ -60,11 +60,11 @@ export async function readDirectoryPolicySources(root: string): Promise<Director
   if (await leavesRepository(root, path.join(root, 'policy.json'))) return { status: 'invalid', error: notReadText('policy.json') }
   let raw: string
   try {
-    raw = await fs.readFile(path.join(root, 'policy.json'), 'utf8')
+    // A valid neat.json at the root holds the policies instead (ADR-333, policy-text.ts).
+    const text = await readPolicyText(path.join(root, 'policy.json'))
+    if (text === null) return { status: 'loaded', policies: [], hash: '', specs: new Map(), errors: [], skipped: [] }
+    raw = text
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { status: 'loaded', policies: [], hash: '', specs: new Map(), errors: [], skipped: [] }
-    }
     return { status: 'invalid', error: `policy.json could not be read: ${scrub((err as Error).message)}` }
   }
   let policies: Policy[]

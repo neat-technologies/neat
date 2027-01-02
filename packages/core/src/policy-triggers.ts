@@ -21,7 +21,8 @@
  * stamps `observedAt`, so the result would be the same.
  */
 
-import { promises as fs, unwatchFile, watchFile, type Stats } from 'node:fs'
+import { neatJsonBeside, readPolicySource as readPolicyFileSource } from './policy-text.js'
+import { unwatchFile, watchFile, type Stats } from 'node:fs'
 import path from 'node:path'
 import type { Policy } from '@neat.is/types'
 import { PolicyFileSchema } from '@neat.is/types'
@@ -101,19 +102,23 @@ export interface PolicyTriggersHandle {
   stop: () => void
 }
 
-async function readPolicySource(policyPath: string): Promise<{ raw: string | null; state: PolicySourceState }> {
+async function readPolicySource(policyPath: string): Promise<{ raw: string | null; state: PolicySourceState; notice?: string; keepLast?: boolean }> {
   let raw: string
+  let notice: string | undefined
   try {
-    raw = await fs.readFile(policyPath, 'utf8')
+    // A valid neat.json beside it holds the policies instead (ADR-333, policy-text.ts).
+    const source = await readPolicyFileSource(policyPath)
+    // neat.json broke with no policy.json beside it: the caller keeps the policies it last read.
+    if (source.unreadable) return { raw: null, state: { status: 'invalid', error: source.unreadable }, keepLast: true }
+    notice = source.notice
+    if (source.text === null) return { raw: null, state: { status: 'loaded', policies: [] }, ...(notice ? { notice } : {}) }
+    raw = source.text
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { raw: null, state: { status: 'loaded', policies: [] } }
-    }
     return { raw: null, state: { status: 'invalid', error: `${policyPath} could not be read: ${(err as Error).message}` } }
   }
   try {
     const file = PolicyFileSchema.parse(JSON.parse(raw) as unknown)
-    return { raw, state: { status: 'loaded', policies: file.policies } }
+    return { raw, state: { status: 'loaded', policies: file.policies }, ...(notice ? { notice } : {}) }
   } catch (err) {
     return { raw, state: { status: 'invalid', error: `${policyPath} failed to parse: ${(err as Error).message}` } }
   }
@@ -137,6 +142,8 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
   // any spec error, so a spec that changes, appears or goes missing is a change too.
   let fingerprint: string | null = null
   let loadedOnce = false
+  // What the loop last said while keeping its policies over an unreadable neat.json, so it says it once per change.
+  let keptNotice: string | null = null
   // Bumped each time the policies in force change.
   let generation = 0
   // `${mutations}:${generation}` of the last evaluation that completed.
@@ -173,6 +180,17 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
     const policyPath = input.policyPath
     const read = await readPolicySource(policyPath)
     if (stopped) return
+    // A running loop keeps the policies it last read when neat.json breaks with nothing to fall back to: rules don't
+    // disappear because of a typo. A fresh start has none to keep, so the source is invalid and nothing passes.
+    if (read.keepLast && loadedOnce && state.status === 'loaded') {
+      const kept = `${read.state.status === 'invalid' ? read.state.error : 'the policies could not be read'}; the policies last read stay in force until it's fixed`
+      if (kept !== keptNotice) {
+        keptNotice = kept
+        fail(new Error(kept))
+      }
+      return
+    }
+    keptNotice = null
     let next = read.state
     // The OpenAPI specs the policies name, read from beside policy.json (ADR-297).
     // A spec that can't be read is reported; its rule raises nothing until it can
@@ -188,7 +206,10 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
       specPart += `\0${JSON.stringify(specErrors)}`
     }
     if (next.status === 'loaded') watchNamedSpecs(next.policies)
-    adopt(next, `${read.raw ?? '\0absent'}${specPart}`, specErrors)
+    // Which of neat.json and policy.json was read, when both are in play (ADR-333): said with the load, and again
+    // whenever it changes.
+    const said = read.notice ? [read.notice] : []
+    adopt(next, `${read.raw ?? '\0absent'}${specPart}\0${read.notice ?? ''}`, [...said, ...specErrors])
   }
 
   const evaluate = async (): Promise<void> => {
@@ -316,6 +337,8 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
     // By mtime, so a file that does not exist yet is picked up when it appears.
     const watcher = watchFile(input.policyPath, { interval: pollMs, persistent: false }, onStat)
     watcher.unref?.()
+    // neat.json beside it can hold the policies (ADR-333), so a change there reloads them too.
+    watchFile(neatJsonBeside(input.policyPath), { interval: pollMs, persistent: false }, onStat).unref?.()
     watching = true
   }
 
@@ -335,6 +358,7 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
       cancel()
       if (watching && input.policyPath) {
         unwatchFile(input.policyPath, onStat)
+        unwatchFile(neatJsonBeside(input.policyPath), onStat)
         watching = false
       }
       for (const [f, listener] of specWatches) unwatchFile(f, listener)

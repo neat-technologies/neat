@@ -63,6 +63,7 @@ import {
   rollbackExtension,
   type ExtendContext,
 } from './extend/index.js'
+import { instrumentationVerdict } from './extend/verdict.js'
 import { computeDivergences } from './divergences.js'
 import { sessionsTouchingFile, filesTouchedBySession } from './sessions/query.js'
 import { ingestSubmittedSession } from './sessions/submit.js'
@@ -143,6 +144,7 @@ import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './co
 import { listHostedConnectorStatus } from './connectors/hosted.js'
 import { pollRunningConnector, runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
+import { newestFirst } from './incidents-render.js'
 import { otlpLimits } from './otlp-limits.js'
 import { buildRegistration } from './connectors/registry.js'
 
@@ -1127,7 +1129,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       Number.isFinite(limit) && limit > 0
         ? Math.min(limit, INCIDENT_LIST_MAX_LIMIT)
         : INCIDENT_LIST_DEFAULT_LIMIT
-    const sliced = events.slice(0, safeLimit)
+    // Newest first before the cut, so what `omitted` counts is always older. The ledger
+    // is in write order, so it is reversed first: of two with one timestamp, the later
+    // write leads.
+    const sliced = newestFirst([...events].reverse()).slice(0, safeLimit)
     const omitted = total - sliced.length
     return { count: sliced.length, total, events: sliced, ...(omitted > 0 ? { omitted } : {}) }
   })
@@ -1285,7 +1290,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
           })
         }
         if (tick.outcome === 'error') return reply.code(502).send({ id, outcome: 'error', error: tick.error, status: getConnectorStatus(id) })
-        return { id, outcome: 'ok', signalsLastPoll: tick.signalCount, status: getConnectorStatus(id) }
+        return { id, outcome: 'ok', signalsLastPoll: tick.signalCount, ...(tick.note ? { note: tick.note } : {}), status: getConnectorStatus(id) }
       }
       const built = buildRegistration(entry, proj.graph, process.env)
       if (!built.ok) {
@@ -1360,9 +1365,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         ? Math.min(limit, INCIDENT_LIST_MAX_LIMIT)
         : INCIDENT_LIST_DEFAULT_LIMIT
     // Newest first — "recent ErrorEvents filtered to a node" per the REST contract.
-    const recent = [...filtered]
-      .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
-      .slice(0, safeLimit)
+    const recent = newestFirst([...filtered].reverse()).slice(0, safeLimit)
     const omitted = total - recent.length
     return {
       count: recent.length,
@@ -2409,7 +2412,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       // A ledger that can't be read leaves the proof column out; the evaluation still stands.
       latest = null
     }
-    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest, sources.origins)
+    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest, sources.origins, sources.notice)
   })
 
   // Soft guardrail read path (ADR-108 / policies-soft-guardrail.md). Returns
@@ -2553,72 +2556,15 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
   })
 
-  // GET /instrumentation — the instrumentation honesty probe (#823).
-  //
-  // The hosted overlay reads the daemon
-  // ROOT `/instrumentation` to pick Mode A (instrumentation wired, idle — run
-  // your app) vs Mode B (didn't engage — here's the one fix) and to pull the
-  // specific Mode B diagnosis. This fuses the static hook state
-  // (describeProjectInstrumentation: hook files + installed OTel deps) with the
-  // registry-driven coverage gaps (listUninstrumented) and answers the overlay's
-  // contract shape: `{ engaged, diagnosis? }`.
-  //
-  // Honesty (web-completeness #26): never a fabricated cause. Wired with nothing
-  // diagnosably missing → `engaged: true` (Mode A). Can't tell — no scan path or
-  // an unreadable package.json → `engaged: null` (neutral; the overlay stays
-  // Mode A rather than wrongly accusing a healthy idle setup). Only a real, named
-  // gap yields `engaged: false` with a diagnosis. Dual-mounted via registerRoutes
-  // like every route (ADR-026), so the web proxy's root-path hit resolves.
+  // GET /instrumentation: whether tracking is in, service by service, and the
+  // one fix when it isn't (rest-api.md, #823, #2663). Never a fabricated cause:
+  // what the files can't show is `null`. Dual-mounted via registerRoutes like
+  // every route (ADR-026), so the web proxy's root-path hit resolves.
   scope.get<{ Params: { project?: string } }>('/instrumentation', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    if (!proj.scanPath) {
-      // No scan path configured — we genuinely can't diagnose. Neutral.
-      return { engaged: null }
-    }
-    try {
-      const extendCtx = extendContext({ ...proj, scanPath: proj.scanPath })
-      const state = await describeProjectInstrumentation(extendCtx)
-      const uninstrumented = await listUninstrumented(extendCtx)
-
-      // Not wired at all: NEAT never wrote an OTel init hook for this project.
-      if (state.hookFiles.length === 0) {
-        return {
-          engaged: false,
-          diagnosis: {
-            reason:
-              "No instrumented entry point found — NEAT hasn't written an OTel init hook for this project.",
-            fixCommand: 'neat init',
-            detail:
-              'Run `neat init` so NEAT writes the instrumentation hook next to your entry point, then run your app.',
-          },
-        }
-      }
-
-      // Wired, but a library on the hot path isn't in the auto-instrumentation
-      // set — its spans won't reach the graph until it's extended.
-      if (uninstrumented.length > 0) {
-        const names = uninstrumented.map((u) => u.library)
-        const more = names.length > 1 ? ` (and ${names.length - 1} more)` : ''
-        return {
-          engaged: false,
-          diagnosis: {
-            reason: `\`${names[0]}\`${more} isn't in the auto-instrumentation set, so spans from it won't reach the graph.`,
-            fixCommand: 'neat_apply_extension',
-            detail: `Uninstrumented on your hot path: ${names.join(', ')}. Ask your agent to run neat_apply_extension for each; it applies the instrumentation NEAT's registry lists.`,
-          },
-        }
-      }
-
-      // Hook files present and no known coverage gaps: the static picture is
-      // healthy. Whether traffic has actually flowed is an OBSERVED question the
-      // graph answers — from here the honest read is "wired, waiting to engage."
-      return { engaged: true }
-    } catch {
-      // Unreadable package.json / other read error — we can't tell. Neutral,
-      // never a fabricated cause.
-      return { engaged: null }
-    }
+    if (!proj.scanPath) return { engaged: null }
+    return instrumentationVerdict(extendContext({ ...proj, scanPath: proj.scanPath }))
   })
 
   scope.post<{

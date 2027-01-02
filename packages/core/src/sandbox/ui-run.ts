@@ -18,6 +18,8 @@ import {
 } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { gateDeadlineFromEnv } from '../gate-progress.js'
+import { databaseBeside } from './database-beside.js'
+import { readSeededDatabase } from './seeded-postgres.js'
 import { bootFailureReason, DRIVER_IMAGE, withSandboxedApp, type AppResponse, type BootedApp } from './app.js'
 import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { copyBuildContext } from './context.js'
@@ -392,7 +394,9 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
       return { side: { runs: electronRuns }, shotsDir, planned: electronPlanned, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
     }
   }
-  const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }, async (app): Promise<SideRun> => {
+  // Beside the app when base's suite asks for a seeded one (sandbox-qa.md section 10).
+  const beside = databaseBeside(await readSeededDatabase(ctx.baseDir), dir)
+  const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir, ...(beside ? { beforeStart: beside.beforeStart } : {}) }, async (app): Promise<SideRun> => {
     // Base visits head's pages, so the two sides compare like for like.
     const planned: Partial<Record<UiPlatform, number>> = { ...electronPlanned }
     const pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>> = { ...(pagesFrom?.pagesByPlatform ?? {}) }
@@ -448,7 +452,7 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
   })
   if (!ran.ok) {
     await removeShotsDir(shotsDir)
-    return { side: { reason: bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}` }, shotsDir: null, planned: pagesFrom?.planned ?? {}, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
+    return { side: { reason: beside?.failed() ? 'test-data-unavailable' : bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}` }, shotsDir: null, planned: pagesFrom?.planned ?? {}, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
   }
   return ran.value
 }

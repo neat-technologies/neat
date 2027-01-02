@@ -254,7 +254,7 @@ async function holdProofs(
   const budget = Math.floor(budgetMs)
   const capped = given?.timeoutMs === undefined || budget < given.timeoutMs
   const prove: ProveOptions = { ...given, timeoutMs: Math.max(1, Math.min(given?.timeoutMs ?? budget, budget)) }
-  const providers = await formalGateProviders({ headDir, headConditions: hasConditions ? { file: conditionsFile } : null, prove })
+  const providers = await formalGateProviders({ headDir, baseDir: ctx.baseDir, headConditions: hasConditions ? { file: conditionsFile } : null, prove })
   if (providers.length === 0) return { evaluated: [], notes: [] }
   if (budget <= 0) return { evaluated: proverUnavailable(providers, PROVER_LATE), notes: [] }
 
