@@ -60,8 +60,9 @@ function matchUsed(routes: readonly ProductionRoute[], graph: NeatGraph): { used
   for (const r of routes) {
     const method = r.method === 'HEAD' ? 'GET' : r.method
     const fits = declared.filter((d) => (d.method === method || d.method === 'ALL' || method === 'ALL') && same(d.pathTemplate, r.pathTemplate))
-    // A service the code names otherwise: only when one service declares the route.
-    const mine = services.has(r.service) ? fits.filter((d) => d.service === r.service) : new Set(fits.map((d) => d.service)).size === 1 ? fits : []
+    // A name only the traces use may be this service's, when it alone declares the route. A name some code of the
+    // project uses is that service's, in this repository or another, and its `/health` is not this one's.
+    const mine = services.has(r.service) || !r.seenOnly ? fits.filter((d) => d.service === r.service) : new Set(fits.map((d) => d.service)).size === 1 ? fits : []
     // The route of that method before a handler for every method, and an API route before a page.
     const at = mine.sort((a, b) => Number(a.method === 'ALL') - Number(b.method === 'ALL') || Number(a.page) - Number(b.page))[0]
     if (!at) {

@@ -18,6 +18,7 @@ interface Use {
   calls?: number
   provenance?: string
   page?: true
+  seenOnly?: true
 }
 
 function graphOf(uses: Record<string, Use>): NeatGraph {
@@ -26,7 +27,7 @@ function graphOf(uses: Record<string, Use>): NeatGraph {
   for (const [key, u] of Object.entries(uses)) {
     const [method, pathTemplate] = key.split(' ') as [string, string]
     const id = `route:shop:${key}`
-    g.addNode(id, { id, type: NodeType.RouteNode, name: key, service: 'shop', method, pathTemplate, declaredBy: 'code', ...(u.page ? { page: true } : {}) } as never)
+    g.addNode(id, { id, type: NodeType.RouteNode, name: key, service: 'shop', method, pathTemplate, declaredBy: 'code', ...(u.page ? { page: true } : {}), discoveredVia: u.seenOnly ? 'otel' : 'merged' } as never)
     const edge = { id: `edge:${id}:${u.env ?? ''}`, source: 'service:shop', target: id, type: 'CONTAINS', provenance: u.provenance ?? Provenance.OBSERVED, confidence: 1, callCount: u.calls ?? 1, lastObserved: ago(u.hours), firstObserved: ago(u.first ?? u.hours), ...(u.env === undefined ? {} : { env: u.env }) }
     g.addEdgeWithKey(edge.id, edge.source, edge.target, edge as unknown as GraphEdge)
   }
@@ -64,6 +65,11 @@ describe('the routes production used', () => {
     ['a last use 31 days ago', { 'GET /orders': { env: 'production', hours: 24 * 31, provenance: Provenance.STALE } }, 'quiet'],
   ])('has no list with %s', (_name, uses, reason) => {
     expect(productionRoutes(graphOf(uses), 'production', NOW)).toEqual({ state: 'none', reason, readAt: ago(0) })
+  })
+
+  it('says which routes no code declares', () => {
+    const r = productionRoutes(graphOf({ 'GET /orders': { env: 'production', hours: 1, calls: 2 }, 'GET /hooks': { env: 'production', hours: 1, seenOnly: true } }), 'production', NOW)
+    expect(r.state === 'routes' && r.routes.map((x) => x.seenOnly)).toEqual([undefined, true])
   })
 
   it('takes the environment the project names', () => {

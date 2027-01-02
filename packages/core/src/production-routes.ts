@@ -45,6 +45,7 @@ export function productionRoutes(graph: NeatGraph, productionEnv: string, now: n
       method,
       pathTemplate: route.pathTemplate,
       ...(isPageRoute(route) ? { page: true as const } : {}),
+      ...(route.discoveredVia === 'otel' ? { seenOnly: true as const } : {}),
       calls: (seen?.calls ?? 0) + (e.callCount ?? 0),
       lastSeenAt: seen && seen.lastSeenAt > lastSeenAt ? seen.lastSeenAt : lastSeenAt,
     })

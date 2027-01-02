@@ -22,6 +22,8 @@ export const ProductionRouteSchema = z.object({
   method,
   pathTemplate: template,
   page: z.literal(true).optional(),
+  /** No code of the project declares it, so `service` is only the name its traces use. */
+  seenOnly: z.literal(true).optional(),
   calls: count,
   lastSeenAt: time,
 })

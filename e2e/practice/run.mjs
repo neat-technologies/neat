@@ -163,7 +163,7 @@ function production() {
   if (outcome(checks) !== 'PASS') return checks
   const { change: which, route, others } = spec.neat.production
   const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString()
-  const entry = (r) => ({ service: 'the-name-production-uses', calls: 12, lastSeenAt: ago(2), ...r })
+  const entry = (r) => ({ service: 'the-name-production-uses', seenOnly: true, calls: 12, lastSeenAt: ago(2), ...r })
   for (const used of [true, false]) {
     const log = `production-${used ? 'used' : 'unused'}`
     const file = path.join(OUT, `${log}.json`)

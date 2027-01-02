@@ -174,9 +174,15 @@ describe('a route the change keeps', () => {
 describe('what counts as the same route', () => {
   it('takes a service name only production knows when one service declares the route, and never guesses between two', async () => {
     const two: Routes = [['GET', '/orders', 'shop'], ['GET', '/health', 'shop'], ['GET', '/health', 'admin']]
-    const r = await run(list([use('GET', '/orders', { service: 'shop-prod' }), use('GET', '/health', { service: 'shop-prod' }), use('GET', '/gone-long-ago')]), { routes: two, serves: up }, { routes: two, serves: up })
+    const r = await run(list([use('GET', '/orders', { service: 'shop-prod', seenOnly: true }), use('GET', '/health', { service: 'shop-prod', seenOnly: true }), use('GET', '/gone-long-ago')]), { routes: two, serves: up }, { routes: two, serves: up })
     expect(r.evidence).toMatchObject({ used: 1, working: 1, notMatched: 2 })
     expect(JSON.stringify(r.evidence)).not.toContain('gone-long-ago')
+  })
+
+  it("never takes another repository's route for this one's", async () => {
+    const r = await run(list([use('GET', '/health', { service: 'billing' }), use('GET', '/orders')]), { routes: SHOP, serves: up }, without('/health'))
+    expect(r.condition).toMatchObject({ status: 'pass' })
+    expect(r.evidence).toMatchObject({ used: 1, notMatched: 1, removed: 0, removedUnused: 1 })
   })
 
   it('reads a HEAD as the GET it stands for, and a method of a handler for every method', async () => {
