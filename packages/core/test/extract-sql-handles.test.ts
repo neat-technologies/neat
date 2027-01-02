@@ -89,6 +89,31 @@ describe('SQL run through a handle a helper passes to a callback', () => {
     expect(about(graph)).toEqual([])
   })
 
+  // The handler is given the helper, and only its type says what the callback gets.
+  const typed = (type: string, imports = '') => ({ 'apps/shop/server.ts': `${imports}export const handler = (inTenant: ${type}) => inTenant((tx) => tx\`SELECT id FROM orders\`)\n` })
+  const TYPES = "import type { InTenant } from './types'\n"
+  const ALIAS = "import type { TransactionSql } from 'postgres'\nexport type InTenant = <T>(work: (tx: TransactionSql) => Promise<T>) => Promise<T>\n"
+  it.each<[string, Record<string, string>]>([
+    ['in the same service', { ...typed('InTenant', TYPES), 'apps/shop/types.ts': ALIAS }],
+    ['through another package', { ...typed('InTenant', "import type { InTenant } from '@acme/db'\n"), 'packages/db/src/index.ts': "export type { InTenant } from './tenant'\n", 'packages/db/src/tenant.ts': ALIAS }],
+    ['through export *', { ...typed('InTenant', "import { type InTenant } from '@acme/db'\n"), 'packages/db/src/index.ts': "export * from './tenant'\n", 'packages/db/src/tenant.ts': ALIAS }],
+    ['in two steps, with the client as a namespace', { ...typed('InTenant', TYPES), 'apps/shop/types.ts': "import type postgres from 'postgres'\ntype Work = (tx: postgres.TransactionSql<{}>) => unknown\nexport type InTenant = (work: Work) => unknown\n" }],
+  ])('reads a helper passed in as a parameter by its type, %s', async (_what, changes) => {
+    const graph = await graphOf(changes)
+    expect(named(graph)).toEqual([SERVER])
+    expect(about(graph)).toEqual([])
+  })
+  it.each<[string, Record<string, string>]>([
+    ['it has no type', { 'apps/shop/server.ts': 'export const handler = (inTenant) => inTenant((tx) => tx`SELECT id FROM orders`)\n' }],
+    ['its callback takes a type of the service', { ...typed('InTenant', TYPES), 'apps/shop/types.ts': "export type InTenant = (work: (tx: Gql) => unknown) => unknown\ntype Gql = (text: TemplateStringsArray) => string\n" }],
+    ['its type is another package\'s', { ...typed('InTenant', TYPES), 'apps/shop/types.ts': "import type { Gql } from 'graphql-tag'\nexport type InTenant = (work: (tx: Gql) => unknown) => unknown\n" }],
+    ['it hides the helper the file imports', { 'apps/shop/server.ts': "import { withTenant } from '@acme/db'\nexport const handler = (withTenant) => withTenant('1', (tx) => tx`SELECT id FROM orders`)\n" }],
+  ])('keeps the warning when a helper is passed in and %s', async (_what, changes) => {
+    const graph = await graphOf(changes)
+    expect(named(graph)).toEqual([])
+    expect(about(graph)).toEqual(['missing-extracted service:shop'])
+  })
+
   const helper = (body: string) => ({ 'packages/db/src/tenant.ts': `import postgres from 'postgres'\nconst sql = postgres('')\n${body}\n` })
   it.each<[string, Record<string, string>]>([
     ['the helper passes something else', helper("export const withTenant = (id, work) => sql.begin(() => work(id))")],

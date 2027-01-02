@@ -104,6 +104,7 @@ export function formatDivergenceLine(d: Divergence): string {
       return `⚠ divergence [missing-observed] ${d.source} → ${d.target} declared, never observed in production`
     case 'missing-extracted':
       if (d.column) {
+        if (d.cannotTell) return `⚠ divergence [missing-extracted] production uses ${tableLabel(d)}.${d.column}: can't tell whether the code does`
         return `⚠ divergence [missing-extracted] production writes ${tableLabel(d)}.${d.column} — not declared in code`
       }
       if (d.cannotTell) return `⚠ divergence [missing-extracted] production ${d.source} → ${d.target}: can't tell whether the code means this one`

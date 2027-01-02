@@ -287,6 +287,11 @@
                                   "_array": "_string"
                                 }
                               },
+                              "columnsUnread": {
+                                "_optional": {
+                                  "_literal": true
+                                }
+                              },
                               "confirmsOnly": {
                                 "_optional": "_boolean"
                               },
@@ -323,8 +328,18 @@
                               "method": {
                                 "_optional": "_string"
                               },
+                              "namedColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
+                              },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "perhapsReachedFrom": {
                                 "_optional": {
@@ -719,6 +734,11 @@
                                   "_array": "_string"
                                 }
                               },
+                              "columnsUnread": {
+                                "_optional": {
+                                  "_literal": true
+                                }
+                              },
                               "confirmsOnly": {
                                 "_optional": "_boolean"
                               },
@@ -755,8 +775,18 @@
                               "method": {
                                 "_optional": "_string"
                               },
+                              "namedColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
+                              },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "perhapsReachedFrom": {
                                 "_optional": {
@@ -1192,6 +1222,11 @@
                                   "_array": "_string"
                                 }
                               },
+                              "columnsUnread": {
+                                "_optional": {
+                                  "_literal": true
+                                }
+                              },
                               "confirmsOnly": {
                                 "_optional": "_boolean"
                               },
@@ -1228,8 +1263,18 @@
                               "method": {
                                 "_optional": "_string"
                               },
+                              "namedColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
+                              },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "perhapsReachedFrom": {
                                 "_optional": {
@@ -1685,6 +1730,11 @@
                                 "_array": "_string"
                               }
                             },
+                            "columnsUnread": {
+                              "_optional": {
+                                "_literal": true
+                              }
+                            },
                             "confirmsOnly": {
                               "_optional": "_boolean"
                             },
@@ -1721,8 +1771,18 @@
                             "method": {
                               "_optional": "_string"
                             },
+                            "namedColumns": {
+                              "_optional": {
+                                "_array": "_string"
+                              }
+                            },
                             "pathTemplate": {
                               "_optional": "_string"
+                            },
+                            "perhapsColumns": {
+                              "_optional": {
+                                "_array": "_string"
+                              }
                             },
                             "perhapsReachedFrom": {
                               "_optional": {
@@ -2285,6 +2345,11 @@
                                   "_array": "_string"
                                 }
                               },
+                              "columnsUnread": {
+                                "_optional": {
+                                  "_literal": true
+                                }
+                              },
                               "confirmsOnly": {
                                 "_optional": "_boolean"
                               },
@@ -2321,8 +2386,18 @@
                               "method": {
                                 "_optional": "_string"
                               },
+                              "namedColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
+                              },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "perhapsReachedFrom": {
                                 "_optional": {
@@ -3117,6 +3192,11 @@
                             "_array": "_string"
                           }
                         },
+                        "columnsUnread": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
                         "confirmsOnly": {
                           "_optional": "_boolean"
                         },
@@ -3153,8 +3233,18 @@
                         "method": {
                           "_optional": "_string"
                         },
+                        "namedColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
+                        },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "perhapsReachedFrom": {
                           "_optional": {
@@ -3549,6 +3639,11 @@
                             "_array": "_string"
                           }
                         },
+                        "columnsUnread": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
                         "confirmsOnly": {
                           "_optional": "_boolean"
                         },
@@ -3585,8 +3680,18 @@
                         "method": {
                           "_optional": "_string"
                         },
+                        "namedColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
+                        },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "perhapsReachedFrom": {
                           "_optional": {
@@ -4022,6 +4127,11 @@
                             "_array": "_string"
                           }
                         },
+                        "columnsUnread": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
                         "confirmsOnly": {
                           "_optional": "_boolean"
                         },
@@ -4058,8 +4168,18 @@
                         "method": {
                           "_optional": "_string"
                         },
+                        "namedColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
+                        },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "perhapsReachedFrom": {
                           "_optional": {
@@ -4515,6 +4635,11 @@
                           "_array": "_string"
                         }
                       },
+                      "columnsUnread": {
+                        "_optional": {
+                          "_literal": true
+                        }
+                      },
                       "confirmsOnly": {
                         "_optional": "_boolean"
                       },
@@ -4551,8 +4676,18 @@
                       "method": {
                         "_optional": "_string"
                       },
+                      "namedColumns": {
+                        "_optional": {
+                          "_array": "_string"
+                        }
+                      },
                       "pathTemplate": {
                         "_optional": "_string"
+                      },
+                      "perhapsColumns": {
+                        "_optional": {
+                          "_array": "_string"
+                        }
                       },
                       "perhapsReachedFrom": {
                         "_optional": {
@@ -5115,6 +5250,11 @@
                             "_array": "_string"
                           }
                         },
+                        "columnsUnread": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
                         "confirmsOnly": {
                           "_optional": "_boolean"
                         },
@@ -5151,8 +5291,18 @@
                         "method": {
                           "_optional": "_string"
                         },
+                        "namedColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
+                        },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "perhapsReachedFrom": {
                           "_optional": {
@@ -5920,6 +6070,11 @@
                 "_array": "_string"
               }
             },
+            "columnsUnread": {
+              "_optional": {
+                "_literal": true
+              }
+            },
             "confirmsOnly": {
               "_optional": "_boolean"
             },
@@ -5956,8 +6111,18 @@
             "method": {
               "_optional": "_string"
             },
+            "namedColumns": {
+              "_optional": {
+                "_array": "_string"
+              }
+            },
             "pathTemplate": {
               "_optional": "_string"
+            },
+            "perhapsColumns": {
+              "_optional": {
+                "_array": "_string"
+              }
             },
             "perhapsReachedFrom": {
               "_optional": {

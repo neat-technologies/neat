@@ -1,4 +1,4 @@
-import type { GraphEdge, InfraNode } from '@neat.is/types'
+import type { EdgeEvidence, GraphEdge, InfraNode } from '@neat.is/types'
 import {
   EdgeType,
   NodeType,
@@ -45,6 +45,25 @@ import { Modules } from '../modules.js'
 import { markTableReach } from '../table-reach.js'
 import { sqlHandleReader } from './sql-handles.js'
 import { declared } from '../declare.js'
+
+// One edge stands for every statement of a file on a table, so it holds the columns all of them name (#2716).
+const siteKey = (ep: ExternalEndpoint): string => `${ep.evidence.file}\0${ep.infraId}`
+function statementColumns(endpoints: readonly ExternalEndpoint[]): Map<string, Pick<EdgeEvidence, 'namedColumns' | 'perhapsColumns' | 'columnsUnread'>> {
+  const out = new Map<string, Pick<EdgeEvidence, 'namedColumns' | 'perhapsColumns' | 'columnsUnread'>>()
+  for (const ep of endpoints) {
+    const { namedColumns, perhapsColumns, columnsUnread } = ep.evidence
+    if (!namedColumns && !perhapsColumns && !columnsUnread) continue
+    const before = out.get(siteKey(ep))
+    const names = new Set([...(before?.namedColumns ?? []), ...(namedColumns ?? [])])
+    const perhaps = [...new Set([...(before?.perhapsColumns ?? []), ...(perhapsColumns ?? [])])].filter((c) => !names.has(c)).sort()
+    out.set(siteKey(ep), {
+      ...(names.size > 0 ? { namedColumns: [...names].sort() } : {}),
+      ...(perhaps.length > 0 ? { perhapsColumns: perhaps } : {}),
+      ...(columnsUnread || before?.columnsUnread ? { columnsUnread: true as const } : {}),
+    })
+  }
+  return out
+}
 
 export interface CallExtractResult {
   nodesAdded: number
@@ -239,6 +258,7 @@ async function addExternalEndpointEdges(
     const seenEdges = new Set<string>()
     // The first endpoint for a file and table keeps the edge, so one that only confirms comes last.
     endpoints.sort((a, b) => Number(a.evidence.confirmsOnly ?? false) - Number(b.evidence.confirmsOnly ?? false))
+    const named = statementColumns(endpoints)
     for (const ep of endpoints) {
       declared(graph, 'node', ep.infraId)
       if (!graph.hasNode(ep.infraId)) {
@@ -338,7 +358,7 @@ async function addExternalEndpointEdges(
           type: edgeType,
           provenance: Provenance.EXTRACTED,
           confidence,
-          evidence: ep.evidence,
+          evidence: { ...ep.evidence, ...named.get(siteKey(ep)) },
         }
         graph.addEdgeWithKey(edgeId, edge.source, edge.target, edge)
         edgesAdded++

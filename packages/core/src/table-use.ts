@@ -59,3 +59,39 @@ export function tableUse(graph: NeatGraph): (edge: GraphEdge) => 'explained' | '
     return reaching.get(edge.target)?.has(owner.id) ? 'explained' : perhaps.get(edge.target)?.has(owner.id) ? 'unsure' : null
   }
 }
+
+/** What the code says about one table's columns outside a schema (section 5c-1, #2716). */
+export interface StatementColumns {
+  /** Named by a statement the code of a service seen calling the table reaches. */
+  named: Set<string>
+  /** Named only where NEAT can't tell whether that code runs. */
+  perhaps: Set<string>
+  /** Written in one as a bare word that may be SQL's own. */
+  words: Set<string>
+  /** That code uses the table in a way that doesn't say which columns. */
+  unread: boolean
+}
+
+/** Null when no such statement is known to run. With only ones that may, the finding on the table already says NEAT can't tell. */
+export function statementColumns(graph: NeatGraph, table: string): StatementColumns | null {
+  const into = graph.mapInEdges(table, (_id, attrs) => attrs as GraphEdge).filter((e) => e.type === EdgeType.CALLS)
+  const callers = new Set<string>()
+  for (const e of into) {
+    if (e.provenance !== Provenance.OBSERVED && e.provenance !== Provenance.STALE) continue
+    const owner = resolveOwningService(graph, e.source)
+    if (owner) callers.add(owner.id)
+  }
+  const out: StatementColumns = { named: new Set(), perhaps: new Set(), words: new Set(), unread: false }
+  let statements = false
+  for (const e of into) {
+    if (e.provenance !== Provenance.EXTRACTED) continue
+    const runs = e.evidence?.reachedFrom?.some((s) => callers.has(s)) === true
+    if (!runs && e.evidence?.perhapsReachedFrom?.some((s) => callers.has(s)) !== true) continue
+    const isStatement = e.evidence?.confirmsOnly === true || e.evidence?.namedColumns !== undefined || e.evidence?.columnsUnread === true
+    if (isStatement && runs) statements = true
+    for (const c of e.evidence?.namedColumns ?? []) (runs ? out.named : out.perhaps).add(c)
+    for (const c of e.evidence?.perhapsColumns ?? []) out.words.add(c)
+    if (!isStatement || e.evidence?.columnsUnread) out.unread = true
+  }
+  return statements ? out : null
+}

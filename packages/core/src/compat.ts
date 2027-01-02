@@ -78,8 +78,6 @@ export interface SqlClient {
   callbacks?: string[]
   /** Methods that return such a handle. */
   checkouts?: string[]
-  /** Its statements settle a table seen in production and are never reported as unseen. */
-  confirmsOnly?: boolean
 }
 
 /** A provider domain whose subdomains are one customer's each, and the hosts its SDK derives from one. */
