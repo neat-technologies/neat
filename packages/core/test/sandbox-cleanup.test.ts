@@ -69,6 +69,13 @@ const sandboxDirs = async (dir: string): Promise<string[]> => {
   return found
 }
 
+// An app with a route, so the run has something to build and start.
+const writeApp = async (scripts: Record<string, string>): Promise<void> => {
+  const repo = path.join(root, 'repo')
+  await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'app', dependencies: { express: '4.21.2' }, scripts }))
+  await fs.writeFile(path.join(repo, 'server.js'), "const express = require('express')\nconst app = express()\napp.get('/health', (req, res) => res.send('ok'))\napp.listen(process.env.PORT)\n")
+}
+
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-cleanup-test-'))
   log = path.join(root, 'docker.log')
@@ -77,7 +84,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(root, 'bin', 'docker'), FAKE_DOCKER, { mode: 0o755 })
   await fs.mkdir(path.join(root, 'repo'))
   await fs.mkdir(path.join(root, 'tmp'))
-  await fs.writeFile(path.join(root, 'repo', 'package.json'), JSON.stringify({ name: 'app', scripts: { test: 'node --test' } }))
+  await writeApp({ start: 'node server.js' })
 })
 afterEach(async () => {
   const pid = Number(await fs.readFile(pidFile, 'utf8').catch(() => '0'))
@@ -125,7 +132,7 @@ describe.skipIf(!existsSync(CLI) || process.platform === 'win32')('a sandboxed g
       const atExit = await calls()
       expect(atExit).toContain(`done rmi --force ${tag}`)
       expect(atExit).toContain('done rmi --force abc123def456')
-      expect(atExit).toContain(`rm --force --volumes ${tag}`)
+      expect(atExit).toContain(`rm --force --volumes neat-sandbox-app-${id}`)
       expect(alive(buildPid)).toBe(false)
       expect(await sandboxDirs(path.join(root, 'tmp'))).toEqual([])
 
@@ -141,24 +148,13 @@ describe.skipIf(!existsSync(CLI) || process.platform === 'win32')('a sandboxed g
   }
 
   // Each stage that builds an image of its own registers it before the build starts, so a stop
-  // mid-build removes it (neat#2375): the browser base, the app image with its build step, and
-  // the attach layer.
-  for (const [stage, marker, setup] of [
-    ['the browser base', 'install-deps', async () => {
-      await fs.writeFile(path.join(root, 'repo', 'package.json'), JSON.stringify({ name: 'app', scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } }))
-      await fs.writeFile(path.join(root, 'repo', 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n\npackages:\n\n  playwright-core@1.50.0:\n    resolution: {integrity: sha512-x}\n")
-    }],
-    ['the app image with its build step', 'run build', async () => {
-      await fs.writeFile(path.join(root, 'repo', 'package.json'), JSON.stringify({ name: 'app', dependencies: { express: '4.21.2' }, scripts: { start: 'node server.js', build: 'node build.js' } }))
-      await fs.writeFile(path.join(root, 'repo', 'server.js'), "const express = require('express')\nconst app = express()\napp.get('/health', (req, res) => res.send('ok'))\napp.listen(process.env.PORT)\n")
-    }],
-    ['the attach layer', 'neat-otel', async () => {
-      await fs.writeFile(path.join(root, 'repo', 'package.json'), JSON.stringify({ name: 'app', dependencies: { express: '4.21.2' }, scripts: { start: 'node server.js' } }))
-      await fs.writeFile(path.join(root, 'repo', 'server.js'), "const express = require('express')\nconst app = express()\napp.get('/health', (req, res) => res.send('ok'))\napp.listen(process.env.PORT)\n")
-    }],
+  // mid-build removes it (neat#2375): the app image with its build step, and the attach layer.
+  for (const [stage, marker, scripts] of [
+    ['the app image with its build step', 'run build', { start: 'node server.js', build: 'node build.js' }],
+    ['the attach layer', 'neat-otel', { start: 'node server.js' }],
   ] as const) {
     it(`removes ${stage}'s image when stopped mid-build`, async () => {
-      await setup()
+      await writeApp(scripts)
       const child = run({ NEAT_SCAN_SUPERVISE: '0', FAKE_HANG_ON: marker })
       const exited = new Promise<NodeJS.Signals | null>((resolve) => child.on('exit', (_code, sig) => resolve(sig)))
       await until(async () => existsSync(pidFile), 90_000)

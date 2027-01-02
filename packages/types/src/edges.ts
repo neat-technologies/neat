@@ -329,6 +329,13 @@ export const GraphEdgeSchema = z.object({
   // request path, so its traffic was placed on this route by the path instead. A
   // later span whose template produces its path clears it. Absent otherwise.
   routeUnverified: z.boolean().optional(),
+  // On an OBSERVED service ──CONTAINS──▶ route edge (production-comparison.md section 1, ADR-349): the newest request
+  // that was use, and how many were. A health check, an uptime monitor and NEAT's own requests are not, though
+  // `lastObserved` and `callCount` count them. `useSince` is when NEAT began telling the two apart on this edge; an
+  // edge from before these fields has none of the three, and a reader takes its use as unknown.
+  lastUse: z.string().datetime().optional(),
+  useCount: z.number().int().nonnegative().optional(),
+  useSince: z.string().datetime().optional(),
   // The environment runtime evidence came from (ADR-280 decision 2): present on an
   // OBSERVED, INFERRED or STALE edge whose environment is named, absent when it is
   // `unknown`. The edge id carries the same value.

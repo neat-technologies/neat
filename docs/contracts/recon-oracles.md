@@ -5,7 +5,7 @@ governs:
   - "packages/core/src/sandbox/recon-*.ts"
   - "packages/core/src/sandbox/sink*.ts"
   - "packages/core/test/recon-oracles*.test.ts"
-adr: [ADR-277, ADR-286, ADR-297, ADR-280, ADR-306]
+adr: [ADR-277, ADR-286, ADR-297, ADR-280, ADR-306, ADR-349]
 enforcement: [review]
 ---
 
@@ -132,6 +132,7 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
   - matched to the scratch graphs by `(type, source, target)`, with the environment segment dropped;
   - each break listed by edge key.
   - **Judged at service grain on the source side.** A run exercises a production edge `(type, source, target)` when any node in `nodeScope(owning service of source)` (`nodeScope` in `graph.ts`: the service and the files it owns; the owning service from `owningService` in `traffic-source.ts`, read on the project graph) has an OBSERVED edge of that type to the target in that run's scratch graph. Its errors are the sum over those edges. So moving or renaming the calling file within the service changes nothing, and a moved file that silently stops making the call is still a break.
+  - **With a production list, this section doesn't apply** (ADR-349). `neat gate --production <file>` makes `recon-observed-breaks` answer from the list and from what `routes` heard ([`production-comparison.md`](./production-comparison.md) section 3). There, removing a route production used in the last 30 days is a break, on purpose or not.
   - **Removed on purpose, so not a break,** only when:
     - base's extracted graph declared the **target** and head's no longer does (a deleted route, say); or
     - the **whole source service** is gone from head's extracted graph.

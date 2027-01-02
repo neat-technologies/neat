@@ -363,6 +363,13 @@
                             ]
                           }
                         },
+                        "lastUse": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
+                        },
                         "observedVia": {
                           "_optional": {
                             "_array": {
@@ -577,6 +584,21 @@
                             "RUNS_ON",
                             "TOUCHED"
                           ]
+                        },
+                        "useCount": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "useSince": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
                         }
                       }
                     }
@@ -787,6 +809,13 @@
                             ]
                           }
                         },
+                        "lastUse": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
+                        },
                         "observedVia": {
                           "_optional": {
                             "_array": {
@@ -1001,6 +1030,21 @@
                             "RUNS_ON",
                             "TOUCHED"
                           ]
+                        },
+                        "useCount": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "useSince": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
                         }
                       }
                     }
@@ -1252,6 +1296,13 @@
                             ]
                           }
                         },
+                        "lastUse": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
+                        },
                         "observedVia": {
                           "_optional": {
                             "_array": {
@@ -1466,6 +1517,21 @@
                             "RUNS_ON",
                             "TOUCHED"
                           ]
+                        },
+                        "useCount": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "useSince": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
                         }
                       }
                     }
@@ -1737,6 +1803,13 @@
                           ]
                         }
                       },
+                      "lastUse": {
+                        "_optional": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      },
                       "observedVia": {
                         "_optional": {
                           "_array": {
@@ -1951,6 +2024,21 @@
                           "RUNS_ON",
                           "TOUCHED"
                         ]
+                      },
+                      "useCount": {
+                        "_optional": {
+                          "_number": [
+                            "int",
+                            "min"
+                          ]
+                        }
+                      },
+                      "useSince": {
+                        "_optional": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
                       }
                     }
                   },
@@ -2329,6 +2417,13 @@
                             ]
                           }
                         },
+                        "lastUse": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
+                        },
                         "observedVia": {
                           "_optional": {
                             "_array": {
@@ -2543,6 +2638,21 @@
                             "RUNS_ON",
                             "TOUCHED"
                           ]
+                        },
+                        "useCount": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "useSince": {
+                          "_optional": {
+                            "_string": [
+                              "datetime"
+                            ]
+                          }
                         }
                       }
                     }
@@ -3153,6 +3263,13 @@
                       ]
                     }
                   },
+                  "lastUse": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
+                  },
                   "observedVia": {
                     "_optional": {
                       "_array": {
@@ -3367,6 +3484,21 @@
                       "RUNS_ON",
                       "TOUCHED"
                     ]
+                  },
+                  "useCount": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "useSince": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
                   }
                 }
               }
@@ -3577,6 +3709,13 @@
                       ]
                     }
                   },
+                  "lastUse": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
+                  },
                   "observedVia": {
                     "_optional": {
                       "_array": {
@@ -3791,6 +3930,21 @@
                       "RUNS_ON",
                       "TOUCHED"
                     ]
+                  },
+                  "useCount": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "useSince": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
                   }
                 }
               }
@@ -4042,6 +4196,13 @@
                       ]
                     }
                   },
+                  "lastUse": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
+                  },
                   "observedVia": {
                     "_optional": {
                       "_array": {
@@ -4256,6 +4417,21 @@
                       "RUNS_ON",
                       "TOUCHED"
                     ]
+                  },
+                  "useCount": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "useSince": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
                   }
                 }
               }
@@ -4527,6 +4703,13 @@
                     ]
                   }
                 },
+                "lastUse": {
+                  "_optional": {
+                    "_string": [
+                      "datetime"
+                    ]
+                  }
+                },
                 "observedVia": {
                   "_optional": {
                     "_array": {
@@ -4741,6 +4924,21 @@
                     "RUNS_ON",
                     "TOUCHED"
                   ]
+                },
+                "useCount": {
+                  "_optional": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  }
+                },
+                "useSince": {
+                  "_optional": {
+                    "_string": [
+                      "datetime"
+                    ]
+                  }
                 }
               }
             },
@@ -5119,6 +5317,13 @@
                       ]
                     }
                   },
+                  "lastUse": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
+                  },
                   "observedVia": {
                     "_optional": {
                       "_array": {
@@ -5333,6 +5538,21 @@
                       "RUNS_ON",
                       "TOUCHED"
                     ]
+                  },
+                  "useCount": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "useSince": {
+                    "_optional": {
+                      "_string": [
+                        "datetime"
+                      ]
+                    }
                   }
                 }
               }
@@ -5916,6 +6136,13 @@
           ]
         }
       },
+      "lastUse": {
+        "_optional": {
+          "_string": [
+            "datetime"
+          ]
+        }
+      },
       "observedVia": {
         "_optional": {
           "_array": {
@@ -6130,6 +6357,21 @@
           "RUNS_ON",
           "TOUCHED"
         ]
+      },
+      "useCount": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
+      "useSince": {
+        "_optional": {
+          "_string": [
+            "datetime"
+          ]
+        }
       }
     }
   },

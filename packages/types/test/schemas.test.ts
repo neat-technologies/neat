@@ -348,7 +348,7 @@ describe('GateConditionSchema reason and coverage (no-regression-gate.md section
 
   it('takes a coverage note on any status, with counts that add up', () => {
     const c = (coverage: unknown) => GateConditionSchema.safeParse({ name: 'routes', status: 'pass', detail: 'x', coverage }).success
-    expect(c({ note: 'none extracted, not applicable' })).toBe(true)
+    expect(c({ note: 'NEAT found no app to run' })).toBe(true)
     expect(c({ note: 'production edges exercised', covered: 37, total: 40 })).toBe(true)
     expect(c({ note: '' })).toBe(false)
     expect(c({ note: 'x', covered: 41, total: 40 })).toBe(false)

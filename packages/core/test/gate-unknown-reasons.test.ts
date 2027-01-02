@@ -6,7 +6,6 @@ import { GATE_UNKNOWN_REASON_SIDE, NodeType } from '@neat.is/types'
 import { evaluateGateProviders, type GateContext } from '../src/gate-providers.js'
 import { makeGraph, type NeatGraph } from '../src/graph.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
-import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 import { reconOracleProviders } from '../src/sandbox/recon-oracle-run.js'
 import { sandboxStepsProvider } from '../src/sandbox/steps-provider.js'
@@ -16,7 +15,7 @@ import { bootFailureReason, type BootFailure } from '../src/sandbox/app.js'
 import { brokenSettingsProvider } from '../src/sandbox/neat-json-read.js'
 
 // The standing rule (neat#2238): an unknown condition always carries a reason, and so a side.
-// These drive the checks the first prod Recon runs came back unknown on (tests, routes and the
+// These drive the checks the first prod Recon runs came back unknown on (routes and the
 // three recon oracles) through the ways they end unknown on a real repo, with Docker scripted,
 // and fail if any unknown comes back without a reason from the closed list.
 
@@ -61,7 +60,6 @@ afterEach(async () => {
 
 async function unknownsOf(exec: Exec) {
   const providers = [
-    sandboxTestsProvider({ exec }),
     sandboxRoutesProvider({ exec }),
     sandboxStepsProvider({ exec }),
     sandboxCasesProvider({ exec }),
@@ -80,11 +78,10 @@ function expectEveryUnknownHasAReason(conds: Array<{ name: string; reason?: stri
 }
 
 describe('every unknown carries a reason and a side (neat#2238)', () => {
-  it('as the prod run on this repo: tests fail on base too, and the monorepo root has no app to boot', async () => {
+  it('as the prod run on this repo: the monorepo root has no app to boot', async () => {
     const exec: Exec = async (_cmd, args) => (args[0] === 'run' && !args.includes('--detach') ? ok({ code: 1 }) : args[0] === 'inspect' ? ok({ stdout: 'false\n' }) : ok())
     const unknowns = await unknownsOf(exec)
     expect(unknowns.map((c) => [c.name, c.reason])).toEqual([
-      ['tests', 'failing-on-base'],
       ['routes', 'no-runtime-plan'],
       ['steps', 'no-runtime-plan'],
       ['cases', 'no-runtime-plan'],

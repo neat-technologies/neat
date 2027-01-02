@@ -1,5 +1,5 @@
 {
-  "about": "A Next.js app and a database package in a pnpm monorepo, on Postgres. Both changes set a due date on a new loan. The good one writes the column the table has, due_at. The broken one writes due_on, which doesn't exist: it type checks, builds and passes the app's own tests, and every new loan fails.",
+  "about": "A Next.js app and a database package in a pnpm monorepo, on Postgres. The good and the broken change set a due date on a new loan. The good one writes the column the table has, due_at. The broken one writes due_on, which doesn't exist: it type checks, builds and passes the app's own tests, and every new loan fails. The removed one deletes the route that lends a tool, as a clean-up of a file nothing imports: it builds and passes the app's own tests too, and nobody can lend anything.",
   "seed": "db/seed.sql",
   "port": 3000,
   "ready": "/api/health",
@@ -9,7 +9,19 @@
     "ask": "SELECT count(*) || ' written, ' || count(due_at) || ' with a due date' FROM loans WHERE borrower = 'practice-gate'",
     "base": { "status": 201, "answer": "1 written, 0 with a due date" },
     "good": { "status": 201, "answer": "1 written, 1 with a due date" },
-    "broken": { "status": 500, "answer": "0 written, 0 with a due date" }
+    "broken": { "status": 500, "answer": "0 written, 0 with a due date" },
+    "removed": { "status": 404, "answer": "0 written, 0 with a due date" }
   },
-  "neat": { "cases": ["list the loans", "lend a tool"], "breaks": "lend a tool", "says": "500" }
+  "neat": {
+    "cases": ["list the loans", "lend a tool"],
+    "changes": {
+      "broken": { "breaks": "lend a tool", "says": "500" },
+      "removed": { "breaks": "lend a tool", "says": "404", "reports": "removed by this change: POST /api/loans" }
+    },
+    "production": {
+      "change": "removed",
+      "route": { "method": "POST", "pathTemplate": "/api/loans" },
+      "others": [{ "method": "GET", "pathTemplate": "/api/health" }]
+    }
+  }
 }

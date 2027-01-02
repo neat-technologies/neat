@@ -8,7 +8,7 @@ governs:
   - "packages/types/src/recon-suite-change.ts"
   - "packages/core/src/sandbox/recon-suite-change.ts"
   - "packages/core/test/sandbox-recon-suite-change.test.ts"
-adr: [ADR-286, ADR-282, ADR-294, ADR-297]
+adr: [ADR-286, ADR-282, ADR-294, ADR-297, ADR-348]
 enforcement: [review]
 ---
 
@@ -74,10 +74,10 @@ autoMerge:
 - **`checks`** maps a gate condition's name to `block` or `warn`. Every condition blocks unless this file says `warn`, except `visual`, which warns unless this file says `block` (Deniz, neat-infra#508), and stays non-required even then until its determinism experiment passes ([`recon-ui.md`](./recon-ui.md) §5 and §6) (the gate's fail-closed rule, [`no-regression-gate.md`](./no-regression-gate.md) section 5). `warn` makes the condition non-required: it is listed, and it never affects `passed`. This is how an owner moves a quarantined check to warn, in a reviewed change (D5 decision 3).
 
   `warn` reaches only the conditions the sandbox and Recon add (`routes`, `steps`, `replay`, `n8n-workflows`, `openapi` and Recon's own). It never reaches a condition another contract holds required:
-  - the four built-ins (`blast-radius`, `tests`, `no-new-divergence`, `security`), which a provider replacing one "always counts toward `passed`, whatever its `required` says" (`no-regression-gate.md` section 5, ADR-277);
+  - the built-ins `blast-radius`, `no-new-divergence` and `security`, which a provider replacing one "always counts toward `passed`, whatever its `required` says" (`no-regression-gate.md` section 5, ADR-277);
   - `proven-policies` and `stated-conditions`, which are required once registered ([`formal-proofs.md`](./formal-proofs.md) section 1).
 
-  A `warn` on one of those names makes the file malformed. So a quarantined `tests` stays blocking. Deniz ruled on 2026-12-13 (on #2023, recorded on neat#1989): "A quarantined `tests` can't be moved to warn. ADR-277 stands: built-ins and proofs always count, and every other sandbox and Recon check can be warned."
+  A `warn` on one of those names makes the file malformed. `tests` is accepted at either level and changes nothing, since Recon runs no repository's own tests (ADR-348). The run says so once ([`sandbox-qa.md`](./sandbox-qa.md) section 5).
 - **`testData`** names entries in the vault and the kind of database a run uses. Never production (neat-infra#517). Test data reaches Recon's own flows and the app that `routes` and `ui` start (sandbox-qa.md section 10, neat#2671), never the `n8n-workflows` check, whose credentials are always fakes NEAT writes ([`sandbox-qa.md`](./sandbox-qa.md) section 1, ADR-294). `testData.seed` is the repo-relative path of one `.sql` file that fills a `seeded` database, and only `database: seeded` may name one: segments of letters, digits, dots, dashes and underscores, no `..`, ending in `.sql`. It is a path, never SQL, and the file stays the repo's: NEAT stores no dump (sandbox-qa.md section 10, neat#2165).
 - **`autoMerge.classes`** turns on auto-merge for the classes it lists, from core's closed set. That set is a dependency bump the deterministic applier wrote and that clears an advisory, `advisory-bump` (D5 decisions 1 and 2, Deniz's own pick). A class core doesn't have is rejected. **Auto-merge is off until a repo opts in** (Deniz, 2026-12-13, ruled on #2023 and recorded on neat#1989): with no `autoMerge` key, or an empty list, NEAT starts no merge on its own. Listing a class is a change to this file, so it takes effect only once merged (section 5), which makes it a reviewed change.
 

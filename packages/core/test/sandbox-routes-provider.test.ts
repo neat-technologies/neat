@@ -294,16 +294,16 @@ describe('the sandboxed routes provider', () => {
       expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', detail, evidence: { outcome: 'none-callable', called: 0 } })
       expect(docker.calls).toEqual([])
     })
-    it.each<[Array<[string, string]>, string]>([
-      [[['POST', '/hook'], ['PUT', '/a'], ['PATCH', '/a'], ['DELETE', '/a']], "4 routes only write, so NEAT didn't call them"],
-      [[['POST', '/hook']], "1 route only writes, so NEAT didn't call it"],
-      [[['OPTIONS', '/a'], ['POST', '/a']], "2 routes answer neither GET nor HEAD, so NEAT didn't call them"],
-    ])('stays not applicable for an app with only write routes, and says so: %j', async (routes, why) => {
+    it.each<[Array<[string, string]>, string, string]>([
+      [[['POST', '/hook'], ['PUT', '/a'], ['PATCH', '/a'], ['DELETE', '/a']], "4 routes only write, so NEAT didn't call them", "4 writes weren't tested: DELETE /a, PATCH /a, PUT /a, POST /hook. To test them, declare a case"],
+      [[['POST', '/hook']], "1 route only writes, so NEAT didn't call it", "1 write wasn't tested: POST /hook. To test it, declare a case"],
+      [[['OPTIONS', '/a'], ['POST', '/a']], "2 routes answer neither GET nor HEAD, so NEAT didn't call them", "1 write wasn't tested: POST /a. To test it, declare a case"],
+    ])('starts an app with only write routes, calls none of them, and says so first: %j', async (routes, why, first) => {
       await startable()
       const docker = fakeDocker()
       const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx(routes))
-      expect(r).toMatchObject({ status: 'pass', detail: why, coverage: { note: why, empty: 'nothing-to-check' }, evidence: { called: 0 } })
-      expect(docker.calls).toEqual([])
+      expect(r).toMatchObject({ status: 'pass', detail: `${first}. The app started and answered. NEAT called no route of it; ${why}`, judged: true, evidence: { called: 0, outcome: 'stays-up' } })
+      expect(docker.driven().filter((d) => d !== 'GET /')).toEqual([])
     })
     it('calls a write once base allows its method', async () => {
       await startable()
@@ -575,8 +575,8 @@ describe('the sandboxed routes provider', () => {
     const docker = fakeDocker()
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([]))
     expect(r.status).toBe('pass')
-    expect(r.detail).toBe('none extracted, not applicable')
-    expect(r.coverage).toEqual({ note: 'none extracted, not applicable', empty: 'nothing-to-check' })
+    expect(r.detail).toBe('NEAT found no app to run')
+    expect(r.coverage).toEqual({ note: 'NEAT found no app to run', empty: 'nothing-to-check' })
     expect(docker.calls).toEqual([])
   })
 
@@ -794,12 +794,11 @@ describe('declared pages are left to the ui check (neat#2452)', () => {
     expect(r).toMatchObject({ status: 'pass', detail: 'called 1 route in the sandbox, none errored; 2 pages left to the ui check' })
   })
 
-  it('boots nothing for an app that declares only pages, as before they were read', async () => {
+  it('starts an app that declares only pages and leaves the pages to ui (ADR-348)', async () => {
     const g = withPages([], ['/'])
     const docker = fakeDocker()
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run({ baseDir: dir, headDir: dir, baseGraph: g, headGraph: g, changedPaths: [] } as GateContext)
-    expect(docker.calls).toEqual([])
-    expect(r).toMatchObject({ status: 'pass', evidence: { outcome: 'no-routes' }, detail: 'none extracted, not applicable; 1 page left to the ui check' })
+    expect(r).toMatchObject({ status: 'pass', evidence: { outcome: 'stays-up' }, detail: 'the app started and answered. NEAT called no route of it; 1 page left to the ui check' })
     expect(routeCalls(g)).toEqual([])
   })
 })

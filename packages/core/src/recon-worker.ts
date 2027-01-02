@@ -37,6 +37,11 @@ import {
   type GateCoverageEmpty,
   type ReconReplaySet,
   type ReconReproOutcome,
+  ProductionComparisonSchema,
+  ProductionRoutesSchema,
+  type ProductionComparison,
+  type ProductionInput,
+  type ProductionRoutes,
 } from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
@@ -89,6 +94,8 @@ export interface TerminalCallback {
   findings?: WorkerFindingOutcome[]
   /** Base's suite set `recon-repro: warn`; only ever beside `findings`, and absent means required (recon-worker.md rule 12). */
   findingsAdvisory?: true
+  /** How the change compares with production (recon-worker.md rule 13). Absent when nothing was compared. */
+  productionComparison?: ProductionComparison
 }
 
 export interface WorkerFindingOutcome {
@@ -431,7 +438,13 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
   const phase = (p: WorkerPhase) => callback({ phase: p })
   const finish = async (t: TerminalCallback): Promise<number> => {
     if (await callback(t as unknown as Record<string, unknown>)) return 0
-    // Base's `warn` is the newest field: a control plane that doesn't take it gets the rest whole, and files
+    // The comparison with production is the newest field: dropped first, and no later fallback carries it (rule 13).
+    if (lastStatus === 400 && t.productionComparison !== undefined) {
+      const { productionComparison: _comparison, ...rest } = t
+      if (await callback(rest)) return 0
+      t = rest
+    }
+    // Base's `warn` is the next newest: a control plane that doesn't take it gets the rest whole, and files
     // `recon-repro` required, as it did before. No later fallback carries it (recon-worker.md rule 12).
     if (lastStatus === 400 && t.findingsAdvisory !== undefined) {
       const { findingsAdvisory: _advisory, ...rest } = t
@@ -558,6 +571,24 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       }
     }
 
+    // What production used, when the dispatch says where to read it (rule 13). Beside the findings, for the same reasons.
+    const productionArgs: string[] = []
+    let production: ProductionInput | undefined
+    if (dispatch.production) {
+      const got = sameOrigin(dispatch.production.url, dispatch.callbackUrl)
+        ? await fetchProduction(dispatch.production.url, auth, doFetch)
+        : "its address is not the control plane's"
+      if (typeof got === 'string') err(`neat recon worker: production's routes could not be read: ${got}\n`)
+      production = typeof got === 'string' ? { state: 'unreadable' } : got
+      const file = path.join(work, 'production routes.json')
+      const written = await fs.writeFile(file, JSON.stringify(production), { mode: 0o600 }).then(() => true, () => false)
+      if (written) productionArgs.push('--production', file, ...(dispatch.production.privateRepository === true ? ['--private-repository'] : []))
+      else {
+        err("neat recon worker: production's routes could not be written, so nothing is compared with them\n")
+        production = { state: 'unreadable' }
+      }
+    }
+
     await phase('exercise')
     const cli = deps.cliEntry ?? defaultCliEntry()
     if (!cli) return finish({ completed: true, reason: 'sandbox-unavailable' })
@@ -573,7 +604,6 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       NEAT_TELEMETRY: '0',
       NEAT_GATE_PROGRESS: '1',
       NEAT_GATE_DEADLINE: String(gateDeadline),
-      NEAT_GATE_SCOPE: dispatch.scope === 'full' ? 'full' : 'blast-radius',
       // A relaxation is taken only from a known base, and never when the dispatch says otherwise (rule 5).
       NEAT_GATE_SUITE_FROM: dispatch.baseCommit && dispatch.suiteFrom === undefined ? 'base' : 'none',
     }
@@ -583,7 +613,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       ...(dispatch.blastRadius?.maxFiles !== undefined ? ['--max-files', String(dispatch.blastRadius.maxFiles)] : []),
       ...(dispatch.blastRadius?.maxServices !== undefined ? ['--max-services', String(dispatch.blastRadius.maxServices)] : []),
     ]
-    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, ...ceilings, ...findingsArgs, '--json'], {
+    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, ...ceilings, ...findingsArgs, ...productionArgs, '--json'], {
       cwd: repo,
       timeoutMs: budget,
       env,
@@ -622,6 +652,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const uiFlows = uiFlowsOf(parsed)
     for (const why of [workflows.why, cases.why, uiFlows.why]) if (why) err(`neat recon worker: ${why}, so it was not sent\n`)
     const findings = findingOutcomesOf(parsed, fetchedIds)
+    const productionComparison = comparisonOf(parsed, production)
     return finish({
       completed: true,
       conditions: conditionsOf(parsed),
@@ -631,6 +662,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       ...(uiFlows.uiFlows ? { uiFlows: uiFlows.uiFlows } : {}),
       // A relaxation is taken only from a known base: one the dispatch names (rule 12).
       ...(findings.length > 0 ? { findings, ...(dispatch.baseCommit ? findingsAdvisoryOf(parsed) : {}) } : {}),
+      ...(productionComparison ? { productionComparison } : {}),
     })
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
@@ -747,6 +779,38 @@ export async function fetchFindings(url: string, auth: Record<string, string>, d
     return 'the control plane could not be reached'
   }
 }
+
+/** What production used, or why it couldn't be read (rule 13). Parsed, so nothing beyond the shape is written down. */
+export async function fetchProduction(url: string, auth: Record<string, string>, doFetch: typeof fetch): Promise<ProductionRoutes | string> {
+  try {
+    const res = await doFetch(url, { headers: auth, redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+    if (!res.ok) return `the control plane answered ${res.status}`
+    const text = await readCapped(res, PRODUCTION_MAX_BYTES)
+    if (text === null) return `the answer was over ${PRODUCTION_MAX_BYTES / (1024 * 1024)} MB`
+    let body: unknown = null
+    try {
+      body = JSON.parse(text)
+    } catch {
+      body = null
+    }
+    const parsed = ProductionRoutesSchema.safeParse(body)
+    return parsed.success ? parsed.data : 'the answer was not a list of routes'
+  } catch {
+    return 'the control plane could not be reached'
+  }
+}
+
+/** The comparison to send: the gate's own when it made one, else why there was nothing to compare. */
+export function comparisonOf(record: GateRunRecord, production: ProductionInput | undefined): ProductionComparison | undefined {
+  if (!production) return undefined
+  if (production.state === 'unreadable') return { state: 'unreadable' }
+  if (production.state === 'none') return { state: 'no-data', reason: production.reason }
+  const parsed = ProductionComparisonSchema.safeParse(record.sandbox?.['recon-observed-breaks'])
+  return parsed.success ? parsed.data : undefined
+}
+
+/** The most of production's list the worker reads. */
+export const PRODUCTION_MAX_BYTES = 2 * 1024 * 1024
 
 /** `findingsAdvisory` when the gate ran `recon-repro` as advisory, which only base's suite can set (rule 12). */
 export function findingsAdvisoryOf(record: GateRunRecord): { findingsAdvisory?: true } {

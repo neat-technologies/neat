@@ -1,7 +1,7 @@
 name: Practice gate
 
 # May this commit be released? Packs NEAT from it and runs the packed build on the practice apps: it must
-# pass a good change and catch a broken one (e2e/practice/README.md, neat#2662). publish.yml calls this
+# pass a good change and catch the broken ones (e2e/practice/README.md, neat#2662). publish.yml calls this
 # on the commit it is releasing and publishes nothing unless it is green.
 #
 # It also runs when main gets a version bump, so a release candidate has its answer before it is tagged,
@@ -80,7 +80,8 @@ jobs:
       fail-fast: false
       matrix:
         app: [toolshed]
-        step: [truth, good, broken]
+        # `production` only on a pull request: the comparison is switched off, so it never holds a release.
+        step: ${{ fromJSON(github.event_name == 'pull_request' && '["truth","good","broken","removed","production"]' || '["truth","good","broken","removed"]') }}
     services:
       postgres:
         image: postgres:17-alpine

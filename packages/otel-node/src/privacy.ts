@@ -20,6 +20,8 @@ import {
   redactDbErrorText as sharedRedactDbErrorText,
   redactGrpcErrorText as sharedRedactGrpcErrorText,
   type DbErrorSpan,
+  CHECK_ATTRIBUTE,
+  isCheckRequest,
 } from '@neat.is/types/redact'
 import { honestServerRoute, MountTemplates } from './route.js'
 
@@ -68,6 +70,7 @@ const CLIENT_KEYS = [
   'network.peer.port',
   'client.port',
 ] as const
+const MAX_CHECK_TRACES = 1_000
 const SPAN_KIND_INTERNAL = 0
 const SPAN_KIND_SERVER = 1
 
@@ -354,6 +357,8 @@ export class NeatQueryStripSpanProcessor {
   private readonly dbErrors: boolean
   private readonly mounts = new MountTemplates()
   private readonly dbMessages = new DbErrorMessages()
+  // Traces a health check or an uptime monitor started, to the span that said so.
+  private readonly checks = new Map<string, string | undefined>()
   constructor(opts: { query?: boolean; client?: boolean; path?: boolean; redis?: boolean; dbErrors?: boolean; statements?: boolean } = {}) {
     this.query = opts.query ?? true
     this.client = opts.client ?? true
@@ -362,7 +367,21 @@ export class NeatQueryStripSpanProcessor {
     this.redis = opts.redis ?? true
     this.dbErrors = opts.dbErrors ?? true
   }
+  // The user agent comes off below, so what it said about a check is kept as one boolean (#2626). A framework's own
+  // server span inside the request (Next.js) has no user agent and takes the mark from its trace.
+  private markCheck(span: MutableSpan): void {
+    if (span.kind !== SPAN_KIND_SERVER || !span.attributes) return
+    const trace = traceIdOf(span)
+    if (isCheckRequest(span.attributes)) {
+      if (trace !== undefined && !this.checks.has(trace)) {
+        this.checks.set(trace, spanIdOf(span))
+        if (this.checks.size > MAX_CHECK_TRACES) this.checks.delete(this.checks.keys().next().value!)
+      }
+    } else if (trace === undefined || !this.checks.has(trace)) return
+    span.attributes[CHECK_ATTRIBUTE] = true
+  }
   private strip(span: MutableSpan): void {
+    this.markCheck(span)
     if (this.query) stripQueryAttributes(span.attributes)
     if (this.client && span.kind === SPAN_KIND_SERVER) stripClientAttributes(span.attributes)
     // The framework's own request span (INTERNAL under the http server span,
@@ -385,6 +404,8 @@ export class NeatQueryStripSpanProcessor {
       honestServerRoute(span.attributes, mounts, opaque)
     }
     this.strip(span)
+    const traced = traceIdOf(span)
+    if (traced !== undefined && this.checks.get(traced) === spanIdOf(span)) this.checks.delete(traced)
     // The status and the exception event are set after the span starts, so the
     // database error text comes off here, ahead of the exporter.
     if (this.dbErrors) {
