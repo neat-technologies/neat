@@ -10,7 +10,7 @@ import { parseOtlpRequest } from '../src/otel.js'
 import { handleSpan, readErrorEvents, resetParentSpanCache } from '../src/ingest.js'
 import { incidentAffectedNode } from '../src/ingest/error-events.js'
 import { resetTraceRoutes } from '../src/trace-routes.js'
-import { isBuildOutputPath, withoutBuildOutputLocus } from '../src/build-output.js'
+import { isBuildOutputPath, mergeEdgeRecords, withoutBuildOutputFiles, withoutBuildOutputLocus } from '../src/build-output.js'
 import { loadGraphFromDisk, saveGraphToDisk } from '../src/persist.js'
 
 // neat#2674: on Vercel a Next.js span's call site names the built chunk (`.next/server/chunks/ssr/...js`), a file that
@@ -39,6 +39,10 @@ async function repo(): Promise<{ root: string; g: NeatGraph }> {
   await write(
     'apps/web/app/api/runs/route.ts',
     "import { Pool } from 'pg'\nconst pool = new Pool()\n\nexport async function GET() {\n  const r = await pool.query('select * from observation_runs')\n  return Response.json(r.rows)\n}\n",
+  )
+  await write(
+    'apps/web/app/api/users/route.ts',
+    "import { Pool } from 'pg'\nconst pool = new Pool()\n\nexport async function GET() {\n  const r = await pool.query('select * from users')\n  return Response.json(r.rows)\n}\n",
   )
   const g: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
   await extractFromDirectory(g, root)
@@ -174,5 +178,99 @@ describe('a call site in a build chunk (neat#2674)', () => {
     expect(stripe).toMatchObject({ callCount: 3, firstObserved: '2026-12-31T11:00:00.000Z', lastObserved: '2026-12-31T11:30:00.000Z' })
     // Saved back once, so the file at rest is clean too.
     expect(await fs.readFile(out, 'utf8')).not.toContain('.next/server/chunks')
+  })
+
+  // Review of #2683.
+  it('two requests in one trace each land on their own route', async () => {
+    const { root, g } = await repo()
+    const trace = 'aaaa0000000000000000000000000009'
+    const span = (id: string, parent: string | undefined, name: string, kind: number, attributes: Attr[]) => ({
+      traceId: trace, spanId: id, ...(parent ? { parentSpanId: parent } : {}), name, kind,
+      startTimeUnixNano: T0.toString(), endTimeUnixNano: (T0 + 2_000_000n).toString(), attributes,
+    })
+    const db = (id: string, parent: string, host: string) =>
+      span(id, parent, 'pg.query', 3, [s('db.system', 'postgresql'), s('db.name', host), s('server.address', host), s('code.file.path', CHUNK), n('code.line.number', 1)])
+    const req = {
+      resourceSpans: [{ resource: { attributes: [s('service.name', 'web'), s('deployment.environment.name', 'production')] }, scopeSpans: [{ spans: [
+        db('00000000000000d1', '00000000000000b1', 'runs-db.internal'),
+        db('00000000000000d2', '00000000000000b2', 'users-db.internal'),
+        span('00000000000000b1', '00000000000000a1', 'executing api route (app) /api/runs', 1, [s('next.span_name', 'executing api route (app) /api/runs')]),
+        span('00000000000000b2', '00000000000000a2', 'executing api route (app) /api/users', 1, [s('next.span_name', 'executing api route (app) /api/users')]),
+        span('00000000000000a1', undefined, 'GET /api/runs', 2, [s('http.request.method', 'GET'), s('http.route', '/api/runs')]),
+        span('00000000000000a2', undefined, 'GET /api/users', 2, [s('http.request.method', 'GET'), s('http.route', '/api/users')]),
+      ] }] }],
+    }
+    await ingest(g, root, req as never)
+    const to = (host: string) => dbEdges(g).find((e) => e.target.includes(host))!
+    expect(to('runs-db').source).toMatch(/app\/api\/runs\/route\.ts/)
+    expect(to('users-db').source).toMatch(/app\/api\/users\/route\.ts/)
+  })
+
+  it('a new incident with no route keeps no chunk path in its attributes', async () => {
+    const { root, g } = await repo()
+    const errorsPath = await ingest(g, root, request('aaaa0000000000000000000000000010', { route: false, error: true }))
+    for (const ev of await readErrorEvents(errorsPath)) {
+      const attrs = (ev as { attributes?: Record<string, unknown> }).attributes ?? {}
+      expect(JSON.stringify(attrs)).not.toContain('.next/')
+    }
+  })
+
+  it('an old incident loses the chunk in its attributes, and keeps the graph\'s own service name', () => {
+    const old = {
+      id: 'e3', service: 'WEB', affectedNode: 'file:web:.next/server/chunks/ssr/_1kzb70-l7o_mw._.js',
+      attributes: { 'code.file.path': '/var/task/apps/web/.next/server/chunks/ssr/_1kzb70-l7o_mw._.js', 'code.line.number': 1, 'db.system': 'postgresql' },
+    } as unknown as ErrorEvent
+    const read = withoutBuildOutputLocus(old) as ErrorEvent & { attributes: Record<string, unknown> }
+    expect(read.affectedNode).toBe('service:web')
+    expect(read.attributes).toEqual({ 'db.system': 'postgresql' })
+  })
+
+  describe('merging a chunk\'s edge into the service\'s own', () => {
+    const base = { type: EdgeType.CONNECTS_TO, provenance: 'OBSERVED', env: 'production' }
+    it('keeps the latest failure, so a live failure never reads as recovered', () => {
+      const svc = { ...base, callCount: 9, lastObserved: '2027-01-01T08:00:00.000Z', signal: { spanCount: 9, errorCount: 1, lastErrorAt: '2027-01-01T01:00:00.000Z', okSinceError: 8, lastError: { message: 'old' } } }
+      const chunk = { ...base, callCount: 1, lastObserved: '2027-01-01T09:00:00.000Z', signal: { spanCount: 1, errorCount: 1, lastErrorAt: '2027-01-01T09:00:00.000Z', okSinceError: 0, lastError: { message: 'live' } } }
+      const m = mergeEdgeRecords(svc, chunk) as { signal: Record<string, unknown>; lastObserved: string }
+      expect(m.signal).toMatchObject({ spanCount: 10, errorCount: 2, lastErrorAt: '2027-01-01T09:00:00.000Z', okSinceError: 0, lastError: { message: 'live' } })
+      expect(m.lastObserved).toBe('2027-01-01T09:00:00.000Z')
+    })
+    it('adds latency histograms and works out the percentiles again', () => {
+      const m = mergeEdgeRecords({ ...base, signal: { spanCount: 2, errorCount: 0, latencyHist: { '10': 2 } } }, { ...base, signal: { spanCount: 3, errorCount: 0, latencyHist: { '10': 1, '20': 2 } } }) as { signal: { latencyHist: Record<string, number>; latencyMs?: unknown } }
+      expect(m.signal.latencyHist).toEqual({ '10': 3, '20': 2 })
+      expect(m.signal.latencyMs).toBeDefined()
+    })
+    it('a live chunk edge makes a STALE service edge live, with its confidence graded again', () => {
+      const m = mergeEdgeRecords({ ...base, provenance: 'STALE', confidence: 0.3, signal: { spanCount: 50, errorCount: 0 } }, { ...base, signal: { spanCount: 5, errorCount: 0 } }) as { provenance: string; confidence: number }
+      expect(m.provenance).toBe('OBSERVED')
+      expect(m.confidence).toBeGreaterThan(0.3)
+    })
+    it('counts an edge with no signal block by its callCount', () => {
+      const m = mergeEdgeRecords({ ...base, callCount: 100 }, { ...base, callCount: 7, signal: { spanCount: 7, errorCount: 0 } }) as { callCount: number; signal: { spanCount: number } }
+      expect(m.callCount).toBe(107)
+      expect(m.signal.spanCount).toBe(107)
+    })
+    it('leaves out the first sighting when either side doesn\'t know it, and combines how it was observed', () => {
+      const m = mergeEdgeRecords({ ...base, observedVia: ['otel'] }, { ...base, firstObserved: '2027-01-01T00:00:00.000Z', observedVia: ['connector'] }) as { firstObserved?: string; observedVia: string[] }
+      expect(m.firstObserved).toBeUndefined()
+      expect(m.observedVia.sort()).toEqual(['connector', 'otel'])
+    })
+  })
+
+  it('a chunk with no CONTAINS edge moves to the service its id names, and is kept when that service is not in the graph', () => {
+    const chunk = 'file:web:.next/server/chunks/ssr/x.js'
+    const graph = (withService: boolean) => ({
+      nodes: [
+        ...(withService ? [{ key: 'service:web', attributes: { type: NodeType.ServiceNode, name: 'web' } }] : []),
+        { key: chunk, attributes: { type: NodeType.FileNode, path: '.next/server/chunks/ssr/x.js', discoveredVia: 'otel' } },
+        { key: 'database:postgresql:db', attributes: { type: NodeType.DatabaseNode, name: 'db' } },
+      ],
+      edges: [{ key: 'e', source: chunk, target: 'database:postgresql:db', attributes: { type: EdgeType.CONNECTS_TO, provenance: 'OBSERVED', env: 'production', callCount: 5, grain: 'file' } }],
+    })
+    const moved = withoutBuildOutputFiles(graph(true))
+    expect(moved.dropped).toBe(1)
+    expect(moved.graph.edges).toMatchObject([{ source: 'service:web', target: 'database:postgresql:db', attributes: { callCount: 5, grain: 'service' } }])
+    const kept = withoutBuildOutputFiles(graph(false))
+    expect(kept.dropped).toBe(0)
+    expect(kept.graph.edges).toHaveLength(1)
   })
 })

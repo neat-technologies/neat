@@ -1,5 +1,5 @@
 import { promises as fs } from 'node:fs'
-import { withoutBuildOutputLocus } from './build-output.js'
+import { withoutBuildOutputFiles, withoutBuildOutputLocus } from './build-output.js'
 import path from 'node:path'
 import type {
   ErrorEvent,
@@ -1043,6 +1043,9 @@ export function mergeSnapshot(
   snapshot: PersistedGraph,
 ): MergeSnapshotResult {
   invalidateSourceBaseline(graph)
+  // A snapshot from an older client can still carry build chunks as file nodes (neat#2674).
+  const cleaned = withoutBuildOutputFiles((snapshot as { graph?: unknown }).graph)
+  if (cleaned.dropped > 0) snapshot = { ...snapshot, graph: cleaned.graph } as PersistedGraph
   const { validNodes, validEdges } = validSnapshotEntries(snapshot)
 
   let nodesAdded = 0

@@ -25,7 +25,7 @@ import {
 } from '../otel-code-attrs.js'
 import { addRuntimePlane, makeObservedEdgeId } from './edges.js'
 import { findRouteNodeByHttpRoute, nextApiRouteTemplate } from './route.js'
-import { traceRouteHints } from '../trace-routes.js'
+import { routeHintForSpan } from '../trace-routes.js'
 import { isBuildOutputPath } from '../build-output.js'
 
 // Call-site capture (file-awareness.md §4): code.* to a service-relative file,
@@ -240,8 +240,8 @@ export function callSiteIsBuildOutput(span: ParsedSpan, serviceNode?: ServiceNod
  * null, and the call stays at service level.
  */
 export function routeFallbackCallSite(graph: NeatGraph, span: ParsedSpan): CallSite | null {
-  for (const h of traceRouteHints(span.traceId)) {
-    if (h.service !== span.service) continue
+  const hint = routeHintForSpan(span.traceId, span.spanId, span.parentSpanId, span.service)
+  for (const h of hint ? [hint] : []) {
     const template =
       nextApiRouteTemplate({ name: h.name ?? '', attributes: h.nextSpanName ? { 'next.span_name': h.nextSpanName } : {} } as unknown as ParsedSpan) ??
       h.httpRoute
