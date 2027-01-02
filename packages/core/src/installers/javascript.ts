@@ -28,7 +28,7 @@ import semver from 'semver'
 import { withIndexCheck } from './index-check.js'
 import { findHookFiles, startsGeneratedSdk } from './hook-files.js'
 import { readPackageVersion } from '../package-version.js'
-import { prismaTracingWarning } from './prisma-tracing.js'
+import { prismaTracingWarning, prismaTracingWorks } from './prisma-tracing.js'
 import { installedPrismaClientVersion } from '../extract/databases/prisma-schema.js'
 import type {
   ApplyResult,
@@ -155,10 +155,15 @@ export function getMajor(versionRange: string | undefined): number {
 // `dispatchEngineSpans is not a function` pairing ^5 with Prisma 6, and a 4.16
 // client sent no spans through ^5 (#2271). So:
 //   - a client below 4.2.0 has no tracing at all: null, nothing to add;
+//   - a client from 4.2.0 up to 6.1.0: null too, unless its release was measured to work (prismaTracingWorks,
+//     #2752). Up to 6.0.x each release's own instrumentation builds engine spans with OpenTelemetry's SDK 1.x Span
+//     class and stops the app on NEAT's SDK 2.x tracer, and 6.1.0 and later lack the createEngineSpan a 5.x client
+//     calls. With tracing on, the app stops at its first query; with it off, it sends no spans anyway;
 //   - a known release client: that exact version;
 //   - a known prerelease client: its major's caret range;
 //   - only a declared range: its major's caret range, ^5 when it names none.
 const PRISMA_TRACING_FROM = '4.2.0'
+const PRISMA_TRACING_GA = '6.1.0'
 
 export function prismaInstrumentationRange(
   clientRange: string | undefined,
@@ -167,14 +172,21 @@ export function prismaInstrumentationRange(
   const known = clientVersion ? semver.valid(clientVersion) : null
   if (known) {
     if (semver.lt(known, PRISMA_TRACING_FROM)) return null
+    // Below 6.1.0 only a release measured to work gets its instrumentation (#2752).
+    if (!prismaTracingWorks(known)) return null
     if (semver.prerelease(known)) return `^${semver.major(known)}.0.0`
     return known
   }
   if (clientRange && semver.validRange(clientRange) && !semver.intersects(clientRange, `>=${PRISMA_TRACING_FROM}`, { includePrerelease: true })) {
     return null
   }
-  const major = getMajor(clientRange)
-  return major >= 4 ? `^${major}.0.0` : '^5.0.0'
+  // Only a declared range: its major's latest, and only where every release it allows is 6.1.0 or later. Anything
+  // that could install a release below 6.1.0 gets nothing: those aren't measured as a range (#2752).
+  if (clientRange && semver.validRange(clientRange) && semver.subset(clientRange, `>=${PRISMA_TRACING_GA}`)) {
+    const major = semver.minVersion(clientRange)?.major
+    return major !== undefined ? `^${major}.0.0` : null
+  }
+  return null
 }
 
 // The installed or locked `@prisma/client` version, read only when the
@@ -1944,8 +1956,89 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
   const prismaRange = pkg ? allDeps(pkg)['@prisma/client'] : undefined
   if (prismaRange === undefined) return result
   const warning = await prismaTracingWarning(serviceDir, prismaRange)
-  if (!warning) return result
-  return { ...result, warnings: [...(result.warnings ?? []), warning] }
+  const repair = await prismaInstrumentationRepair(serviceDir, pkg!, result)
+  const warnings = [...(result.warnings ?? []), ...(warning ? [warning] : []), ...repair.warnings]
+  if (warnings.length === (result.warnings ?? []).length && repair.edits.length === 0) return result
+  return { ...result, warnings, dependencyEdits: [...result.dependencyEdits, ...repair.edits] }
+}
+
+const GENERATED_BY_NEAT = /^\s*(?:\/\/|#)\s*(?:Generated|Added) by `neat init/
+
+// Whether the app's own source loads @prisma/instrumentation: a file outside node_modules and build output that names
+// it in a require or an import, other than a file NEAT generated. At most 2000 files.
+async function appLoadsPrismaInstrumentation(serviceDir: string): Promise<boolean> {
+  const SKIP = new Set(['node_modules', '.next', 'dist', 'build', 'out', '.git', '.neat', 'neat-out', 'coverage', '.turbo'])
+  const NAMES = /(?:require\(|from\s+|import\(|import\s+)\s*['"]@prisma\/instrumentation['"]/
+  let budget = 2000
+  const walk = async (dir: string): Promise<boolean> => {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const e of entries) {
+      if (budget <= 0) return false
+      const at = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        if (!SKIP.has(e.name) && (await walk(at))) return true
+      } else if (e.isFile() && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(e.name)) {
+        budget--
+        const text = await fs.readFile(at, 'utf8').catch(() => '')
+        if (NAMES.test(text) && !GENERATED_BY_NEAT.test(text)) return true
+      }
+    }
+    return false
+  }
+  return walk(serviceDir)
+}
+
+// Whether NEAT registered @prisma/instrumentation for this app on an earlier run: .env.neat, or a .neat/services.json
+// at the app or up to its repository root, names it.
+async function neatRegisteredPrisma(serviceDir: string): Promise<boolean> {
+  const mark = '@prisma/instrumentation#'
+  if ((await readFileMaybe(path.join(serviceDir, '.env.neat')))?.includes(mark)) return true
+  let dir = path.resolve(serviceDir)
+  for (let i = 0; i < 8; i++) {
+    if ((await readFileMaybe(path.join(dir, '.neat', 'services.json')))?.includes(mark)) return true
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return false
+}
+
+// #2752: on a Prisma release with no working instrumentation, the plan no longer adds one. An app an earlier
+// `neat init` changed still has the package NEAT added, so the plan takes it out again; the registration goes with
+// the rewritten .neat/services.json. A package the app loads itself is never removed: it stays as it is, isn't
+// registered with NEAT's, and the plan says why.
+async function prismaInstrumentationRepair(
+  serviceDir: string,
+  pkg: PackageJsonShape,
+  result: InstallPlan,
+): Promise<{ edits: DependencyEdit[]; warnings: string[] }> {
+  const none = { edits: [], warnings: [] }
+  const declared = pkg.dependencies?.['@prisma/instrumentation'] ?? pkg.devDependencies?.['@prisma/instrumentation']
+  if (declared === undefined) return none
+  const wanted = detectNonBundledInstrumentations(pkg, await prismaClientVersionFor(serviceDir, pkg)).some((i) => i.pkg === '@prisma/instrumentation')
+  if (wanted) return none
+  const manifest = path.join(serviceDir, 'package.json')
+  const envNeat = path.join(serviceDir, '.env.neat')
+  const envLine = (await readFileMaybe(envNeat))?.includes('@prisma/instrumentation#')
+    ? ` ${envNeat} still names it in NEAT_OTEL_INSTRUMENTATIONS and is never rewritten; delete that entry if you load that file.`
+    : ''
+  if (await appLoadsPrismaInstrumentation(serviceDir)) {
+    return {
+      edits: [],
+      warnings: [
+        `${serviceDir} loads @prisma/instrumentation itself, so NEAT leaves it as it is and doesn't register it with NEAT's tracing: on this Prisma release it doesn't work with NEAT's OpenTelemetry (#2752).${envLine}`,
+      ],
+    }
+  }
+  if (!(await neatRegisteredPrisma(serviceDir))) return none
+  if (!pkg.dependencies?.['@prisma/instrumentation']) return none
+  if (result.dependencyEdits.some((d) => d.name === '@prisma/instrumentation')) return none
+  return {
+    edits: [{ file: manifest, kind: 'remove', name: '@prisma/instrumentation', version: declared }],
+    warnings: [
+      `NEAT takes out the @prisma/instrumentation an earlier \`neat init\` added to ${serviceDir}, and its registration, because on this Prisma release it stops the app once tracing is on (#2752). Install again afterwards.${envLine}`,
+    ],
+  }
 }
 
 async function planInstall(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan> {
@@ -2178,7 +2271,10 @@ export function mergeServiceMapEntry(current: unknown, fields: ServiceMapEntry):
   const cur = current && typeof current === 'object' && !Array.isArray(current) ? (current as Record<string, unknown>) : {}
   const out: Record<string, unknown> = { ...cur, name: fields.name }
   const list = [...new Set(fields.instrumentations ?? [])].sort()
+  // NEAT owns this list: this run's replaces the last, so one NEAT no longer registers goes (#2752: Prisma's on a
+  // release where it stops the app).
   if (list.length > 0) out.instrumentations = list
+  else delete out.instrumentations
   if (fields.nxProject !== undefined) out.nxProject = fields.nxProject
   const ordered: Record<string, unknown> = {}
   for (const k of ['name', 'instrumentations', 'nxProject']) if (k in out) ordered[k] = out[k]

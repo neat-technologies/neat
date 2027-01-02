@@ -13331,11 +13331,11 @@ describe('v0.4.4 substrate — project-scoped OTLP routing + runtime-kind + hook
       const { detectNonBundledInstrumentations } = await import('../../src/installers/javascript.js')
       const result = detectNonBundledInstrumentations({
         name: 'svc',
-        dependencies: { '@prisma/client': '^5.0.0' },
+        dependencies: { '@prisma/client': '^6.1.0' },
       })
       expect(result).toHaveLength(1)
       expect(result[0]!.pkg).toBe('@prisma/instrumentation')
-      expect(result[0]!.version).toMatch(/^\^5/)
+      expect(result[0]!.version).toMatch(/^\^6/)
       expect(result[0]!.registration).toContain('PrismaInstrumentation')
     })
 
@@ -13356,7 +13356,7 @@ describe('v0.4.4 substrate — project-scoped OTLP routing + runtime-kind + hook
       await fs2.writeFile(
         join(root, 'package.json'),
         JSON.stringify(
-          { name: 'svc', main: 'index.js', dependencies: { '@prisma/client': '^5.0.0' } },
+          { name: 'svc', main: 'index.js', dependencies: { '@prisma/client': '^6.1.0' } },
           null,
           2,
         ),
@@ -13405,7 +13405,7 @@ describe('v0.4.4 substrate — project-scoped OTLP routing + runtime-kind + hook
               next: '^15.0.0',
               react: '^18.3.0',
               'react-dom': '^18.3.0',
-              '@prisma/client': '^5.0.0',
+              '@prisma/client': '^6.1.0',
             },
           },
           null,
@@ -13465,15 +13465,10 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
       expect(result[0]!.version).toBe('^6.0.0')
     })
 
-    it('Prisma 5 fixture preserves @prisma/instrumentation at ^5.0.0', async () => {
+    it('Prisma 5 gets no @prisma/instrumentation: none works with NEAT\'s OpenTelemetry there (#2752)', async () => {
       const { detectNonBundledInstrumentations } = await import('../../src/installers/javascript.js')
-      const result = detectNonBundledInstrumentations({
-        name: 'svc',
-        dependencies: { '@prisma/client': '^5.22.0' },
-      })
-      expect(result).toHaveLength(1)
-      expect(result[0]!.pkg).toBe('@prisma/instrumentation')
-      expect(result[0]!.version).toBe('^5.0.0')
+      expect(detectNonBundledInstrumentations({ name: 'svc', dependencies: { '@prisma/client': '^5.22.0' } })).toEqual([])
+      expect(detectNonBundledInstrumentations({ name: 'svc', dependencies: { '@prisma/client': '^5.22.0' } }, '5.22.0')).toEqual([])
     })
 
     it('Prisma 6 reaches the install plan with the ^6 range and the registration line', async () => {

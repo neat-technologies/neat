@@ -770,7 +770,7 @@ describe('Node start path: a package-based Nx monorepo', () => {
       'package.json': JSON.stringify({ name: 'acme-monorepo', private: true, workspaces: ['apps/*'], devDependencies: { nx: '17.2.6' } }, null, 2),
       'nx.json': '{}\n',
       'apps/api/package.json': JSON.stringify(
-        { name: 'api', scripts: { start: 'nx serve api' }, dependencies: { express: '^4.18.0', '@prisma/client': '^5.0.0' } },
+        { name: 'api', scripts: { start: 'nx serve api' }, dependencies: { express: '^4.18.0', '@prisma/client': '^6.1.0' } },
         null,
         2,
       ),

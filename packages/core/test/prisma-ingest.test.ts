@@ -200,12 +200,19 @@ describe('Prisma query spans with no db.system (#2271)', () => {
 describe('@prisma/instrumentation matches the client (#2271)', () => {
   it('pins the exact client version when known, else the client major', () => {
     expect(prismaInstrumentationRange('^4.16.1', '4.16.2')).toBe('4.16.2')
-    expect(prismaInstrumentationRange('^4.16.1', null)).toBe('^4.0.0')
-    expect(prismaInstrumentationRange('^5.22.0', null)).toBe('^5.0.0')
+    // A declared range that could install a release below 6.1.0 gets nothing: none is measured as a range (#2752).
+    expect(prismaInstrumentationRange('^4.16.1', null)).toBeNull()
+    // Nothing works for 5.x (#2752): nothing is added.
+    expect(prismaInstrumentationRange('^5.22.0', null)).toBeNull()
+    expect(prismaInstrumentationRange('^5.22.0', '5.22.0')).toBeNull()
+    expect(prismaInstrumentationRange('^6.0.0', '6.0.1')).toBeNull()
+    expect(prismaInstrumentationRange('^6.0.0', '6.1.0')).toBe('6.1.0')
     expect(prismaInstrumentationRange('^6.2.0', null)).toBe('^6.0.0')
     expect(prismaInstrumentationRange('^7.0.0', null)).toBe('^7.0.0')
-    expect(prismaInstrumentationRange('workspace:*', null)).toBe('^5.0.0')
-    expect(detectNonBundledInstrumentations({ dependencies: { '@prisma/client': '^4.16.1' } })[0]!.version).toBe('^4.0.0')
+    // No version to go on: nothing is added rather than a guess that could stop the app.
+    expect(prismaInstrumentationRange('workspace:*', null)).toBeNull()
+    expect(detectNonBundledInstrumentations({ dependencies: { '@prisma/client': '^4.16.1' } }, '4.16.2')[0]!.version).toBe('4.16.2')
+    expect(detectNonBundledInstrumentations({ dependencies: { '@prisma/client': '^4.16.1' } })).toEqual([])
   })
 
   it('adds nothing below 4.2.0, and a caret range for a prerelease', () => {
@@ -215,7 +222,9 @@ describe('@prisma/instrumentation matches the client (#2271)', () => {
     expect(prismaInstrumentationRange('~4.1.0', '4.1.1')).toBeNull()
     expect(prismaInstrumentationRange('^3.15.0', null)).toBeNull()
     expect(prismaInstrumentationRange('~4.1.0', null)).toBeNull()
-    expect(prismaInstrumentationRange('4.2.0', '4.2.0')).toBe('4.2.0')
+    // 4.2.0 isn't measured to work with NEAT's OpenTelemetry (#2752): nothing.
+    expect(prismaInstrumentationRange('4.2.0', '4.2.0')).toBeNull()
+    expect(prismaInstrumentationRange('4.9.0', '4.9.0')).toBeNull()
     expect(prismaInstrumentationRange('6.2.0-dev.12', '6.2.0-dev.12')).toBe('^6.0.0')
     expect(prismaInstrumentationRange('4.2.0-dev.1', '4.2.0-dev.1')).toBeNull()
     expect(detectNonBundledInstrumentations({ dependencies: { '@prisma/client': '^3.15.0' } }, '3.15.2')).toEqual([])

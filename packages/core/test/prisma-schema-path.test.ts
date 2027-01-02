@@ -192,15 +192,21 @@ describe('Prisma tracing preview flag', () => {
     expect(schemaEnablesTracingPreview([{ path: 's', content: commented }])).toBe(false)
   })
 
-  it('classifies versions by the 4.2.0 preview and 6.1.0 GA boundaries', () => {
+  it('classifies versions by the 4.2.0 preview, the 5.0.0 to 6.1.0 window with nothing that works (#2752), and 6.1.0 GA', () => {
     expect(prismaTracingNeed('4.1.1', undefined)).toBe('unsupported')
-    expect(prismaTracingNeed('4.2.0', undefined)).toBe('needs-flag')
-    expect(prismaTracingNeed('5.22.0', undefined)).toBe('needs-flag')
-    expect(prismaTracingNeed('6.0.1', undefined)).toBe('needs-flag')
+    // Below 6.1.0 the flag is suggested only for a release measured to work (#2752).
+    expect(prismaTracingNeed('4.2.0', undefined)).toBe('no-working-instrumentation')
+    expect(prismaTracingNeed('4.9.0', undefined)).toBe('no-working-instrumentation')
+    expect(prismaTracingNeed('4.16.2', undefined)).toBe('needs-flag')
+    expect(prismaTracingNeed('5.0.0', undefined)).toBe('no-working-instrumentation')
+    expect(prismaTracingNeed('5.22.0', undefined)).toBe('no-working-instrumentation')
+    expect(prismaTracingNeed('6.0.1', undefined)).toBe('no-working-instrumentation')
     expect(prismaTracingNeed('6.1.0', undefined)).toBe('ok')
     expect(prismaTracingNeed('7.0.0', undefined)).toBe('ok')
     // Range only: decided when every allowed version agrees.
-    expect(prismaTracingNeed(null, '^5.10.0')).toBe('needs-flag')
+    expect(prismaTracingNeed(null, '^5.10.0')).toBe('no-working-instrumentation')
+    expect(prismaTracingNeed(null, '^4.16.0')).toBe('no-working-instrumentation')
+    expect(prismaTracingNeed(null, '4.16.2')).toBe('needs-flag')
     expect(prismaTracingNeed(null, '^6.0.0')).toBe('unknown')
     expect(prismaTracingNeed(null, '~4.1.0')).toBe('unsupported')
     expect(prismaTracingNeed(null, 'workspace:*')).toBe('unknown')
@@ -221,12 +227,12 @@ describe('Prisma tracing preview flag', () => {
     return service(files)
   }
 
-  it('warns on Prisma 5 when the schema lacks the flag, naming the schema and the fix', async () => {
-    const dir = await prismaService('5.22.0', SCHEMA)
+  it('warns on Prisma 4 when the schema lacks the flag, naming the schema and the fix', async () => {
+    const dir = await prismaService('4.16.2', SCHEMA)
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     const warning = (plan.warnings ?? []).find((w) => w.includes('Prisma'))
     expect(warning).toBeDefined()
-    expect(warning).toContain('5.22.0')
+    expect(warning).toContain('4.16.2')
     expect(warning).toContain(path.join(dir, 'src', 'prisma', 'schema.prisma'))
     expect(warning).toContain('previewFeatures = ["tracing"]')
     // The schema is never edited.
@@ -234,12 +240,27 @@ describe('Prisma tracing preview flag', () => {
     expect((plan.generatedFiles ?? []).some((f) => f.file.endsWith('.prisma'))).toBe(false)
   })
 
-  it('stays quiet on Prisma 5 when the flag is set', async () => {
+  it('stays quiet on Prisma 4 when the flag is set', async () => {
     const on = SCHEMA.replace('provider = "prisma-client-js"', 'provider = "prisma-client-js"\n  previewFeatures = ["tracing"]')
-    const dir = await prismaService('5.22.0', on)
+    const dir = await prismaService('4.16.2', on)
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect((plan.warnings ?? []).some((w) => w.includes('Prisma'))).toBe(false)
   })
+
+  for (const [version, flag] of [['5.22.0', false], ['5.22.0', true], ['6.0.1', true]] as const) {
+    it(`on Prisma ${version}${flag ? ' with the flag' : ''}, adds no instrumentation, never suggests the flag, and says queries won't be seen (#2752)`, async () => {
+      const schema = flag ? SCHEMA.replace('provider = "prisma-client-js"', 'provider = "prisma-client-js"\n  previewFeatures = ["tracing"]') : SCHEMA
+      const dir = await prismaService(version, schema)
+      const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+      const warning = (plan.warnings ?? []).find((w) => w.includes('Prisma'))
+      // The app first, then what NEAT can't see, then the upgrade as an option.
+      expect(warning).toMatch(new RegExp(`^${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} keeps running as before\\. NEAT can't see its Prisma queries on Prisma ${version.replace(/\./g, '\\.')}`))
+      expect(warning).toContain('If you want its queries seen, upgrade @prisma/client to 6.1.0 or later')
+      expect(warning).not.toContain('Add previewFeatures')
+      expect(plan.dependencyEdits.map((d) => d.name)).not.toContain('@prisma/instrumentation')
+      expect(JSON.stringify(plan)).not.toContain('@prisma/instrumentation#PrismaInstrumentation')
+    })
+  }
 
   it('stays quiet on Prisma 6.1 and later, where tracing is GA', async () => {
     const dir = await prismaService('6.19.0', SCHEMA)
@@ -247,8 +268,71 @@ describe('Prisma tracing preview flag', () => {
     expect((plan.warnings ?? []).some((w) => w.includes('Prisma'))).toBe(false)
   })
 
+  describe('an app an earlier neat init changed, on a release with nothing that works (#2752)', () => {
+    async function changed(opts: { registered: boolean; appLoadsIt: boolean }): Promise<string> {
+      const on = SCHEMA.replace('provider = "prisma-client-js"', 'provider = "prisma-client-js"\n  previewFeatures = ["tracing"]')
+      const dir = await prismaService('5.22.0', on)
+      const pkg = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'))
+      pkg.dependencies['@prisma/instrumentation'] = '5.22.0'
+      await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2))
+      if (opts.registered) {
+        await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
+        await fs.writeFile(path.join(dir, '.neat', 'services.json'), JSON.stringify({ '.': { name: 'svc', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'] } }))
+      }
+      if (opts.appLoadsIt) {
+        await fs.writeFile(path.join(dir, 'tracing.js'), "const { PrismaInstrumentation } = require('@prisma/instrumentation')\nmodule.exports = new PrismaInstrumentation()\n")
+      }
+      return dir
+    }
+
+    it('takes out the package and its registration NEAT added, and says so', async () => {
+      const dir = await changed({ registered: true, appLoadsIt: false })
+      const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+      expect(plan.dependencyEdits.filter((d) => d.name === '@prisma/instrumentation')).toEqual([
+        { file: path.join(dir, 'package.json'), kind: 'remove', name: '@prisma/instrumentation', version: '5.22.0' },
+      ])
+      expect((plan.warnings ?? []).join('\n')).toContain('NEAT takes out the @prisma/instrumentation an earlier `neat init` added')
+      expect(JSON.stringify(plan)).not.toContain('@prisma/instrumentation#PrismaInstrumentation')
+    })
+
+    it('never removes a package the app loads itself: it stays, unregistered, and the plan says why', async () => {
+      const dir = await changed({ registered: true, appLoadsIt: true })
+      const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+      expect(plan.dependencyEdits.some((d) => d.name === '@prisma/instrumentation')).toBe(false)
+      expect((plan.warnings ?? []).join('\n')).toContain("loads @prisma/instrumentation itself, so NEAT leaves it as it is and doesn't register it")
+      expect(JSON.stringify(plan)).not.toContain('@prisma/instrumentation#PrismaInstrumentation')
+    })
+
+    it('drops an instrumentation NEAT no longer registers from the service map entry', async () => {
+      const { mergeServiceMapEntry } = await import('../src/installers/javascript.js')
+      const before = { name: 'svc', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'], nxProject: 'api' }
+      expect(mergeServiceMapEntry(before, { name: 'svc', instrumentations: [] })).toEqual({ name: 'svc', nxProject: 'api' })
+      expect(mergeServiceMapEntry(before, { name: 'svc', instrumentations: ['x#Y'] })).toEqual({ name: 'svc', instrumentations: ['x#Y'], nxProject: 'api' })
+    })
+
+    it('applying the service map edit drops the old instrumentation list', async () => {
+      const { applyStartPathEdit } = await import('../src/installers/node-start-path.js')
+      const raw = JSON.stringify({ '.': { name: 'svc', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'] }, other: { name: 'x' } }, null, 2) + '\n'
+      const next = applyStartPathEdit(raw, {
+        kind: 'service-map',
+        file: '/repo/.neat/services.json',
+        where: '.',
+        jsonPath: ['.'],
+        before: '{"name":"svc","instrumentations":["@prisma/instrumentation#PrismaInstrumentation"]}',
+        after: '{"name":"svc"}',
+      } as never)
+      expect(JSON.parse(next)).toEqual({ '.': { name: 'svc' }, other: { name: 'x' } })
+    })
+
+    it('leaves a package NEAT never registered alone', async () => {
+      const dir = await changed({ registered: false, appLoadsIt: false })
+      const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+      expect(plan.dependencyEdits.some((d) => d.name === '@prisma/instrumentation')).toBe(false)
+    })
+  })
+
   it('says the flag could not be checked when prisma.config computes the schema', async () => {
-    const dir = await prismaService('5.22.0', SCHEMA)
+    const dir = await prismaService('4.16.2', SCHEMA)
     await fs.writeFile(path.join(dir, 'prisma.config.ts'), `export default defineConfig({ schema: path.join('src', 'prisma') })\n`)
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     const warning = (plan.warnings ?? []).find((w) => w.includes('Prisma'))

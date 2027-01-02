@@ -265,7 +265,7 @@ describe('what does and does not count as wired', () => {
 describe('coverage gaps on a wired project', () => {
   it('a library init loads through the service map is not a gap', async () => {
     await write({
-      'package.json': node('api', { dependencies: { express: '^4.19.0', '@prisma/client': '^6.0.0' } }),
+      'package.json': node('api', { dependencies: { express: '^4.19.0', '@prisma/client': '^6.1.0' } }),
       'server.js': SERVER,
       'prisma/schema.prisma': 'datasource db {\n  provider = "postgresql"\n  url = env("DATABASE_URL")\n}\ngenerator client {\n  provider = "prisma-client-js"\n}\n',
     })
@@ -291,7 +291,7 @@ describe('coverage gaps on a wired project', () => {
     await init()
     const file = path.join(repo, 'package.json')
     const pkg = JSON.parse(await fs.readFile(file, 'utf8'))
-    pkg.dependencies['@prisma/client'] = '^6.0.0'
+    pkg.dependencies['@prisma/client'] = '^6.1.0'
     await fs.writeFile(file, JSON.stringify(pkg))
     const res = await ask()
     expect(res.engaged).toBe(true)
