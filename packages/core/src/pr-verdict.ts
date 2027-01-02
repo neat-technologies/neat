@@ -75,6 +75,7 @@ import { getObservedDependencies } from './traverse.js'
 import { gateProviders, evaluateGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { reportStage } from './gate-progress.js'
 import { CONDITIONS_FILE, formalGateProviders } from './formal/gate-providers.js'
+import type { DefaultBranch } from './formal/policy-sides.js'
 import type { ProveOptions } from './formal/proofs.js'
 
 /** Two shallow clones and two extractions of a large repo fit comfortably; a wedged clone does not. */
@@ -95,15 +96,17 @@ export function prVerdictTimeoutFromEnv(env: Record<string, string | undefined> 
 /** A changed-files list longer than this is a PR nobody reads a comment on; cap what is matched. */
 export const MAX_CHANGED_FILES = 3000
 
-export type PrVerdictStage = 'clone-base' | 'clone-head' | 'extract-base' | 'extract-head'
+export type PrVerdictStage = 'clone-base' | 'clone-head' | 'clone-default' | 'extract-base' | 'extract-head'
 
 export interface PrVerdictRequest {
   owner: string
   name: string
   baseSha: string
   headSha: string
-  /** `https://x-access-token:<token>@github.com/<owner>/<name>.git`. Used for the two clones, then gone. */
+  /** `https://x-access-token:<token>@github.com/<owner>/<name>.git`. Used for the clones, then gone. */
   cloneUrl: string
+  /** The default branch's commit when base is another branch, or null when the caller couldn't find it (neat#2715). */
+  defaultBranchSha?: string | null
   /**
    * Repo-relative paths the PR changes, from the caller. Absent → the two trees are compared. Both
    * clones are extracted at the repo root, so repo-relative is also graph-relative here.
@@ -244,6 +247,7 @@ async function holdProofs(
   ctx: Parameters<typeof evaluateGateProviders>[1],
   budgetMs: number,
   given: ProveOptions | undefined,
+  defaultBranch: DefaultBranch | undefined,
 ): Promise<{ evaluated: EvaluatedCondition[]; notes: string[] }> {
   // The clone is the repository's root, so its conditions file is read there and never
   // from a directory above the checkout.
@@ -252,7 +256,7 @@ async function holdProofs(
   const budget = Math.floor(budgetMs)
   const capped = given?.timeoutMs === undefined || budget < given.timeoutMs
   const prove: ProveOptions = { ...given, timeoutMs: Math.max(1, Math.min(given?.timeoutMs ?? budget, budget)) }
-  const providers = await formalGateProviders({ headDir, baseDir: ctx.baseDir, headConditions: hasConditions ? { file: conditionsFile } : null, prove })
+  const providers = await formalGateProviders({ headDir, baseDir: ctx.baseDir, headConditions: hasConditions ? { file: conditionsFile } : null, prove, ...(defaultBranch ? { defaultBranch } : {}) })
   if (providers.length === 0) return { evaluated: [], notes: [] }
   if (budget <= 0) return { evaluated: proverUnavailable(providers, PROVER_LATE), notes: [] }
 
@@ -314,6 +318,28 @@ export function createPrVerdictRunner(deps: PrVerdictDeps = {}): PrVerdictRunner
       if (timer) clearTimeout(timer)
       work.catch(() => {})
     }
+  }
+}
+
+/**
+ * The default branch's checkout, when the caller says base is another branch (formal-proofs.md section 1). A clone that
+ * fails is said on the policy check and never ends the verdict.
+ */
+async function defaultBranchOf(
+  req: PrVerdictRequest,
+  dir: string,
+  stage: <T>(name: PrVerdictStage, run: () => Promise<T>) => Promise<T>,
+  cloneCommit: CloneCommit,
+): Promise<DefaultBranch | undefined> {
+  const sha = req.defaultBranchSha
+  if (sha === undefined || sha === req.baseSha) return undefined
+  if (sha === null) return { why: "NEAT couldn't find that branch" }
+  try {
+    await fs.mkdir(dir, { recursive: true })
+    await stage('clone-default', () => cloneCommit(req.cloneUrl, sha, dir))
+    return { dir }
+  } catch {
+    return { why: "NEAT couldn't fetch that branch" }
   }
 }
 
@@ -432,13 +458,14 @@ async function computePrVerdict(
     // A prover that can't run in that time, whether installing Lean or checking, leaves each
     // proof condition unknown with `prover-unavailable`, and the verdict is still answered:
     // the other conditions ran and stand (#2193).
+    const defaultBranch = await defaultBranchOf(req, path.join(root, 'default', req.name), stage, cloneCommit)
     const { evaluated: extra, notes: providerNotes } = await holdProofs(headDir, {
       baseDir,
       headDir,
       baseGraph,
       headGraph,
       changedPaths,
-    }, deadline - now() - PROVE_RESERVE_MS, deps.prove)
+    }, deadline - now() - PROVE_RESERVE_MS, deps.prove, defaultBranch)
     const refused = await refusedIn(baseRead, headRead)
     const built = buildGateVerdict({
       introducedDivergences,

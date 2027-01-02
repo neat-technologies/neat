@@ -113,6 +113,32 @@ describe('the hosted verdict holds policies (#2188)', () => {
     expect(proof.detail).toContain("the project's first policies")
   })
 
+  it("holds the change to the default branch's policies when the caller names its commit (#2715)", async () => {
+    const MAIN = 'c'.repeat(40)
+    const asked: string[] = []
+    const run = createPrVerdictRunner({
+      cloneCommit: async (_url, sha, dest) => {
+        asked.push(sha)
+        if (sha === 'd'.repeat(40)) throw new Error('not our ref')
+        await write(dest, sha === MAIN ? { ...APP_ONLY, 'policy.json': OWNED_ROUTES } : sha === BASE ? APP_ONLY : WITH_DB)
+      },
+      prove: noLean,
+    })
+    const proof = async (over: Partial<PrVerdictRequest>) => {
+      asked.length = 0
+      const { gate } = await run(request(over), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
+      return { condition: gate.conditions.find((c) => c.name === 'proven-policies'), blocks: !(gate.advisory ?? []).includes('proven-policies'), clones: asked.length }
+    }
+    expect(await proof({ defaultBranchSha: MAIN })).toMatchObject({ condition: { detail: expect.stringContaining("also held to the default branch's policy route-owned") }, blocks: true, clones: 3 })
+    // Not found, and not fetched: said, and not blocking.
+    for (const sha of [null, 'd'.repeat(40)]) {
+      expect(await proof({ defaultBranchSha: sha })).toMatchObject({ condition: { status: 'unknown', detail: expect.stringContaining("the default branch's policies can't be read") }, blocks: false })
+    }
+    // Base is the default branch's commit, or the caller says nothing: no third clone.
+    expect(await proof({ defaultBranchSha: BASE })).toEqual({ condition: undefined, blocks: true, clones: 2 })
+    expect(await proof({})).toEqual({ condition: undefined, blocks: true, clones: 2 })
+  })
+
   it('holds the head’s stated conditions, read at the clone’s root and never above it', async () => {
     const conditions = JSON.stringify([{ kind: 'no-new-node-of-type', nodeType: 'RouteNode' }])
     const run = createPrVerdictRunner({

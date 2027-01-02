@@ -244,12 +244,25 @@ describe("the default branch's policies hold a change into another branch too (n
     expect(await run(3, { defaultBranch: onMain() })).toMatchObject({ status: 'fail', required: true })
   })
 
-  it("names an openapi rule for a spec this branch never had, and isn't blocked by it", async () => {
+  it("judges an openapi rule by the default branch's copy of a spec neither side has", async () => {
+    // A branch made without the spec, and a change into it: leaving the rule out would let any such branch escape it.
+    await policyJson(mainDir, [policy('api', { rule: { type: 'openapi', spec: 'openapi.json', service: 'db', checks: ['undeclared'] } } as unknown as Partial<Policy>)])
+    await fs.writeFile(path.join(mainDir, 'openapi.json'), JSON.stringify({ openapi: '3.0.3', info: { title: 'db', version: '1' }, paths: { '/a': { get: { responses: { 200: { description: 'ok' } } } } } }))
+    const prove = { ...provesAll, check: async () => ({ ok: true, output: "'ok' does not depend on any axioms\n'okspec' does not depend on any axioms", nonStandardAxioms: [], timedOut: false }) }
+    const r = await run(1, { defaultBranch: onMain(), prove })
+    expect(r).toMatchObject({ status: 'pass', required: true, evidence: { defaultPolicies: ['api'], encoded: ['api'] } })
+    expect(r!.detail).toContain("openapi.json isn't on this branch, so the default branch's copy was used")
+    // Unreadable there: the rule holds nothing, so it fails closed.
+    await fs.writeFile(path.join(mainDir, 'openapi.json'), '{')
+    expect(await run(1, { defaultBranch: onMain(), prove })).toMatchObject({ status: 'unknown', required: true, evidence: { encoded: [] } })
+  })
+
+  it("names an openapi rule for a spec no side has, and isn't blocked by it", async () => {
     const api = policy('api', { rule: { type: 'openapi', spec: 'openapi.json', checks: ['violated'] } } as unknown as Partial<Policy>)
     await policyJson(mainDir, [api, policy('narrow')])
     const r = await run(1, { defaultBranch: onMain(), prove: provesAll })
     expect(r!.status).toBe('pass')
-    expect(r!.detail).toContain("the default branch's policy api can't be checked here, because this branch doesn't have the API description named there")
+    expect(r!.detail).toContain("the default branch's policy api can't be checked here, because neither this branch nor the default branch has the API description named there")
     // A spec the change removed is the change's to answer for.
     await fs.writeFile(path.join(baseDir, 'openapi.json'), '{}')
     expect((await run(1, { defaultBranch: onMain(), prove: provesAll }))!.detail).not.toContain("can't be checked here")
@@ -264,6 +277,16 @@ describe("the sandbox openapi check takes base's rules too", () => {
     await policyJson(baseDir, [spec])
     await policyJson(headDir, [])
     expect((await openapi())?.required).toBe(true)
+  })
+
+  it('stays in the run, required, when only the default branch has the rule', async () => {
+    const mainDir = path.join(dir, 'main')
+    await fs.mkdir(mainDir)
+    await policyJson(mainDir, [spec])
+    const onMain = async () => (await sandboxProviders(baseDir, headDir, undefined, undefined, undefined, { dir: mainDir })).find((p) => p.name === 'openapi')
+    expect(await onMain()).toBeUndefined() // no side has the spec
+    await fs.writeFile(path.join(mainDir, 'openapi.yaml'), 'openapi: 3.0.3')
+    expect((await onMain())?.required).toBe(true)
   })
 
   it("isn't required for the project's first rules", async () => {

@@ -187,10 +187,10 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   const headPolicies = (await leavesRepository(headDir, policyFile)) || (await brokenNeatJson(headDir)) !== undefined ? undefined : await loadPolicyFile(policyFile).catch(() => undefined)
   const basePolicies = await readBasePolicies(baseDir)
   const onDefault = await readDefaultPolicies(defaultBranch)
-  const { here } = await defaultPoliciesHere(onDefault?.ok ? onDefault.policies : [], baseDir, headDir)
+  const { here, lent } = await defaultPoliciesHere(defaultBranch, onDefault, baseDir, headDir)
   const openApiPolicies = headPolicies === undefined ? [] : heldPolicies(basePolicies.ok ? basePolicies.policies : [], headPolicies, here).policies
   if (openApiCheckRules(openApiPolicies).length > 0) {
-    const check = sandboxOpenApiProvider({ policies: openApiPolicies, methods, denyWords })
+    const check = sandboxOpenApiProvider({ policies: openApiPolicies, methods, denyWords, ...(lent ? { lent } : {}) })
     providers.push(...guarded([isFirst(basePolicies, onDefault) ? { ...sayAlways(check, FIRST_POLICIES_NOTE), required: false } : check]))
   }
   // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
@@ -707,9 +707,11 @@ async function defaultBranchFrom(repoRoot: string, subdir: string, refs: readonl
   }
   try {
     await copy({ only })
-    // A policy file that is a link needs what it points at, so then the whole tree is copied.
+    // A policy file that is a link needs what it points at, and an `openapi` rule may need its spec, so then the
+    // whole tree is copied.
     const links = await Promise.all(only.map((f) => fs.lstat(path.join(outDir, f)).then((s) => s.isSymbolicLink(), () => false)))
-    if (links.includes(true)) {
+    const read = await readBasePolicies(outDir)
+    if (links.includes(true) || (read.ok && read.policies.some((p) => p.rule.type === 'openapi'))) {
       await fs.rm(outDir, { recursive: true, force: true })
       await copy({})
     }

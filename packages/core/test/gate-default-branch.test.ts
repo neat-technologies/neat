@@ -43,6 +43,9 @@ beforeAll(async () => {
   sh(['commit', '-q', '-m', 'a link to them'])
   sh(['checkout', '-q', '-b', 'large', 'main'])
   await write('policy.json', POLICY + ' '.repeat(3 * 1024 * 1024), 'the rule, padded')
+  sh(['checkout', '-q', '-b', 'described', 'main'])
+  await write('docs/api.json', '{}', 'an API description')
+  await write('policy.json', POLICY.replace(/\{"type".*?\}/, '{"type":"openapi","spec":"docs/api.json"}'), 'a rule about it')
   sh(['checkout', '-q', 'hotfix'])
 })
 afterAll(() => fs.rm(root, { recursive: true, force: true }))
@@ -89,6 +92,10 @@ describe('the default branch of a repository', () => {
     expect(await gate(INTO_RELEASE, { NEAT_GATE_DEFAULT_BRANCH: 'large' })).toEqual({ required: true, copied: ['policy.json'] })
   })
 
+  it("copies the branch's other files when a rule names an API description", async () => {
+    expect(await gate(INTO_RELEASE, { NEAT_GATE_DEFAULT_BRANCH: 'described' })).toEqual({ required: true, copied: ['a.ts', 'docs', 'policy.json'] })
+  })
+
   it('follows a policy.json that is a link inside the repository', async () => {
     expect(await gate(INTO_RELEASE, { NEAT_GATE_DEFAULT_BRANCH: 'linked' })).toEqual({ required: true, copied: ['a.ts', 'config', 'policy.json'] })
   })
@@ -116,6 +123,13 @@ describe('the checkout form', () => {
     // Into the default branch, or with nothing to say otherwise, base is taken as given.
     expect((await gate(await args(['main']), await event('main'))).required).toBeUndefined()
     expect((await gate(await args(['main']))).required).toBeUndefined()
+  })
+
+  it('finds it the way neat-action lays the checkouts out, with base a worktree of the head checkout', async () => {
+    const head = await checkout('hotfix', ['main', 'release'])
+    const base = path.join(await fs.mkdtemp(path.join(root, 'action-')), 'app')
+    sh(['worktree', 'add', '-q', '--detach', base, 'origin/release'], head)
+    expect(await gate(['--base', base, '--head', head], await event('release'))).toEqual({ required: true, copied: ['policy.json'] })
   })
 
   it('takes a directory for it', async () => {

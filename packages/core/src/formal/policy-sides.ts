@@ -58,20 +58,41 @@ export async function isAbsent(p: string): Promise<boolean> {
   }
 }
 
+/** Specs neither base nor head has, read from the default branch's checkout instead. */
+export interface LentSpecs {
+  dir: string
+  files: string[]
+}
+
+export interface DefaultHere {
+  /** The default branch's policies this change can be held to. */
+  here: Policy[]
+  /** Ids of its `openapi` rules whose spec is on no side, so nothing can judge them. */
+  noSpec: string[]
+  lent?: LentSpecs
+}
+
 /**
- * The default branch's policies this change can be held to, and the ids of the ones it can't: an `openapi` rule naming
- * a spec that neither base nor head has would fail closed on every pull request into a branch that never had that spec.
+ * The default branch's policies this change can be held to. An `openapi` rule whose spec neither base nor head has is
+ * judged by the default branch's copy: left out, a branch made without the spec would escape the rule. With no copy
+ * there either it would fail closed on every pull request into this branch, so it is left out and named.
  */
-export async function defaultPoliciesHere(policies: readonly Policy[], baseDir: string, headDir: string): Promise<{ here: Policy[]; noSpec: string[] }> {
+export async function defaultPoliciesHere(branch: DefaultBranch | undefined, onDefault: BasePolicies | undefined, baseDir: string, headDir: string): Promise<DefaultHere> {
   const here: Policy[] = []
   const noSpec: string[] = []
-  for (const p of policies) {
+  const lent = new Set<string>()
+  if (branch === undefined || !('dir' in branch) || !onDefault?.ok) return { here, noSpec }
+  for (const p of onDefault.policies) {
     const spec = p.rule.type === 'openapi' ? normalizeSpecPath(p.rule.spec) : undefined
     const gone = spec !== undefined && (await isAbsent(path.resolve(baseDir, spec))) && (await isAbsent(path.resolve(headDir, spec)))
-    if (gone) noSpec.push(p.id)
-    else here.push(p)
+    if (gone && (await isAbsent(path.resolve(branch.dir, spec)))) {
+      noSpec.push(p.id)
+      continue
+    }
+    if (gone) lent.add(spec)
+    here.push(p)
   }
-  return { here, noSpec }
+  return { here, noSpec, ...(lent.size > 0 ? { lent: { dir: branch.dir, files: [...lent].sort() } } : {}) }
 }
 
 /** Whether head's `h` holds a change to everything base's `b` did. */

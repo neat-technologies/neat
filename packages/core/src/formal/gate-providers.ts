@@ -21,6 +21,7 @@ import {
   readDefaultPolicies,
   type BasePolicies,
   type DefaultBranch,
+  type LentSpecs,
 } from './policy-sides.js'
 import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedConditions, type ProofResult, type ProveOptions, type StatedCondition } from './proofs.js'
 
@@ -115,6 +116,19 @@ export async function readGateSpecs(baseDir: string, sources: PolicySources): Pr
   return { head: sources, base, baseAbsent: baseAbsent.sort() }
 }
 
+/** `read` with the specs head lacks taken from the default branch. Base lacks them too, so it is held to the same copy. */
+async function withLentSpecs(read: PolicySources, lent: LentSpecs): Promise<PolicySources> {
+  const named = await loadPolicySpecs(read.policies, lent.dir)
+  const files = new Set(lent.files)
+  const mine = <T extends { file: string }>(list: readonly T[]): T[] => list.filter((e) => files.has(normalizeSpecPath(e.file)))
+  const notMine = <T extends { file: string }>(list: readonly T[]): T[] => list.filter((e) => !files.has(normalizeSpecPath(e.file)))
+  return {
+    ...read,
+    specs: new Map([...read.specs, ...[...named.specs].filter(([file]) => files.has(file))]),
+    errors: [...notMine(read.errors), ...mine(named.errors)],
+  }
+}
+
 /**
  * `proven-policies`: the change creates no new violation of head's policies, nor of base's that
  * it drops or changes, nor of the default branch's when base is another branch (formal-proofs.md
@@ -144,13 +158,14 @@ export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHo
         ...(base.ok ? [] : [`the base branch's policies can't be read (${base.why})`]),
         ...(onDefault === undefined || onDefault.ok ? [] : [`the default branch's policies can't be read (${onDefault.why})`]),
       ]
-      const { here, noSpec } = await defaultPoliciesHere(onDefault?.ok ? onDefault.policies : [], ctx.baseDir, ctx.headDir)
+      const { here, noSpec, lent } = await defaultPoliciesHere(defaultBranch, onDefault, ctx.baseDir, ctx.headDir)
       const held = heldPolicies(base.ok ? base.policies : [], head.policies, here)
       if (unread.length > 0 && held.policies.length === 0) {
         return { name: 'proven-policies', status: 'unknown', detail: `${unread.join(', ')} and ${base.ok ? 'neither this change nor its base has any' : 'this change has none'}, so no policy was checked and this is not a pass` }
       }
       const { policies, removed, changed } = held
-      const sources: PolicySources = policies.length === head.policies.length ? head : { ...head, ...(await loadPolicySpecs(policies, ctx.headDir)), policies }
+      const read: PolicySources = policies.length === head.policies.length ? head : { ...head, ...(await loadPolicySpecs(policies, ctx.headDir)), policies }
+      const sources = lent === undefined ? read : await withLentSpecs(read, lent)
       // Which of neat.json and policy.json the policies came from, when both are in play (ADR-333).
       const own = await proveSources(ctx, sources)
       // Rules that count, and nobody could read them: never a pass, and not a block either, so the
@@ -167,7 +182,8 @@ export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHo
         head.notice,
         policyChangesNote(held),
         onDefaultNote(held.onDefault),
-        noSpec.length === 0 ? undefined : `the default branch's ${noSpec.length === 1 ? 'policy' : 'policies'} ${noSpec.join(', ')} can't be checked here, because this branch doesn't have the API description named there`,
+        noSpec.length === 0 ? undefined : `the default branch's ${noSpec.length === 1 ? 'policy' : 'policies'} ${noSpec.join(', ')} can't be checked here, because neither this branch nor the default branch has the API description named there`,
+        lent === undefined ? undefined : `${lent.files.join(', ')} ${lent.files.length === 1 ? "isn't" : "aren't"} on this branch, so the default branch's copy was used`,
         first ? FIRST_POLICIES_NOTE : undefined,
         unread.length === 0 ? undefined : `${unread.join(' and ')}, so NEAT didn't check this change against them and this is not a pass`,
       ].filter((n): n is string => n !== undefined)
