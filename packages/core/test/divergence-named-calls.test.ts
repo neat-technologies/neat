@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { MultiDirectedGraph } from 'graphology'
-import type { GraphEdge, GraphNode } from '@neat.is/types'
+import { observedEdgeId, type GraphEdge, type GraphNode } from '@neat.is/types'
 import { computeDivergences } from '../src/divergences.js'
 import { extractFromDirectory } from '../src/extract.js'
 import type { NeatGraph } from '../src/graph.js'
@@ -82,6 +82,34 @@ describe('a call production makes from a named function', () => {
       for (const key of g.filterEdges((_id, e) => e.target === ORDERS && e.provenance === 'OBSERVED')) g.setEdgeAttribute(key, 'provenance', 'STALE')
       expect(about(g, ORDERS)).toEqual([`missing-observed ${FILE}`])
     }
+  })
+
+  it.each<[string, string | undefined, string | undefined, string[]]>([
+    ['another environment', 'staging', 'production', ['in production', 'Still seen in staging.']],
+    ['a named environment, when the quiet one has no name', 'production', undefined, ['in traffic that names no environment', 'Still seen in production.']],
+    ['no named environment, when the quiet one has a name', undefined, 'production', ['in production', 'Still seen in traffic that names no environment.']],
+  ])('is not spoken for by a live call in %s', async (_what, live, quiet, says) => {
+    await fs.appendFile(path.join(shop, 'lib/work.js'), "\nconst { pgTable, serial } = require('drizzle-orm/pg-core')\nexports.orders = pgTable('orders', { id: serial('id') })\n")
+    const graph = await run()
+    const [id] = graph.filterEdges((_id, e) => e.target === ORDERS && e.provenance === 'OBSERVED')
+    const seen = graph.getEdgeAttributes(id!) as GraphEdge
+    graph.dropEdge(id!)
+    const add = (fn: string, env: string | undefined, provenance: 'OBSERVED' | 'STALE') => {
+      const source = `symbol:shop:lib/work.js#${fn}`
+      const key = observedEdgeId(source, ORDERS, 'CALLS', env)
+      graph.addEdgeWithKey(key, source, ORDERS, { ...seen, id: key, source, provenance, ...(env ? { env } : {}) } as GraphEdge)
+      return key
+    }
+    // One function, so this holds for the edges main compares too, in either order.
+    const quietId = add('listOrders', quiet, 'STALE')
+    add('listOrders', live, 'OBSERVED')
+    const found = computeDivergences(graph).divergences.filter((d) => d.target === ORDERS && d.source !== d.target)
+    expect(found.map((d) => `${d.type} ${d.source}`)).toEqual([`missing-observed ${FILE}`])
+    expect(found[0]).toMatchObject({ stale: { id: quietId } })
+    for (const text of says) expect(found[0]!.reason).toContain(text)
+    // Another function still calling it from the environment that went quiet settles it.
+    add('rates', quiet, 'OBSERVED')
+    expect(about(graph, ORDERS)).toEqual([])
   })
 
   it('leaves calls between functions and inheritance out', async () => {
