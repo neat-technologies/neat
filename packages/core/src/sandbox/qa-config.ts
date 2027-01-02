@@ -47,6 +47,36 @@ export async function namesAppStart(baseDir: string): Promise<boolean> {
 /** Said by every check that starts the app when a change adds, changes or removes `app.start`. */
 export const APP_START_AFTER_MERGE = 'the change to app.start takes effect after the merge'
 
+/**
+ * The `app` settings head changes and its run uses, as keys and never values, sorted (sandbox-qa.md section 4). None when
+ * the start command differs, since base's whole block is used then, or when `compose` starts the app and none is used.
+ */
+export function changedAppSettings(base: AppConfig = {}, head: AppConfig = {}, compose = false): string[] {
+  if (base.start !== head.start || (compose && base.start === undefined)) return []
+  const flat = (a: AppConfig): Map<string, unknown> =>
+    new Map<string, unknown>([
+      ['app.port', a.port],
+      ['app.ready.path', a.ready?.path],
+      ['app.ready.timeoutSeconds', a.ready?.timeoutSeconds],
+      ...Object.entries(a.env ?? {}).map(([k, v]): [string, unknown] => [`app.env.${k}`, v]),
+    ])
+  const was = flat(base)
+  const is = flat(head)
+  return [...new Set([...was.keys(), ...is.keys()])].filter((k) => was.get(k) !== is.get(k)).sort()
+}
+
+// A coverage note holds 200 characters, and the check's own words go first.
+const SETTINGS_NOTE_CHARS = 140
+
+/** The line that names them: all of them in `detail`, and as many as fit in `note`, with the rest counted. */
+export function appSettingsLine(keys: readonly string[]): { detail: string; note: string } {
+  const line = (named: readonly string[]): string => `this change also alters how the app is started: ${named.join(', ')}`
+  let fit = keys.length
+  const short = (): string => (fit === keys.length ? line(keys) : fit === 0 ? `this change also alters how the app is started: ${keys.length} ${keys.length === 1 ? 'setting' : 'settings'}` : `${line(keys.slice(0, fit))} and ${keys.length - fit} more`)
+  while (fit > 0 && short().length > SETTINGS_NOTE_CHARS) fit--
+  return { detail: line(keys), note: short() }
+}
+
 /** Whether a step or case asks for the compose services by name. */
 export const namesCompose = (item: { service?: string; profiles?: readonly string[] }): boolean => item.service !== undefined || (item.profiles?.length ?? 0) > 0
 
