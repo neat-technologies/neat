@@ -170,7 +170,7 @@ With no schema and no statement known to run, the table says nothing about colum
 - **NEAT can't tell yet** (`cannotTell: true`), when production hasn't used the column since the code stopped naming it, and that day of traffic isn't there yet. Silence from a service isn't evidence, so a service that's down, or that seldom reads the table, settles nothing however long it takes. The finding names the services it's waiting for.
 - **`missing-extracted`**, when production used it after the code stopped naming it. The finding says since when.
 
-A name the code only had as a bare word of SQL (`SELECT date`) counts as named here: once the word is gone and production has stopped too, nothing is left to report.
+A name the code only had as a bare word of SQL (`SELECT date`) counts as named here: once the word is gone and production has stopped too, nothing is left to report. A warning that comes back whenever the column is really used is better than one that never goes away.
 
 Production going quiet settles nothing by itself: a column NEAT never saw the code name stays reported. A column recorded before these dates existed has no `lastObserved`, so NEAT says it can't tell until production uses it again. If a settled column is used again, it's reported again.
 
