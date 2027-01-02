@@ -11,6 +11,7 @@ import { handleSpan, readErrorEvents, resetParentSpanCache } from '../src/ingest
 import { incidentAffectedNode } from '../src/ingest/error-events.js'
 import { noteSpan, resetTraceRoutes, routeHintForSpan, traceRouteCounts } from '../src/trace-routes.js'
 import { isBuildOutputPath, mergeEdgeRecords, withoutBuildOutputFiles, withoutBuildOutputLocus } from '../src/build-output.js'
+import { computeDivergences } from '../src/divergences.js'
 import { loadGraphFromDisk, saveGraphToDisk } from '../src/persist.js'
 
 // neat#2674: on Vercel a Next.js span's call site names the built chunk (`.next/server/chunks/ssr/...js`), a file that
@@ -429,5 +430,23 @@ describe('many requests in one trace (neat#2674)', () => {
     noteSpan('old', route('web', 1), 0)
     expect(routeHintForSpan('old', 'r1', 'web', 1_000)?.httpRoute).toBe('/api/1')
     expect(routeHintForSpan('old', 'r1', 'web', 5 * 60_000)).toBeUndefined()
+  })
+
+  // #2712: a call that starts in a named function is compared with the code. Moving a call off its chunk and onto the
+  // route's handler must not lose a true warning on the way.
+  it('still warns about a database and a table the code does not name, once the call is on the handler', async () => {
+    const { root, g } = await app()
+    const query = call(1)
+    query.attributes.push(s('db.statement', 'select * from ledger'))
+    await send(g, root, [[query, routeSpan(1, 'runs'), server(1, 'runs')]])
+    expect(dbEdges(g).map((e) => e.source)).toEqual([expect.stringMatching(/^symbol:web:app\/api\/runs\/route\.ts#GET/)])
+    const found = computeDivergences(g, {}).divergences.filter((d) => d.type === 'missing-extracted').map((d) => [d.source, d.target])
+    expect(found).toEqual(
+      expect.arrayContaining([
+        ['service:web', 'database:postgresql:db1.internal'],
+        ['file:web:app/api/runs/route.ts', 'infra:sql-table:ledger'],
+      ]),
+    )
+    expect(JSON.stringify(found)).not.toContain('.next')
   })
 })
