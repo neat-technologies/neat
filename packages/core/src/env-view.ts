@@ -1,7 +1,7 @@
 import type { GraphEdge } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { mutationCount } from './ref-registry.js'
-import { edgeEnv, isRuntimeEdge } from './runtime-env.js'
+import { edgeEnv, isObservedStructure, isRuntimeEdge, outsideEnv } from './runtime-env.js'
 
 // `?env=` on the graph reads (env-dimension.md §7, neat-infra#529). A read narrowed
 // to one environment answers from a graph that keeps only that environment's runtime
@@ -19,7 +19,7 @@ export function countOtherEnvEdges(graph: NeatGraph, env: string, scope?: Readon
   let n = 0
   graph.forEachEdge((_id, attrs) => {
     const e = attrs as GraphEdge
-    if (!isRuntimeEdge(e) || edgeEnv(e) === env) return
+    if (!isRuntimeEdge(e) || isObservedStructure(e) || edgeEnv(e) === env) return
     if (scope && !scope.has(e.source) && !scope.has(e.target)) return
     n++
   })
@@ -31,9 +31,9 @@ export function narrowToEnv(graph: NeatGraph, env: string): EnvView {
   const otherEnvEdges = countOtherEnvEdges(graph, env)
   if (otherEnvEdges === 0) return { graph, otherEnvEdges }
   const view = graph.copy() as NeatGraph
+  const outside = outsideEnv(graph, env)
   graph.forEachEdge((key, attrs) => {
-    const e = attrs as GraphEdge
-    if (isRuntimeEdge(e) && edgeEnv(e) !== env) view.dropEdge(key)
+    if (outside(attrs as GraphEdge)) view.dropEdge(key)
   })
   return { graph: view, otherEnvEdges }
 }
