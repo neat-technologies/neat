@@ -93,8 +93,10 @@ Off until Deniz approves them. They are NEAT's only words for this, in the gate'
 | no production data | It wasn't compared with production. |
 | NEAT couldn't read it | NEAT couldn't read your production data this time, so it didn't compare this change with production. That's ours to fix. |
 | the data is old | The newest production data NEAT has is 12 days old, so this comparison can miss recent use. |
-| some routes weren't checked | NEAT checked 8 of the 11 routes used in production. It didn't call 3, because they change data. |
+| some routes weren't checked | NEAT checked 8 of the 11 routes used in production. Not checked: 2 that would change data, 1 behind a sign-in. |
+| the code declares none of them | None of the routes used in production is one this code declares. |
 | removed and used | This change removes `GET /orders`. It was last used in production 2 hours ago. |
+| breaks, and is used | This change breaks `GET /orders`. It was last used in production 2 hours ago. |
 | removed and unused | This change also removes `GET /old-export`. NEAT saw no one use it in production in the last 30 days. |
 | removed and unused, watched for less | This change also removes `GET /old-export`. NEAT saw no one use it in production in the last 3 days, which is as long as it has watched. |
 
