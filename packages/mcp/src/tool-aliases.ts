@@ -2,28 +2,15 @@
 // When tools merge, each old name gets a row here: the tool that answers it now, how its arguments map,
 // and the schema it was called with, so an agent or a saved instruction that still uses it gets the same
 // answer. Old names are left out of tools/list unless NEAT_MCP_TOOLS names `legacy` (which changes only the
-// list, never which tools are on), and every answer to one ends with a line naming the new tool. The table
-// starts empty; each merge adds its rows and its payload tests in the same PR.
+// list, never which tools are on), and every answer to one ends with a line naming the new tool. Each merge
+// adds its rows and its payload tests in the same PR: the fourteen reads `query` took over come first.
 
-import type { z } from 'zod'
-import type { MCPToolName } from '@neat.is/types'
+import { QUERY_ALIASES } from './tools/query.js'
+import type { ToolAlias } from './tools/registry.js'
 
-export interface ToolAlias {
-  /** The old name. Never a name in MCP_TOOL_NAMES: an alias only exists for a tool that was removed. */
-  from: string
-  /** The tool that answers it now. */
-  to: MCPToolName
-  /** The old tool's input schema, so a call written for it still validates. */
-  schema: z.ZodRawShape
-  /** The old tool's description, shown only when the old names are listed. */
-  description: string
-  /** Turns the old call's arguments into the new tool's. */
-  args: (input: Record<string, unknown>) => Record<string, unknown>
-  /** How the new call reads, for the note: `query` with `op: "dependents"`. */
-  says: string
-}
+export type { ToolAlias } from './tools/registry.js'
 
-export const TOOL_ALIASES: readonly ToolAlias[] = []
+export const TOOL_ALIASES: readonly ToolAlias[] = [...QUERY_ALIASES]
 
 /** The first line of every answer to an old name. */
 export function aliasNote(alias: Pick<ToolAlias, 'from' | 'says'>): string {
