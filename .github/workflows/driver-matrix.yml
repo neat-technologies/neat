@@ -90,6 +90,45 @@ jobs:
           path: ${{ runner.temp }}/driver-matrix
           retention-days: 14
 
+  # Prisma (neat#2752): a plain Node app on each Prisma case answers the same requests before and after
+  # `neat init --apply`; packages/otel-node/test/driver-matrix/prisma.mjs holds the cases and what fails the job.
+  prisma:
+    name: Prisma
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx turbo build --filter=@neat.is/otel-node --filter=@neat.is/core
+      - name: Pack @neat.is/otel-node
+        run: |
+          mkdir -p "$RUNNER_TEMP/packed"
+          npm pack --pack-destination "$RUNNER_TEMP/packed" -w packages/otel-node
+      - name: Run the Prisma cases
+        env:
+          PG_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: |
+          node packages/otel-node/test/driver-matrix/prisma.mjs --cli "$PWD/packages/core/dist/cli.cjs" \
+            --tarball "$(ls "$RUNNER_TEMP"/packed/neat.is-otel-node-*.tgz)" --out "$RUNNER_TEMP/prisma-matrix"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prisma-matrix
+          path: ${{ runner.temp }}/prisma-matrix
+          retention-days: 14
+
   summary:
     name: One table
     needs: matrix
