@@ -64,8 +64,22 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n =
 const list = (xs: readonly string[]): string => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} or ${xs[xs.length - 1]}`)
 
 /** The parts `ask` finds in the whole graph that it doesn't in `env`'s, by the other environments that saw them. */
-function partsElsewhere(whole: NeatGraph, env: string, ask: (graph: NeatGraph) => Iterable<string>): { ids: string[]; envs: string[] } {
-  return partsBetween(whole, env, ask(whole), ask(env === CODE_ONLY ? codeOnly(whole) : withUnlabelled(whole, env)))
+function partsElsewhere(whole: NeatGraph, narrowed: NeatGraph, env: string, ask: (graph: NeatGraph) => Iterable<string>): { ids: string[]; envs: string[] } {
+  const here = env === CODE_ONLY ? [...ask(narrowed)] : withUnlabelled(whole, narrowed, (g) => [...ask(g)])
+  return partsBetween(whole, env, ask(whole), here)
+}
+
+/**
+ * `narrowed` with the links that name no environment in it, as its own copy, for a question that answers
+ * asynchronously: `withUnlabelled` puts them into the shared view only while a synchronous question runs.
+ */
+export function unlabelledCopy(whole: NeatGraph, narrowed: NeatGraph): NeatGraph {
+  const view = narrowed.copy() as NeatGraph
+  whole.forEachEdge((key, attrs, source, target) => {
+    const e = attrs as GraphEdge
+    if (isRuntimeEdge(e) && edgeEnv(e) === ENV_UNKNOWN && !isObservedStructure(e) && !view.hasEdge(key)) view.addEdgeWithKey(key, source, target, attrs)
+  })
+  return view
 }
 
 /** The parts found in the whole graph and not in `env`'s (with its unlabelled links), and who saw them. */
@@ -90,6 +104,8 @@ export function partsBetween(whole: NeatGraph, env: string, inWhole: Iterable<st
 
 export interface ElsewhereInput {
   whole: NeatGraph
+  /** The graph the answer came from: `whole` narrowed to `env`. */
+  narrowed: NeatGraph
   env: string
   /** The question asked again of another graph: the parts its answer reaches. */
   ask?: (graph: NeatGraph) => Iterable<string>
@@ -112,14 +128,13 @@ export function elsewhere(input: ElsewhereInput): string | undefined {
   const said: string[] = []
   const codeAlone = env === CODE_ONLY
   if (codeAlone) said.push(`This answer is from the code alone: the project has runtime evidence in ${list(known)} and none of them is its production environment.`)
-  const parts = input.parts ?? (input.ask ? partsElsewhere(whole, env, input.ask) : { ids: [], envs: [] })
+  const parts = input.parts ?? (input.ask ? partsElsewhere(whole, input.narrowed, env, input.ask) : { ids: [], envs: [] })
   const concerns = (e: ErrorEvent) => !input.about || input.about.some((id) => incidentConcernsNode(e, id))
   const failedElsewhere = [...(input.failures?.elsewhere ?? [])]
     .map(([at, es]) => [at, es.filter(concerns).length] as const)
     .filter(([, n]) => n > 0)
     .sort((a, b) => b[1] - a[1])
   const failedHere = (input.failures?.kept ?? []).filter(concerns).length
-  const where = codeAlone ? 'this answer' : env
   if (parts.ids.length > 0) {
     const one = parts.ids.length === 1
     said.push(`${plural(parts.ids.length, 'part')} ${one ? 'was' : 'were'} only seen in ${list(parts.envs.length ? parts.envs : ['another environment'])} and ${one ? "isn't" : "aren't"} in this answer${codeAlone ? '' : `, which is for ${env}`}.`)

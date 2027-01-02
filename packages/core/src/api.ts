@@ -1,7 +1,7 @@
 import { graphSize } from './graph-size.js'
 import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
-import { countOtherEnvEdges, envView, withUnlabelled } from './env-view.js'
-import { CODE_ONLY, codeOnly, elsewhere, environmentAsked, failuresFor, namedEnvironments, partsBetween, type ElsewhereInput, type FailuresFor } from './env-answer.js'
+import { countOtherEnvEdges, envView } from './env-view.js'
+import { CODE_ONLY, codeOnly, elsewhere, environmentAsked, failuresFor, namedEnvironments, partsBetween, unlabelledCopy, type ElsewhereInput, type FailuresFor } from './env-answer.js'
 import { notCounted, onlyUnlabelled, unlabelledSentence } from './not-counted.js'
 import { evidenceLine } from './evidence-line.js'
 import { serviceCoverage } from './service-coverage.js'
@@ -632,11 +632,11 @@ function answered<T extends object>(read: ReadTarget, body: T, leftOut?: string)
 function leftOutOf(
   read: ReadTarget,
   ask: (graph: NeatGraph) => Iterable<string>,
-  more: Omit<ElsewhereInput, 'whole' | 'env' | 'ask'> = {},
+  more: Omit<ElsewhereInput, 'whole' | 'narrowed' | 'env' | 'ask'> = {},
 ): string | undefined {
   if (read.env === undefined) return undefined
-  const unlabelled = read.unlabelled ? notCounted(read.whole, read.graph, read.env, ask) : undefined
-  const other = elsewhere({ whole: read.whole, env: read.env, ask, ...more })
+  const unlabelled = read.unlabelled ? notCounted(read.whole, read.graph, ask) : undefined
+  const other = elsewhere({ whole: read.whole, narrowed: read.graph, env: read.env, ask, ...more })
   return [unlabelled, other].filter(Boolean).join(' ') || undefined
 }
 
@@ -1806,11 +1806,12 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (read.env === undefined || (read.otherEnvEdges ?? 0) === 0 && failures.elsewhere.size === 0 && failures.unplaced === 0) return answered(read, result)
     // What it would have said with the unlabelled links in, and from every environment, taken apart.
     const here = nodesNamed(read.whole, result)
-    const withUnl = read.unlabelled && read.env !== CODE_ONLY ? nodesNamed(read.whole, await asking(withUnlabelled(read.whole, read.env), failures.kept)) : here
+    const withUnl = read.unlabelled && read.env !== CODE_ONLY ? nodesNamed(read.whole, await asking(unlabelledCopy(read.whole, read.graph), failures.kept)) : here
     const unl = read.unlabelled ? unlabelledSentence(read.whole, new Set([...withUnl].filter((id) => !here.has(id)))) : undefined
     const everywhere = (read.otherEnvEdges ?? 0) > 0 ? nodesNamed(read.whole, await asking(read.whole, all)) : here
     const other = elsewhere({
       whole: read.whole,
+      narrowed: read.graph,
       env: read.env,
       parts: partsBetween(read.whole, read.env, everywhere, withUnl),
       failures,
