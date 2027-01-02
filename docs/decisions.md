@@ -184,7 +184,7 @@ On main, no refresh job exists in `.github/workflows/` or `scripts/`; the packag
 
 ## ADR-081 — `/neat extend` agent skill for long-tail instrumentation
 
-**Status:** Accepted. Lands in v0.5.0. The standalone CLI fallback and the `NEAT_LLM_API_KEY` path are superseded by ADR-086.
+**Status:** Accepted. Amended 2026-12-30: the operative tools apply only what the instrumentation registry lists (package, version and registration from the registry), install that one package with install scripts off, and refuse a registry miss; a miss is no longer applied through NEAT's tools (`extend-skill.md`). Lands in v0.5.0. The standalone CLI fallback and the `NEAT_LLM_API_KEY` path are superseded by ADR-086.
 **Contract:** `docs/contracts/extend-skill.md`.
 
 ### Context
@@ -335,7 +335,7 @@ NEAT's engineering attention concentrates on the OTel substrate. Specifically:
 
 ## ADR-086 — Agent-driven extension: NEAT exposes surgical tools, the agent reasons
 
-**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. §1 (NEAT holds no LLM key) is superseded by ADR-332. The dashboard named in §5 was removed with the local web UI (ADR-289).
+**Status:** Accepted. Amended 2026-12-30: the operative tools apply only what the instrumentation registry lists (package, version and registration from the registry), install that one package with install scripts off, and refuse a registry miss; a miss is no longer applied through NEAT's tools (`extend-skill.md`). Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. §1 (NEAT holds no LLM key) is superseded by ADR-332. The dashboard named in §5 was removed with the local web UI (ADR-289).
 **Contracts:** `docs/contracts/extend-skill.md`, `docs/contracts/llm-policy.md`, `docs/contracts/package-split.md`.
 
 ### Context

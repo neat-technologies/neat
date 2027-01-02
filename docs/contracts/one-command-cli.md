@@ -99,7 +99,26 @@ The token is the daemon-side configuration surface. NEAT does not issue, rotate,
 - Setting any future bind-override env-var to a non-loopback value with no token → `neatd start` exits non-zero with: `NEAT_AUTH_TOKEN is required when binding outside loopback`.
 
   On main, the bind host comes from `HOST` (`resolveHost`, `packages/core/src/daemon.ts:821-834`), which defaults to `127.0.0.1` with no token; `localhost`, `::1` and `::ffff:127.0.0.1` also count as loopback. The thrown error is `BindAuthorityError`: `NEAT refuses to bind on a public interface without NEAT_AUTH_TOKEN set` (`packages/core/src/auth.ts:38-51`).
-- Loopback-only binds remain unauthenticated. The laptop dev experience is unchanged.
+- A loopback-only daemon answers this machine's own programs and nothing else (§3b). Reads need no token; changes carry the local token, which every first-party client sends without a step from the user.
+
+## 3b. A loopback daemon without a token
+
+A web page runs on the developer's own machine, so a loopback bind alone does not keep it out. A daemon with no `NEAT_AUTH_TOKEN` and no `NEAT_AUTH_PROXY`:
+
+1. **Serves no cross-origin caller.** No CORS headers are sent, on any listener, with or without a token. The hosted dashboard reaches a daemon through the control plane, never from the browser.
+2. **Refuses a request a page could have made**, on a loopback connection, before the body is read (`onRequest`), with `403 { error: 'forbidden', reason }`:
+   - a `Host` that names anything but this machine: `localhost`, `127.0.0.0/8` or `[::1]`, with or without a port, any case, with a trailing dot; or the names a container uses for its host (`host.docker.internal`, `gateway.docker.internal`, `host.containers.internal`); or a name in `NEAT_ALLOWED_HOSTS`. This is what stops a page reached through a rebound DNS name. A request with no `Host` is answered by Node itself with `400`.
+   - any `Origin`, `null` included, unless `NEAT_ALLOWED_ORIGINS` lists it exactly;
+   - a `Sec-Fetch-Site` other than `none` or `same-origin`.
+   The REST listener, the OTLP HTTP receiver and the listeners `neat watch` opens all apply it. The gRPC receiver speaks a protocol a page can't. The MCP HTTP transport always requires its own bearer and is unchanged.
+3. **Requires the local token on changes.** At first start the daemon makes `~/.neat/local-token` (`NEAT_HOME` moves it): 32 random bytes, base64url, mode `0600`, replaced if it is a link, belongs to another user or holds no token, and closed up if its permissions were opened. Any method but `GET`, `HEAD` and `OPTIONS` needs `Authorization: Bearer <local token>`, except routes that check their own bearer (`/v1/traces` on the REST listener, `/cpu-hold`). A wrong token is `401`. The file is written whole and linked into place, so two daemons starting together settle on one token; where the filesystem has no hard links it is created exclusively instead. If neither works, the daemon still answers reads and refuses every change with `503` and the reason: running with no token is never the quiet result. The CLI, the MCP server and every client built on `project-resolve` send the token to a loopback URL and never to any other.
+   - **For one release line**, a change with no token is still accepted when it carries no `Origin` and no `Sec-Fetch-Site`, so a client from before the token keeps working; the daemon logs one line per client name. `NEAT_LOCAL_TOKEN_STRICT=1` refuses it now; the next minor release refuses it by default.
+   - Reads stay open to this machine's programs: the guard above keeps pages out, and a token on reads would break every older client for little gain.
+   - What stays open until strict: another user on the same machine, or any local program, can make a change without the token.
+   - A client sends the token to whatever loopback port it resolved for the daemon. On a machine shared with other users, one who takes that port first, while the daemon is down, receives the token; the daemon owner's own account and file permissions are what keep it, not the port.
+4. **OTLP ingest needs no token**, as before: an app's exporter sends spans with none, from the host or from a container.
+
+A daemon with `NEAT_AUTH_TOKEN` or behind `NEAT_AUTH_PROXY` is unchanged except for (1): a page can't attach its bearer, and a proxy on the same machine reaches it with the public host name, so the guard isn't applied there.
 
 ## 3a. `NEAT_PUBLIC_READ` — read-anonymous, write-authenticated
 

@@ -181,6 +181,10 @@ jobs:
 
           publish_one "packages/instrumentation-registry"
           publish_one "packages/otel-node"
+          # Nothing that can run `neat init` goes out before otel-node is served: init checks the
+          # registry for the otel-node it installs. The wait fails the job if it never appears, so
+          # nothing after it is published.
+          if [ "$DRY_RUN" != "true" ]; then bash scripts/wait-for-deps.sh packages/otel-node --and-self; fi
           publish_one "packages/types"
           publish_one "packages/core"
           publish_one "packages/mcp"
