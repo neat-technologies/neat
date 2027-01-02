@@ -38,6 +38,7 @@ import { gormEndpointsFromFile } from './gorm.js'
 import { efcoreEndpointsFromFile } from './efcore.js'
 import { rawSqlJsCrossFileEndpoints, rawSqlJsEndpointsFromFile } from './raw-sql-js.js'
 import { loadTsPathConfig } from '../imports.js'
+import { recordProviderHosts } from './provider-hosts.js'
 import { pythonDbapiEndpointsFromFile } from './dbapi-python.js'
 import { jpaEndpoints } from './jpa.js'
 import { markTableReach } from '../table-reach.js'
@@ -92,6 +93,11 @@ async function addExternalEndpointEdges(
       // evidence line-mapping.
       const masked = maskCommentsInSource(file.content)
       const maskedFile = { path: file.path, content: masked }
+      try {
+        recordProviderHosts(graph, service, file)
+      } catch (err) {
+        recordExtractionError('provider address extraction', file.path, err)
+      }
       maskedFiles.push(maskedFile)
       endpoints.push(...kafkaEndpointsFromFile(maskedFile, service.dir))
       endpoints.push(...redisEndpointsFromFile(maskedFile, service.dir))

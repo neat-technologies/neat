@@ -126,7 +126,7 @@ IncidentCard = {
   }[]
   blastRadius?: { totalAffected: number; nearest: { node: string; distance: number; provenance: Provenance }[] }
   policies?: { policyName: string; severity: string; message?: string }[]
-  divergence?: { type: string; summary: string }[]
+  divergence?: { type: string; summary: string; cannotTell?: true; reason?: string }[]  // `cannotTell` and its `reason` are copied from the finding (divergence-query.md §5d-1). A reader says NEAT can't tell, and never that it's missing from the code
   deployContext?: {              // the OBSERVED deploy/process/config "why" of a pre-span failure (ADR-237/239 ingest, ADR-240 surface), read off the workload node's `observedDeployContext` (ADR-243); present only on the k8s deploy-fault incident it was observed with
     fault?: string; waitingReason?: string; image?: string
     restartCount?: number; terminatedReason?: string; exitCode?: number
