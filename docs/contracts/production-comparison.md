@@ -1,0 +1,110 @@
+---
+name: production-comparison
+description: How a Recon run compares a change with what production uses (neat#2626, ADR-349). The project's daemon answers a short list of the routes and pages production used in the last 30 days, the run carries it in with `neat gate --production <file>`, and `recon-observed-breaks` fails a change that removes or breaks one of them. Says what the list may hold, which environment counts as production, what happens with no data and when NEAT can't read it, and the shape and words of the result.
+governs:
+  - "packages/types/src/production-comparison.ts"
+  - "packages/core/src/production-routes.ts"
+  - "packages/core/src/sandbox/production-breaks.ts"
+  - "packages/core/test/production-routes.test.ts"
+  - "packages/core/test/production-breaks.test.ts"
+adr: [ADR-349, ADR-348, ADR-280, ADR-277]
+enforcement: [review]
+---
+
+# Production comparison contract
+
+A hosted Recon run never had the project's production evidence, so "compared with production" had not run for anyone. This contract gives a run that evidence, and says what it decides with it.
+
+**Off until it is switched on.** Without `--production`, `neat gate` behaves exactly as before, and `neat recon worker` passes it only when the dispatch carries `production`.
+
+## What already exists
+
+- **The observed routes.** A request a service served is an OBSERVED CONTAINS edge to its `RouteNode`, with `firstObserved`, `lastObserved` and `callCount` ([`otel-ingest.md`](./otel-ingest.md)). It goes STALE after 24 hours and stays in the graph.
+- **The production environment.** `readProductionEnv` ([`env-dimension.md`](./env-dimension.md) section 7).
+- **Calling what a change removed.** `routes` calls base's removed routes and pages on head's app ([`sandbox-qa.md`](./sandbox-qa.md) section 5, ADR-348). Nothing here calls a route a second time.
+- **The way in.** An agent pass's findings already reach the gate by address, file and flag ([`recon-worker.md`](./recon-worker.md) rule 12). The list takes the same way.
+
+## 1. The list
+
+`GET /graph/production-routes` on the project's daemon answers a `ProductionRoutes` (`@neat.is/types`), computed by one pure function, `productionRoutes` (`packages/core/src/production-routes.ts`). It reads the live graph and writes nothing. It takes neither `?env=` nor `?ref=` (400).
+
+- **Which routes.** Every `RouteNode`, pages included, with an OBSERVED or STALE CONTAINS edge in the production environment last observed in the 30 days before the read. STALE counts: a route used two days ago is in use. INFERRED, FRONTIER and EXTRACTED never count.
+- **Which environment.** Only the one the project names as production: `NEAT_PRODUCTION_ENV`, else `productionEnv`, else an environment called `production`. An only environment that is unnamed or called something else is never taken for production. This is stricter than `resolveEnvironment`, which falls back to it.
+- **What an entry holds.** `{ service, method, pathTemplate, page?, calls, lastSeenAt }`. `calls` orders the list and is never shown or reported.
+- **What it never holds.** A host, a concrete path, a query, a header, a body, an error's text, a setting, a person's data, or an edge or node id.
+- **With it.** `environment`, `readAt`, `watchedSince` (the earliest `firstObserved` of any runtime edge in that environment) and `lastSeenAt` (the newest use of any route in it).
+- **At most 2,000 routes,** the most called first. `leftOut` counts the rest.
+- **No routes is an answer.** `state: 'none'` with a `reason`:
+  - `no-production-environment`: the graph has runtime evidence, and none of it in the production environment;
+  - `quiet`: production used a route once, and none in the last 30 days;
+  - `never-seen`: NEAT has seen no route used in production at all.
+
+## 2. Into the run
+
+- **`neat gate --sandbox --production <file>`** reads the list from a JSON file. A usage error without `--sandbox`, or when the file can't be read or doesn't parse as one of the answers above or `{ "state": "unreadable" }`.
+- **The worker** ([`recon-worker.md`](./recon-worker.md) rule 13) fetches it as the run starts, writes it outside the checkout, readable by the worker only, and removes it with the run. Code under test never sees it.
+- **The run's other checks don't read it.** It reaches `recon-observed-breaks` and nothing else.
+
+## 3. What it decides
+
+With `--production`, `recon-observed-breaks` answers from the list and from what `routes` heard, in place of its comparison of run graphs ([`recon-oracles.md`](./recon-oracles.md) section 3), so one removal has one answer. It needs no traffic of its own. `routes` never decides a removal.
+
+**Matching.** An entry is a route base's code declares when the service, the method and the template agree, the template through `normalizePathTemplate`. A handler for every method covers each of them, and a page covers a GET. When production's service name is none of the code's, the method and template decide, and only when one service declares them. An entry base doesn't declare is counted in `notMatched`, never named and never judged.
+
+| For a route production used | Result |
+|---|---|
+| head's code doesn't declare it, and its app doesn't serve it: a 404, a 405, or for a page the answer it gives any unknown address ([`sandbox-qa.md`](./sandbox-qa.md) section 5 decides) | `removed`: a break |
+| head's code doesn't declare it, and NEAT doesn't call it (a write, a destructive GET) | `removed`: a break, from the code alone |
+| head's code doesn't declare it, and its app answers anything else | a move. Judged by its answer, like any route |
+| it errors on head, twice, and didn't on base | `breaks`: a break. `routes` fails on it too, and this says production uses it |
+| it answers | `works` |
+| it was not called, or its answer says nothing | `not-checked`, with a `why` |
+
+- **The `why`s are closed:** `changes-data` (a write), `deletes-data` (a destructive GET), `needs-sign-in` (401 or 403), `page` (the `ui` check opens it), `no-record` (a 404 where NEAT had to make up an id), `fails-already` (it errors on base too), `not-certain` (it errored once, or base couldn't be asked), `no-time`.
+- **A break is `fail`.** An owner or admin can let it through as they can any failed check, and a repository can set the check to `warn` ([`recon-suite.md`](./recon-suite.md)).
+- **A removed route nobody used is never a break.** It is an item with `used: false`, and the sentence gives the time NEAT really watched: 30 days, or less when `watchedSince` is later.
+- **A used removal fails even when the change removes every route,** and when head's app then no longer starts.
+- **When head's app didn't start,** and head still declares a route, there is no comparison: the check is `unknown` with the reason `routes` gave, and no evidence. The run says once why it couldn't start.
+- **Nothing checked is never a pass that reads as one.** With no used route checked and no break, the check passes with `empty: 'nothing-to-check'`.
+
+**No production data is not a failure and not a result.** With `state: 'none'` the check isn't in the run, and a run note says it wasn't compared with production.
+
+**NEAT couldn't read it.** With `state: 'unreadable'` the check isn't in the run either, and nothing is blocked. The run says it was NEAT's problem.
+
+## 4. The result
+
+`ProductionComparison` (`@neat.is/types`), one of:
+
+- `{ state: 'compared', environment, readAt, watchedSince?, lastSeenAt, old?, used, checked, working, broken, removed, removedUnused, notMatched, items, itemsLeftOut }`
+- `{ state: 'no-data', reason }`, the reason as in section 1
+- `{ state: 'unreadable' }`
+
+- **The counts.** `used` is the routes production used that base declares. `checked` is `working + broken + removed`. `removedUnused` is beside them, since no use was lost.
+- **`old: true`** when the newest use is more than 7 days before `readAt`.
+- **`items`** are `{ method, pathTemplate, page?, used, lastSeenAt?, result, why? }`, at most 50: used removals, breaks, unused removals, what wasn't checked, what works, each group by how much production calls it. **No call count leaves the gate.**
+- It is `recon-observed-breaks`' evidence in the gate run. The worker sends it as `productionComparison`, and absent when there was no comparison to make.
+
+## 5. The words
+
+Off until Deniz approves them. They are NEAT's only words for this, in the gate's detail and on the hosted page.
+
+| When | What it says |
+|---|---|
+| no production data | It wasn't compared with production. |
+| NEAT couldn't read it | NEAT couldn't read your production data this time, so it didn't compare this change with production. That's ours to fix. |
+| the data is old | The newest production data NEAT has is 12 days old, so this comparison can miss recent use. |
+| some routes weren't checked | NEAT checked 8 of the 11 routes used in production. It didn't call 3, because they change data. |
+| removed and used | This change removes `GET /orders`. It was last used in production 2 hours ago. |
+| removed and unused | This change also removes `GET /old-export`. NEAT saw no one use it in production in the last 30 days. |
+| removed and unused, watched for less | This change also removes `GET /old-export`. NEAT saw no one use it in production in the last 3 days, which is as long as it has watched. |
+
+## Not in this step
+
+- **Production's calls to databases and other services.** They need the two run graphs, and come after this.
+- **Who called.** NEAT can't tell a customer from a health check or a crawler, so either one counts as use.
+
+## Evidence
+
+- `packages/core/test/production-routes.test.ts`: a STALE route inside 30 days and one outside; staging alone; an unnamed environment alone; each `reason`; the cap; no id, host or concrete path in the answer.
+- `packages/core/test/production-breaks.test.ts`: each row of section 3's table, the service-name fallback, every route removed, an app that doesn't start, no data, unreadable.
+- The practice app, with made-up production data: a change that removes a used route is caught, and the same change to an unused one is only mentioned.
