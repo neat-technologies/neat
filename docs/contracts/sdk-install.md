@@ -174,7 +174,7 @@ The preload hands every span processor to the `NodeSDK` constructor, in this ord
 
 1. The privacy strip (`NeatQueryStripSpanProcessor`). It runs on every span, whatever the instrumentation or span kind, and keys on what an attribute holds, not on which instrumentation set it: the query and fragment come off every URL-like attribute (`url.full`, `url.path`, `http.url`, `http.target`, and any other key ending `.url`, `.uri`, `.target` or `.path`, except NEAT's own `code.*`), and `url.query` is dropped; Redis commands keep only the command name (`db.statement` / `db.query.text`); the end user's address and user agent come off server spans; the concrete path gives way to `http.route` on server spans and on an INTERNAL framework request span that carries one (@fastify/otel's `request`); a push-service call loses its path; a database server's or gRPC peer's error text comes off database and gRPC client spans (#2370); literals in database statements read `?` (#2386). Each part has its `NEAT_OTEL_STRIP_*` switch, and the route check always runs. A test drives every bundled instrumentation that runs locally (http and fetch clients and servers, express, fastify, pg, postgres.js, ioredis) with a canary in each query string and bound parameter and fails if the canary reaches any exported OTLP body.
 2. The app's own redaction from `NEAT_OTEL_REDACT_MODULE`, when set.
-3. The `session.id` processor, then the call-site processor, then the pause flush (Platforms that pause, below), which reads and changes nothing on a span.
+3. The `session.id` processor, then the call-site processor, then the paused-time mark (Time while paused, below), then the pause flush (Platforms that pause, below), which reads and changes nothing on a span.
 4. The processors an app adds with `addSpanProcessorFirst` / `addSpanProcessor` (below).
 5. The exporter processor, last.
 
@@ -213,6 +213,17 @@ Vercel pauses a function instance once its last request has finished, and the ba
 - **Measured on Vercel production deployments** of a Next.js 16 app: ten rounds of seven requests ending in a 500, then six idle minutes. Before, the last request's spans arrived 316 to 366 s late in 10 of 10 rounds; after, about 0.2 s in 10 of 10. Warm response times were unchanged. Preview deployments did not show the delay.
 
 This is `NeatPauseFlushProcessor` in packages/otel-node/src/pause-flush.ts.
+
+#### Time while paused (#2737)
+
+A span still open when the instance is paused keeps counting: the SDK times spans from the process's clock, which runs on while the instance is paused. Measured on a Next.js app on Vercel production: a database call that timed out was recorded at up to 354 seconds. NEAT never reads that number as latency.
+
+- **How a pause is recognised.** From the first span on, an unref'd timer ticks every second. No timer runs while the instance is paused, so a gap between ticks longer than 5 seconds, in which the process spent at most a tenth of the gap on CPU, is a pause. A busy event loop delays the tick too, but burns CPU the whole time, and a span that lasted through it really did last that long. A span ending just after the instance resumes, before the timer has run again, counts the gap as still open.
+- **What the span carries.** A span whose time overlaps a pause gets `neat.paused_ms`, the paused time inside it in whole milliseconds. Nothing else on the span changes.
+- **What ingest does with it.** A span with `neat.paused_ms` above 0 adds no duration to the latency feed (the edge keeps its prior latency, as for a streaming span). Its call, its error and everything else on it still count.
+- **Everywhere, not only Vercel.** The timer is cheap and runs wherever NEAT's own SDK traces, so a laptop that sleeps with a request open gets the same mark.
+
+This is `NeatPausedTimeProcessor` in packages/otel-node/src/paused-time.ts.
 
 ### Python
 

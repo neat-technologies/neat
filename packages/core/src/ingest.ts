@@ -378,8 +378,11 @@ export async function handleSpan(ctx: IngestContext, span: ParsedSpan): Promise<
   // stays a per-request p95 and the saturation classifier does not false-fire
   // (ADR-208). Every other signal on the span still records; `undefined` here
   // leaves any prior latency on the edge untouched, never cleared (upsertObservedEdge).
+  // A span that was open while the instance was paused (Vercel) counts the paused time too, so otel-node marks it
+  // with `neat.paused_ms` and its duration stays out of the latency feed; its call and its error still count (#2737).
+  const pausedMs = Number(span.attributes['neat.paused_ms'] ?? 0)
   const durationMs =
-    span.durationNanos > 0n && !spanStreams(ctx.graph, span)
+    span.durationNanos > 0n && !spanStreams(ctx.graph, span) && !(pausedMs > 0)
       ? Number(span.durationNanos) / 1e6
       : undefined
   // The bounded last-error exemplar's detail (ADR-236). Resolved once from the

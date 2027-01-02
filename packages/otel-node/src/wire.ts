@@ -24,6 +24,7 @@ import {
 } from './privacy.js'
 import { NeatSessionIdSpanProcessor } from './session.js'
 import { NeatPauseFlushProcessor } from './pause-flush.js'
+import { NeatPausedTimeProcessor } from './paused-time.js'
 import { tracingDisabled } from './gate.js'
 
 // Shared with the processor's context wraps; keeps a double `--require` +
@@ -199,7 +200,7 @@ function neatProcessors(): {
 
 // Every processor goes to the SDK's constructor, in the order sdk-install.md
 // fixes: the privacy strip, the app's redaction, session.id, the call site, the
-// pause flush, the app's added processors, then the exporter behind a gate that passes only
+// paused-time mark, the pause flush, the app's added processors, then the exporter behind a gate that passes only
 // spans the strip and the app's redaction finished with.
 export function buildSpanProcessors(req: OtelRequire): {
   processors: SpanProcessorLike[]
@@ -211,6 +212,8 @@ export function buildSpanProcessors(req: OtelRequire): {
   const processors: SpanProcessorLike[] = [gate.require('the privacy strip', own.strip)]
   if (own.redactor) processors.push(gate.require('NEAT_OTEL_REDACT_MODULE', own.redactor))
   processors.push(own.session, own.callSite)
+  // Marks a span that was open while the instance was paused, so its duration isn't read as latency (#2737).
+  processors.push(new NeatPausedTimeProcessor() as unknown as SpanProcessorLike)
   // Sends a request's spans before a platform that pauses (Vercel) does (#2665).
   processors.push(new NeatPauseFlushProcessor(() => gate.flushForPause()) as unknown as SpanProcessorLike)
   const slot = new NeatProcessorSlot()
