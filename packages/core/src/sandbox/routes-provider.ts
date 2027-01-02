@@ -406,6 +406,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       let untested: { full: string; short: string; line: string } | undefined
       // What the app answered on head, for a pass (gate-answers.ts).
       let appAnswers: AppAnswer[] = []
+      let sameOnBase: GateProviderResult['sameOnBase']
       // Each side's app gets its own database, when base's suite asks for one (section 10).
       const appOptions: AppOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
       const wanted = await readSeededDatabase(ctx.baseDir)
@@ -538,17 +539,6 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           return answers && { answers, stopped: up.stopped }
         }
 
-        // A route that gave another media type on base may be a second catch-all's answer. Base is started for this
-        // only in an app that has one.
-        const sameTypeOnBase = async (list: readonly RouteCall[], onHead: readonly AppResponse[]): Promise<Set<RouteCall>> => {
-          if (list.length === 0 || Date.now() >= stopAt) return new Set()
-          const there = await withSandboxedApp(ctx.baseDir, side(ctx.baseDir).options, (b) => ask(b, list, stopAt))
-          for (const n of there.notes) notes.add(n)
-          if (!there.ok || there.value === null) return new Set()
-          const on = there.value
-          return new Set(list.filter((c, i) => is2xx(on[i]) && on[i]!.contentType === onHead[calls.indexOf(c)]!.contentType))
-        }
-
         // Calls that say a declared route isn't there: base is asked whether it was (routes-both-sides.ts).
         const onBasePlan = new Set(basePlan.calls.map((c) => `${c.method} ${c.path}`))
         const mayHaveStopped = (c: RouteCall, status: AppStatus): boolean => notServed(status) && !c.standIn && !c.gone && !c.everyMethod && !c.prefixUnknown && onBasePlan.has(`${c.method} ${c.path}`)
@@ -645,12 +635,27 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const removed = removedOf(gone, at.map((r) => ({ ...r, removed: droppedCalls.includes(r) })))
         const asked = at.filter((r) => !unsure.includes(r) && !mute.includes(r) && !droppedCalls.includes(r))
         const total = asked.length
-        const sameOnBase = await sameTypeOnBase(stood.perhaps, answers)
+        const headMs = Date.now() - headAt
+        const from = new Map<AppAnswer, RouteCall>()
+        // A route that gave another media type on base may now be a second catch-all's answer, or its own error page.
+        // The pass rule asks this, and only when the pass rests on it (gate-answers.ts).
+        sameOnBase = async (list) => {
+          if (stopAt - Date.now() < headMs * 1.1) return new Set()
+          const open = list.filter((a) => from.has(a))
+          const there = await withSandboxedApp(ctx.baseDir, { ...side(ctx.baseDir).options, stopAt }, (b) => ask(b, open.map((a) => from.get(a)!), stopAt))
+          const got = there.ok ? there.value : null
+          return new Set(open.filter((a, i) => is2xx(got?.[i]) && got![i]!.contentType === answers[calls.indexOf(from.get(a)!)]!.contentType))
+        }
         // An error says nothing of the app, on base too or not, and neither does a 404.
         appAnswers = asked.filter((r) => !isError(r.status) && r.status !== 404).map(({ call, status }) => {
           const services = plan.owners.get(`${call.method} ${call.path}`)
-          const unlike = !stood.never.includes(call) && (!stood.perhaps.includes(call) || sameOnBase.has(call))
-          return { ran: status! < 300 && unlike, method: call.method, path: call.pathTemplate, ...(unlike ? {} : { anyAddress: true as const }), ...(services && services.size > 0 ? { services: [...services] } : {}) }
+          const never = stood.never.includes(call)
+          // HTML may be an error page. A route that is new in this change has no answer on base to hold it against.
+          const html = servesPage({ template: call.pathTemplate, status, contentType: answers[calls.indexOf(call)]!.contentType ?? undefined }) && onBasePlan.has(`${call.method} ${call.path}`)
+          const askBase = !never && (html || stood.perhaps.includes(call))
+          const answer: AppAnswer = { ran: status! < 300 && !never, method: call.method, path: call.pathTemplate, ...(never ? { anyAddress: true } : {}), ...(askBase ? { askBase: true } : {}), ...(services && services.size > 0 ? { services: [...services] } : {}) }
+          from.set(answer, call)
+          return answer
         })
         const notCertain = `${unsure.length} not checked for certain, because NEAT can't read the prefix ${unsure.length === 1 ? 'it is' : 'they are'} served under (${named(unsure.map((r) => r.call), false)})`
         const locked = asked
@@ -834,7 +839,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         })
       })()
       const held = await withPackageStart(ctx, main, (dir) => side(dir).options, (options.deadline ?? Infinity) - RERUN_RESERVE_MS, notes)
-      const out: GateProviderResult = held.status === 'pass' ? { ...held, answers: appAnswers } : held
+      const out: GateProviderResult = held.status === 'pass' ? { ...held, answers: appAnswers, ...(sameOnBase ? { sameOnBase } : {}) } : held
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).
       // A pass opens with the writes nobody tested, so it never looks complete. Anything else opens with its own reason.

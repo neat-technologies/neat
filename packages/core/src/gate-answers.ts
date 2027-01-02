@@ -50,8 +50,8 @@ function routesBehind(graph: NeatGraph, routes: readonly RouteNode[], { method, 
 /** The files of the handlers behind the answers that ran the app's code. An answer two files could have given says nothing of either. */
 function handlersOf(graph: NeatGraph, answers: readonly AppAnswer[]): Set<string> {
   const routes = routesOf(graph)
-  // What a catch-all may have answered counts for no check.
-  const stoodIn = new Set(answers.filter((a) => a.anyAddress).flatMap((a) => routesBehind(graph, routes, a)))
+  // What a catch-all or an error page may have answered counts for no check.
+  const stoodIn = new Set(answers.filter((a) => a.anyAddress || a.askBase).flatMap((a) => routesBehind(graph, routes, a)))
   const out = new Set<string>()
   for (const answer of answers) {
     if (!answer.ran) continue
@@ -92,6 +92,18 @@ async function unreached(ctx: GateContext, code: readonly string[], handlers: Re
   return out
 }
 
+/** The run's answers once base was asked about those that may not be the route's own. */
+async function askedOfBase(evaluated: readonly EvaluatedCondition[]): Promise<AppAnswer[]> {
+  const out: AppAnswer[] = []
+  for (const { answers = [], sameOnBase } of evaluated) {
+    const open = answers.filter((a) => a.askBase)
+    // Without an answer from base they don't count.
+    const same = open.length > 0 && sameOnBase ? await sameOnBase(open).catch(() => new Set<AppAnswer>()) : new Set<AppAnswer>()
+    out.push(...answers.map((a) => (same.has(a) ? { ...a, askBase: undefined } : a)))
+  }
+  return out
+}
+
 const LINE_MAX = 200
 
 const unreachedCount = (files: readonly string[]): string => `${files.length} changed ${files.length === 1 ? "file wasn't" : "files weren't"} reached (by file)`
@@ -128,12 +140,19 @@ export async function holdToAnswers(evaluated: readonly EvaluatedCondition[], pr
 
   const code = ctx.changedPaths.filter(isAppCode)
   if (code.length === 0) return [...evaluated]
-  const missed = await unreached(ctx, code, handlersOf(ctx.headGraph, answers), reach)
+  const missedBy = (list: readonly AppAnswer[]): Promise<string[]> => unreached(ctx, code, handlersOf(ctx.headGraph, list), reach)
+  let missed = await missedBy(answers)
+  let maybeError = ''
+  // Base's app is started only when one of these would change the answer.
+  if (missed.length > 0 && answers.some((a) => a.askBase) && (await missedBy(answers.map((a) => ({ ...a, askBase: undefined })))).length < missed.length) {
+    missed = await missedBy(await askedOfBase(evaluated))
+    maybeError = ". An answer that would reach it may be an error page: NEAT couldn't confirm that the same address gave that kind of content before this change"
+  }
   if (missed.length === code.length) {
     if (answers.every((a) => a.stayedUp)) return takenBack(`the app started and stayed up, and nothing NEAT can call reaches this change (${some(missed)})`)
     const stood = answers.filter((a) => a.anyAddress).map((a) => `${a.method} ${a.path}`)
     const alike = stood.length > 0 ? `. The app answers ${some(stood)} as it answers any address` : ''
-    return takenBack(`nothing that answered leads to the changed code, by file (${some(missed)})${alike}, so NEAT can't say whether this change is safe. To test it, declare a case that reaches it`)
+    return takenBack(`nothing that answered leads to the changed code, by file (${some(missed)})${alike}${maybeError}${maybeError ? '. So' : ', so'} NEAT can't say whether this change is safe. To test it, declare a case that reaches it`)
   }
   if (missed.length === 0) return [...evaluated]
   // Beside what's already untested when both fit, by count alone when the names don't.

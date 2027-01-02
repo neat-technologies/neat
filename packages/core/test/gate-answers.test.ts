@@ -166,6 +166,27 @@ describe('a change to code needs an answer that leads to it', () => {
     expect(r.detail).toContain('The app answers GET /page as it answers any address')
   })
 
+  // `sameOnBase` starts base's app, so it's asked only when the answer hangs on it.
+  it.each<[string, AppAnswer[], boolean, string, number]>([
+    ['passes when base gave the same kind of content', [ok('/page', { askBase: true })], true, 'pass', 1],
+    ["is unknown when base didn't", [ok('/page', { askBase: true })], false, 'unknown', 1],
+    ['asks nothing when another answer reaches the change', [ok('/page', { askBase: true }), ok('/ping')], false, 'pass', 0],
+    ["asks nothing when it wouldn't reach the change either", [ok('/other/1', { askBase: true })], true, 'unknown', 0],
+  ])('an answer that may be an error page %s', async (_name, answers, same, status, times) => {
+    let asked = 0
+    const sameOnBase = async (list: readonly AppAnswer[]) => (asked++, new Set(same ? list : []))
+    const changed = status === 'pass' && times === 0 ? 'index.ts' : 'page.ts'
+    // No other check's answer from that route settles it.
+    const r = await run([check('routes', { answers, sameOnBase }), check('ui', { answers: answers.filter((a) => a.askBase).map((a) => ok(a.path!)) })], [changed])
+    expect([r.status, asked]).toEqual([status, times])
+    expect(r.detail.includes('may be an error page')).toBe(status === 'unknown' && times === 1)
+  })
+
+  it('is unknown when base could not be asked at all', async () => {
+    const broken = async (): Promise<never> => Promise.reject(new Error('no base'))
+    for (const sameOnBase of [broken, undefined]) expect((await run([check('routes', { answers: [ok('/page', { askBase: true })], sameOnBase })], ['page.ts'])).status).toBe('unknown')
+  })
+
   it('reads what a deleted file led to from base', async () => {
     expect((await run([check('routes', { answers: [ok('/page')] })], [], ['deep.ts'])).status).toBe('pass')
     expect((await run([check('routes', { answers: [ok('/other/1')] })], [], ['deep.ts'])).status).toBe('unknown')

@@ -38,6 +38,8 @@ export interface AppAnswer {
   services?: readonly string[]
   /** It answered as any address does, so nothing says its own code ran (sandbox/catch-all.ts). Then no check's answer from it counts. */
   anyAddress?: true
+  /** It may be a fallback's or an error page with a 200, so no check's answer from it counts until `sameOnBase` has it. */
+  askBase?: true
   /** Nothing was asked: the app started and stayed up. */
   stayedUp?: true
 }
@@ -79,8 +81,10 @@ export interface GateConditionProvider {
 // real pass. `judged` is the provider's word to the rebuild and never reaches the condition.
 //
 // `answers` is what the running app answered on head for the check, kept beside a pass and dropped with any other
-// status (gate-answers.ts). It never reaches the condition.
-type ProviderExtras = { evidence?: unknown; required?: boolean; answers?: readonly AppAnswer[] }
+// status (gate-answers.ts). It never reaches the condition. `sameOnBase` starts base's app, so it's asked only when a
+// pass rests on an answer marked `askBase`: which of them base gives in the same media type.
+type SameOnBase = (answers: readonly AppAnswer[]) => Promise<ReadonlySet<AppAnswer>>
+type ProviderExtras = { evidence?: unknown; required?: boolean; answers?: readonly AppAnswer[]; sameOnBase?: SameOnBase }
 type ProviderPass = Omit<GateCondition, 'status' | 'coverage'> & { status: 'pass' } & (
   | { coverage: GateCoverageNote & { empty: GateCoverageEmpty }; judged?: never }
   | { coverage?: GateCoverageNote & { empty?: never }; judged: true }
@@ -140,6 +144,7 @@ export interface EvaluatedCondition {
   evidence?: unknown
   /** Only on a pass: what the running app answered (gate-answers.ts). */
   answers?: readonly AppAnswer[]
+  sameOnBase?: SameOnBase
 }
 
 export class GateProviderRegistry {
@@ -223,7 +228,7 @@ function filed(p: GateConditionProvider, result: GateProviderResult): EvaluatedC
     condition,
     required: weighted ? result.required! : p.required,
     ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
-    ...(result.status === 'pass' && result.answers && result.answers.length > 0 ? { answers: result.answers } : {}),
+    ...(result.status === 'pass' && result.answers && result.answers.length > 0 ? { answers: result.answers, ...(result.sameOnBase ? { sameOnBase: result.sameOnBase } : {}) } : {}),
   }
 }
 

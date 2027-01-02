@@ -31,7 +31,7 @@ const HTML = 'text/html; charset=utf-8'
 const page = (words: string): { type: string; body: string } => ({ type: HTML, body: `<html><body>${words}</body></html>` })
 const json = (v: unknown): { type: string; body: string } => ({ type: 'application/json', body: JSON.stringify(v) })
 
-async function answersOf(app: App, routes: Array<[string, string]>): Promise<{ answers: readonly AppAnswer[]; started: string[] }> {
+async function answersOf(app: App, routes: Array<[string, string]>, fresh: string[] = []): Promise<{ answers: readonly AppAnswer[]; asked: string[]; started: string[] }> {
   for (const side of ['base', 'head']) {
     await fs.mkdir(path.join(root, side))
     await fs.writeFile(path.join(root, side, 'package.json'), JSON.stringify({ name: 'svc', scripts: { start: 'node server.js' } }))
@@ -62,17 +62,22 @@ async function answersOf(app: App, routes: Array<[string, string]>): Promise<{ a
     }
     return ok
   }
-  const graph = (): NeatGraph => {
+  const graph = (on: 'base' | 'head'): NeatGraph => {
     const g = makeGraph()
     for (const [method, pathTemplate] of routes) {
+      if (on === 'base' && fresh.includes(pathTemplate)) continue
       const id = `route:svc:${method} ${pathTemplate}`
       g.addNode(id, { id, type: NodeType.RouteNode, name: pathTemplate, service: 'svc', method, pathTemplate, declaredBy: 'code' } as never)
     }
     return g
   }
-  const r = await sandboxRoutesProvider({ exec }).run({ baseDir: path.join(root, 'base'), headDir: path.join(root, 'head'), baseGraph: graph(), headGraph: graph(), changedPaths: ['server.js'] })
+  const r = await sandboxRoutesProvider({ exec }).run({ baseDir: path.join(root, 'base'), headDir: path.join(root, 'head'), baseGraph: graph('base'), headGraph: graph('head'), changedPaths: ['server.js'] })
   expect(r.status).toBe('pass')
-  return { answers: r.answers ?? [], started }
+  // No start of base until the pass rule asks for one.
+  expect(started).toEqual(['head'])
+  const open = (r.answers ?? []).filter((a) => a.askBase)
+  const same = open.length > 0 ? await r.sameOnBase!(open) : new Set()
+  return { answers: (r.answers ?? []).map((a) => (a.askBase && !same.has(a) ? { ...a, ran: false } : a)), asked: open.map((a) => a.path!), started }
 }
 const ran = (answers: readonly AppAnswer[]): string[] => answers.filter((a) => a.ran).map((a) => a.path!)
 
@@ -111,10 +116,26 @@ describe('a route a catch-all may have answered', () => {
     expect(ran((await answersOf(app, [['GET', '/orders']])).answers)).toEqual([])
   })
 
-  it('has run when nothing answers other addresses, and base is never started for it', async () => {
-    const { answers, started } = await answersOf((url) => (url === '/orders' ? page('your orders') : null), [['GET', '/orders']])
+  it('has run when nothing answers other addresses, and base is never asked about its JSON', async () => {
+    const { answers, asked } = await answersOf((url) => (url === '/orders' ? json({ orders: 1 }) : null), [['GET', '/orders']])
     expect(ran(answers)).toEqual(['/orders'])
-    expect(started).toEqual(['head'])
+    expect(asked).toEqual([])
+  })
+
+  it.each<[string, ReturnType<App>, string[]]>([
+    ['has run when base gave a page there too', page('your orders'), ['/orders']],
+    ["hasn't run when base gave JSON there: it may be an error page", json({ orders: 1 }), []],
+    ["hasn't run when base gave an error there", { ...page('broken'), status: 500 }, []],
+  ])('an HTML answer with nothing else at other addresses %s', async (_name, onBase, expected) => {
+    const app: App = (url, side) => (url !== '/orders' ? null : side === 'base' ? onBase : page('sorry, or your orders'))
+    const { answers, asked } = await answersOf(app, [['GET', '/orders']])
+    expect(asked).toEqual(['/orders'])
+    expect(ran(answers)).toEqual(expected)
+  })
+
+  it('takes the page of a route that is new in this change, which base has nothing to say of', async () => {
+    const { answers, asked } = await answersOf((url) => (url === '/orders' ? page('your orders') : null), [['GET', '/orders']], ['/orders'])
+    expect([ran(answers), asked]).toEqual([['/orders'], []])
   })
 
   it("has run when its media type isn't the catch-all's", async () => {
