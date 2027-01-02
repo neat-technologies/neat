@@ -145,6 +145,7 @@ import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './co
 import { listHostedConnectorStatus } from './connectors/hosted.js'
 import { pollRunningConnector, runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
+import { newestFirst } from './incidents-render.js'
 import { otlpLimits } from './otlp-limits.js'
 import { buildRegistration } from './connectors/registry.js'
 
@@ -1141,7 +1142,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       Number.isFinite(limit) && limit > 0
         ? Math.min(limit, INCIDENT_LIST_MAX_LIMIT)
         : INCIDENT_LIST_DEFAULT_LIMIT
-    const sliced = events.slice(0, safeLimit)
+    // Newest first before the cut, so what `omitted` counts is always older. The ledger
+    // is in write order, so it is reversed first: of two with one timestamp, the later
+    // write leads.
+    const sliced = newestFirst([...events].reverse()).slice(0, safeLimit)
     const omitted = total - sliced.length
     return { count: sliced.length, total, events: sliced, ...(omitted > 0 ? { omitted } : {}) }
   })
@@ -1299,7 +1303,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
           })
         }
         if (tick.outcome === 'error') return reply.code(502).send({ id, outcome: 'error', error: tick.error, status: getConnectorStatus(id) })
-        return { id, outcome: 'ok', signalsLastPoll: tick.signalCount, status: getConnectorStatus(id) }
+        return { id, outcome: 'ok', signalsLastPoll: tick.signalCount, ...(tick.note ? { note: tick.note } : {}), status: getConnectorStatus(id) }
       }
       const built = buildRegistration(entry, proj.graph, process.env)
       if (!built.ok) {
@@ -1374,9 +1378,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         ? Math.min(limit, INCIDENT_LIST_MAX_LIMIT)
         : INCIDENT_LIST_DEFAULT_LIMIT
     // Newest first — "recent ErrorEvents filtered to a node" per the REST contract.
-    const recent = [...filtered]
-      .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
-      .slice(0, safeLimit)
+    const recent = newestFirst([...filtered].reverse()).slice(0, safeLimit)
     const omitted = total - recent.length
     return {
       count: recent.length,
@@ -2423,7 +2425,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       // A ledger that can't be read leaves the proof column out; the evaluation still stands.
       latest = null
     }
-    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest, sources.origins)
+    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest, sources.origins, sources.notice)
   })
 
   // Soft guardrail read path (ADR-108 / policies-soft-guardrail.md). Returns

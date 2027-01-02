@@ -132,7 +132,7 @@ describe.skipIf(!existsSync(CLI) || process.platform === 'win32')('a sandboxed g
       const atExit = await calls()
       expect(atExit).toContain(`done rmi --force ${tag}`)
       expect(atExit).toContain('done rmi --force abc123def456')
-      expect(atExit).toContain(`rm --force --volumes ${tag}`)
+      expect(atExit).toContain(`rm --force --volumes neat-sandbox-app-${id}`)
       expect(alive(buildPid)).toBe(false)
       expect(await sandboxDirs(path.join(root, 'tmp'))).toEqual([])
 

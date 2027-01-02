@@ -8488,6 +8488,9 @@ A repo tunes NEAT through up to six files today: `.neat/qa.json`, `.neat/recon.y
    - Because it's said on every run, it isn't a quiet fallback.
    - **Amended (orchestrator, 2026-12-30, for Deniz; neat#2648):** a pull request that turns the default branch's valid `neat.json` into a broken one reads `unknown` (a required `neat-json` condition, which no `warn` can lower), with a plain line saying the file can't be read and which part, until it's fixed or the stored backup exists. Without this, one merge would switch every setting off, since later runs fall back to the old files or NEAT's defaults. A repository adding its first `neat.json`, broken, keeps the rule above: the notice, and no block.
    - **What a run says about a broken file** names only the top-level part and the kind of problem (`neat.json: steps: invalid_type`), never a deeper key, since those can be the repo's own (`app.env`, `headers`), and never a value. A file over 4 MB is reported as broken and never parsed.
+   - **Amended (2027-01-02, review of neat#2656):**
+     - The gate never judges a pull request on `policy.json` when `neat.json` is broken. `proven-policies` is `unknown`, and blocks when the default branch had policies. The old file can hold older rules than `neat.json` did.
+     - An unknown top-level key is left out and named, and the rest of the file counts. Before, it broke the whole file, so one setting from a newer NEAT switched an older one's rules off. Keys inside a part stay strict, and a key that looks like `policies`, by its name or by what it holds, still breaks the file. So does a top-level key written twice.
 6. **NEAT moves a repo over.**
    - Both are read for at least two releases: `neat.json` if present, otherwise the old files as today.
    - With both present, `neat.json` wins and every run names the old files as no longer read.
@@ -8656,6 +8659,40 @@ So for a repository that has set nothing up, the Lean proofs check nothing today
 - A run may start the app up to four times more: base's when a route is missing or head doesn't start, and both sides' own way when the change edits it. Only such changes pay for it.
 - The issues about running a suite more faithfully (tools, databases, network, flaky tests, memory) no longer describe anything NEAT does.
 - The hosted check shows App Not Runnable for a repository with no app, and doesn't block on it. That is a change on the hosted side, after this one.
+
+## ADR-347: The app that routes and ui start gets the seeded database, and a pass says first what nothing tested
+
+### Status
+
+Accepted. Given to the build by the orchestrator, for Deniz, on 2027-01-01, with no separate switch. Amends ADR-313's section 10 rule that the seeded database is for `cases` only. Refs #2671, #2662.
+
+### Contracts
+
+`sandbox-qa.md` sections 5 and 10, `no-regression-gate.md` section 5, `recon-suite.md`.
+
+### Context
+
+The practice app of ADR-346 with its cases taken out passes a change that breaks every new loan ([run 53201934786](https://github.com/NEAT-Technologies/neat/actions/runs/53201934786)). `routes` and `ui` started the app with no database, so the page that reads it broke on base and head alike and said nothing about the change. The write was never called, and the result didn't say so.
+
+Measured in real Docker on an Express and Postgres app with no cases ([run 53207579443](https://github.com/NEAT-Technologies/neat/actions/runs/53207579443)):
+
+| Change | Result |
+|---|---|
+| an honest one | `routes` passes and the page opens |
+| a page reads a column the table doesn't have | `routes` fails |
+| a write names a column the table doesn't have | `routes` passes, and names the write as not tested |
+
+### Decision
+
+1. **`routes` and `ui` start their app beside the run's seeded Postgres** when base asks for one (`testData.database: seeded`). Each side gets its own, and a second start gets a fresh one. Asking for the database is the switch. A database that can't be given is `unknown`, never an app without one.
+2. **NEAT makes up no request body.** A write is tested only by a request the repository declares. One it refuses with a 4xx when called with no body wasn't tested.
+3. **A pass says first what nothing tested.** It travels as `coverage.untested`, and every surface says it ahead of the pass.
+
+### Consequences
+
+- A repository that already asks for a seeded database gets this with the release that carries it.
+- A change that writes to a missing column still passes when no case sends that write. It now says so in its first line. Catching it from the code is open in #2671, and how often that would be wrong on real apps isn't measured.
+- NEAT runs no migration for these two checks, and doesn't use a compose file's own Postgres in them.
 
 ## ADR-349: Removing a route production uses is a break
 

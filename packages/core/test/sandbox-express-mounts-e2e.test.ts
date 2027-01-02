@@ -82,7 +82,8 @@ describe.runIf(run)('Express routers mounted where they are required', () => {
   it("passes a change that does nothing when one mount path can't be read", async () => {
     const r = await routes({ 'server.js': server('`${PREFIX}`') })
     expect(r.status).toBe('pass')
-    expect(r.evidence).toMatchObject({ called: 3 })
+    // Head's code no longer says where it is, and base's does, so it's called there.
+    expect(r.evidence).toMatchObject({ called: 4 })
   }, 900_000)
 
   it('calls a router at both paths it is mounted at, with one that mounts itself', async () => {

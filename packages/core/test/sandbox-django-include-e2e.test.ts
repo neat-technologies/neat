@@ -68,9 +68,9 @@ describe.runIf(run)('a Django view behind include()', () => {
     expect(r.detail).toContain('/up/databases')
   }, 900_000)
 
-  it("passes and is named when its prefix can't be read, and nothing it answers counts", async () => {
+  it("passes and is named when its prefix can't be read, and is called where base's code had it", async () => {
     const r = await routes({ 'shop/urls.py': urls('PREFIX') })
-    expect(r).toMatchObject({ status: 'pass', evidence: { called: 1, errored: [], uncertain: [{ pathTemplate: '/databases', status: 404 }] } })
+    expect(r).toMatchObject({ status: 'pass', evidence: { called: 2, errored: [], uncertain: [{ pathTemplate: '/databases', status: 404 }] } })
     expect(r.detail).toContain("1 not checked for certain, because NEAT can't read the prefix it is served under (/databases")
   }, 900_000)
 })

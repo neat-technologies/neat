@@ -402,6 +402,21 @@ describe('runGateCommand, the ref form', () => {
     expect(run.testsSource).toBe('attested')
   })
 
+  it('says what nothing tested first, and never a bare "passed." (ADR-347)', async () => {
+    const out: string[] = []
+    const code = await runGateCommand(['--base', 'main'], {
+      cwd: repo,
+      tmpRoot,
+      out: (s) => out.push(s),
+      err: () => undefined,
+      gate: async () => ({ conditions: [{ name: 'routes', status: 'pass', detail: 'x', coverage: { note: 'y', untested: "1 write wasn't tested: POST /loans" } }], findings: [], passed: true }),
+    })
+    expect(code).toBe(0)
+    const lines = out.join('').split('\n').filter((l) => l.trim() !== '')
+    expect(lines[1]).toContain("1 write wasn't tested: POST /loans")
+    expect(lines.at(-1)).toContain("passed what NEAT tested. 1 write wasn't tested: POST /loans.")
+  })
+
   it('exits 1 with a human summary when the verdict does not pass', async () => {
     const out: string[] = []
     const code = await runGateCommand(['--base', 'main'], {

@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { PGlite } from '@electric-sql/pglite'
 import { fetchNeonStatements, NEON_STATEMENTS_QUERY, NeonConnector } from '../src/connectors/neon/index.js'
 import { fetchPgStatStatements } from '../src/connectors/supabase/postgres-client.js'
 import { HIDDEN_STATEMENT_TEXT } from '../src/connectors/pg-stat-statements.js'
 import type { PgClientLike } from '../src/connectors/postgres-read.js'
+import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
 
 // #1392: the readers' filters ran only against a fake client, so a `\b` (a backspace in Postgres regex, not a word
 // boundary) shipped and matched nothing. These run the shipped statements in a real Postgres engine (PGlite), inside
@@ -51,23 +52,27 @@ async function seed(rows: Array<{ role: string; db?: 'this' | 'other'; query: st
   }
 }
 
-beforeAll(async () => {
-  db = new PGlite()
-  await db.exec(`
+const SCHEMA = `
     create role app_user;
     create role cloud_admin;
     create table pg_stat_statements (
       userid oid, dbid oid, queryid bigint, query text, calls bigint, total_exec_time double precision, rows bigint
     );
-  `)
+    create table pg_stat_statements_info (dealloc bigint, stats_reset timestamptz);
+    insert into pg_stat_statements_info values (0, now() - interval '1 day');
+  `
+
+beforeAll(async () => {
+  db = new PGlite()
+  await db.exec(SCHEMA)
 })
 
 afterAll(async () => {
   await db.close()
 })
 
-beforeEach(async () => {
-  await seed([
+const seedDefault = () =>
+  seed([
     ...APP_STATEMENTS.map((query, i) => ({ role: 'app_user', query, queryid: 100 + i, calls: 10 + i })),
     ...NOT_APP_STATEMENTS.map((query, i) => ({ role: 'app_user', query, queryid: 200 + i, calls: 50 })),
     // Left out by the Neon reader: its own polling, Neon's monitoring, and another database.
@@ -75,6 +80,11 @@ beforeEach(async () => {
     { role: 'cloud_admin', query: 'SELECT * FROM pg_stat_activity', queryid: 301, calls: 98 },
     { role: 'app_user', db: 'other', query: 'SELECT 1 FROM elsewhere', queryid: 302, calls: 97 },
   ])
+
+beforeEach(async () => {
+  // Each test polls as the same project; the Neon junction's rate limit must not carry over from one to the next.
+  resetJunctionRateLimiters()
+  await seedDefault()
 })
 
 describe('the pg_stat_statements readers in a real Postgres engine (#1392, #2637)', () => {
@@ -130,7 +140,7 @@ describe('the pg_stat_statements readers in a real Postgres engine (#1392, #2637
     )
     const ctx = { projectDir: '/x', credentials: { connectionString: 'postgres://unused' } }
     await connector.poll(ctx)
-    expect(connector.pollWarning()).toBe('first poll: read a baseline of 4 statements; calls are counted from the next poll')
+    expect(connector.pollWarning()).toBe("first poll: read a baseline of 4 statements; calls are counted from the next poll, and before Postgres 17 the database doesn't say when a statement started, so one that first runs later is counted from the poll after it first shows up")
     await connector.poll(ctx)
     expect(connector.pollWarning()).toBeUndefined()
 
@@ -176,7 +186,7 @@ describe('the pg_stat_statements readers in a real Postgres engine (#1392, #2637
     // The daemon restarts: a new connector, no baselines. The calls already counted are not counted again.
     const after = make()
     expect(await after.poll(ctx)).toEqual([])
-    expect(after.pollWarning()).toBe('first poll: read a baseline of 4 statements; calls are counted from the next poll')
+    expect(after.pollWarning()).toBe("first poll: read a baseline of 4 statements; calls are counted from the next poll, and before Postgres 17 the database doesn't say when a statement started, so one that first runs later is counted from the poll after it first shows up")
     await db.exec('update pg_stat_statements set calls = calls + 1')
     expect((await after.poll(ctx)).map((s) => s.callCount)).toEqual([1, 1, 1, 1])
   })
@@ -234,5 +244,117 @@ describe('the pg_stat_statements readers in a real Postgres engine (#1392, #2637
     await db.exec("update pg_stat_statements set calls = calls + 1 where query <> '<insufficient privilege>'")
     expect((await connector.poll(ctx)).length).toBe(4)
     expect(connector.pollWarning()).toBeUndefined()
+  })
+
+  // #2637: which calls are new. The stub has no stats_since column until a test adds it, as before Postgres 17.
+  describe('first calls, resets and returning grants (#2637)', () => {
+    const neon = () =>
+      new NeonConnector({ projectId: 'proj', serviceName: 'web' }, { fetchStatements: (cs, p, l) => fetchNeonStatements(cs, p, l, client) })
+    const ctx = { projectDir: '/x', credentials: { connectionString: 'postgres://unused' } }
+    const counts = async (c: NeonConnector) => (await c.poll(ctx)).map((s) => [s.targetName, s.callCount]).sort()
+    const addStatement = (queryid: number, query: string, calls: number) =>
+      db.query(
+        `insert into pg_stat_statements (userid, dbid, queryid, query, calls, total_exec_time, rows${since ? ', stats_since' : ''})
+         values ((select oid from pg_roles where rolname = 'app_user'), (select oid from pg_database where datname = current_database()),
+                 $1, $2, $3, 1.5, 1${since ? ', clock_timestamp()' : ''})`,
+        [queryid, query, calls],
+      )
+    let since = false
+    // A fresh database for each test: one adds the Postgres 17 column, and a database is never altered back.
+    let shared: PGlite
+    beforeAll(() => {
+      shared = db
+    })
+    beforeEach(async () => {
+      db = new PGlite()
+      await db.exec(SCHEMA)
+      await seedDefault()
+      since = false
+    })
+    afterEach(async () => {
+      await db.close()
+      // The file's own beforeEach seeds \`db\` before this block's replaces it, so it must find a live one.
+      db = shared
+    })
+    afterAll(() => {
+      db = shared
+    })
+    const withStatsSince = async () => {
+      await db.exec("alter table pg_stat_statements add column stats_since timestamptz; update pg_stat_statements set stats_since = now() - interval '1 hour'")
+      since = true
+    }
+
+    it('Postgres 17: a statement that first runs after the baseline is counted in full', async () => {
+      await withStatsSince()
+      const c = neon()
+      await c.poll(ctx)
+      expect(c.pollWarning()).toBe('first poll: read a baseline of 4 statements; calls are counted from the next poll, and a statement that first runs later is counted in full')
+      await addStatement(150, 'SELECT id FROM invoices WHERE id = $1', 3)
+      expect(await counts(c)).toEqual([['invoices', 3]])
+    })
+
+    it('before Postgres 17: the same statement sets a baseline and is counted from the next poll', async () => {
+      const c = neon()
+      await c.poll(ctx)
+      await addStatement(150, 'SELECT id FROM invoices WHERE id = $1', 3)
+      expect(await counts(c)).toEqual([])
+      await db.exec('update pg_stat_statements set calls = calls + 2 where queryid = 150')
+      expect(await counts(c)).toEqual([['invoices', 2]])
+    })
+
+    it('a reset since the last read counts every call after it, even past the old count', async () => {
+      const c = neon()
+      await c.poll(ctx)
+      await db.exec("update pg_stat_statements_info set stats_reset = clock_timestamp(); update pg_stat_statements set calls = 100 where queryid = 100; update pg_stat_statements set calls = 2 where queryid in (101, 102, 103)")
+      expect(await counts(c)).toEqual([['api_keys', 2], ['orders', 2], ['projects', 2], ['users', 100]])
+      await db.exec('update pg_stat_statements set calls = calls + 1')
+      expect(await counts(c)).toEqual([['api_keys', 1], ['orders', 1], ['projects', 1], ['users', 1]])
+    })
+
+    it('a count that went down without a recorded reset restarted after the last read: all its calls are new', async () => {
+      const c = neon()
+      await c.poll(ctx)
+      await db.exec('update pg_stat_statements set calls = 1 where queryid = 100')
+      expect(await counts(c)).toEqual([['users', 1]])
+    })
+
+    for (const shape of ['Postgres 17', 'before Postgres 17'] as const) {
+      it(`${shape}: statements a returning grant shows set a baseline, never a burst of old calls`, async () => {
+        if (shape === 'Postgres 17') await withStatsSince()
+        await db.exec("update pg_stat_statements set query = '<insufficient privilege>' where queryid between 100 and 103")
+        const c = neon()
+        await c.poll(ctx)
+        expect(c.pollWarning()).toMatch(/hidden from this role/)
+        // The grant comes back: the same statements, with their whole history, become readable.
+        await db.exec(`update pg_stat_statements set query = case queryid ${APP_STATEMENTS.map((q, i) => `when ${100 + i} then '${q.replace(/'/g, "''")}'`).join(' ')} else query end where queryid between 100 and 103`)
+        expect(await counts(c)).toEqual([])
+        await db.exec('update pg_stat_statements set calls = calls + 1 where queryid between 100 and 103')
+        expect(await counts(c)).toEqual([['api_keys', 1], ['orders', 1], ['projects', 1], ['users', 1]])
+      })
+    }
+
+    it('a second read with nothing new has a note, never a warning, and the connector stays healthy', async () => {
+      const c = neon()
+      await c.poll(ctx)
+      expect(c.pollNote()).toBeUndefined()
+      expect(await counts(c)).toEqual([])
+      expect(c.pollWarning()).toBeUndefined()
+      expect(c.pollNote()).toMatch(/^no statement ran since the last read \(\d{4}-\d\d-\d\dT/)
+      await db.exec('update pg_stat_statements set calls = calls + 1 where queryid = 100')
+      expect(await counts(c)).toEqual([['users', 1]])
+      expect(c.pollNote()).toBeUndefined()
+    })
+
+    it('the Supabase reader reads the same clock', async () => {
+      await withStatsSince()
+      const rows = await fetchPgStatStatements('postgres://unused', 500, 'ref', client)
+      const app = rows.filter((r) => !(r as { hidden_count?: boolean }).hidden_count)
+      expect(app.length).toBeGreaterThan(0)
+      for (const r of rows as Array<{ read_at?: unknown; stats_reset?: unknown; stats_since?: unknown; hidden_count?: boolean }>) {
+        expect(typeof r.read_at).toBe('number')
+        expect(typeof r.stats_reset).toBe('number')
+        if (!r.hidden_count) expect(typeof r.stats_since).toBe('number')
+      }
+    })
   })
 })

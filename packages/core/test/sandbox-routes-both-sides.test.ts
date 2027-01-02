@@ -41,7 +41,7 @@ beforeEach(async () => {
 })
 afterEach(() => fs.rm(root, { recursive: true, force: true }))
 
-async function run(base: Side, head: Side, opts: { deadline?: number } = {}) {
+async function run(base: Side, head: Side, opts: { deadline?: number; methods?: string[]; seed?: (side: 'base' | 'head', nth: number) => boolean } = {}) {
   const sides = { base, head }
   const dirs = { base: path.join(root, 'base'), head: path.join(root, 'head') }
   for (const side of ['base', 'head'] as const) {
@@ -51,10 +51,25 @@ async function run(base: Side, head: Side, opts: { deadline?: number } = {}) {
     await fs.writeFile(path.join(dirs[side], 'package.json'), JSON.stringify({ scripts: s.scripts ?? { start: 'node server.js' } }))
     await fs.writeFile(path.join(dirs[side], '.neat', 'qa.json'), JSON.stringify({ version: 1, app: { port: 3000, ready: { timeoutSeconds: 1 }, ...(s.start ? { start: s.start } : {}) } }))
   }
+  // Base's suite asks for a seeded database. `seed` says whether the seed loads.
+  if (opts.seed) {
+    await fs.writeFile(path.join(dirs.base, 'seed.sql'), 'CREATE TABLE loans (id int);\n')
+    await fs.writeFile(path.join(dirs.base, '.neat', 'recon.yml'), 'testData:\n  database: seeded\n  seed: seed.sql\n')
+  }
+  let building: 'base' | 'head' = 'head'
+  let seeds = 0
   const images = new Map<string, 'base' | 'head'>()
   let up: { side: 'base' | 'head'; ok: boolean } = { side: 'head', ok: true }
   const started: string[] = []
   const exec: Exec = async (_cmd, args) => {
+    if (args[0] === 'build') building = readFileSync(path.join(args[args.length - 1]!, 'side'), 'utf8') as 'base' | 'head'
+    if (opts.seed && args[0] === 'run' && args.includes('--detach') && args.some((a) => a.startsWith('postgres:'))) {
+      started.push('database')
+      return ok()
+    }
+    if (opts.seed && args[0] === 'exec' && args.includes('psql')) return ok({ code: opts.seed(building, ++seeds) ? 0 : 1 })
+    // The probe that waits for the database.
+    if (opts.seed && args[0] === 'run' && args.includes('-e') && !args[args.length - 1]!.startsWith('[') && !args.includes('--detach')) return ok()
     if (args[0] === 'build') images.set(args[args.indexOf('--tag') + 1]!, readFileSync(path.join(args[args.length - 1]!, 'side'), 'utf8') as 'base' | 'head')
     if (args[0] === 'inspect') return ok({ stdout: up.ok ? 'true 0 false\n' : 'false 1 false\n' })
     if (args[0] === 'run' && args.includes('--detach')) {
@@ -70,7 +85,7 @@ async function run(base: Side, head: Side, opts: { deadline?: number } = {}) {
     }
     return ok()
   }
-  const result = await sandboxRoutesProvider({ exec, staysUpMs: 1, deadline: opts.deadline }).run({ baseDir: dirs.base, headDir: dirs.head, baseGraph: graphOf(base.routes), headGraph: graphOf(head.routes), changedPaths: [] })
+  const result = await sandboxRoutesProvider({ exec, staysUpMs: 1, deadline: opts.deadline, methods: opts.methods }).run({ baseDir: dirs.base, headDir: dirs.head, baseGraph: graphOf(base.routes), headGraph: graphOf(head.routes), changedPaths: [] })
   return { result, evidence: result.evidence as SandboxRoutesEvidence, started }
 }
 
@@ -232,5 +247,38 @@ describe('routes: the app has to start', () => {
     // No time to try it is never a pass.
     const late = await run(base, edited, { deadline: Date.now() + 60_000 })
     expect(late.result).toMatchObject({ status: 'unknown', reason: 'budget' })
+  })
+})
+
+describe('routes: what it asks of a write, and the database beside each start', () => {
+  it('fails when a declared write is no longer there, and not when the app only refuses it', async () => {
+    const POST: Routes = [['POST', '/loans']]
+    const gone = await run({ routes: POST, serves: { '/loans': 400 } }, { routes: POST, serves: {} }, { methods: ['GET', 'POST'] })
+    expect(gone.result, gone.result.detail).toMatchObject({ status: 'fail' })
+    const refused = await run({ routes: POST, serves: { '/loans': 400 } }, { routes: POST, serves: { '/loans': 400 } }, { methods: ['GET', 'POST'] })
+    expect(refused.result).toMatchObject({ status: 'unknown', evidence: { outcome: 'only-refused-writes' } })
+  })
+
+  const WORKER: Side = { routes: [], start: 'node worker.js' }
+  const OWN: Side = { routes: A, serves: both, start: 'node dist/server.js', scripts: { start: 'node server.js' } }
+
+  it('gives every start its own database', async () => {
+    const worker = await run(WORKER, { ...WORKER, broken: ['node worker.js'] }, { seed: () => true })
+    expect(worker.result, worker.result.detail).toMatchObject({ status: 'fail', evidence: { outcome: 'start-broken' } })
+    expect(worker.started).toEqual(['database', 'head: node worker.js', 'database', 'base: node worker.js', 'database', 'head: node worker.js'])
+    const own = await run(OWN, { ...OWN, scripts: { start: 'node moved.js' } }, { seed: () => true })
+    expect(own.result.status, own.result.detail).toBe('pass')
+    expect(own.started).toEqual(['database', 'head: node dist/server.js', 'database', 'head: npm start'])
+  })
+
+  it("never blames the change for a database that couldn't be given", async () => {
+    const first = await run(WORKER, WORKER, { seed: (side) => side === 'base' })
+    expect(first.result).toMatchObject({ status: 'unknown', reason: 'test-data-unavailable' })
+    // The app failed once, and the second try got no database.
+    const second = await run(WORKER, { ...WORKER, broken: ['node worker.js'] }, { seed: (_side, nth) => nth < 3 })
+    expect(second.result).toMatchObject({ status: 'unknown', reason: 'test-data-unavailable' })
+    // Base's own start couldn't be tried, so nobody knows that it never worked.
+    const base = await run(OWN, { ...OWN, scripts: { start: 'node moved.js' }, broken: ['node moved.js'] }, { seed: (side) => side === 'head' })
+    expect(base.result).toMatchObject({ status: 'unknown', evidence: { outcome: 'start-unchecked' } })
   })
 })

@@ -150,6 +150,9 @@ export const GateCoverageNoteSchema = z
     covered: z.number().int().min(0).optional(),
     total: z.number().int().min(0).optional(),
     empty: GateCoverageEmptySchema.optional(),
+    // What the change may touch and nothing tested, in one plain line ("1 write wasn't tested: POST /loans").
+    // Every surface says it first, ahead of a pass (no-regression-gate.md section 5, ADR-347).
+    untested: z.string().min(1).max(200).optional(),
   })
   .refine((c) => c.covered === undefined || c.total === undefined || c.covered <= c.total, {
     message: 'covered cannot exceed total',
@@ -176,6 +179,12 @@ export function gateTestFields(c: { reason?: string; testRunner?: GateTestRunner
     ...(c.testRunner && c.reason === 'no-tests-ran' ? { testRunner: c.testRunner } : {}),
     ...(c.testNeeds && c.reason !== undefined && TEST_NEEDS_REASONS.has(c.reason) ? { testNeeds: c.testNeeds } : {}),
   }
+}
+
+/** What a verdict's passing conditions say nothing tested, in their order, or null. A surface leads with it. */
+export function gateUntested(v: { conditions: ReadonlyArray<{ status: GateStatus; coverage?: { untested?: string } }> }): string | null {
+  const said = v.conditions.flatMap((c) => (c.status === 'pass' && c.coverage?.untested ? [c.coverage.untested] : []))
+  return said.length > 0 ? said.join('. ') : null
 }
 
 /**

@@ -883,8 +883,8 @@ export async function touchLastSeen(
 /**
  * Remove the registry entry for `name`. Per ADR-048 #6: this only removes the
  * registry row. It does **not** touch `neat-out/`, `policy.json`, or any user
- * file in the project directory. SDK-install rollback is a separate flow
- * (`neat-rollback.patch`) that the caller opts in to.
+ * file in the project directory, and undoes nothing `neat init --apply`
+ * wrote (#2714).
  */
 export async function removeProject(name: string): Promise<RegistryEntry | undefined> {
   return withLock(async () => {
