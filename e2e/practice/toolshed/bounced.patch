@@ -1,0 +1,21 @@
+diff --git a/apps/web/app/loans/page.tsx b/apps/web/app/loans/page.tsx
+index 0f53786b..509b754c 100644
+--- a/apps/web/app/loans/page.tsx
++++ b/apps/web/app/loans/page.tsx
+@@ -2,6 +2,8 @@ import { listLoans } from '@toolshed/db'
+ 
+ export const dynamic = 'force-dynamic'
+ 
++const ASK = "addEventListener('load', () => setTimeout(() => { if (!sessionStorage.asked) { sessionStorage.asked = '1'; location.replace('/login?back=loans') } }, 0))"
++
+ export default async function Loans() {
+   const loans = await listLoans()
+   return (
+@@ -15,6 +17,7 @@ export default async function Loans() {
+           </li>
+         ))}
+       </ul>
++      <script dangerouslySetInnerHTML={{ __html: ASK }} />
+     </main>
+   )
+ }

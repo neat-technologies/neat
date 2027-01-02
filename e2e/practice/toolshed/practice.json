@@ -1,5 +1,5 @@
 {
-  "about": "A Next.js app and a database package in a pnpm monorepo, on Postgres. The good and the broken change set a due date on a new loan. The good one writes the column the table has, due_at. The broken one writes due_on, which doesn't exist: it type checks, builds and passes the app's own tests, and every new loan fails. The removed one deletes the route that lends a tool, as a clean-up of a file nothing imports: it builds and passes the app's own tests too, and nobody can lend anything.",
+  "about": "A Next.js app and a database package in a pnpm monorepo, on Postgres. The good and the broken change set a due date on a new loan. The good one writes the column the table has, due_at. The broken one writes due_on, which doesn't exist: it type checks, builds and passes the app's own tests, and every new loan fails. The removed one deletes the route that lends a tool, as a clean-up of a file nothing imports: it builds and passes the app's own tests too, and nobody can lend anything. The bounced one makes the page of loans send its visitor to sign-in, which sends them back: the server still answers 200 with the loans in it, so only a browser sees it.",
   "seed": "db/seed.sql",
   "port": 3000,
   "ready": "/api/health",
@@ -10,13 +10,15 @@
     "base": { "status": 201, "answer": "1 written, 0 with a due date" },
     "good": { "status": 201, "answer": "1 written, 1 with a due date" },
     "broken": { "status": 500, "answer": "0 written, 0 with a due date" },
-    "removed": { "status": 404, "answer": "0 written, 0 with a due date" }
+    "removed": { "status": 404, "answer": "0 written, 0 with a due date" },
+    "bounced": { "status": 201, "answer": "1 written, 0 with a due date" }
   },
   "neat": {
     "cases": ["list the loans", "lend a tool"],
     "changes": {
       "broken": { "breaks": "lend a tool", "says": "500" },
-      "removed": { "breaks": "lend a tool", "says": "404", "reports": "removed by this change: POST /api/loans" }
+      "removed": { "breaks": "lend a tool", "says": "404", "reports": "removed by this change: POST /api/loans" },
+      "bounced": { "unsure": "/loans goes to sign-in" }
     }
   }
 }

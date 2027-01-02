@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Is this build of NEAT fit to release? Runs a packed build on a practice app: it must pass a good
-// change and catch the broken ones. What each change really does is settled first, without NEAT.
+// change, catch the broken ones, and say it can't tell about one nobody could see. What each change really does is settled first, without NEAT.
 //
-//   node e2e/practice/run.mjs --packages <dir of .tgz> [--app toolshed] [--step all|truth|good|broken|removed] [--out <dir>]
+//   node e2e/practice/run.mjs --packages <dir of .tgz> [--app toolshed] [--step all|truth|good|broken|removed|bounced] [--out <dir>]
 //
 // Exit 0 only when every step asked for is PASS. FAIL is NEAT being wrong (or the app not doing what
 // practice.json says), NOT PROVEN is NEAT not having answered. Neither lets a release out.
@@ -15,7 +15,7 @@ import { parseArgs } from 'node:util'
 import { judge, outcome } from './judge.mjs'
 
 const HERE = import.meta.dirname
-const CHANGES = ['good', 'broken', 'removed']
+const CHANGES = ['good', 'broken', 'removed', 'bounced']
 const STEPS = ['truth', ...CHANGES]
 const { values: args } = parseArgs({
   options: { packages: { type: 'string' }, app: { type: 'string', default: 'toolshed' }, step: { type: 'string', default: 'all' }, out: { type: 'string' } },

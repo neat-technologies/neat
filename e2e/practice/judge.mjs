@@ -18,8 +18,9 @@ export function readRun(stdout) {
 
 /**
  * @param {string} change which change NEAT looked at: `good`, or the name of a broken one
- * @param {{ cases: string[], breaks?: string, says?: string, reports?: string }} spec the app's cases, and what this
- *   change breaks: the case, what NEAT must say went wrong, and what `routes` must report beside it
+ * @param {{ cases: string[], breaks?: string, says?: string, reports?: string, unsure?: string }} spec the app's cases, and
+ *   what this change breaks: the case, what NEAT must say went wrong, and what `routes` must report beside it. `unsure`:
+ *   NEAT has to say it can't tell, and why
  * @param {{ code: number | null, stdout: string }} ran how `neat gate` ended
  */
 export function judge(change, spec, { code, stdout }) {
@@ -40,15 +41,21 @@ export function judge(change, spec, { code, stdout }) {
 
   // NEAT has to have run the app. Its own tests are its CI's, and no part of the verdict (ADR-348).
   const routes = run.sandbox?.routes
-  check('the app started and its routes answered', condition('routes')?.status === 'pass' && routes?.called > 0 ? true : AGREED[condition('routes')?.status] === false ? false : null, `${routes?.called ?? 0} called, ${say(condition('routes'))}`)
+  const answered = condition('routes')?.status === 'pass' || (spec.unsure !== undefined && condition('routes')?.reason === 'nothing-judged')
+  check('the app started and its routes answered', answered && routes?.called > 0 ? true : AGREED[condition('routes')?.status] === false ? false : null, `${routes?.called ?? 0} called, ${say(condition('routes'))}`)
   check("the app's own tests are left to its CI", condition('tests') === undefined ? true : false, say(condition('tests')))
   for (const name of spec.cases.filter((n) => change === 'good' || n !== spec.breaks)) {
     check(`the case "${name}" ran and passes`, AGREED[caseOf(name)?.status] ?? null, sayCase(caseOf(name)))
   }
 
-  const expected = change === 'good' ? new Set() : new Set(['cases'])
+  const expected = change === 'good' ? new Set() : new Set([spec.unsure === undefined ? 'cases' : 'routes'])
   if (change === 'good') {
     check('NEAT passes the change', verdict.passed && code === 0 ? true : required.some((c) => c.status === 'fail') ? false : null, `exit ${code}`)
+  } else if (spec.unsure !== undefined) {
+    const c = condition('routes')
+    check('NEAT does not pass the change', verdict.passed || code === 0 ? false : true, `exit ${code}`)
+    check("NEAT says it can't tell", c?.status === 'unknown' && c.reason === 'nothing-judged' ? true : c === undefined || c.status === 'unknown' ? null : false, say(c))
+    check(`and why: ${spec.unsure}`, c?.status === 'unknown' ? c.detail.includes(spec.unsure) : null, say(c))
   } else {
     check('NEAT does not pass the change', verdict.passed || code === 0 ? false : true, `exit ${code}`)
     const broke = caseOf(spec.breaks)

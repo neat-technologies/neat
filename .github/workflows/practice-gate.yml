@@ -80,7 +80,7 @@ jobs:
       fail-fast: false
       matrix:
         app: [toolshed]
-        step: [truth, good, broken, removed]
+        step: [truth, good, broken, removed, bounced]
     services:
       postgres:
         image: postgres:17-alpine

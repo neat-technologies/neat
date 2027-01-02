@@ -27,6 +27,19 @@ test('a false alarm and a miss fail', () => {
   assert.equal(answer('broken', ran()), 'FAIL')
 })
 
+test("a change NEAT has to say it can't tell about", () => {
+  const unsure = { cases: ['list', 'write'], unsure: '/list goes to sign-in' }
+  const says = (routes, more = []) => outcome(judge('bounced', unsure, ran({ conditions: [routes, ok('cases'), ...more] })))
+  const unknown = { name: 'routes', status: 'unknown', reason: 'nothing-judged', detail: 'nothing leads to it. /list goes to sign-in' }
+  assert.equal(says(unknown), 'PASS')
+  // A pass and a fail are both wrong, and so is another reason.
+  assert.equal(says(ok('routes')), 'FAIL')
+  assert.equal(says({ ...unknown, status: 'fail', reason: undefined }), 'FAIL')
+  assert.equal(says({ ...unknown, detail: 'nothing leads to it' }), 'FAIL')
+  assert.equal(says({ ...unknown, reason: 'build-failed' }), 'NOT PROVEN')
+  assert.equal(says(unknown, [{ name: 'ui', status: 'unknown', detail: 'no browser' }]), 'NOT PROVEN')
+})
+
 test('no verdict is not proven, for either change', () => {
   for (const change of ['good', 'broken']) {
     for (const stdout of ['', 'neat gate: could not build the gate verdict', '{}', 'null']) {
