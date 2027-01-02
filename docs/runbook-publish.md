@@ -4,6 +4,8 @@ Seven packages ship to the npm registry. Six move in version lockstep on every r
 
 Before tagging, `e2e/release/run.sh` packs all seven from the build, installs them fresh on each Node you give it, and runs `e2e/phase0` against the installed bins ([`e2e/release/README.md`](../e2e/release/README.md)). They publish in dependency order, npm rejects the umbrella if its deps aren't already on the registry.
 
+`publish.yml` also runs the practice gate on the tagged commit and publishes nothing unless it passes ([Practice gate](#practice-gate)).
+
 The preferred path is **CI on tag push**. Local publish is a fallback for when CI isn't an option.
 
 ## One-time setup
@@ -51,6 +53,22 @@ Before any of them, `image_build` (the reusable `image-build.yml`) builds the im
 They then land in that order, as separate jobs: `publish` (npm), then `image` (the reusable `container-image.yml`: the multi-arch manifest and the auth smoke), then `release`, then `mcp_registry` (the reusable `mcp-registry.yml`). If one of them fails after npm is out, re-run the failed jobs from the same run within 7 days, while the checked images are still recorded: `gh run rerun <run-id> --failed`. The npm step skips versions already on the registry, so a re-run only redoes what failed.
 
 To check the image without releasing, run `gh workflow run image-build.yml --ref <branch>`. A pull request that changes the Dockerfile or the lockfile runs it by itself.
+
+## Practice gate
+
+A release goes out only when NEAT, packed from the tagged commit, passes a good change to a practice app and catches a broken one ([`e2e/practice/README.md`](../e2e/practice/README.md)). `publish.yml` runs it by itself, beside the image build.
+
+- **To know before tagging**, look at the `Practice gate` run on the version bump: it starts when the bump reaches `main`. On another branch, start it by hand: `gh workflow run practice-gate.yml --ref <branch>`.
+- **When it's red**, nothing has been published. The run's summary names what NEAT got wrong (FAIL) or didn't answer (NOT PROVEN), and the `practice-*` artifacts hold NEAT's own answers. If a registry or a runner was the cause, `gh run rerun <run-id> --failed`. Otherwise fix it, and delete the tag and make it again on the fixed commit: nothing holds the version yet.
+- **A security release can go first**, with this exact line in the tag:
+
+  ```bash
+  git tag -a vX.Y.Z -m "vX.Y.Z" -m "Skip-practice-gate: security release"
+  ```
+
+  Write nothing else about it in the tag, which is public the moment it's pushed. The gate runs right after the npm publish, in `practice_gate_after`. Watch it: if it fails, the next release has to fix it.
+
+`scripts/publish.sh` runs the same gate on what it built, before it publishes anything, so it needs Docker, `psql`, pnpm and `PRACTICE_DATABASE_URL` ([`e2e/practice/README.md`](../e2e/practice/README.md)).
 
 ## Cold-boot budget for the container smoke gate
 
