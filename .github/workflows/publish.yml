@@ -35,8 +35,31 @@ jobs:
       tag: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run != 'true') && github.ref_name || '' }}
       push: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != 'true' }}
 
+  # Does the tag say this is a security release that goes before the practice gate? Says so in the log.
+  practice_gate_choice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      skip: ${{ steps.choice.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: choice
+        run: node scripts/practice-gate-skip.mjs
+
+  # NEAT, packed from this commit, has to pass a good change to a practice app and catch a broken one
+  # before npm gets anything (#2662). Skipped for a security release, it runs in practice_gate_after.
+  practice_gate:
+    needs: practice_gate_choice
+    permissions:
+      contents: read
+    uses: ./.github/workflows/practice-gate.yml
+    with:
+      skip: ${{ needs.practice_gate_choice.outputs.skip == 'true' }}
+
   publish:
-    needs: image_build
+    needs: [image_build, practice_gate]
     runs-on: ubuntu-latest
     # Backstop so a wedged step fails in bounded time instead of running for
     # hours and holding back the image and the Release, which follow this job.
@@ -279,6 +302,15 @@ jobs:
           kill -TERM "$neatd_pid" 2>/dev/null || true
           wait "$neatd_pid" 2>/dev/null || true
           echo "Smoke test passed — neat --help + post-neatd liveness all green."
+
+  # A security release went first, so the gate runs on the same commit now. Nothing waits for it: if it
+  # fails, this run is red and the next release has to fix it.
+  practice_gate_after:
+    needs: [practice_gate_choice, publish]
+    if: needs.practice_gate_choice.outputs.skip == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/practice-gate.yml
 
   # ADR-073 container-publish: the two builds image_build checked, merged into one
   # manifest tagged with the release and `latest`, then auth-smoked.

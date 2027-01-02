@@ -1,0 +1,11 @@
+{
+  "name": "toolshed",
+  "private": true,
+  "packageManager": "pnpm@10.34.11",
+  "engines": { "node": "20.x" },
+  "scripts": {
+    "build": "pnpm --filter @toolshed/web build",
+    "start": "pnpm --filter @toolshed/web start",
+    "test": "pnpm -r test"
+  }
+}

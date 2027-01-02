@@ -28,6 +28,7 @@ import {
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { parse as parseYaml } from 'yaml'
 import type { NeatGraph } from '../../src/graph.js'
 import { getBlastRadius, getRootCause } from '../../src/traverse.js'
 
@@ -7723,6 +7724,28 @@ describe('Publish system contract (ADR-052)', () => {
     expect(positions).toEqual(sorted)
   })
 
+  it('publishes nothing before the practice gate passes, unless the tag says security goes first (ADR-346)', () => {
+    const jobs = (file: string) => {
+      const yml = readFileSync(join(REPO_ROOT, '.github/workflows', file), 'utf8')
+      return (parseYaml(yml) as { jobs: Record<string, { needs?: string | string[]; if?: string; uses?: string; with?: Record<string, unknown> }> }).jobs
+    }
+    const publish = jobs('publish.yml')
+    expect(publish.publish!.needs).toContain('practice_gate')
+    // A condition of its own could let it run after a red gate.
+    expect(publish.publish!.if).toBeUndefined()
+    expect(publish.practice_gate!.if).toBeUndefined()
+    expect(publish.practice_gate!.uses).toBe('./.github/workflows/practice-gate.yml')
+    expect(publish.practice_gate!.with).toEqual({ skip: "${{ needs.practice_gate_choice.outputs.skip == 'true' }}" })
+    expect(publish.practice_gate_after!.needs).toContain('publish')
+    expect(publish.practice_gate_after!.with).toBeUndefined()
+    const sh = readFileSync(join(REPO_ROOT, 'scripts/publish.sh'), 'utf8')
+    const gateAt = sh.indexOf('then practice_gate; fi')
+    expect(gateAt).toBeGreaterThan(-1)
+    expect(gateAt).toBeLessThan(sh.indexOf('&& npm publish )'))
+    // A skipped job skips every job after it in the caller, so the gate skips its steps instead.
+    for (const [name, job] of Object.entries(jobs('practice-gate.yml'))) expect(job.if, name).toBeUndefined()
+  })
+
   it('publish workflow no longer references the removed @neat.is/web package (ADR-289)', () => {
     // The local web UI was removed in 0.13.0. A lingering `packages/web` entry
     // in the lockstep check, a publish loop, or an e2e pack loop fails a real
@@ -7889,7 +7912,7 @@ describe('Publish system contract (ADR-052)', () => {
     }
     expect(job(img, 'manifest')).toMatch(/Container auth smoke/)
     // npm can't take a version back, so the image is checked before npm gets anything (#2514).
-    expect(job(yml, 'publish')).toMatch(/needs:\s*image_build/)
+    expect(job(yml, 'publish')).toMatch(/needs:\s*\[image_build, practice_gate\]/)
     expect(job(yml, 'image')).toMatch(/needs:\s*publish/)
     expect(job(yml, 'release')).toMatch(/needs:\s*image/)
     expect(job(yml, 'release')).toMatch(/gh release create/)
