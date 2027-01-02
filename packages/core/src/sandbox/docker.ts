@@ -91,6 +91,9 @@ export interface SandboxLimits {
   runTimeoutMs: number
 }
 
+/** Kept back from the run's deadline by a check that starts an app again, so its containers are gone before it. */
+export const RERUN_RESERVE_MS = 20_000
+
 export const DEFAULT_LIMITS: SandboxLimits = {
   memoryMb: 2048,
   cpus: 2,

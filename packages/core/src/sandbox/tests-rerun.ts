@@ -21,7 +21,8 @@ export interface KeptRun {
 }
 
 /** Kept back from the re-run, so its container and image are gone and the verdict is out in time. */
-export const RERUN_RESERVE_MS = 20_000
+export { RERUN_RESERVE_MS } from './docker.js'
+import { RERUN_RESERVE_MS } from './docker.js'
 
 // `docker run`'s own exit code for a container it couldn't start.
 const DOCKER_REFUSED = 125
