@@ -336,6 +336,11 @@
                               "pathTemplate": {
                                 "_optional": "_string"
                               },
+                              "perhapsColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
+                              },
                               "perhapsReachedFrom": {
                                 "_optional": {
                                   "_array": "_string"
@@ -777,6 +782,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "perhapsReachedFrom": {
                                 "_optional": {
@@ -1260,6 +1270,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "perhapsReachedFrom": {
                                 "_optional": {
@@ -1763,6 +1778,11 @@
                             },
                             "pathTemplate": {
                               "_optional": "_string"
+                            },
+                            "perhapsColumns": {
+                              "_optional": {
+                                "_array": "_string"
+                              }
                             },
                             "perhapsReachedFrom": {
                               "_optional": {
@@ -2373,6 +2393,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsColumns": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "perhapsReachedFrom": {
                                 "_optional": {
@@ -3216,6 +3241,11 @@
                         "pathTemplate": {
                           "_optional": "_string"
                         },
+                        "perhapsColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
+                        },
                         "perhapsReachedFrom": {
                           "_optional": {
                             "_array": "_string"
@@ -3657,6 +3687,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "perhapsReachedFrom": {
                           "_optional": {
@@ -4140,6 +4175,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "perhapsReachedFrom": {
                           "_optional": {
@@ -4643,6 +4683,11 @@
                       },
                       "pathTemplate": {
                         "_optional": "_string"
+                      },
+                      "perhapsColumns": {
+                        "_optional": {
+                          "_array": "_string"
+                        }
                       },
                       "perhapsReachedFrom": {
                         "_optional": {
@@ -5253,6 +5298,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsColumns": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "perhapsReachedFrom": {
                           "_optional": {
@@ -6068,6 +6118,11 @@
             },
             "pathTemplate": {
               "_optional": "_string"
+            },
+            "perhapsColumns": {
+              "_optional": {
+                "_array": "_string"
+              }
             },
             "perhapsReachedFrom": {
               "_optional": {
