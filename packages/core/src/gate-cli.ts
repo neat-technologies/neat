@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
-import { BLAST_RADIUS_WARNS_TEXT, blastRadiusWarns, blockingConditions, gateUntested } from '@neat.is/types'
+import { BLAST_RADIUS_WARNS_TEXT, NEAT_JSON_PATH, blastRadiusWarns, blockingConditions, gateUntested } from '@neat.is/types'
 import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
@@ -15,7 +15,7 @@ import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
 import { SAFE_METHODS, sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { openApiCheckRules, sandboxOpenApiProvider } from './sandbox/openapi-provider.js'
 import { loadPolicyFile } from './policy.js'
-import { brokenNeatJson } from './policy-text.js'
+import { POLICY_FILE_NAME, brokenNeatJson } from './policy-text.js'
 import { gateSuiteFromBase } from './sandbox/suite-from.js'
 import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs, suiteFromUnnamedBase, withholdUnnamedSkips, withSuiteChecks } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
@@ -31,7 +31,7 @@ import { sandboxUiReplayProvider } from './sandbox/ui-replay-run.js'
 import { stopSandbox } from './sandbox/cleanup.js'
 import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
 import { readSubject } from './recon-subject.js'
-import { FIRST_POLICIES_NOTE, heldPolicies, isFirst, readBasePolicies } from './formal/policy-sides.js'
+import { FIRST_POLICIES_NOTE, defaultPoliciesHere, heldPolicies, isFirst, readBasePolicies, readDefaultPolicies, type DefaultBranch } from './formal/policy-sides.js'
 import { CONDITIONS_FILE, formalGateProviders, gitRootOf, type HeadConditions } from './formal/gate-providers.js'
 import { CopyTooLargeError, holdsCommit, materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
@@ -82,8 +82,8 @@ const USAGE = [
   '  --proof <file>      Lean proofs for stated conditions, keyed by index. Tried only',
   '                      where NEAT\'s own proof fails. Needs --conditions',
   '',
-  '  When base or head has policies, the gate also proves the change adds no policy',
-  '  violation. Proofs need Lean, which NEAT installs under NEAT_HOME on first use.',
+  '  When base, head or the default branch has policies, the gate also proves the',
+  '  change adds no policy violation. Proofs need Lean, which NEAT installs under NEAT_HOME on first use.',
   '  --json              print the gate run as one JSON object',
   '',
   '  Exit 0 when the gate passes, 1 when it does not, 2 on a usage error.',
@@ -162,7 +162,7 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * a checkout has recorded traffic. The openapi check is only there when a policy the
  * change is held to (formal/policy-sides.ts) has an `openapi` rule covering `violated`.
  */
-export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
+export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number, defaultBranch?: DefaultBranch): Promise<GateConditionProvider[]> {
   // What the environment says about this run is read here, before the first await.
   const named = gateSuiteFromBase()
   // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
@@ -181,15 +181,17 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   const denyWords = suiteDenyWords(baseSuite)
   providers.push(...guarded([sandboxRoutesProvider({ methods, denyWords, deadline: gateDeadlineFromEnv() })]))
   // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs the rules this change is held to
-  // opt in: head's, and base's that it drops or changes (formal-proofs.md section 1). A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
+  // opt in: head's, base's that it drops or changes, and the default branch's (formal-proofs.md section 1). A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
   // Nor does one that leads outside the repository, or sits beside a broken neat.json: neither is read there.
   const policyFile = path.join(headDir, 'policy.json')
   const headPolicies = (await leavesRepository(headDir, policyFile)) || (await brokenNeatJson(headDir)) !== undefined ? undefined : await loadPolicyFile(policyFile).catch(() => undefined)
   const basePolicies = await readBasePolicies(baseDir)
-  const openApiPolicies = headPolicies === undefined ? [] : heldPolicies(basePolicies.ok ? basePolicies.policies : [], headPolicies).policies
+  const onDefault = await readDefaultPolicies(defaultBranch)
+  const { here } = await defaultPoliciesHere(onDefault?.ok ? onDefault.policies : [], baseDir, headDir)
+  const openApiPolicies = headPolicies === undefined ? [] : heldPolicies(basePolicies.ok ? basePolicies.policies : [], headPolicies, here).policies
   if (openApiCheckRules(openApiPolicies).length > 0) {
     const check = sandboxOpenApiProvider({ policies: openApiPolicies, methods, denyWords })
-    providers.push(...guarded([isFirst(basePolicies) ? { ...sayAlways(check, FIRST_POLICIES_NOTE), required: false } : check]))
+    providers.push(...guarded([isFirst(basePolicies, onDefault) ? { ...sayAlways(check, FIRST_POLICIES_NOTE), required: false } : check]))
   }
   // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
   // selection, so every accepted flow runs (recon-flows.md section 5).
@@ -426,8 +428,8 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   // With the sandbox `openapi` check in the run, `proven-policies` counts each `openapi` rule's
   // `violated` check as held by it; without it a `block` rule covering `violated` fails closed
   // (formal-proofs.md section 7).
-  const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => {
-    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass, deadline) : gateProviders.list()
+  const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null, defaultBranch?: DefaultBranch): Promise<GateConditionProvider[]> => {
+    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass, deadline, defaultBranch) : gateProviders.list()
     // The agent findings' replay runs after the proof checks too, so it can't take their time (recon-findings.md section 3).
     const replay = checks.filter((p) => p.name === 'recon-agent' || p.name === 'recon-repro')
     return [
@@ -437,6 +439,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
         baseDir,
         sandbox: { openapiViolated: checks.some((p) => p.name === 'openapi') },
         ...(headConditions !== undefined ? { headConditions } : {}),
+        ...(defaultBranch !== undefined ? { defaultBranch } : {}),
         ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
         ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
       })),
@@ -460,16 +463,19 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
       return 2
     }
     let verdict: NoRegressionGateVerdict
+    const tmp = await fs.mkdtemp(path.join(deps.tmpRoot ?? os.tmpdir(), 'neat-gate-'))
     try {
       const baseDir = path.resolve(cwd, base!)
       const headDir = path.resolve(cwd, head!)
-      const providers = await providersFor(baseDir, headDir)
+      const providers = await providersFor(baseDir, headDir, undefined, await checkoutDefaultBranch(baseDir, path.join(tmp, 'default'), cwd, deps.env ?? process.env))
       verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers, headHoldsBase: () => checkoutHoldsBase(baseDir, headDir), ...(deadline !== undefined ? { deadline } : {}) }))
     } catch {
       // No provider, parser or filesystem exception may leak source. An unbuildable
       // graph is reported as unavailable (no verdict), which fails closed.
       err('neat gate: could not build the gate verdict from these checkouts\n')
       return 1
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true })
     }
     verdict = withCoverage(verdict, err)
     out(JSON.stringify(verdict) + '\n')
@@ -493,7 +499,7 @@ async function runRefForm(a: {
   sandbox: boolean
   gateInput: GateInput
   gate: typeof gateFromCheckouts
-  providersFor: (baseDir: string, headDir: string, headConditions?: HeadConditions | null) => Promise<GateConditionProvider[]>
+  providersFor: (baseDir: string, headDir: string, headConditions?: HeadConditions | null, defaultBranch?: DefaultBranch) => Promise<GateConditionProvider[]>
   deps: GateCommandDeps
   out: (s: string) => void
   err: (s: string) => void
@@ -586,7 +592,8 @@ async function runRefForm(a: {
       await copy(headSha, headDir)
     }
     const headConditions = await refHeadConditions(repoRoot, headSha, tmp)
-    let providers = await a.providersFor(baseDir, headDir, headConditions)
+    const defaultBranch = await refDefaultBranch(repoRoot, subdir, baseSha, path.join(tmp, 'default'), a.deps.env ?? process.env)
+    let providers = await a.providersFor(baseDir, headDir, headConditions, defaultBranch)
     if (tooLarge !== null) {
       // Nothing is judged on a partial copy: every condition is unknown with capacity, the repo's size.
       const why = tooLarge
@@ -656,6 +663,73 @@ async function runRefForm(a: {
     }
   }
   return verdict.passed ? 0 : 1
+}
+
+/**
+ * The default branch's policy files, copied into `outDir`, or undefined when base is that branch's commit or the caller
+ * says base is the default branch (formal-proofs.md section 1). `NEAT_GATE_DEFAULT_BRANCH` names it when the repository
+ * has no name for it, as in a Recon worker's checkout.
+ */
+async function refDefaultBranch(repoRoot: string, subdir: string, baseSha: string, outDir: string, env: NodeJS.ProcessEnv): Promise<DefaultBranch | undefined> {
+  const named = env.NEAT_GATE_DEFAULT_BRANCH
+  if (named === undefined && env.NEAT_GATE_SUITE_FROM === 'base') return undefined
+  return defaultBranchFrom(repoRoot, subdir, named === undefined ? DEFAULT_BRANCHES : [named], outDir, baseSha)
+}
+
+/**
+ * The same for the checkout form. `NEAT_GATE_DEFAULT_BRANCH` may be a directory. Without it, base is taken for the
+ * default branch unless the GitHub event or `NEAT_GATE_SUITE_FROM` says it may not be.
+ */
+async function checkoutDefaultBranch(baseDir: string, outDir: string, cwd: string, env: NodeJS.ProcessEnv): Promise<DefaultBranch | undefined> {
+  const named = env.NEAT_GATE_DEFAULT_BRANCH
+  if (named !== undefined && (await isDir(path.resolve(cwd, named)))) return { dir: path.resolve(cwd, named) }
+  const other = named === undefined ? await eventDefaultBranch(env) : undefined
+  if (named === undefined && other === undefined && (env.NEAT_GATE_SUITE_FROM ?? 'base') === 'base') return undefined
+  const root = await gitRootAbove(baseDir)
+  if (!root) return { why: NO_DEFAULT_BRANCH }
+  const refs = named !== undefined ? [named] : other !== undefined ? [`origin/${other}`, other] : DEFAULT_BRANCHES
+  return defaultBranchFrom(root, path.relative(root, baseDir), refs, outDir)
+}
+
+const NO_DEFAULT_BRANCH = "NEAT can't find that branch here"
+
+async function defaultBranchFrom(repoRoot: string, subdir: string, refs: readonly string[], outDir: string, baseSha?: string): Promise<DefaultBranch | undefined> {
+  const ref = await firstResolving(repoRoot, refs)
+  if (ref === null) return { why: NO_DEFAULT_BRANCH }
+  const sha = await resolveRevision(repoRoot, ref)
+  if (sha === baseSha) return undefined
+  const only = [POLICY_FILE_NAME, NEAT_JSON_PATH]
+  const copy = async (opts: { only?: string[] }): Promise<void> => {
+    markWrittenFromTree(outDir)
+    // Whole files: one left out for its size would read as no policies.
+    const r = await materializeRef(repoRoot, sha, subdir, outDir, { ...opts, full: true })
+    markWrittenFromTree(outDir, r.linksLeftOut, r.leftOut)
+  }
+  try {
+    await copy({ only })
+    // A policy file that is a link needs what it points at, so then the whole tree is copied.
+    const links = await Promise.all(only.map((f) => fs.lstat(path.join(outDir, f)).then((s) => s.isSymbolicLink(), () => false)))
+    if (links.includes(true)) {
+      await fs.rm(outDir, { recursive: true, force: true })
+      await copy({})
+    }
+    return { dir: outDir }
+  } catch {
+    return { why: "its files can't be opened" }
+  }
+}
+
+/** The default branch's name when a GitHub event says the pull request goes into another branch. */
+async function eventDefaultBranch(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (!env.GITHUB_EVENT_PATH) return undefined
+  try {
+    const event = JSON.parse(await fs.readFile(env.GITHUB_EVENT_PATH, 'utf8')) as { pull_request?: { base?: { ref?: unknown } }; repository?: { default_branch?: unknown } } | null
+    const into = event?.pull_request?.base?.ref
+    const main = event?.repository?.default_branch
+    return typeof into === 'string' && typeof main === 'string' && into !== main ? main : undefined
+  } catch {
+    return undefined
+  }
 }
 
 async function firstResolving(repoRoot: string, refs: readonly string[]): Promise<string | null> {

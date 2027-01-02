@@ -491,11 +491,23 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     await fs.mkdir(repo, { recursive: true })
     const wants = dispatch.baseCommit ? [dispatch.commit, dispatch.baseCommit] : [dispatch.commit]
     const source = splitCloneUrl(cloneUrl)
-    // The credential reaches this one fetch through the environment, never argv or the repo's config.
+    // The credential reaches these fetches through the environment, never argv or the repo's config.
     const fetchEnv = { ...gitEnv(), ...(source.header ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: source.key!, GIT_CONFIG_VALUE_0: source.header } : {}) }
+    const fetchRefs = (refs: string[], depth: number) =>
+      exec('git', ['-c', 'protocol.version=2', 'fetch', '--quiet', '--no-tags', `--depth=${depth}`, source.url, ...refs], { cwd: repo, timeoutMs: Math.min(300_000, Math.max(1, left() - CALLBACK_RESERVE_MS)), env: fetchEnv })
+    const initialised = (await git(['init', '--quiet'])).code === 0
+    // Whether base is the default branch, as far as the dispatch says (rule 5). When it may not be, the default branch's
+    // policies hold the change too. It is fetched before the run's own commits: fetched after them at this depth, it
+    // could cut off the parent a run with no base commit compares with.
+    const onDefault = dispatch.baseCommit !== undefined && dispatch.suiteFrom === undefined
+    let defaultBranch: string | undefined
+    if (initialised && !onDefault) {
+      const at = (await fetchRefs(['HEAD'], 1)).code === 0 ? (await git(['rev-parse', 'FETCH_HEAD'])).stdout.trim() : ''
+      defaultBranch = /^[0-9a-f]{40,64}$/.test(at) ? at : 'unread'
+    }
     const cloned =
-      (await git(['init', '--quiet'])).code === 0 &&
-      (await exec('git', ['-c', 'protocol.version=2', 'fetch', '--quiet', '--no-tags', `--depth=${dispatch.baseCommit ? 1 : 2}`, source.url, ...wants], { cwd: repo, timeoutMs: Math.min(300_000, Math.max(1, left() - CALLBACK_RESERVE_MS)), env: fetchEnv })).code === 0 &&
+      initialised &&
+      (await fetchRefs(wants, dispatch.baseCommit ? 1 : 2)).code === 0 &&
       (await git(['checkout', '--quiet', '--detach', dispatch.commit])).code === 0
     // FETCH_HEAD names the remote it came from; nothing of the fetch stays in the checkout the gate reads.
     await fs.rm(path.join(repo, '.git', 'FETCH_HEAD'), { force: true }).catch(() => undefined)
@@ -575,7 +587,8 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       NEAT_GATE_DEADLINE: String(gateDeadline),
       NEAT_GATE_SCOPE: dispatch.scope === 'full' ? 'full' : 'blast-radius',
       // A relaxation is taken only from a known base, and never when the dispatch says otherwise (rule 5).
-      NEAT_GATE_SUITE_FROM: dispatch.baseCommit && dispatch.suiteFrom === undefined ? 'base' : 'none',
+      NEAT_GATE_SUITE_FROM: onDefault ? 'base' : 'none',
+      ...(defaultBranch !== undefined ? { NEAT_GATE_DEFAULT_BRANCH: defaultBranch } : {}),
     }
     const watch = progressWatch({ now, send: (p) => callback({ phase: 'exercise', progress: p }) })
     // The project's own ceilings, only those it set: an unset one is measured at its default and warns (ADR-325).

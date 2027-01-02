@@ -9,7 +9,19 @@ import type { NeatGraph } from '../graph.js'
 import { normalizeSpecPath } from '../openapi.js'
 import { evaluateAllPolicies, loadPolicySources, loadPolicySpecs, type PolicySources } from '../policy.js'
 import type { GateSpecs, SandboxHolds } from './openapi-encode.js'
-import { FIRST_POLICIES_NOTE, heldPolicies, isFirst, policyChangesNote, readBasePolicies, type BasePolicies } from './policy-sides.js'
+import {
+  FIRST_POLICIES_NOTE,
+  defaultPoliciesHere,
+  heldPolicies,
+  isAbsent,
+  isFirst,
+  onDefaultNote,
+  policyChangesNote,
+  readBasePolicies,
+  readDefaultPolicies,
+  type BasePolicies,
+  type DefaultBranch,
+} from './policy-sides.js'
 import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedConditions, type ProofResult, type ProveOptions, type StatedCondition } from './proofs.js'
 
 // The gate's proof conditions (ADR-281), plugged in through the provider seam (#1776).
@@ -47,6 +59,8 @@ export interface FormalProviderOptions {
   headDir: string
   /** The base checkout, whose policies the change is held to as well. Unset, registration counts base as having had some. */
   baseDir?: string
+  /** The default branch, when base isn't it: its policies hold the change too. Unset, base is the default branch. */
+  defaultBranch?: DefaultBranch
   /**
    * Where the head's stated conditions are. Undefined means the `.neat/conditions.json` at
    * the root of the git working tree holding `headDir` (or `headDir` itself outside git);
@@ -101,26 +115,17 @@ export async function readGateSpecs(baseDir: string, sources: PolicySources): Pr
   return { head: sources, base, baseAbsent: baseAbsent.sort() }
 }
 
-async function isAbsent(p: string): Promise<boolean> {
-  try {
-    await fs.lstat(p)
-    return false
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT'
-  }
-}
-
 /**
  * `proven-policies`: the change creates no new violation of head's policies, nor of base's that
- * it drops or changes (formal-proofs.md section 1, neat#2715). Every
- * policy counts, whatever its action (formal-proofs.md section 7). The encoded ones are
+ * it drops or changes, nor of the default branch's when base is another branch (formal-proofs.md
+ * section 1, neat#2715). Every policy counts, whatever its action (formal-proofs.md section 7). The encoded ones are
  * proven over NEAT's graph; a `block` policy of a grace-period type is held by the
  * TypeScript evaluator and fails the condition on a new violation, marked as heuristic;
  * an `openapi` rule's `violated` the run's sandbox holds (`sandbox`) is left to that sandbox
  * condition; a `block` policy nothing holds leaves it unknown. `first`: head's are the
  * project's first policies, which don't decide the run, and the result says so.
  */
-export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHolds = {}, first = false): GateConditionProvider {
+export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHolds = {}, first = false, defaultBranch?: DefaultBranch): GateConditionProvider {
   return {
     name: 'proven-policies',
     required: !first,
@@ -134,29 +139,37 @@ export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHo
       if (broken !== undefined) return policiesNotRead(broken)
       const head = await loadPolicySources(path.join(ctx.headDir, 'policy.json'))
       const base = await readBasePolicies(ctx.baseDir)
-      if (!base.ok && head.policies.length === 0) {
-        return { name: 'proven-policies', status: 'unknown', detail: `the base branch's policies can't be read (${base.why}) and this change has none, so no policy was checked and this is not a pass` }
+      const onDefault = await readDefaultPolicies(defaultBranch)
+      const unread = [
+        ...(base.ok ? [] : [`the base branch's policies can't be read (${base.why})`]),
+        ...(onDefault === undefined || onDefault.ok ? [] : [`the default branch's policies can't be read (${onDefault.why})`]),
+      ]
+      const { here, noSpec } = await defaultPoliciesHere(onDefault?.ok ? onDefault.policies : [], ctx.baseDir, ctx.headDir)
+      const held = heldPolicies(base.ok ? base.policies : [], head.policies, here)
+      if (unread.length > 0 && held.policies.length === 0) {
+        return { name: 'proven-policies', status: 'unknown', detail: `${unread.join(', ')} and ${base.ok ? 'neither this change nor its base has any' : 'this change has none'}, so no policy was checked and this is not a pass` }
       }
-      const held = heldPolicies(base.ok ? base.policies : [], head.policies)
       const { policies, removed, changed } = held
       const sources: PolicySources = policies.length === head.policies.length ? head : { ...head, ...(await loadPolicySpecs(policies, ctx.headDir)), policies }
       // Which of neat.json and policy.json the policies came from, when both are in play (ADR-333).
       const own = await proveSources(ctx, sources)
-      // Base's rules are the ones that count, and nobody could read them: never a pass, and not a block either, so the
+      // Rules that count, and nobody could read them: never a pass, and not a block either, so the
       // pull request that repairs the file can merge.
-      const proven: GateProviderResult = base.ok || own.status !== 'pass' ? own : {
+      const proven: GateProviderResult = unread.length === 0 || own.status !== 'pass' ? own : {
         name: 'proven-policies',
         status: 'unknown',
         required: false,
-        detail: 'this change breaks none of its own policies',
+        detail: base.ok ? "this change breaks none of its own policies or the base branch's" : 'this change breaks none of its own policies',
         evidence: own.evidence,
       }
-      const evidence = { ...(proven.evidence as object), ...(removed.length + changed.length > 0 ? { policyChanges: { removed, changed } } : {}), ...(first ? { firstPolicies: true } : {}) }
+      const evidence = { ...(proven.evidence as object), ...(removed.length + changed.length > 0 ? { policyChanges: { removed, changed } } : {}), ...(held.onDefault.length > 0 ? { defaultPolicies: held.onDefault } : {}), ...(first ? { firstPolicies: true } : {}) }
       const notes = [
         head.notice,
         policyChangesNote(held),
+        onDefaultNote(held.onDefault),
+        noSpec.length === 0 ? undefined : `the default branch's ${noSpec.length === 1 ? 'policy' : 'policies'} ${noSpec.join(', ')} can't be checked here, because this branch doesn't have the API description named there`,
         first ? FIRST_POLICIES_NOTE : undefined,
-        base.ok ? undefined : `the base branch's policies can't be read (${base.why}), so NEAT didn't check this change against them and this is not a pass`,
+        unread.length === 0 ? undefined : `${unread.join(' and ')}, so NEAT didn't check this change against them and this is not a pass`,
       ].filter((n): n is string => n !== undefined)
       return notes.reduce(withNote, { ...proven, evidence } as GateProviderResult)
     },
@@ -353,7 +366,7 @@ export function statedConditionsProvider(
 
 /**
  * The proof providers for one gate run, registered conditionally: `proven-policies` only
- * when base or head has policies, or either's can't be read, `stated-conditions` only when head has a
+ * when base, head or the default branch has policies, or any of them can't be read, `stated-conditions` only when head has a
  * `.neat/conditions.json` or `conditionsFile` is given. A registered proof provider is
  * required, except over a base that had no policies, so an unproven claim (Lean unavailable, a timeout, a claim outside the
  * encodable fragment) fails closed.
@@ -369,11 +382,14 @@ export async function formalGateProviders(opts: FormalProviderOptions): Promise<
   const onHead = broken || outside || (await isFile(policyFile)) || (await neatJsonHoldsPolicies(opts.headDir))
   // Base's policies hold the change too, so deleting them never takes the check out of the run (neat#2715).
   const base = opts.baseDir === undefined ? undefined : await readBasePolicies(opts.baseDir)
-  if (onHead || (base !== undefined && (!base.ok || base.policies.length > 0))) {
+  // So do the default branch's when base is another branch: a base without them doesn't take the check out either.
+  const onDefault = await readDefaultPolicies(opts.defaultBranch)
+  const counts = (side: BasePolicies | undefined): boolean => side !== undefined && (!side.ok || side.policies.length > 0)
+  if (onHead || counts(base) || counts(onDefault)) {
     // Head's own policies decide unless they're the project's first. With none to read on head, it's whether base had any.
-    const first = !outside && !broken && base !== undefined && isFirst(base)
-    const provider = policyProofProvider(opts.prove, opts.sandbox, first)
-    providers.push(onHead && !broken ? provider : { ...provider, required: outside || (await baseHadPolicies(opts.baseDir, base)) })
+    const first = !outside && !broken && base !== undefined && isFirst(base, onDefault)
+    const provider = policyProofProvider(opts.prove, opts.sandbox, first, opts.defaultBranch)
+    providers.push(onHead && !broken ? provider : { ...provider, required: outside || (onDefault?.ok === true && onDefault.policies.length > 0) || (await baseHadPolicies(opts.baseDir, base)) })
   }
   const head = opts.headConditions === undefined ? await defaultHeadConditions(opts.headDir) : opts.headConditions
   if (head || opts.conditionsFile) {

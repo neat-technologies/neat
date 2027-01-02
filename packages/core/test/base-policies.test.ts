@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MultiDirectedGraph } from 'graphology'
 import { EdgeType, NodeType, Provenance, type Policy } from '@neat.is/types'
 import { formalGateProviders } from '../src/formal/gate-providers.js'
-import { heldPolicies } from '../src/formal/policy-sides.js'
+import { heldPolicies, type DefaultBranch } from '../src/formal/policy-sides.js'
 import { evaluateGateProviders } from '../src/gate-providers.js'
 import { LeanUnavailableError } from '../src/formal/lean.js'
 import { sandboxProviders } from '../src/gate-cli.js'
@@ -52,11 +52,12 @@ const policyJson = (at: string, policies: Policy[]) => fs.writeFile(path.join(at
 const neatJson = (at: string, value: unknown) => fs.writeFile(path.join(at, 'neat.json'), JSON.stringify(value))
 
 /** The policy condition for a change that takes `db` from one caller to three, which `maxAffected: 1` forbids. */
-async function run(headCallers = 3) {
-  const provider = (await formalGateProviders({ baseDir, headDir, headConditions: null, prove: noLean })).find((p) => p.name === 'proven-policies')
+async function run(headCallers = 3, over: { baseCallers?: number; defaultBranch?: DefaultBranch; prove?: object } = {}) {
+  const provider = (await formalGateProviders({ baseDir, headDir, headConditions: null, prove: (over.prove ?? noLean) as never, ...(over.defaultBranch ? { defaultBranch: over.defaultBranch } : {}) })).find((p) => p.name === 'proven-policies')
   if (!provider) return undefined
-  const r = await provider.run({ baseDir, headDir, baseGraph: graph(1), headGraph: graph(headCallers) } as never)
-  return { ...r, required: provider.required, evidence: r.evidence as Record<string, unknown> }
+  const r = await provider.run({ baseDir, headDir, baseGraph: graph(over.baseCallers ?? 1), headGraph: graph(headCallers) } as never)
+  // A result can say it doesn't block, whatever its check is.
+  return { ...r, required: r.required ?? provider.required, evidence: r.evidence as Record<string, unknown> }
 }
 
 describe("base's policies hold the change (neat#2715)", () => {
@@ -166,6 +167,92 @@ describe("base's policies hold the change (neat#2715)", () => {
 
   it('stays out of a run where neither side has policies', async () => {
     expect(await run()).toBeUndefined()
+  })
+})
+
+describe("the default branch's policies hold a change into another branch too (neat#2715)", () => {
+  let mainDir: string
+  const onMain = (): DefaultBranch => ({ dir: mainDir })
+  beforeEach(async () => {
+    mainDir = path.join(dir, 'main')
+    await fs.mkdir(mainDir)
+    process.env.NEAT_GATE_SUITE_FROM = 'none'
+  })
+
+  it('fails a change into a branch that has no policies when it breaks one', async () => {
+    await policyJson(mainDir, [policy('narrow')])
+    const r = await run(3, { defaultBranch: onMain() })
+    expect(r).toMatchObject({ status: 'fail', required: true, evidence: { defaultPolicies: ['narrow'] } })
+    expect(r!.detail).toContain("this change is also held to the default branch's policy narrow")
+    // The change removed nothing: its base never had it.
+    expect(r!.detail).not.toContain('removes')
+    expect(r!.evidence).not.toHaveProperty('policyChanges')
+  })
+
+  it('takes the stricter action when base has the same rule with a looser one', async () => {
+    const looseAction = policy('narrow', { onViolation: 'log' })
+    await policyJson(mainDir, [policy('narrow')])
+    for (const at of [baseDir, headDir]) await policyJson(at, [looseAction])
+    const r = await run(3, { defaultBranch: onMain() })
+    expect(r).toMatchObject({ status: 'fail', required: true, evidence: { defaultPolicies: ['narrow [as on the default branch]'] } })
+    // Whichever side is stricter holds, once.
+    const held = (b: Policy[], h: Policy[], d: Policy[]) => heldPolicies(b, h, d).policies.map((p) => [p.id, p.onViolation ?? 'block'])
+    expect(held([looseAction], [], [policy('narrow')])).toEqual([['narrow', 'block']])
+    expect(held([policy('narrow')], [], [looseAction])).toEqual([['narrow', 'block']])
+    expect(held([policy('narrow')], [], [policy('narrow')])).toEqual([['narrow', 'block']])
+  })
+
+  it("applies both when the rules differ and neither can be called the stricter", async () => {
+    for (const at of [baseDir, headDir]) await policyJson(at, [policy('narrow', looser)])
+    await policyJson(mainDir, [policy('narrow')])
+    expect(heldPolicies([policy('narrow', looser)], [policy('narrow', looser)], [policy('narrow')]).policies.map((p) => p.id)).toEqual(['narrow', 'narrow [as on the default branch]'])
+    expect((await run(3, { defaultBranch: onMain() }))!.status).toBe('fail')
+    // Three sides with one id and three rules stay three policies.
+    const third = policy('narrow', { rule: { type: 'blast-radius', nodeType: NodeType.ServiceNode, maxAffected: 9 } } as Partial<Policy>)
+    expect(heldPolicies([third], [policy('narrow', looser)], [policy('narrow')]).policies.map((p) => p.id)).toEqual(['narrow', 'narrow [as on the base branch]', 'narrow [as on the default branch]'])
+  })
+
+  it("doesn't count a break the branch already had", async () => {
+    await policyJson(mainDir, [policy('narrow')])
+    expect((await run(3, { baseCallers: 3, defaultBranch: onMain(), prove: provesAll }))!.status).toBe('pass')
+  })
+
+  it("is unknown, and doesn't block, when they can't be read", async () => {
+    await policyJson(baseDir, [policy('narrow')])
+    await policyJson(headDir, [policy('narrow')])
+    await fs.writeFile(path.join(mainDir, 'policy.json'), '{"secret": ')
+    for (const [branch, why] of [[onMain(), "its policy.json can't be parsed"], [{ why: "NEAT can't find that branch here" }, "NEAT can't find that branch here"]] as const) {
+      const r = await run(1, { defaultBranch: branch, prove: provesAll })
+      expect(r).toMatchObject({ status: 'unknown', required: false })
+      expect(r).not.toHaveProperty('reason')
+      expect(r!.detail).toBe(`this change breaks none of its own policies or the base branch's; the default branch's policies can't be read (${why}), so NEAT didn't check this change against them and this is not a pass`)
+      // Base's still decide a change that breaks them.
+      expect(await run(3, { defaultBranch: branch })).toMatchObject({ status: 'fail' })
+    }
+  })
+
+  it("says so when they can't be read and no other side has any", async () => {
+    const r = await run(1, { defaultBranch: { why: "NEAT can't find that branch here" } })
+    expect(r).toMatchObject({ status: 'unknown', required: false })
+    expect(r!.detail).toBe("the default branch's policies can't be read (NEAT can't find that branch here) and neither this change nor its base has any, so no policy was checked and this is not a pass")
+  })
+
+  it("lets a branch's first policies decide when the default branch has some", async () => {
+    delete process.env.NEAT_GATE_SUITE_FROM
+    await policyJson(mainDir, [policy('other', looser)])
+    await policyJson(headDir, [policy('narrow')])
+    expect(await run(3, { defaultBranch: onMain() })).toMatchObject({ status: 'fail', required: true })
+  })
+
+  it("names an openapi rule for a spec this branch never had, and isn't blocked by it", async () => {
+    const api = policy('api', { rule: { type: 'openapi', spec: 'openapi.json', checks: ['violated'] } } as unknown as Partial<Policy>)
+    await policyJson(mainDir, [api, policy('narrow')])
+    const r = await run(1, { defaultBranch: onMain(), prove: provesAll })
+    expect(r!.status).toBe('pass')
+    expect(r!.detail).toContain("the default branch's policy api can't be checked here, because this branch doesn't have the API description named there")
+    // A spec the change removed is the change's to answer for.
+    await fs.writeFile(path.join(baseDir, 'openapi.json'), '{}')
+    expect((await run(1, { defaultBranch: onMain(), prove: provesAll }))!.detail).not.toContain("can't be checked here")
   })
 })
 
