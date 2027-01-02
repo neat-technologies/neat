@@ -3,11 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
-import { BLAST_RADIUS_WARNS_TEXT, blastRadiusWarns, blockingConditions } from '@neat.is/types'
+import { BLAST_RADIUS_WARNS_TEXT, blastRadiusWarns, blockingConditions, gateUntested } from '@neat.is/types'
 import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { APP_START_AFTER_MERGE, readQaConfig } from './sandbox/qa-config.js'
+import { brokenNeatJsonNote, brokenSettingsProvider, neatJsonState, settingsSourceNotes } from './sandbox/neat-json-read.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
@@ -28,7 +29,7 @@ import { sandboxUiReplayProvider } from './sandbox/ui-replay-run.js'
 import { stopSandbox } from './sandbox/cleanup.js'
 import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
 import { readSubject } from './recon-subject.js'
-import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
+import { CONDITIONS_FILE, formalGateProviders, gitRootOf, type HeadConditions } from './formal/gate-providers.js'
 import { CopyTooLargeError, holdsCommit, materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
 
@@ -159,6 +160,8 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * has an `openapi` rule covering `violated`.
  */
 export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
+  // What the environment says about this run is read here, before the first await.
+  const named = gateSuiteFromBase()
   // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
   const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv(), deadline: gateDeadlineFromEnv() })]
   const base = await readQaConfig(baseDir)
@@ -166,7 +169,6 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
   // a change can't skip routes for itself (recon-suite.md section 5). A relaxation is taken only from a known base.
   const baseRead = await readReconSuite(baseDir)
-  const named = gateSuiteFromBase()
   const baseSuite = named ? baseRead : suiteFromUnnamedBase(baseRead)
   const guarded = (list: GateConditionProvider[]) => (named ? list : withholdUnnamedSkips(list, baseSuite))
   // Base's methods can only add to what the routes check calls here.
@@ -223,7 +225,19 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   }
   const taken = new Set(providers.map((p) => p.name))
   const said = base.ok && head.ok && base.config.app?.start !== head.config.app?.start ? providers.map(sayStartWaits) : providers
-  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...withSuiteChecks(said, resolved.suite.checks)]
+  // A broken neat.json on either side is said on every check of every run (ADR-333 decision 5), and blocks nothing.
+  // Where the settings came from, when neat.json and an old file are both there (ADR-333 decision 6).
+  const baseValid = (await neatJsonState(baseDir)).state === 'ok'
+  const brokenSettings = [
+    await brokenNeatJsonNote(baseDir, 'base'),
+    await brokenNeatJsonNote(headDir, 'head', baseValid),
+    ...(await settingsSourceNotes(baseDir, await gitRootOf(baseDir), 'base')),
+    ...(await settingsSourceNotes(headDir, await gitRootOf(headDir), 'head')),
+  ].filter((n): n is string => n !== undefined)
+  const told = brokenSettings.length > 0 ? said.map((p) => sayAlways(p, brokenSettings.join('; '))) : said
+  // A pull request that breaks a valid neat.json reads unknown (ADR-333 decision 5, as amended).
+  const settingsCheck = await brokenSettingsProvider(baseDir, headDir)
+  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...settingsCheck, ...withSuiteChecks(told, resolved.suite.checks)]
 }
 
 // The checks that start no app of the repo's, so a changed `app.start` says nothing about them.
@@ -243,6 +257,22 @@ function sayStartWaits(p: GateConditionProvider): GateConditionProvider {
           last: async (ctx, answer, leftMs) => {
             const r = await p.last!(ctx, answer, leftMs)
             return r && !r.coverage?.empty ? withNote(r, APP_START_AFTER_MERGE) : r
+          },
+        }
+      : {}),
+  }
+}
+
+/** `p`, with `say` on every result it gives, empty ones included. */
+export function sayAlways(p: GateConditionProvider, say: string): GateConditionProvider {
+  return {
+    ...p,
+    run: async (ctx) => withNote(await p.run(ctx), say),
+    ...(p.last
+      ? {
+          last: async (ctx, answer, leftMs) => {
+            const r = await p.last!(ctx, answer, leftMs)
+            return r ? withNote(r, say) : r
           },
         }
       : {}),
@@ -630,12 +660,14 @@ const STATUS_COLOR = { pass: green, fail: red, unknown: amber } as const
 
 function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string {
   const v = run.verdict
+  const untested = gateUntested(v)
   // The wire name stays `security`; what a person reads says what it measures (ADR-291).
   const label = (name: string): string => (name === 'security' ? `security (${SECURITY_SCOPE})` : name)
   const width = Math.max(...v.conditions.map((c) => label(c.name).length))
   const lines = [
     `${bold('neat gate')} ${dim(`base ${(run.baseSha ?? "").slice(0, 7)} (${baseLabel}), head ${headLabel}`)}`,
     '',
+    ...(untested ? [`  ${amber(untested)}`, ''] : []),
     ...v.conditions.map((c) => `  ${STATUS_COLOR[c.status](c.status.padEnd(7))} ${label(c.name).padEnd(width)}  ${dim(c.detail)}${blastRadiusWarns(v, c) ? amber(` ${BLAST_RADIUS_WARNS_TEXT}`) : ''}`),
     '',
   ]
@@ -643,7 +675,7 @@ function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string
   const note = coverageNote(v.coverage)
   if (note) lines.push(`  ${amber(note)}`, '')
   const notPassing = blockingConditions(v).filter((c) => c.status !== 'pass').length
-  lines.push(v.passed ? green('passed.') : red(`did not pass: ${notPassing} condition(s) not passing.`), '')
+  lines.push(v.passed ? (untested ? amber(`passed what NEAT tested. ${untested}.`) : green('passed.')) : red(`did not pass: ${notPassing} condition(s) not passing.`), '')
   return lines.join('\n')
 }
 

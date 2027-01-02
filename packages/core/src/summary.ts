@@ -46,6 +46,7 @@ const DEPLOY_EVERY_SERVICE = [
   '  on every deployed service or process:',
   '    NODE_OPTIONS=<the value in that service\'s .env.neat>, unless its start command carries the preload',
   '    OTEL_SERVICE_NAME=<a distinct name per service>',
+  '    OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=<environment>, where the platform doesn\'t report it (NEAT reads Vercel\'s and Railway\'s)',
 ]
 
 // A hosted NEAT project: the same two lines the console's instrument step
@@ -276,7 +277,8 @@ export function renderValueForwardSummary(input: SummaryInput): string {
     if (notAttached.length > 0) {
       lines.push('    not attached (no start carries the preload, so no dependency and no .env.neat):')
       for (const dir of notAttached) lines.push(`      ${dir}`)
-      lines.push('    for those, add @neat.is/otel-node to the package.json, install, then re-run `neat init --apply`.')
+      lines.push('    for those, follow the not-attached lines above (a Next.js app: the lines to add to its instrumentation')
+      lines.push('    file; any other package: add @neat.is/otel-node to its package.json), install, then re-run `neat init --apply`.')
     }
     lines.push('')
   }

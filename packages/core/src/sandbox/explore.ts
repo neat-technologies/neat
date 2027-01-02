@@ -170,9 +170,9 @@ export async function withExploreBox(dir: string, graph: NeatGraph, options: Exp
     return { ok: false, reason: 'compose-not-built', detail: 'the checkout has a compose file, and an explore session boots one app for now' }
   }
   const fixtures = await readStubFixtures(dir, dir)
-  if (!fixtures.ok) return { ok: false, detail: `.neat/stubs.json: ${fixtures.reason}` }
+  if (!fixtures.ok) return { ok: false, detail: fixtures.reason }
   const stubPlan = planStub(graph, { services: serviceIds(graph), aliases: [], fixtures: fixtures.fixtures })
-  if (!stubPlan.ok) return { ok: false, detail: `.neat/stubs.json: ${stubPlan.reason}` }
+  if (!stubPlan.ok) return { ok: false, detail: stubPlan.reason }
 
   let appId = ''
   const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch }) => {

@@ -53,7 +53,7 @@ export interface PlanUnplaced {
 export interface StartPathEdit {
   // framework-hook: a new file (ADR-335), `before` is `(none)`; next-config:
   // `@neat.is/otel-node` added to next.config's serverExternalPackages.
-  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line' | 'procfile-line' | 'service-map' | 'framework-hook' | 'next-config'
+  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line' | 'procfile-line' | 'service-map' | 'framework-hook' | 'next-config' | 'hook-insert'
   file: string
   // Human locator: `scripts.start`, `targets.serve.options.runtimeArgs`, `CMD (line 23)`.
   where: string
@@ -64,6 +64,8 @@ export interface StartPathEdit {
   jsonPath?: string[]
   // dockerfile-line, procfile-line: 1-based line number.
   line?: number
+  // next-config: the package names the edit adds to serverExternalPackages, in order.
+  packages?: string[]
 }
 
 export interface StartPathRef {
@@ -267,6 +269,10 @@ export interface PlanOptions {
   service?: { name: string; repoPath: string }
 }
 
+// Whether tracking is in for one service, read from its files (sdk-install.md,
+// What counts as wired). `null` is can't tell; anything but wired says why.
+export type Wiring = { wired: true } | { wired: false | null; reason: string }
+
 export interface Installer {
   // Free-form module name. Used for the patch header and for diagnostics.
   name: string
@@ -277,6 +283,10 @@ export interface Installer {
   // Pure data; no fs writes. An empty plan (every edits array empty) means
   // the SDK is already installed and there is nothing to do.
   plan(serviceDir: string, opts?: PlanOptions): InstallPlan | Promise<InstallPlan>
+  // Whether the service is already wired, by the same readers `plan` uses, or
+  // undefined when it has nothing to wire (a library). Reads files only: no
+  // network, no process, no write.
+  wiring(serviceDir: string): Promise<Wiring | undefined>
   // Apply a previously-produced plan. Mutates files in place. On failure,
   // produces `<serviceDir>/neat-rollback.patch` per ADR-047 #7. Returns a
   // structured outcome so the CLI can surface coverage (ADR-069 §9).

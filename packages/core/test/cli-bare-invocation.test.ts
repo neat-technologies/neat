@@ -90,7 +90,7 @@ describe('bare `npx neat.is` invocation (issue #483)', () => {
     // Only init's own block of the usage screen (#1975): its usage line and its
     // flags, not the other verbs or the section headings.
     const printed = logSpy.mock.calls.map((c) => String(c[0] ?? '')).join('\n')
-    expect(printed).toMatch(/^usage: (npx neat\.is|neat) init <path>/)
+    expect(printed).toMatch(/^usage: (npx neat\.is|neat) init \[path\]/)
     expect(printed).toContain('--apply')
     expect(printed).not.toContain('lifecycle commands:')
     expect(printed).not.toContain('watch <path>')

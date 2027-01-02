@@ -13,7 +13,9 @@ const R = '[REDACTED]'
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g
 const PROVIDER =
   /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g
-const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/?#"'<>]+:)[^\s@/?#"'<>]+@/gi
+// The password runs to the last `@` before the word ends or the next `://`, so a raw `@`
+// in a password is masked too.
+const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/?#"'<>]*:)(?:[^\s"'<>:]|:(?!\/\/))*@/gi
 const ENV_NAME =
   /\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Z0-9_]*)(\s*=\s*)(["']?)[^\s"'([{]+\3(?![\w$.([{"'])/g
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g
@@ -93,8 +95,8 @@ describe('each rule agrees with the pattern that states it', () => {
   })
 
   it('what a process log is scrubbed of', () => {
-    const URL_USER = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@]*)@/g
-    const URL_SECRET = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s:/@]+:)([^\s/@]+)(@)/g
+    const URL_USER = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)((?:[^\s:/@"'<>]*:(?:[^\s"'<>:]|:(?!\/\/))*)|[^\s/"'<>]*)@/g
+    const URL_SECRET = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s:/@]*:)((?:[^\s"'<>:]|:(?!\/\/))*)(@)/g
     const TOKENS =
       /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk_(?:live|test)_[A-Za-z0-9]{10,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bglpat-[A-Za-z0-9_-]{16,}|\bAIza[0-9A-Za-z_-]{30,}|\bneat_pat_[A-Za-z0-9_-]{16,}/g
     const wanted = (s: string): string =>

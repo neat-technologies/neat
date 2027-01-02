@@ -129,7 +129,10 @@ describe('attaching a planned Node image', () => {
     // keep publishing it there, and must start its SDK when it is given an endpoint, which the
     // sandbox always gives. A change to either breaks every Recon run's runtime conditions.
     const pkg = JSON.parse(await fs.readFile(path.resolve(__dirname, '../../otel-node/package.json'), 'utf8')) as { exports: Record<string, { require?: string; import?: string }>; files: string[] }
-    expect((pkg.exports['./register'] as { import?: string } | undefined)?.import).toBe('./register.mjs')
+    // The sandbox loads register.mjs by file path, which Node resolves without reading `exports`; the export only
+    // has to keep pointing at the same file, whether it is a string or a { types, default } condition.
+    const imp = (pkg.exports['./register'] as { import?: string | { default?: string } } | undefined)?.import
+    expect(typeof imp === 'string' ? imp : imp?.default).toBe('./register.mjs')
     expect(pkg.files).toContain('register.mjs')
     const env = otlpEnv(null)
     expect(env.NODE_OPTIONS).toBe('--import /home/node/.neat-otel/node_modules/@neat.is/otel-node/register.mjs')

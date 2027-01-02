@@ -71,6 +71,7 @@
         "provenance": "OBSERVED",
         "confidence": 0.322,
         "lastObserved": "2026-11-18T11:59:02.000Z",
+        "firstObserved": "2026-11-18T11:59:01.000Z",
         "callCount": 2,
         "signal": {
           "spanCount": 2,
@@ -107,6 +108,7 @@
         "provenance": "OBSERVED",
         "confidence": 0.4,
         "lastObserved": "2026-11-18T11:59:03.000Z",
+        "firstObserved": "2026-11-18T11:59:03.000Z",
         "callCount": 1,
         "signal": {
           "spanCount": 1,
@@ -135,6 +137,7 @@
         "provenance": "OBSERVED",
         "confidence": 0.4,
         "lastObserved": "2026-11-18T11:59:05.000Z",
+        "firstObserved": "2026-11-18T11:59:05.000Z",
         "callCount": 1,
         "signal": {
           "spanCount": 1,
@@ -201,6 +204,7 @@
             "provenance": "OBSERVED",
             "confidence": 0.4,
             "lastObserved": "2026-11-18T11:59:05.000Z",
+            "firstObserved": "2026-11-18T11:59:05.000Z",
             "callCount": 1,
             "signal": {
               "spanCount": 1,
@@ -323,6 +327,7 @@
           "provenance": "OBSERVED",
           "confidence": 0.322,
           "lastObserved": "2026-11-18T11:59:02.000Z",
+          "firstObserved": "2026-11-18T11:59:01.000Z",
           "callCount": 2,
           "signal": {
             "spanCount": 2,
@@ -808,6 +813,7 @@
         "provenance": "OBSERVED",
         "confidence": 0.322,
         "lastObserved": "2026-11-18T11:59:02.000Z",
+        "firstObserved": "2026-11-18T11:59:01.000Z",
         "callCount": 2,
         "signal": {
           "spanCount": 2,
@@ -844,6 +850,7 @@
         "provenance": "OBSERVED",
         "confidence": 0.4,
         "lastObserved": "2026-11-18T11:59:03.000Z",
+        "firstObserved": "2026-11-18T11:59:03.000Z",
         "callCount": 1,
         "signal": {
           "spanCount": 1,
@@ -872,6 +879,7 @@
         "provenance": "OBSERVED",
         "confidence": 0.4,
         "lastObserved": "2026-11-18T11:59:05.000Z",
+        "firstObserved": "2026-11-18T11:59:05.000Z",
         "callCount": 1,
         "signal": {
           "spanCount": 1,
@@ -938,6 +946,7 @@
             "provenance": "OBSERVED",
             "confidence": 0.4,
             "lastObserved": "2026-11-18T11:59:05.000Z",
+            "firstObserved": "2026-11-18T11:59:05.000Z",
             "callCount": 1,
             "signal": {
               "spanCount": 1,
@@ -1060,6 +1069,7 @@
           "provenance": "OBSERVED",
           "confidence": 0.322,
           "lastObserved": "2026-11-18T11:59:02.000Z",
+          "firstObserved": "2026-11-18T11:59:01.000Z",
           "callCount": 2,
           "signal": {
             "spanCount": 2,

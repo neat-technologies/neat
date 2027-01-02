@@ -3,6 +3,7 @@
 // `serverExternalPackages` edit to next.config. The planner and the apply live
 // in javascript.ts with the rest of the Node installer.
 import { promises as fs } from 'node:fs'
+import { builtinModules } from 'node:module'
 import path from 'node:path'
 import semver from 'semver'
 import Parser from 'tree-sitter'
@@ -38,9 +39,215 @@ export function renderNextHook(serviceName: string, instrumentations: string[]):
   ].join('\n')
 }
 
-// The lines to add to an existing hook's register(), for the unplaced notice.
-export function nextHookLines(serviceName: string): string {
-  return `if (process.env.NEXT_RUNTIME === 'nodejs') { try { const { registerNeat } = await import('${HOOK_IMPORT}'); registerNeat({ serviceName: ${JSON.stringify(serviceName)} }) } catch (err) { console.warn('[neat] tracing not started: ' + String(err)) } }`
+// Packages that start a tracer of their own. An existing hook that names one already has an SDK, so NEAT adds no
+// second one there and prints its lines instead.
+export const OTHER_TRACERS = [
+  '@vercel/otel',
+  // OpenTelemetry's own zero-code setup (\`--require @opentelemetry/auto-instrumentations-node/register\`), and its
+  // loader hook registered by hand.
+  '@opentelemetry/auto-instrumentations-node',
+  '@opentelemetry/instrumentation/hook.mjs',
+  '@opentelemetry/sdk-node',
+  '@opentelemetry/sdk-trace-node',
+  '@opentelemetry/sdk-trace-base',
+  '@sentry/',
+  'dd-trace',
+  '@highlight-run/',
+  'newrelic',
+  '@splunk/otel',
+  '@honeycombio/',
+  '@azure/monitor-opentelemetry',
+  '@google-cloud/opentelemetry',
+  '@traceloop/',
+] as const
+
+// The package a text names as a module (a quoted specifier), never a bare word: a hand-written reporter that reads
+// SENTRY_DSN names no package.
+export function otherTracerIn(raw: string): string | undefined {
+  for (const t of OTHER_TRACERS) {
+    const esc = t.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+    const m = new RegExp(`(['"\`])(${esc}${t.endsWith('/') ? '[^\'"\`]+' : '(?:/[^\'"\`]*)?'})\\1`).exec(raw)
+    if (m) return m[2]
+  }
+  return undefined
+}
+
+const tracerName = (t: string): string => t.replace(/\/$/, '')
+
+const PRELOAD_FLAG = /(?:^|\s)(?:--require|-r|--import|--loader|--experimental-loader)(?:=|\s+)(['"]?)([^\s'"]+)\1/g
+
+/** A tracer a package script preloads (\`node --require <tracer>\`, \`NODE_OPTIONS="--import <tracer>"\`), by script. */
+export function tracerInScripts(scripts: Record<string, string> | undefined): { script: string; tracer: string } | undefined {
+  for (const [script, cmd] of Object.entries(scripts ?? {})) {
+    for (const m of cmd.matchAll(PRELOAD_FLAG)) {
+      const spec = m[2]!
+      if (spec.startsWith('@neat.is/')) continue
+      const hit = OTHER_TRACERS.find((t) => spec === t || spec.startsWith(t.endsWith('/') ? t : `${t}/`))
+      if (hit) return { script, tracer: spec }
+    }
+  }
+  return undefined
+}
+
+/** A tracer the package declares in package.json, by name. */
+export function tracerInDeps(deps: Record<string, string>): string | undefined {
+  for (const name of Object.keys(deps)) {
+    const hit = OTHER_TRACERS.find((t) => (t.endsWith('/') ? name.startsWith(t) : name === t))
+    if (hit) return name
+  }
+  return undefined
+}
+
+const LOCAL_EXTENSIONS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx', '/index.js', '/index.mjs']
+
+/** The relative modules a hook imports or requires, one level, as written. */
+export function relativeImports(raw: string, file: string): string[] {
+  const parser = new Parser()
+  parser.setLanguage(hookGrammar(file) as Parameters<Parser['setLanguage']>[0])
+  const root = parser.parse((i: number) => (i < raw.length ? raw.slice(i, i + 8192) : null)).rootNode
+  const out: string[] = []
+  const take = (n: Parser.SyntaxNode | null | undefined) => {
+    const t = n?.type === 'string' ? n.text.slice(1, -1) : undefined
+    if (t && (t.startsWith('./') || t.startsWith('../'))) out.push(t)
+  }
+  for (const imp of root.descendantsOfType('import_statement')) take(imp.childForFieldName('source'))
+  for (const call of root.descendantsOfType('call_expression')) {
+    const fn = call.childForFieldName('function')
+    if (fn?.type === 'import' || fn?.text === 'require') take(call.childForFieldName('arguments')?.namedChildren[0])
+  }
+  for (const exp of root.descendantsOfType('export_statement')) take(exp.childForFieldName('source'))
+  return [...new Set(out)]
+}
+
+/** A tracer one of the hook's own modules names, one level deep: Sentry's server config, an `./otel` module. */
+export async function tracerInLocalImports(hookFile: string, raw: string): Promise<{ file: string; tracer: string } | undefined> {
+  for (const spec of relativeImports(raw, hookFile)) {
+    const base = path.resolve(path.dirname(hookFile), spec)
+    for (const ext of LOCAL_EXTENSIONS) {
+      let text: string
+      try {
+        text = await fs.readFile(base + ext, 'utf8')
+      } catch {
+        continue
+      }
+      const tracer = otherTracerIn(text)
+      if (tracer) return { file: base + ext, tracer: tracerName(tracer) }
+      break
+    }
+  }
+  return undefined
+}
+
+export interface HookStyle {
+  quote: '"' | "'"
+  semi: boolean
+}
+
+// The block NEAT puts first in an existing register(), each line prefixed with `indent`. `require`, not `import()`:
+// TypeScript types it through @types/node (which `next build` requires) without resolving the package, so a hook
+// in a .ts file still type-checks while the package isn't installed yet. The bundler still sees the literal and
+// Next's file tracing still carries the package, and the try keeps the app serving untraced without it.
+export function hookBlock(serviceName: string, instrumentations: string[], indent: string, style: HookStyle, eol = '\n'): string {
+  const q = (v: string) => style.quote + v.replace(/\\/g, '\\\\').replace(new RegExp(style.quote, 'g'), '\\' + style.quote) + style.quote
+  const end = style.semi ? ';' : ''
+  const opts = [`serviceName: ${q(serviceName)}`]
+  if (instrumentations.length > 0) opts.push(`instrumentations: [${[...instrumentations].sort().map(q).join(', ')}]`)
+  return [
+    "// Added by `neat init`: starts NEAT's OpenTelemetry tracing (sdk-install.md, Framework hooks).",
+    `if (process.env.NEXT_RUNTIME === ${q('nodejs')}) {`,
+    '  try {',
+    '    // eslint-disable-next-line',
+    `    const { registerNeat } = require(${q(HOOK_IMPORT)})${end}`,
+    `    registerNeat({ ${opts.join(', ')} })${end}`,
+    '  } catch (err) {',
+    `    console.warn(${q('[neat] tracing not started: ')} + String(err))${end}`,
+    '  }',
+    '}',
+  ]
+    .map((l) => indent + l)
+    .join(eol)
+}
+
+// The lines to add as the first statement of an existing hook's register(), for the unplaced notice.
+export function nextHookLines(serviceName: string, instrumentations: string[] = []): string {
+  return hookBlock(serviceName, instrumentations, '  ', { quote: "'", semi: false })
+}
+
+export interface HookInsertPoint {
+  // The offset just after the `{` of register()'s body.
+  offset: number
+  indent: string
+  // The body is `{}` on one line: the block goes on its own lines with the closing brace after it.
+  empty: boolean
+  closeIndent: string
+  style: HookStyle
+  // The file's own line ending, so a CRLF file stays CRLF.
+  eol: '\n' | '\r\n'
+}
+
+const lineIndent = (raw: string, at: number): string => /^[ \t]*/.exec(raw.slice(raw.lastIndexOf('\n', at - 1) + 1))?.[0] ?? ''
+
+function hookGrammar(file: string): unknown {
+  if (/\.tsx$/.test(file)) return TypeScript.tsx
+  if (/\.(?:ts|mts|cts)$/.test(file)) return TypeScript.typescript
+  return JavaScript
+}
+
+/** Where NEAT's block goes in an existing hook, or why NEAT isn't sure it can put it there. */
+export function hookInsertPoint(raw: string, file: string): HookInsertPoint | string {
+  const parser = new Parser()
+  parser.setLanguage(hookGrammar(file) as Parameters<Parser['setLanguage']>[0])
+  const root = parser.parse((i: number) => (i < raw.length ? raw.slice(i, i + 8192) : null)).rootNode
+  if (root.hasError) return 'the file does not parse'
+  const tracer = otherTracerIn(raw)
+  if (tracer) return `it already starts ${tracerName(tracer)}, and NEAT adds no second SDK`
+  const decls: Parser.SyntaxNode[] = []
+  let otherExports = 0
+  for (const st of root.namedChildren) {
+    if (st.type !== 'export_statement') continue
+    const d = st.childForFieldName('declaration')
+    if (d && (d.type === 'function_declaration' || d.type === 'generator_function_declaration') && d.childForFieldName('name')?.text === 'register') {
+      decls.push(d)
+      continue
+    }
+    if (d && (d.type === 'lexical_declaration' || d.type === 'variable_declaration')) {
+      for (const v of d.namedChildren) if (v.type === 'variable_declarator' && v.childForFieldName('name')?.text === 'register') otherExports++
+    }
+    for (const c of st.namedChildren) {
+      if (c.type !== 'export_clause') continue
+      for (const sp of c.namedChildren) {
+        const name = sp.childForFieldName('alias') ?? sp.childForFieldName('name')
+        if (name?.text === 'register') otherExports++
+      }
+    }
+  }
+  if (decls.length === 0 || otherExports > 0) return 'its register() is not an exported function declaration NEAT recognises'
+  if (decls.length > 1) return 'it exports register() more than once'
+  const decl = decls[0]!
+  if (decl.type !== 'function_declaration') return 'its register() is a generator'
+  const body = decl.childForFieldName('body')
+  if (body?.type !== 'statement_block') return 'its register() has no block body'
+  const first = body.namedChildren[0]
+  const declIndent = lineIndent(raw, decl.parent?.startIndex ?? decl.startIndex)
+  const indent = first ? lineIndent(raw, first.startIndex) || `${declIndent}  ` : `${declIndent}  `
+  const imports = root.namedChildren.filter((c) => c.type === 'import_statement')
+  const firstString = imports[0]?.descendantsOfType('string')[0]?.text ?? raw.match(/["']/)?.[0] ?? "'"
+  const stmts = root.namedChildren.filter((c) => c.type !== 'comment')
+  const semi = stmts.length > 0 ? stmts.filter((c) => c.text.trimEnd().endsWith(';')).length * 2 >= stmts.length : false
+  return {
+    offset: body.startIndex + 1,
+    indent,
+    empty: body.namedChildren.length === 0 && !raw.slice(body.startIndex + 1, body.endIndex - 1).includes('\n'),
+    closeIndent: declIndent,
+    style: { quote: firstString.startsWith('"') ? '"' : "'", semi },
+    eol: raw.includes('\r\n') ? '\r\n' : '\n',
+  }
+}
+
+/** The file with `block` (already indented) as the first statement of register(). */
+export function spliceHookBlock(raw: string, point: HookInsertPoint, block: string): string {
+  const insert = point.empty ? `${point.eol}${block}${point.eol}${point.closeIndent}` : `${point.eol}${block}`
+  return raw.slice(0, point.offset) + insert + raw.slice(point.offset)
 }
 
 export function hookCarriesNeat(raw: string): boolean {
@@ -87,6 +294,11 @@ export function nextHookSupport(version: string | null): NextHookSupport {
 }
 
 export const SERVER_EXTERNAL_LINE = `serverExternalPackages: ['${NEXT_HOOK_PACKAGE}'],`
+
+/** The line to add for these package names, for a config NEAT can't edit itself. */
+export function serverExternalLine(names: readonly string[]): string {
+  return `serverExternalPackages: [${names.map((n) => `'${n}'`).join(', ')}],`
+}
 
 export type ExternalEdit =
   | { kind: 'present' }
@@ -191,7 +403,8 @@ const keyText = (key: Node | null): string | undefined =>
 
 // Add '@neat.is/otel-node' to serverExternalPackages in a next.config, keeping every entry already there. Only an
 // object NEAT is sure is the Next config is edited; anything else is reported, never guessed at.
-export function addServerExternal(raw: string, file = 'next.config.js'): ExternalEdit {
+// `names` are kept in order; the ones already listed are skipped.
+export function addServerExternal(raw: string, file = 'next.config.js', names: readonly string[] = [NEXT_HOOK_PACKAGE]): ExternalEdit {
   const root = parseConfig(file, raw)
   if (root.hasError) return { kind: 'unrecognised', reason: 'the config does not parse' }
   const obj = configObject(root)
@@ -213,9 +426,11 @@ export function addServerExternal(raw: string, file = 'next.config.js'): Externa
     if (!items.every((c) => c.type === 'string')) {
       return { kind: 'unrecognised', reason: `${KEY} holds something other than plain package names` }
     }
-    if (items.some((c) => c.text.slice(1, -1) === NEXT_HOOK_PACKAGE)) return { kind: 'present' }
+    const listed = new Set(items.map((c) => c.text.slice(1, -1)))
+    const missing = names.filter((n) => !listed.has(n))
+    if (missing.length === 0) return { kind: 'present' }
     const quote = items[0]?.text.startsWith('"') ? '"' : "'"
-    const ours = `${quote}${NEXT_HOOK_PACKAGE}${quote}`
+    const ours = missing.map((n) => `${quote}${n}${quote}`).join(', ')
     const last = items.at(-1)
     const at = last ? last.endIndex : arr.startIndex + 1
     const insert = last ? `, ${ours}` : ours
@@ -228,9 +443,119 @@ export function addServerExternal(raw: string, file = 'next.config.js'): Externa
   const firstMember = obj.namedChildren[0]
   const lineStart = firstMember ? raw.lastIndexOf('\n', firstMember.startIndex) : -1
   const indent = firstMember && lineStart >= open - 1 ? (/^[ \t]*/.exec(raw.slice(lineStart + 1))?.[0] ?? '  ') : '  '
-  const line = `${indent || '  '}${SERVER_EXTERNAL_LINE}`
+  const added = serverExternalLine(names)
+  const line = `${indent || '  '}${added}`
   const empty = members.length === 0 && raw.slice(open, obj.endIndex - 1).trim() === ''
   const insert = empty ? `\n${line}\n` : `\n${line}`
   const next = raw.slice(0, open) + insert + (empty ? raw.slice(obj.endIndex - 1) : raw.slice(open))
-  return { kind: 'edit', raw: next, before: '(none)', after: SERVER_EXTERNAL_LINE }
+  return { kind: 'edit', raw: next, before: '(none)', after: added }
+}
+
+// Packages the app or its workspace packages use that NEAT's hooks patch: a database driver, an ORM, a cache or
+// queue client. Next bundles a package into its server chunks unless it is external, and a bundled copy never
+// passes through the hooks, so its calls go unseen (measured: postgres.js through a transpiled workspace package
+// gave no spans). Each such package goes into serverExternalPackages with NEAT's own, except one Next already
+// keeps external. The names come from the instrumentation registry, never a list here.
+export async function tracedPackagesToKeepExternal(
+  serviceDir: string,
+  deps: Record<string, string>,
+  traced: (name: string) => boolean,
+): Promise<{ names: string[]; unread: string[]; viaWorkspace: Record<string, string>; problems: string[] }> {
+  const used = new Set(Object.keys(deps))
+  const unread: string[] = []
+  // Each traced package only workspace packages declare, as each declares it. Webpack (Next 15, or
+  // \`next build --webpack\`) keeps a package external only when it resolves from the app's own folder, which under
+  // pnpm it doesn't, so the planner adds it to the app's dependencies too (measured: bundled until then).
+  const declared = new Map<string, Array<{ from: string; range: string; version?: string }>>()
+  // One level into the workspace packages the app depends on, read where the install put them.
+  for (const [name, spec] of Object.entries(deps)) {
+    if (!/^(?:workspace:|file:|link:|portal:)/.test(spec)) continue
+    const installed = await readInstalledManifest(serviceDir, name)
+    if (!installed) unread.push(name)
+    const manifest = installed?.manifest
+    for (const [dep, range] of Object.entries({ ...(manifest?.peerDependencies ?? {}), ...(manifest?.dependencies ?? {}) })) {
+      used.add(dep)
+      if (dep in deps) continue
+      // The version really installed under the workspace package, so the app gets the same one.
+      const version = /^(?:workspace:|catalog:)/.test(range) ? undefined : (await readInstalledManifest(installed!.dir, dep))?.manifest.version
+      declared.set(dep, [...(declared.get(dep) ?? []), { from: name, range, ...(version ? { version } : {}) }])
+    }
+  }
+  const builtIn = await nextBuiltInExternals(serviceDir)
+  const builtins = new Set(builtinModules)
+  const tracedUsed = [...used].filter((n) => n !== 'next' && n !== NEXT_HOOK_PACKAGE && !builtins.has(n) && traced(n)).sort()
+  // A package Next keeps external on its own needs no serverExternalPackages entry.
+  const names = tracedUsed.filter((n) => !builtIn.has(n))
+  // But webpack keeps even those external only when they resolve from the app's folder, so one only a workspace
+  // package declares still goes into the app's dependencies (#2704: pg, mongodb, mongoose and @prisma/client were
+  // bundled and untraced). Never a guess: nothing is added when the package already resolves from the app (npm and
+  // Yarn hoist it), and when it isn't installed or the workspace packages disagree, the person is told what to do.
+  const kept: Record<string, string> = {}
+  const problems: string[] = []
+  for (const n of tracedUsed) {
+    const from = declared.get(n)
+    if (!from) continue
+    if (await readInstalledManifest(serviceDir, n)) continue
+    const refs = from.filter((f) => /^(?:workspace:|catalog:)/.test(f.range))
+    if (refs.length === from.length) {
+      if (new Set(refs.map((f) => f.range)).size === 1) kept[n] = refs[0]!.range
+      else problems.push(`${serviceDir}: ${from.map((f) => `${f.from} declares ${n} as ${f.range}`).join(', ')}, so NEAT added no ${n} to the app, and its calls may go unseen. Add ${n} to the app's dependencies at the version you want, then install and build again.`)
+      continue
+    }
+    const missing = from.filter((f) => !f.version || !semver.valid(f.version))
+    if (missing.length > 0) {
+      problems.push(`${serviceDir}: ${n}, which ${missing.map((f) => f.from).join(' and ')} uses, isn't installed, so NEAT couldn't tell which version the app should get and added none, and its calls may go unseen. Install, then re-run \`neat init --apply\`.`)
+      continue
+    }
+    const majors = new Set(from.map((f) => semver.major(f.version!)))
+    if (majors.size > 1) {
+      problems.push(`${serviceDir}: ${from.map((f) => `${f.from} uses ${n} ${f.version}`).join(' and ')}, so NEAT couldn't pick one for the app and added none, and its calls may go unseen. Use one major version in both, or add ${n} to the app's dependencies yourself, then install and build again.`)
+      continue
+    }
+    const f = from[0]!
+    kept[n] = f.range.trim().startsWith('~') ? `~${f.version}` : semver.valid(f.range.trim()) ? f.version! : `^${f.version}`
+  }
+  return { names, unread: unread.sort(), viaWorkspace: kept, problems }
+}
+
+interface InstalledManifest {
+  version?: string
+  dependencies?: Record<string, string>
+  peerDependencies?: Record<string, string>
+}
+
+// A package's manifest where Node would find it from `from`, and its real directory (pnpm links resolved).
+async function readInstalledManifest(from: string, name: string): Promise<{ manifest: InstalledManifest; dir: string } | null> {
+  let dir = path.resolve(from)
+  for (;;) {
+    try {
+      const at = path.join(dir, 'node_modules', name)
+      const manifest = JSON.parse(await fs.readFile(path.join(at, 'package.json'), 'utf8')) as InstalledManifest
+      return { manifest, dir: await fs.realpath(at) }
+    } catch {
+      // not here; keep walking up
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
+}
+
+// The packages Next keeps external on its own (next/dist/lib/server-external-packages.json[c]).
+async function nextBuiltInExternals(serviceDir: string): Promise<Set<string>> {
+  let dir = path.resolve(serviceDir)
+  for (;;) {
+    for (const name of ['server-external-packages.jsonc', 'server-external-packages.json']) {
+      try {
+        const raw = await fs.readFile(path.join(dir, 'node_modules', 'next', 'dist', 'lib', name), 'utf8')
+        const list = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '').replace(/,(\s*\])/g, '$1')) as unknown
+        return new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [])
+      } catch {
+        // not this name or not here
+      }
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return new Set()
+    dir = parent
+  }
 }

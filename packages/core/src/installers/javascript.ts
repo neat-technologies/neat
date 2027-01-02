@@ -26,6 +26,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import semver from 'semver'
 import { withIndexCheck } from './index-check.js'
+import { findHookFiles, startsGeneratedSdk } from './hook-files.js'
 import { readPackageVersion } from '../package-version.js'
 import { prismaTracingWarning } from './prisma-tracing.js'
 import { installedPrismaClientVersion } from '../extract/databases/prisma-schema.js'
@@ -38,7 +39,9 @@ import type {
   Installer,
   InstallPlan,
   PlanOptions,
+  StartPathEdit,
   StartPathPlan,
+  Wiring,
 } from './shared.js'
 import {
   ASTRO_MIDDLEWARE_JS,
@@ -78,14 +81,20 @@ import { resolve as resolveRegistry } from '@neat.is/instrumentation-registry'
 import { applyStartPathEdit, planNodeStartPath, type PackageShape } from './node-start-path.js'
 import {
   addServerExternal,
+  hookBlock,
   hookCarriesNeat,
+  hookInsertPoint,
+  tracerInDeps,
+  tracerInScripts,
+  tracerInLocalImports,
   NEXT_HOOK_NAMES,
   NEXT_HOOK_PACKAGE,
   nextHookLines,
   nextHookSupport,
   nextVersion,
   renderNextHook,
-  SERVER_EXTERNAL_LINE,
+  serverExternalLine,
+  tracedPackagesToKeepExternal,
 } from './next-hook.js'
 
 // ADR-069 §5 — three OTel packages land in `dependencies`. `dotenv` was a
@@ -1432,6 +1441,52 @@ export function attachPackageRange(coreVersion: string = readPackageVersion()): 
   return semver.valid(coreVersion) ? `^${coreVersion}` : 'latest'
 }
 
+// A Next.js app started by its own server file (`node server.js`) serves some routes itself. Under the hook those are
+// traced only once \`http\` is loaded after the SDK starts, so the plan says so in one line, with the start command
+// that traces them from the first request. Putting that preload on the start is a later change.
+function customServerNotes(serviceDir: string, pkg: PackageJsonShape): string[] {
+  const out: string[] = []
+  for (const [name, cmd] of Object.entries(pkg.scripts ?? {})) {
+    if (!/^(?:start|dev|serve|start:[\w-]+)$/.test(name)) continue
+    const m = /^(?:node|tsx|ts-node)\s+(?:--[\w-]+(?:=\S+)?\s+)*([\w./-]+\.(?:[cm]?js|[cm]?ts))\b(.*)$/.exec(cmd.trim())
+    if (!m) continue
+    const esm = pkg.type === 'module' || /\.m[jt]s$/.test(m[1]!)
+    const flag = esm ? '--import' : '--require'
+    out.push(
+      `${serviceDir}: \`${name}\` runs a custom server (${m[1]}); its own routes are traced only once http is loaded after startup. To trace them from the first request, start it with: NODE_OPTIONS="${flag} @neat.is/otel-node/register" ${cmd.trim()}`,
+    )
+  }
+  return out
+}
+
+// A package NEAT's hooks patch, by the instrumentation registry: an OpenTelemetry auto-instrumentation, a vendor's
+// own (Prisma), or one @neat.is/otel-node ships. A package traced only through its HTTP calls, or not at all, isn't.
+function keptOutOfBundles(name: string): boolean {
+  const entry = resolveRegistry(name)
+  if (!entry) return false
+  if (entry.coverage === 'bundled' || entry.coverage === 'first-party') return true
+  return entry.coverage === 'third-party' && entry.instrumentation_package === NEXT_HOOK_PACKAGE
+}
+
+// The first @neat.is/otel-node release with the /next entry the hook loads (0.14.5 and earlier have none).
+export const FIRST_OTEL_NODE_WITH_NEXT = '0.14.6'
+
+// Whether a declared range can resolve to an otel-node without the /next entry: its lowest version is below the
+// first one that has it. Compared with that fixed version, never this release's, so a later release doesn't edit a
+// range that already works (which would leave package.json and the lockfile apart and fail \`npm ci\`). A range NEAT
+// can't read (workspace:, file:, a tag) is the app's own choice and left alone.
+export function rangeMissesNextEntry(declared: string, floor: string = FIRST_OTEL_NODE_WITH_NEXT): boolean {
+  if (!semver.validRange(declared)) return false
+  const min = semver.minVersion(declared)
+  return min !== null && semver.lt(min, floor)
+}
+
+// The raised range, in the declared one's style: an exact version stays exact, any range becomes a caret.
+export function raisedOtelNodeRange(declared: string, coreVersion: string = readPackageVersion()): string {
+  const to = semver.gte(coreVersion, FIRST_OTEL_NODE_WITH_NEXT) ? coreVersion : FIRST_OTEL_NODE_WITH_NEXT
+  return semver.valid(declared.trim()) ? to : `^${to}`
+}
+
 // ADR-335 (sdk-install.md, Framework hooks): by attachment, a Next.js app gets
 // its own instrumentation hook as a new file, `@neat.is/otel-node` in
 // next.config's serverExternalPackages, and the dependency. Anything NEAT
@@ -1460,13 +1515,14 @@ async function planNextHook(
   })
 
   // An app that already starts @vercel/otel has an SDK: no second one.
-  if ('@vercel/otel' in existingDeps) {
+  const preloaded = tracerInScripts(pkg.scripts)
+  const declaredTracer = tracerInDeps(existingDeps) ?? (preloaded ? `${preloaded.tracer} (preloaded by its \`${preloaded.script}\` script)` : undefined)
+  if (declaredTracer) {
     startPath.unplaced.push({
       file: manifestPath,
       where: 'Next.js instrumentation hook',
-      command: '',
-      reason:
-        'the app declares @vercel/otel, so it already has an OpenTelemetry SDK and NEAT adds no second one; point its exporter at NEAT with OTEL_EXPORTER_OTLP_TRACES_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS',
+      command: nextHookLines(svcName),
+      reason: `the app declares ${declaredTracer}, which can start a tracer of its own, so NEAT changed nothing: two SDKs in one process stop one of them tracing. Point that tracer's OTLP exporter at NEAT (OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS), or, if it starts no OpenTelemetry SDK in the server, add these lines as the first statement of the hook's register(), add '${NEXT_HOOK_PACKAGE}' to serverExternalPackages and package.json, install, then re-run \`neat init --apply\``,
     })
     return notAttached()
   }
@@ -1492,43 +1548,80 @@ async function planNextHook(
   // The hook file: carried when one already starts NEAT, unplaced when another exists.
   const srcLayout = await detectsSrcLayout(serviceDir)
   const hookDir = srcLayout ? path.join(serviceDir, 'src') : serviceDir
+  const nonBundled = detectNonBundledInstrumentations(pkg, await prismaClientVersionFor(serviceDir, pkg))
+  const instrumentationSpecs = nonBundled.map((i) => `${i.pkg}#${i.exportName}`)
+  const existingHooks: Array<{ file: string; raw: string }> = []
   for (const dir of [serviceDir, path.join(serviceDir, 'src')]) {
     for (const name of NEXT_HOOK_NAMES) {
       const file = path.join(dir, name)
       const raw = await readFileMaybe(file)
       if (raw === null) continue
-      if (hookCarriesNeat(raw)) {
-        startPath.carried.push({ file, where: 'Next.js instrumentation hook' })
-      } else {
-        startPath.unplaced.push({
-          file,
-          where: 'Next.js instrumentation hook',
-          command: nextHookLines(svcName),
-          reason: 'the app already has an instrumentation file and NEAT does not merge into it; add this to its register()',
-        })
+      if (hookCarriesNeat(raw)) startPath.carried.push({ file, where: 'Next.js instrumentation hook' })
+      else existingHooks.push({ file, raw })
+    }
+  }
+  // ADR-335: an existing hook gets NEAT's block as the first statement of its register(), when NEAT is sure where
+  // that is. Otherwise nothing is written for the app, and the lines are printed with where they go.
+  const hookLines = nextHookLines(svcName, instrumentationSpecs)
+  const unplacedHook = (file: string, why: string) =>
+    startPath.unplaced.push({
+      file,
+      where: 'Next.js instrumentation hook',
+      command: hookLines,
+      reason: `${why}, so NEAT changed nothing; add these lines as the first statement of its register(), add '${NEXT_HOOK_PACKAGE}' to serverExternalPackages in next.config and to package.json, install, then re-run \`neat init --apply\``,
+    })
+  let hookInsert: StartPathEdit | undefined
+  if (startPath.carried.length === 0 && existingHooks.length > 1) {
+    for (const h of existingHooks) unplacedHook(h.file, 'the app has more than one instrumentation file')
+  } else if (startPath.carried.length === 0 && existingHooks.length === 1) {
+    const h = existingHooks[0]!
+    const point = hookInsertPoint(h.raw, h.file)
+    const imported = typeof point === 'string' ? undefined : await tracerInLocalImports(h.file, h.raw)
+    if (typeof point === 'string') unplacedHook(h.file, `the app's instrumentation file can't take NEAT's lines safely: ${point}`)
+    else if (imported) {
+      unplacedHook(h.file, `the app's instrumentation file loads ${path.relative(serviceDir, imported.file)}, which starts ${imported.tracer}, and NEAT adds no second SDK`)
+    } else {
+      hookInsert = {
+        kind: 'hook-insert',
+        file: h.file,
+        where: 'first statement of register() in the existing instrumentation file',
+        before: '(none)',
+        after: hookBlock(svcName, instrumentationSpecs, point.indent, point.style, point.eol),
       }
     }
+  } else if (startPath.carried.length > 0 && existingHooks.length > 0) {
+    for (const h of existingHooks) unplacedHook(h.file, 'the app has another instrumentation file besides the one that starts NEAT')
   }
   if (startPath.unplaced.length > 0) return notAttached()
 
   // serverExternalPackages, so Next's bundler leaves the package external.
   const configRaw = (await readFileMaybe(nextConfigPath)) ?? ''
-  const external = addServerExternal(configRaw, nextConfigPath)
+  // NEAT's package, then the traced packages the app uses that Next would otherwise bundle.
+  const traced = await tracedPackagesToKeepExternal(serviceDir, existingDeps, keptOutOfBundles)
+  const externals = [NEXT_HOOK_PACKAGE, ...traced.names]
+  const warnings: string[] = customServerNotes(serviceDir, pkg)
+  warnings.push(...traced.problems)
+  warnings.push(...traced.unread.map(
+    (name) =>
+      `${serviceDir}: the workspace package ${name} isn't installed, so NEAT couldn't check whether it uses a database driver or client Next would bundle, whose calls would then go unseen. Install, then re-run \`neat init --apply\`.`,
+  ))
+  const external = addServerExternal(configRaw, nextConfigPath, externals)
   if (external.kind === 'unrecognised') {
     startPath.unplaced.push({
       file: nextConfigPath,
       where: 'serverExternalPackages',
-      command: SERVER_EXTERNAL_LINE,
+      command: serverExternalLine(externals),
       reason: `${external.reason}, so NEAT left the config as it is and wrote no hook; add this line to the config object`,
     })
+    if (hookInsert) unplacedHook(hookInsert.file, 'NEAT could not edit next.config')
     return notAttached()
   }
   if (external.kind === 'edit') {
-    startPath.edits.push({ kind: 'next-config', file: nextConfigPath, where: 'serverExternalPackages', before: external.before, after: external.after })
+    startPath.edits.push({ kind: 'next-config', file: nextConfigPath, where: 'serverExternalPackages', before: external.before, after: external.after, packages: externals })
   }
 
-  const nonBundled = detectNonBundledInstrumentations(pkg, await prismaClientVersionFor(serviceDir, pkg))
-  if (startPath.carried.length === 0) {
+  if (hookInsert) startPath.edits.push(hookInsert)
+  else if (startPath.carried.length === 0) {
     // Always .js, in a TypeScript app too: TypeScript doesn't check it, so `next build` still passes while the
     // package isn't installed yet, and the try in the hook keeps the app serving untraced.
     const hookFile = path.join(hookDir, 'instrumentation.js')
@@ -1537,13 +1630,20 @@ async function planNextHook(
       file: hookFile,
       where: 'Next.js instrumentation hook',
       before: '(none)',
-      after: renderNextHook(svcName, nonBundled.map((i) => `${i.pkg}#${i.exportName}`)),
+      after: renderNextHook(svcName, instrumentationSpecs),
     })
   }
 
   const dependencyEdits: DependencyEdit[] = []
-  if (!(NEXT_HOOK_PACKAGE in existingDeps)) {
-    dependencyEdits.push({ file: manifestPath, kind: 'add', name: NEXT_HOOK_PACKAGE, version: attachPackageRange() })
+  // Never below the first version with /next, so the range written now is one the next run keeps.
+  const wanted = raisedOtelNodeRange('^0.0.0')
+  const declared = existingDeps[NEXT_HOOK_PACKAGE]
+  if (declared === undefined) {
+    dependencyEdits.push({ file: manifestPath, kind: 'add', name: NEXT_HOOK_PACKAGE, version: wanted })
+  } else if (rangeMissesNextEntry(declared)) {
+    // A range written before the /next entry existed (^0.13.x, ^0.14.0) can resolve to a version without it, and the
+    // hook's require would then fail quietly inside its try. Raised, keeping its style.
+    dependencyEdits.push({ file: manifestPath, kind: 'upgrade', name: NEXT_HOOK_PACKAGE, version: raisedOtelNodeRange(declared), fromVersion: declared })
   }
   for (const inst of nonBundled) {
     if (inst.pkg in existingDeps) {
@@ -1553,6 +1653,12 @@ async function planNextHook(
       continue
     }
     dependencyEdits.push({ file: manifestPath, kind: 'add', name: inst.pkg, version: inst.version })
+  }
+  // A traced package only a workspace package declares, so it resolves from the app and stays external (ADR-335).
+  for (const [name, range] of Object.entries(traced.viaWorkspace)) {
+    if (!(name in existingDeps) && !dependencyEdits.some((d) => d.name === name)) {
+      dependencyEdits.push({ file: manifestPath, kind: 'add', name, version: range })
+    }
   }
 
   return {
@@ -1564,6 +1670,7 @@ async function planNextHook(
     generatedFiles: [],
     framework: 'next',
     startPath,
+    ...(warnings.length > 0 ? { warnings } : {}),
   }
 }
 
@@ -2444,11 +2551,56 @@ export function injectInstrumentationHook(raw: string): string | null {
   return null
 }
 
+// What the start path says: starts that carry the preload, ones the planner
+// would still put it on, and ones it can't place.
+function startWiring(serviceDir: string, startPath: StartPathPlan, declared: boolean): Wiring {
+  const at = (r: { file: string; where: string }): string => `${path.relative(serviceDir, r.file) || r.file} ${r.where}`
+  // An edit to a start that carries the preload already only names the service.
+  const missing = startPath.edits.find((e) => e.after.includes(ATTACH_PACKAGE_NAME) && !e.before.includes(ATTACH_PACKAGE_NAME))
+  if (missing) return { wired: false, reason: `${at(missing)} doesn't load ${ATTACH_PACKAGE_NAME}` }
+  const unplaced = startPath.unplaced[0]
+  if (unplaced) return { wired: null, reason: `${at(unplaced)}: ${unplaced.reason}` }
+  if (!declared) return { wired: null, reason: `a start loads ${ATTACH_PACKAGE_NAME}, which package.json doesn't declare` }
+  return { wired: true }
+}
+
+async function wiring(serviceDir: string): Promise<Wiring | undefined> {
+  const pkg = await readPackageJson(serviceDir)
+  if (!pkg) return { wired: null, reason: "package.json can't be read" }
+  for (const file of await findHookFiles(serviceDir, { ownPackage: true })) {
+    if (startsGeneratedSdk((await readFileMaybe(path.join(serviceDir, file))) ?? '')) return { wired: true }
+  }
+
+  const declared = ATTACH_PACKAGE_NAME in allDeps(pkg)
+  const manifestPath = path.join(serviceDir, 'package.json')
+  const framework = await findFrameworkDispatch(serviceDir, pkg, manifestPath, undefined)
+  const nextConfig = hasNextDependency(pkg) ? await findNextConfig(serviceDir) : null
+  if (nextConfig) {
+    const { startPath } = await planNextHook(serviceDir, pkg, manifestPath, nextConfig, undefined)
+    const plan = startPath ?? { edits: [], carried: [], unplaced: [] }
+    // With the hook in place, an edit left is next.config's list of externals.
+    return startWiring(serviceDir, plan.carried.length > 0 ? { ...plan, edits: [] } : plan, declared)
+  }
+
+  const entry = framework ? undefined : await resolveEntry(serviceDir, pkg)
+  if (entry && (await detectRuntimeKind(serviceDir, pkg)) !== 'node') return undefined
+  const startPath = await planNodeStartPath(serviceDir, pkg as PackageShape, serviceNodeName(pkg, serviceDir))
+  if (startPath.carried.length + startPath.edits.length === 0) {
+    if (declared) return { wired: null, reason: `package.json declares ${ATTACH_PACKAGE_NAME}, and no start command loads it` }
+    // A package with no start at all, or no entry to run, is a library.
+    if ((!entry && !framework) || startPath.unplaced.every((u) => u.where === 'scripts')) return undefined
+  } else if (!entry && !framework && startPath.carried.length === 0) {
+    return { wired: null, reason: 'NEAT found no entry file for its start command' }
+  }
+  return startWiring(serviceDir, startPath, declared)
+}
+
 // #2420: the plan checks that npm serves the @neat.is/otel-node it writes.
 export const javascriptInstaller: Installer = withIndexCheck({
   name: 'javascript',
   detect,
   plan,
+  wiring,
   apply,
 })
 
