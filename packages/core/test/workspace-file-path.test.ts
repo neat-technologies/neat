@@ -337,6 +337,19 @@ describe('two services running the same workspace file (#2647)', () => {
     expect(observed('staging')).toEqual(['d'])
   })
 
+  it('keeps what each one served from the shared file apart', async () => {
+    const serve = (service: string, n: number, more: Partial<ParsedSpan>): ParsedSpan =>
+      ({ ...run(service, 'x', n), dbSystem: undefined, dbName: undefined, kind: 2, attributes: { 'code.file.path': '/repo/packages/b/src/x.ts', 'code.line.number': 3 }, ...more }) as ParsedSpan
+    const { g } = await shared([
+      serve('a', 1, { websocketChannel: '/live' }),
+      serve('d', 2, { rpcSystem: 'grpc', rpcService: 'shop.Cart', rpcMethod: 'Add' }),
+    ])
+    const ranBy = g.outboundEdges(X).map((id) => g.getEdgeAttributes(id) as GraphEdge).filter((e) => !e.target.startsWith('symbol:')).map((e) => [e.type, e.ranBy])
+    expect(ranBy.sort()).toEqual([[EdgeType.CONNECTS_TO, 'service:a'], [EdgeType.CONTAINS, 'service:d']])
+    expect(targets(g, 'service:a')).toHaveLength(1)
+    expect(targets(g, 'service:d')).toEqual([])
+  })
+
   it('keeps them apart across a save and a load', async () => {
     const { g } = await shared([run('a', 'db.internal', 1, 'ECONNREFUSED'), run('d', 'db.internal', 2)])
     const file = path.join(dirs.at(-1)!, 'graph.json')
