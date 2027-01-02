@@ -121,7 +121,7 @@ describe('a part found from live traffic', () => {
 
   // A violation only production's traffic shows, as main recorded it: with `@production`, because the links counted
   // as a second environment.
-  const POLICY = { id: 'calls-stay-inferred', name: 'calls stay inferred', severity: 'error', onViolation: 'alert', rule: { type: 'provenance', edgeType: EdgeType.CONNECTS_TO, targetNodeId: 'database:postgresql:127.0.0.1', requiredProvenance: Provenance.EXTRACTED } } as unknown as Policy
+  const POLICY = { id: 'calls-stay-inferred', name: 'calls stay inferred', severity: 'error', onViolation: 'alert', rule: { type: 'provenance', edgeType: EdgeType.CONNECTS_TO, targetNodeId: 'database:postgresql:127.0.0.1', required: Provenance.EXTRACTED } } as unknown as Policy
   const now = () => 0
   async function recorded(before: PolicyViolation[], after: PolicyViolation[]): Promise<{ announced: string[]; lines: number }> {
     const file = path.join(root, 'policy-violations.ndjson')
