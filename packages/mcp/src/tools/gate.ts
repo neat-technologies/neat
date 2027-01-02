@@ -10,6 +10,7 @@ import { z } from 'zod'
 import {
   MAX_STATED_CONDITIONS,
   StatedConditionSchema,
+  gateUntested,
   type ConditionPreview,
   type ConditionsCheckResponse,
   type GateRunRecord,
@@ -63,11 +64,14 @@ export async function gateVerdict(client: HttpClient, input: GateVerdictInput): 
   if (sections.length > 0) lines.push(`  Evidence recorded: ${sections.join(', ')}.`)
   if (run.sandbox && ('n8n-workflows' in run.sandbox || 'cases' in run.sandbox)) lines.push('  Per workflow, per node and per case: call recon_evidence.')
   const tier = evidenceTier(v)
+  const untested = gateUntested(v)
   lines.push(`  ${tier.line}`)
   const head = `base ${short(run.baseSha)}, head ${run.headSha ? short(run.headSha) : 'the working tree'}${run.computedAt ? `, at ${run.computedAt}` : ''}`
   return formatToolResponse({
     summary: v.passed
-      ? `The last neat gate run passed (${head}). It is clear to ship by the gate's conditions${tier.production ? '' : ", but it wasn't checked against production traffic, so it is not an all-clear against production"}.`
+      ? untested
+        ? `${untested}. The rest of the last neat gate run passed (${head})${tier.production ? '' : ", but it wasn't checked against production traffic"}. Test that, or say it wasn't tested, before you call the change safe to ship.`
+        : `The last neat gate run passed (${head}). It is clear to ship by the gate's conditions${tier.production ? '' : ", but it wasn't checked against production traffic, so it is not an all-clear against production"}.`
       : `The last neat gate run did not pass: ${notPassing.length} condition(s) not passing (${head}). Do not ship or merge until \`neat gate\` passes.`,
     block: lines.join('\n'),
     confidence: 1,

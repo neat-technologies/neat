@@ -3,13 +3,17 @@ import { NodeType, isPageRoute, type RouteNode } from '@neat.is/types'
 import { emptyPass, providerStatus, type GateConditionProvider, type GateContext, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { normalizePathTemplate } from '../identity/route.js'
+import { templateMatchesPath } from '../ingest/route.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type AppStatus, type AppNotStarted, type AppOptions, type BootedApp, type BootFailure } from './app.js'
+import { databaseBeside, type DatabaseBeside } from './database-beside.js'
 import { isDestructiveGet } from './destructive-get.js'
+import { readSeededDatabase } from './seeded-postgres.js'
 import { startedServices } from './started-service.js'
 import { DEFAULT_LIMITS, RERUN_RESERVE_MS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
 import { aboutTheApp, confirmBreak, readStarts, startAsPackage } from './own-start.js'
 import { goneCalls, goneRoutes, hasRoutes, isRemoved, namesOf, notServed, NOWHERE, removedOf, removedText, stoppedServing, type GoneRoute, type RouteCall } from './routes-both-sides.js'
+import { declaredRequests } from './qa-config.js'
 import { onlyEveryMethod, startBase, startsOnNeither } from './routes-not-started.js'
 
 export type { RouteCall }
@@ -93,7 +97,7 @@ export interface LockedRoute {
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'stays-up' | 'all-removed' | 'start-broken' | 'start-unchecked' | 'no-routes' | 'starts-on-neither' | 'none-callable' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | 'none-answered' | BootFailure
+  outcome: 'passed' | 'failed' | 'stays-up' | 'all-removed' | 'start-broken' | 'start-unchecked' | 'no-routes' | 'starts-on-neither' | 'none-callable' | 'only-refused-writes' | 'all-not-found' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | 'quarantined' | 'rerun-calls-failed' | 'no-time-to-rerun' | 'not-compared' | 'none-answered' | BootFailure
   called: number
   // How many of those calls used stand-in values for path parameters.
   calledWithStandIns: number
@@ -120,6 +124,10 @@ export interface SandboxRoutesEvidence {
   skippedCount: number
   // How many routes answer only to methods the check doesn't call.
   otherMethodCount?: number
+  // Writes no declared case or step sends, and that NEAT didn't call or the app refused with a 4xx. Capped
+  // like `errored`; `untestedWriteCount` is the full count.
+  untestedWrites?: Array<{ method: string; pathTemplate: string }>
+  untestedWriteCount?: number
   // Services that answered 404 to every one of their calls while others answered, so they weren't judged (neat#2546).
   notChecked?: { routes: number; services: string[] }
   uncounted?: UncountedRoute[]
@@ -346,17 +354,24 @@ interface HeadRun {
   // What head answered at a path no app declares, asked only when a removed page still answers.
   nowhere: number | null
   base?: { ok: true; value: AppStatus[] | null } | { ok: false; failure: BootFailure }
+  baseDatabase?: DatabaseBeside | null
   again?: { late: 'not-started' | 'cut-short' } | { refused: { failure: BootFailure; detail: string } } | { statuses: AppStatus[] | null }
 }
 
 /** Outcomes after which head's app is known to come up in the way the settings name. */
 const CAME_UP: ReadonlySet<SandboxRoutesEvidence['outcome']> = new Set(['passed', 'stays-up', 'all-not-found', 'quarantined', 'none-answered', 'not-compared'])
 
+/** One side's app, and the database beside it when base's suite asks for one. */
+interface Side {
+  beside: DatabaseBeside | null
+  options: AppOptions
+}
+
 /** `main`, after the start `package.json` names was tried too when this change edits it and the settings name another. */
-async function withPackageStart(ctx: GateContext, main: GateProviderResult, appOptions: AppOptions, stopAt: number, notes: Set<string>): Promise<GateProviderResult> {
+async function withPackageStart(ctx: GateContext, main: GateProviderResult, optionsOf: (dir: string) => AppOptions, stopAt: number, notes: Set<string>): Promise<GateProviderResult> {
   const evidence = main.evidence as SandboxRoutesEvidence
   if (!CAME_UP.has(evidence.outcome) || !(await readStarts(ctx)).scriptsChanged) return main
-  const own = await startAsPackage(ctx, evidence.outcome === 'stays-up' ? { ...appOptions, staysUpMs: STAYS_UP_MS } : appOptions, stopAt)
+  const own = await startAsPackage(ctx, (dir) => ({ ...optionsOf(dir), ...(evidence.outcome === 'stays-up' ? { staysUpMs: STAYS_UP_MS } : {}) }), stopAt)
   if (own.said === 'both') notes.add('this change edits how the app starts in package.json, and it starts that way too')
   if (own.said === 'neither') notes.add("this change edits how the app starts in package.json. It doesn't start that way in the sandbox, with the change or without it")
   if (own.said === 'break') return { name: 'routes', status: 'fail', detail: own.detail, evidence: { ...evidence, outcome: 'start-broken' } }
@@ -385,6 +400,14 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       let uncovered: { full: string; short: string } | undefined
       let silentHandlers: { full: string; short: string } | undefined
       let appStopped: { full: string; short: string } | undefined
+      let untested: { full: string; short: string; line: string } | undefined
+      // Each side's app gets its own database, when base's suite asks for one (section 10).
+      const appOptions: AppOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
+      const wanted = await readSeededDatabase(ctx.baseDir)
+      const side = (dir: string, own: AppOptions = appOptions): Side => {
+        const beside = databaseBeside(wanted, dir)
+        return { beside, options: beside ? { ...own, beforeStart: beside.beforeStart } : own }
+      }
       const main = await (async (): Promise<GateProviderResult> => {
         const plan = routePlan(ctx.headGraph, options.methods, options.denyWords, await startedServices(ctx.headDir, ctx.headGraph))
         const isNew = newEveryMethod(ctx.baseGraph)
@@ -404,40 +427,51 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           notes.add(removedText(list))
           return { removed: list.slice(0, ERRORED_CAP), removedCount: list.length }
         }
+        const isWrite = (r: { method: string }): boolean => WRITE_METHODS.includes(r.method)
+        // A write is tested only by a request the repository declares: NEAT makes up no body (section 5).
+        const tellUntested = async (list: ReadonlyArray<{ method: string; pathTemplate: string }>): Promise<Partial<SandboxRoutesEvidence>> => {
+          const requests = list.length > 0 ? [...(await declaredRequests(ctx.baseDir)), ...(await declaredRequests(ctx.headDir))] : []
+          const writes = list.filter((r) => !requests.some((q) => q.method === r.method && templateMatchesPath(r.pathTemplate, q.path)))
+          if (writes.length === 0) return {}
+          const short = `${writes.length} ${writes.length === 1 ? "write wasn't" : "writes weren't"} tested`
+          const full = `${short}: ${named(writes)}`
+          untested = { full: `${full}. To test ${writes.length === 1 ? 'it' : 'them'}, declare a case`, short, line: full.length <= NOTE_MAX ? full : short }
+          return { untestedWrites: writes.slice(0, ERRORED_CAP), untestedWriteCount: writes.length }
+        }
         const nothingLeft = (list: readonly GoneRoute[], evidence: SandboxRoutesEvidence): GateProviderResult =>
           result('unknown', `this change removes every route and page NEAT knew of (${namesOf(list).length}), so there is nothing left to check`, { ...evidence, outcome: 'all-removed' }, 'nothing-judged')
         if (plan.pages > 0) notes.add(`${plan.pages} ${plan.pages === 1 ? 'page' : 'pages'} left to the ui check`)
         const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length, ...(plan.others.length > 0 ? { otherMethodCount: plan.others.length } : {}) }
         const denied = plan.skipped.filter((r) => r.reason === 'destructive-get')
         const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null, ...skips }
-        const appOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
         // A change to `app.start` is started in its own way, and base in base's.
-        const headOptions = starts.settingChanged ? { ...appOptions, configDir: ctx.headDir } : appOptions
+        const head = side(ctx.headDir, starts.settingChanged ? { ...appOptions, configDir: ctx.headDir } : appOptions)
+        const failureReason = (beside: DatabaseBeside | null, failure: BootFailure): GateUnknownReason => (beside?.failed() ? 'test-data-unavailable' : bootFailureReason(failure))
         if (starts.settingChanged) notes.add("this change edits app.start, and NEAT started it that way")
         const stopAt = (options.deadline ?? Infinity) - RERUN_RESERVE_MS
         // Head's app didn't start. Base's start says whether this change is why (own-start.ts).
         const notStarted = async (ran: AppNotStarted, tookMs: number, up: Partial<AppOptions> = {}): Promise<GateProviderResult> => {
           const every = calls.length > 0 && !calls.some((c) => c.page) && onlyEveryMethod([plan, basePlan])
-          const base = every || aboutTheApp(ran) ? await startBase(ctx, ran, { ...appOptions, ...up }, stopAt, tookMs, every) : null
+          const base = every || aboutTheApp(ran) ? await startBase(ctx, ran, { ...side(ctx.baseDir).options, ...up }, stopAt, tookMs, every) : null
           for (const n of base?.notes ?? []) notes.add(n)
           if (base?.alike && every) return startsOnNeither(calls.length, ran.detail, { ...none, outcome: 'starts-on-neither', baseFailure: ran.failure } satisfies SandboxRoutesEvidence)
           const said = `the app could not be booted in the sandbox: ${ran.detail}`
           const failed = { ...none, outcome: ran.failure, ...(base && !base.alike && base.baseFailure ? { baseFailure: base.baseFailure } : {}) }
           if (base && !base.alike && base.started) {
-            const sure = await confirmBreak(ctx.headDir, ran, { ...headOptions, ...up }, stopAt, tookMs)
+            const sure = await confirmBreak(ctx.headDir, ran, { ...head.options, ...up }, stopAt, tookMs)
             for (const n of sure.notes) notes.add(n)
             if (sure.is === 'break') return result('fail', sure.detail, { ...failed, outcome: 'start-broken' })
             if (sure.is === 'once') return result('unknown', sure.detail, { ...failed, outcome: 'quarantined' }, 'quarantined')
-            return result('unknown', `${said}; ${base.why}; ${sure.why}`, failed, bootFailureReason(ran.failure))
+            return result('unknown', `${said}; ${base.why}; ${sure.why}`, failed, failureReason(head.beside, ran.failure))
           }
           const why = base ? `; ${base.alike ? "base's app doesn't start either, and stops in the same way" : base.why}` : ''
-          return result('unknown', `${said}${why}`, failed, bootFailureReason(ran.failure))
+          return result('unknown', `${said}${why}`, failed, failureReason(head.beside, ran.failure))
         }
         // `silent`: NEAT knows nothing the app would answer, so up means still running. Otherwise it has to answer.
         const staysUp = async (silent: boolean): Promise<GateProviderResult> => {
           const up = silent ? { staysUpMs: options.staysUpMs ?? STAYS_UP_MS } : {}
           const at = Date.now()
-          const ran = await withSandboxedApp(ctx.headDir, { ...headOptions, ...up }, async (app) => app.bootMs)
+          const ran = await withSandboxedApp(ctx.headDir, { ...head.options, ...up }, async (app) => app.bootMs)
           for (const n of ran.notes) notes.add(n)
           if (!ran.ok) return notStarted(ran, Date.now() - at, up)
           return result('judged', silent ? 'the app started and stayed up. NEAT found no route to call' : 'the app started and answered. NEAT called no route of it', { ...none, bootMs: ran.value, outcome: 'stays-up' })
@@ -459,11 +493,20 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const inSettings = starts.base !== undefined || starts.head !== undefined
           if (inSettings || hasRoutes(ctx.headGraph)) {
             if (plan.others.length > 0) notes.add(uncalledWhy(plan.others))
+            Object.assign(none, await tellUntested(plan.others.filter(isWrite)))
             return staysUp(!hasRoutes(ctx.headGraph))
           }
           // No app is not a failure: it blocks nothing, and the run says App Not Runnable (pr-verdict.ts).
           const why = 'NEAT found no app to run'
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, noApp: true, outcome: 'no-routes' } })
+        }
+        // A second start gets a new database too, so its answers don't depend on what the first one left.
+        const startAgain = async (app: BootedApp, beside: DatabaseBeside | null, until: number): Promise<{ failure: BootFailure; detail: string } | null> => {
+          if (beside) {
+            await app.stop()
+            if (!(await beside.renew())) return { failure: 'sandbox-failed', detail: beside.failed() ?? "the run's database could not be started" }
+          }
+          return app.restart(Math.max(1, until - Date.now()))
         }
         // Declared routes, then handlers that serve every method, then the new ones among those. Each group is
         // asked in full, its slash redirects included, before the next can take the app down.
@@ -482,8 +525,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }
         const isError = (status: number | null): boolean => status === null || status >= 500
         // A fresh start for calls an app that stopped never got to. Null when they can't be made.
-        const askAgain = async (app: BootedApp, list: readonly RouteCall[], tookMs: number): Promise<{ answers: AppResponse[]; stopped: boolean } | null> => {
-          if (stopAt - Date.now() < tookMs * 1.1 || (await app.restart(stopAt - Date.now()))) return null
+        const askAgain = async (app: BootedApp, beside: DatabaseBeside | null, list: readonly RouteCall[], tookMs: number): Promise<{ answers: AppResponse[]; stopped: boolean } | null> => {
+          if (stopAt - Date.now() < tookMs * 1.1 || (await startAgain(app, beside, stopAt))) return null
           const up = { stopped: false }
           const answers = await ask(app, list, stopAt, up)
           return answers && { answers, stopped: up.stopped }
@@ -494,11 +537,11 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const mayHaveStopped = (c: RouteCall, status: AppStatus): boolean => notServed(status) && !c.standIn && !c.gone && !c.everyMethod && !c.prefixUnknown && onBasePlan.has(`${c.method} ${c.path}`)
         const worse = (c: RouteCall, head: AppStatus, base: AppStatus): boolean => (isError(head) ? !isError(base) : mayHaveStopped(c, head) && stoppedServing(head, base))
         const headAt = Date.now()
-        const ran = await withSandboxedApp(ctx.headDir, headOptions, async (app) => {
+        const ran = await withSandboxedApp(ctx.headDir, head.options, async (app) => {
           const sentAt = Date.now()
           const up = { stopped: false }
           const responses = await ask(app, calls, undefined, up)
-          const tookMs = app.bootMs + (Date.now() - sentAt)
+          const tookMs = (head.beside?.tookMs() ?? 0) + app.bootMs + (Date.now() - sentAt)
           // A removed page that still answers may be one page the app gives for every address.
           const pageLeft = responses !== null && calls.some((c, i) => c.page && !isError(responses[i]!.status) && !notServed(responses[i]!.status))
           const nowhere = pageLeft ? ((await sendPastSlash(app, [{ method: 'GET', path: NOWHERE, pathTemplate: NOWHERE, standIn: false }]))?.[0]?.status ?? null) : null
@@ -513,13 +556,14 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           let silent: RouteCall[] = []
           const lost = new Set<RouteCall>()
           const baseUp = { stopped: false }
-          const base = await withSandboxedApp(ctx.baseDir, appOptions, async (b) => {
+          const onBaseSide = side(ctx.baseDir)
+          const base = await withSandboxedApp(ctx.baseDir, onBaseSide.options, async (b) => {
             const askedAt = Date.now()
             const statuses = (await ask(b, failing, undefined, baseUp))?.map((r) => r.status) ?? null
             if (statuses === null) return null
             silent = failing.filter((c, i) => silentEvery(c, statuses[i]!) && silentEvery(c, headStatus(c)))
             if (!baseUp.stopped || silent.length === 0) return statuses
-            const more = await askAgain(b, silent, b.bootMs + (Date.now() - askedAt))
+            const more = await askAgain(b, onBaseSide.beside, silent, (onBaseSide.beside?.tookMs() ?? 0) + b.bootMs + (Date.now() - askedAt))
             silent.forEach((c, i) => {
               const status = more?.answers[i]?.status ?? null
               statuses[failing.indexOf(c)] = status
@@ -532,26 +576,26 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             const onBase = base.value
             // When only head's app stopped, the change may be why, so its silence isn't explained away.
             const list = baseUp.stopped ? silent.filter((c) => !lost.has(c)) : []
-            const more = list.length > 0 ? await askAgain(app, list, tookMs) : null
+            const more = list.length > 0 ? await askAgain(app, head.beside, list, tookMs) : null
             list.forEach((c, i) => {
               const response = more?.answers[i]
               if (response && response.status !== null) responses[calls.indexOf(c)] = response
             })
             if (more === null || more.stopped) for (const c of silent) if (headStatus(c) === null && onBase[failing.indexOf(c)] === null) lost.add(c)
           }
-          const seen = { ...first, failing, lost, base }
+          const seen = { ...first, failing, lost, base, baseDatabase: onBaseSide.beside }
           const statusesOnBase = base.ok ? base.value : null
           if (statusesOnBase === null || !failing.some((c, i) => worse(c, headStatus(c), statusesOnBase[i]!))) return seen
           // Some are. Head gets what base got, a fresh start and only those calls, before any is a fail.
           if (stopAt - Date.now() < tookMs * 1.1) return { ...seen, again: { late: 'not-started' as const } }
-          const refused = await app.restart(stopAt - Date.now())
+          const refused = await startAgain(app, head.beside, stopAt)
           const statuses = refused ? null : ((await ask(app, failing, stopAt))?.map((r) => r.status) ?? null)
           if (statuses === null && Date.now() >= stopAt) return { ...seen, again: { late: 'cut-short' as const } }
           return { ...seen, again: refused ? { refused } : { statuses } }
         })
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) return notStarted(ran, Date.now() - headAt)
-        const { responses: answers, bootMs, nowhere, failing = [], lost = new Set<RouteCall>(), base, again }: HeadRun = ran.value
+        const { responses: answers, bootMs, nowhere, failing = [], lost = new Set<RouteCall>(), base, baseDatabase = null, again }: HeadRun = ran.value
         if (answers === null) {
           // The driver is NEAT's: calls that couldn't be made are its side (neat#2238).
           return result('unknown', 'the app booted, but the route calls could not be made', {
@@ -611,6 +655,12 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           ...(mute.length > 0 ? { unanswered: mute.slice(0, ERRORED_CAP).map((r) => ({ pathTemplate: r.call.pathTemplate })), unansweredCount: mute.length } : {}),
         }
         if (asked.length === 0 && droppedCalls.length > 0 && !hasRoutes(ctx.headGraph)) return nothingLeft(removed, { ...counts, errored: [], alreadyErroring: 0, outcome: 'all-removed' })
+        const refusedWrite = (r: (typeof at)[number]): boolean => isWrite(r.call) && r.status !== null && r.status >= 400 && r.status < 500
+        const writes = [...plan.others.filter(isWrite), ...asked.filter(refusedWrite).map(({ call }) => ({ method: call.method, pathTemplate: call.pathTemplate }))]
+        Object.assign(counts, await tellUntested(writes))
+        if (asked.length > 0 && asked.every((r) => refusedWrite(r) && !(base?.ok && base.value !== null && nth.has(r.call) && worse(r.call, r.status, onBase(r.call))))) {
+          return result('unknown', `called ${asked.length} ${asked.length === 1 ? 'write' : 'writes'} with no body and the app refused ${asked.length === 1 ? 'it' : 'each'}, so NEAT tested nothing`, { ...counts, errored: [], alreadyErroring: 0, outcome: 'only-refused-writes' }, 'nothing-judged')
+        }
         const missed = asked.filter((r) => lost.has(r.call)).map((r) => r.call)
         if (missed.length > 0) {
           const say = (who: string): string => `the app stopped answering before ${who} gave an answer, so NEAT didn't check ${missed.length === 1 ? 'it' : 'them'}`
@@ -687,7 +737,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             alreadyErroring: 0,
             outcome: 'base-not-bootable',
             baseFailure: base.failure,
-          }, bootFailureReason(base.failure))
+          }, failureReason(baseDatabase, base.failure))
         }
         const baseStatuses = base.value
         if (baseStatuses === null) {
@@ -740,7 +790,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           return result('unknown', `${newly}; ${why}`, { ...evidence, outcome: 'no-time-to-rerun' }, 'budget')
         }
         if (again && 'refused' in again) {
-          return result('unknown', `${newly}; head's app could not be started a second time to check: ${again.refused.detail}`, { ...evidence, outcome: again.refused.failure }, bootFailureReason(again.refused.failure))
+          return result('unknown', `${newly}; head's app could not be started a second time to check: ${again.refused.detail}`, { ...evidence, outcome: again.refused.failure }, failureReason(head.beside, again.refused.failure))
         }
         if (second === null) {
           return result('unknown', `${newly}; the calls could not be made a second time to check`, { ...evidence, outcome: 'rerun-calls-failed' }, 'sandbox-unavailable')
@@ -755,16 +805,19 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           outcome: 'failed',
         })
       })()
-      const out = await withPackageStart(ctx, main, { exec, limits, installScripts: options.installScripts }, (options.deadline ?? Infinity) - RERUN_RESERVE_MS, notes)
+      const out = await withPackageStart(ctx, main, (dir) => side(dir).options, (options.deadline ?? Infinity) - RERUN_RESERVE_MS, notes)
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).
-      const tails = [uncovered, appStopped, silentHandlers].filter((t) => t !== undefined)
+      // A pass opens with the writes nobody tested, so it never looks complete. Anything else opens with its own reason.
+      const leads = out.status === 'pass' ? untested : undefined
+      const tails = [uncovered, appStopped, silentHandlers, leads ? undefined : untested].filter((t) => t !== undefined)
       const said = [...tails.map((t) => t.full), ...notes]
-      const detail = [out.detail, ...said].join('; ')
-      if (tails.length === 0) return { ...out, detail }
-      const note = (size: 'full' | 'short'): string => [...(out.coverage ? [out.coverage.note] : []), ...tails.map((t) => t[size])].join('; ')
+      const rest = [out.detail, ...said].join('; ')
+      const detail = leads ? `${leads.full}. ${rest.charAt(0).toUpperCase()}${rest.slice(1)}` : rest
+      if (!leads && tails.length === 0) return { ...out, detail }
+      const note = (size: 'full' | 'short'): string => [...(leads ? [leads[size]] : []), ...(out.coverage ? [out.coverage.note] : []), ...tails.map((t) => t[size])].join('; ')
       const full = note('full')
-      return { ...out, detail, coverage: { ...out.coverage, note: full.length <= NOTE_MAX ? full : note('short') } } as GateProviderResult
+      return { ...out, detail, coverage: { ...out.coverage, note: full.length <= NOTE_MAX ? full : note('short'), ...(leads ? { untested: leads.line } : {}) } } as GateProviderResult
     },
   }
 }

@@ -13,7 +13,7 @@
 // resolution (minting the OBSERVED edge) is the shared connectors/index.ts
 // pipeline; this module never touches the graph directly (ADR-030).
 
-import { splitStatementRead, statementReadWarning } from '../pg-stat-statements.js'
+import { advanceStatementClock, splitStatementRead, statementReadNote, statementReadWarning, type StatementReadClock } from '../pg-stat-statements.js'
 import type { NeatGraph } from '../../graph.js'
 import type { ResolveConnectorTarget } from '../index.js'
 import { DbJunctionTimeoutError } from '../junction.js'
@@ -116,7 +116,9 @@ export class SupabaseConnector implements ObservedConnector {
   // `{ ...ctx, since }`) while this connector object is the one thing every
   // tick shares.
   private readonly statementBaselines = new Map<string, StatementBaseline>()
+  private readonly statementClock: StatementReadClock = {}
   private warning: string | undefined
+  private note: string | undefined
 
   // `deps.fetchPgStatStatements` defaults to the real Postgres-backed
   // implementation; tests override it to exercise the "both surfaces
@@ -142,6 +144,7 @@ export class SupabaseConnector implements ObservedConnector {
     // entirely through what `ctx.credentials` carries rather than a
     // profile-conditional branch in this method (connectors.md §3).
     this.warning = undefined
+    this.note = undefined
     if (creds.postgresConnectionString) {
       const fetchStatements = this.deps.fetchPgStatStatements ?? fetchPgStatStatements
       try {
@@ -150,10 +153,11 @@ export class SupabaseConnector implements ObservedConnector {
           this.config.statementLimit ?? DEFAULT_STATEMENT_LIMIT,
           this.config.apiProjectRef,
         )
-        const first = this.statementBaselines.size === 0
+        const readCtx = advanceStatementClock(statementRows, this.statementClock)
         const { visible, hidden } = splitStatementRead(statementRows)
-        this.warning = statementReadWarning({ visible: visible.length, hidden, first }, 'GRANT pg_read_all_stats TO the role')
-        signals.push(...diffPgStatStatementsToSignals(visible, this.statementBaselines, now.toISOString()))
+        this.warning = statementReadWarning({ visible: visible.length, hidden, first: readCtx.first, sinceKnown: readCtx.sinceKnown }, 'GRANT pg_read_all_stats TO the role')
+        signals.push(...diffPgStatStatementsToSignals(visible, this.statementBaselines, now.toISOString(), readCtx))
+        if (!this.warning) this.note = statementReadNote(signals.length, readCtx, visible.length)
       } catch (err) {
         this.warning = `database statements not read: ${postgresFailureReason(err)}`
         const summary = describeSupabasePostgresSurfaceFailure(this.config.apiProjectRef, err)
@@ -167,6 +171,11 @@ export class SupabaseConnector implements ObservedConnector {
 
   pollWarning(): string | undefined {
     return this.warning
+  }
+
+  // #2637: why a read that counted nothing, with nothing wrong, counted nothing.
+  pollNote(): string | undefined {
+    return this.note
   }
 }
 

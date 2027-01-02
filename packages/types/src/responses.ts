@@ -191,9 +191,10 @@ export type SingleProjectResponse = z.infer<typeof SingleProjectResponseSchema>
 // The derived poll state the endpoint reports:
 //   idle    — no poll tick has run yet
 //   healthy — the most recent tick succeeded within the stale window
+//   warning — the most recent tick succeeded within the stale window but left `lastWarning` (#2637)
 //   error   — the most recent tick threw
 //   stale   — no successful poll within the stale window (a wedged/silent loop)
-export const ConnectorPollStateSchema = z.enum(['idle', 'healthy', 'error', 'stale'])
+export const ConnectorPollStateSchema = z.enum(['idle', 'healthy', 'warning', 'error', 'stale'])
 export type ConnectorPollState = z.infer<typeof ConnectorPollStateSchema>
 
 // The per-connector live health block. `lastPollAt`/`lastOutcome`/`lastError`

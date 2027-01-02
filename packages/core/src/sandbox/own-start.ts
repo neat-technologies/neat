@@ -68,20 +68,24 @@ export type OwnStart = { said: 'both' | 'neither' } | { said: 'break'; detail: s
  * The start the package itself names, when `app.start` names another and the change edits it: head's, and base's
  * when head's fails. Base up and head down, twice, is a break.
  */
-export async function startAsPackage(ctx: GateContext, options: AppOptions, stopAt: number): Promise<OwnStart> {
-  const own: AppOptions = { ...options, packageStart: true, stopAt }
+export async function startAsPackage(ctx: GateContext, optionsOf: (dir: string) => AppOptions, stopAt: number): Promise<OwnStart> {
+  const own = (dir: string): AppOptions => ({ ...optionsOf(dir), packageStart: true, stopAt, configDir: dir })
   const at = Date.now()
   const late: OwnStart = { said: 'unknown', why: "this change edits how the app starts, and the run had no time left to start it that way" }
   if (stopAt - at < 60_000) return late
-  const head = await withSandboxedApp(ctx.headDir, { ...own, configDir: ctx.headDir }, async () => null)
+  const head = await withSandboxedApp(ctx.headDir, own(ctx.headDir), async () => null)
   if (head.ok) return { said: 'both' }
   if (Date.now() >= stopAt) return late
   if (!aboutTheApp(head)) return { said: 'unknown', why: `this change edits how the app starts, and NEAT couldn't start it that way: ${head.detail}`, failure: head.failure }
   const tookMs = Date.now() - at
   if (stopAt - Date.now() < tookMs * 1.1) return late
-  const base = await withSandboxedApp(ctx.baseDir, { ...own, configDir: ctx.baseDir }, async () => null)
-  if (!base.ok) return Date.now() >= stopAt ? late : { said: 'neither' }
-  const sure = await confirmBreak(ctx.headDir, head, { ...own, configDir: ctx.headDir }, stopAt, tookMs)
+  const base = await withSandboxedApp(ctx.baseDir, own(ctx.baseDir), async () => null)
+  if (!base.ok) {
+    if (Date.now() >= stopAt) return late
+    if (aboutTheApp(base)) return { said: 'neither' }
+    return { said: 'unknown', why: `this change edits how the app starts, it doesn't start that way, and NEAT couldn't try it without the change: ${base.detail}`, failure: base.failure }
+  }
+  const sure = await confirmBreak(ctx.headDir, head, own(ctx.headDir), stopAt, tookMs)
   if (sure.is === 'break') return { said: 'break', detail: `this change edits how the app starts in package.json, and ${sure.detail}` }
   return sure.is === 'once' ? { said: 'unknown', why: sure.detail, once: true } : { said: 'unknown', why: sure.why }
 }

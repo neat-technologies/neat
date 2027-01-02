@@ -317,7 +317,8 @@ describe('GET /connectors on a hosted daemon (connectors.md §8.2)', () => {
       const [production, staging] = await read()
       expect(production).toMatchObject({
         connectionId: 'production:acct',
-        status: { state: 'healthy', signalsLastPoll: 0, lastWarning: 'request logs not read: Railway GraphQL errors: Not Authorized' },
+        // A poll that left a warning isn't healthy (#2637).
+        status: { state: 'warning', signalsLastPoll: 0, lastWarning: 'request logs not read: Railway GraphQL errors: Not Authorized' },
       })
       expect(staging).toMatchObject({ connectionId: 'staging:acct', status: { state: 'healthy', signalsLastPoll: 0 } })
       expect(staging!.status.lastWarning).toBeUndefined()
