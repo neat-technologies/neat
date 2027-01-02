@@ -92,6 +92,14 @@ describe('gate_verdict', () => {
     expect(text).toContain('pass  no-new-divergence: no new divergence')
   })
 
+  it('opens with what nothing tested, and never calls that clear to ship (ADR-347)', async () => {
+    const base = run()
+    const r = run({ verdict: { ...base.verdict, conditions: [...base.verdict.conditions, { name: 'routes', status: 'pass', detail: 'x', coverage: { note: 'y', untested: "1 write wasn't tested: POST /loans" } }] } })
+    const text = (await gateVerdict(clientFor({ '/gate/verdict': r }).client, {})).content[0]!.text
+    expect(text.startsWith("1 write wasn't tested: POST /loans. The rest of the last neat gate run passed")).toBe(true)
+    expect(text).not.toContain('clear to ship')
+  })
+
   it('answers "no gate has run" on a 404 instead of an error', async () => {
     const { client } = clientFor({})
     const res = await gateVerdict(client, {})
