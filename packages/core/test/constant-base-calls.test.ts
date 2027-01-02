@@ -38,7 +38,7 @@ describe('calls built from a constant base plus a path (#2739)', () => {
     expect(calls('jsclient:versioned.js', 'GET', '/v1/items')).toBe(true)
   })
 
-  it('JavaScript: a base only known at runtime claims no route', async () => {
+  it('JavaScript: a base only known at runtime, or a parameter named like the constant, claims no route', async () => {
     await extractFromDirectory(getGraph(), FIXTURES)
     expect(routeEdgesFrom('jsclient:runtime.js')).toEqual([])
   })

@@ -269,6 +269,29 @@ function pathHasLiteralAnchor(pathTemplate: string): boolean {
 // Extract every recognised HTTP client call site whose URL literal names a
 // known host. Each site carries the method (when statically determinable) and
 // the path-template, ready to be matched against the server route table.
+const JS_FUNCTIONS = new Set(['function_declaration', 'function_expression', 'function', 'arrow_function', 'method_definition', 'generator_function_declaration', 'generator_function'])
+
+// The names the functions around `node` bind to runtime values: their parameters, and locals whose value isn't a
+// static string. Those shadow a file-level constant of the same name.
+function runtimeBoundInFunctions(node: Parser.SyntaxNode): Set<string> {
+  const out = new Set<string>()
+  for (let f: Parser.SyntaxNode | null = node.parent; f; f = f.parent) {
+    if (!JS_FUNCTIONS.has(f.type)) continue
+    const params = f.childForFieldName('parameters') ?? f.childForFieldName('parameter')
+    if (params) walk(params, (n) => { if (n.type === 'identifier' || n.type === 'shorthand_property_identifier_pattern') out.add(n.text) })
+    const body = f.childForFieldName('body')
+    if (!body) continue
+    walk(body, (n) => {
+      if (n.type !== 'variable_declarator') return
+      const name = n.childForFieldName('name')
+      if (name?.type !== 'identifier') return
+      const value = n.childForFieldName('value')
+      if (!value || (value.type !== 'string' && !(value.type === 'template_string' && !value.text.includes('${')))) out.add(name.text)
+    })
+  }
+  return out
+}
+
 export function clientCallSitesFromSource(
   source: string,
   parser: Parser,
@@ -285,7 +308,11 @@ export function clientCallSitesFromSource(
     method: string | undefined,
     callNode: Parser.SyntaxNode,
   ): void => {
-    const rec = reconstructUrl(urlNode, constMap)
+    // A name the enclosing function binds to a value known only at runtime (a parameter, or a local that isn't a
+    // string) is that value, not a file-level constant of the same name (#2739, as go-http.ts scopes names).
+    const shadowed = runtimeBoundInFunctions(callNode)
+    const scoped = shadowed.size === 0 ? constMap : new Map([...constMap].filter(([k]) => !shadowed.has(k)))
+    const rec = reconstructUrl(urlNode, scoped)
     if (!rec) return
     const site = clientCallSite(rec, method, callNode.startPosition.row + 1, source, knownHosts)
     if (site) out.push(site)
