@@ -77,6 +77,20 @@ For each Node service the installer finds the command that launches the app proc
 - **`.env.neat`:** when at least one package script start is placed or already carried and no start the service has (another package script start, a Procfile line or the Dockerfile's) is unplaced, `.env.neat` carries no `NODE_OPTIONS` and its header says the start commands carry the preload. Otherwise it keeps `NODE_OPTIONS` as the fallback for the unplaced starts. An existing `.env.neat` that still sets `NODE_OPTIONS` once the start path carries the preload is left as it is and named in a warning.
 - **Patch and apply:** the plan lists each edit as file, location, before and after, and each unplaced start with its reason; `--dry-run` writes them to `neat.patch` only. Apply checks each edit against the file it finds, writes only `package.json`, `project.json`, `Procfile` and `Dockerfile` inside the service directory, and the repo root's `.neat/services.json`, prints each edit, and restores every file it touched if any write fails (`neat-rollback.patch`). A start-path edit is a one-line, listed change, so reverting a successful apply is restoring the listed files from version control.
 
+#### What counts as wired (#2663)
+
+`GET /instrumentation` and `neat_describe_project_instrumentation` say per service whether tracking is in. Each installer answers for its own language with the readers it plans with, so the check and a second `neat init` can't disagree. It only reads files: no index lookup, no lock tool, no write. The answer is wired, not wired, can't tell, or nothing to wire (a library with no start, a browser bundle), which is left out.
+
+- **Node:** wired when a start carries the preload, none is left that the planner would edit, none is unplaced, and the package declares `@neat.is/otel-node`. A start the planner would still edit is not wired. An unplaced start is can't tell, and so is `@neat.is/otel-node` declared with no start carrying it, since the platform may set `NODE_OPTIONS`.
+- **Next.js:** wired when its instrumentation file carries NEAT's hook and the package is declared. Not wired when the plan would write the hook. Anything the plan leaves unplaced is can't tell.
+- **`--source-edit` (Node):** wired when a generated file that starts the SDK is in the service. A file that only has a matching name, or another tracer's hook, doesn't count.
+- **Python:** wired when every start runs under `opentelemetry-instrument` and `neat-otel` is declared, or when the entry imports the generated `neat_otel.py`. A start the planner would still wrap is not wired. One without the other is can't tell.
+- **Go:** wired when every build NEAT finds goes through otelc, or each `main` has its generated `neat_otel.go`. A build it would still rewrite is not wired. Runtime attach by eBPF leaves nothing in the files, so it is can't tell.
+- **Ruby:** a Rails app is wired with the generated initializer and the gems, and not wired without them. Plain Ruby has no load point NEAT writes, so it is can't tell.
+- **PHP:** not wired without the generated `neat_otel.php`. With it, can't tell: the PECL extension and the prepend are set outside the repository.
+- The MCP tool leads with any service that isn't wired, whatever hook files exist. Otherwise it says what to do next: start the app and use it, if NEAT hasn't seen it run.
+- A language with no installer, or a manifest that can't be read, is can't tell.
+
 #### Framework hooks (ADR-335)
 
 A framework that owns its server process (`next`, `nuxt`, `remix`, `react-router`, `astro`, `vite`) has no start command NEAT can put the preload on. For those, NEAT writes the framework's own documented OpenTelemetry hook instead: a new file, never a merge into an existing one. Next.js is built; the others stay unplaced, as listed above, until each is built and verified against a real app.
