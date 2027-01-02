@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Is this build of NEAT fit to release? Runs a packed build on a practice app: it must pass a good
-// change and catch a broken one. What each change really does is settled first, without NEAT.
+// change and catch the broken ones. What each change really does is settled first, without NEAT.
 //
-//   node e2e/practice/run.mjs --packages <dir of .tgz> [--app toolshed] [--step all|truth|good|broken] [--out <dir>]
+//   node e2e/practice/run.mjs --packages <dir of .tgz> [--app toolshed] [--step all|truth|good|broken|removed] [--out <dir>]
 //
 // Exit 0 only when every step asked for is PASS. FAIL is NEAT being wrong (or the app not doing what
 // practice.json says), NOT PROVEN is NEAT not having answered. Neither lets a release out.
@@ -15,7 +15,8 @@ import { parseArgs } from 'node:util'
 import { judge, outcome } from './judge.mjs'
 
 const HERE = import.meta.dirname
-const STEPS = ['truth', 'good', 'broken']
+const CHANGES = ['good', 'broken', 'removed']
+const STEPS = ['truth', ...CHANGES]
 const { values: args } = parseArgs({
   options: { packages: { type: 'string' }, app: { type: 'string', default: 'toolshed' }, step: { type: 'string', default: 'all' }, out: { type: 'string' } },
 })
@@ -52,7 +53,7 @@ function checkout(change) {
   if (change !== 'base') {
     git(dir, 'switch', '-qc', 'change')
     git(dir, 'apply', path.join(appDir, `${change}.patch`))
-    git(dir, 'commit', '-qam', 'Set a due date on a new loan')
+    git(dir, 'commit', '-qam', `The ${change} change`)
   }
   return dir
 }
@@ -68,7 +69,7 @@ async function truth() {
   const check = (name, ok, seen) => void checks.push({ name, ok, seen: String(seen) })
   const { still, send, ask } = spec.truth
 
-  for (const side of ['base', 'good', 'broken']) {
+  for (const side of ['base', ...CHANGES]) {
     const want = spec.truth[side]
     const dir = checkout(side)
     const env = { ...process.env, CI: '1', NEXT_TELEMETRY_DISABLED: '1', DATABASE_URL: url, PORT: String(spec.port) }
@@ -146,7 +147,7 @@ function change(which) {
   writeFileSync(path.join(OUT, `${which}-gate.json`), ran.stdout)
   writeFileSync(path.join(OUT, `${which}-gate-stderr.txt`), ran.stderr)
   console.log(`neat gate on the ${which} change: exit ${ran.code} after ${took}s`)
-  return [...checks, ...judge(which, spec.neat, ran)]
+  return [...checks, ...judge(which, { cases: spec.neat.cases, ...spec.neat.changes[which] }, ran)]
 }
 
 // ---- The report.
