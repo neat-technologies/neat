@@ -13,6 +13,7 @@ import {
   GATE_MAX_FILES,
   GATE_MAX_SERVICES,
   GATE_TESTS,
+  GATE_TESTS_RAW,
   NO_REGRESSION_GATE,
   SCAN_SUBPATH,
   TOKEN,
@@ -20,7 +21,7 @@ import {
 } from './config.mjs'
 import { runEngineJson, sh } from './engine.mjs'
 import { failNoRegressionGate } from './exit.mjs'
-import { gateOutcome } from './gate.mjs'
+import { gateOutcome, holdForTests } from './gate.mjs'
 import { createCheckRun, disableAutoMerge, enableAutoMerge, isAlreadyMergeable, mergePullRequest, postSticky } from './github.mjs'
 
 /**
@@ -90,11 +91,11 @@ export function ceilingArgs(maxFiles, maxServices) {
   ]
 }
 
-export async function noRegressionGateStep(owner, repo, pr, baseSha, { gate = runGate, api } = {}) {
+export async function noRegressionGateStep(owner, repo, pr, baseSha, { gate = runGate, api, testsResult = GATE_TESTS_RAW } = {}) {
   if (NO_REGRESSION_GATE === 'off') return
   const github = api ?? { postSticky, createCheckRun, enableAutoMerge, disableAutoMerge, mergePullRequest }
 
-  const verdict = gate(baseSha)
+  const verdict = holdForTests(gate(baseSha), testsResult)
   const outcome = gateOutcome(verdict, NO_REGRESSION_GATE, MERGE_ON_PASS)
   const { rendered } = outcome
 
@@ -122,7 +123,11 @@ export async function noRegressionGateStep(owner, repo, pr, baseSha, { gate = ru
           await mergeOnPass(github, owner, repo, pr)
         } else {
           await github.disableAutoMerge(pr.node_id)
-          console.log(`NEAT gate did not pass; auto-merge is off for PR #${pr.number}`)
+          console.log(
+            outcome.rendered.blocks
+              ? `NEAT gate did not pass; auto-merge is off for PR #${pr.number}`
+              : `NEAT gate passed without a green test result; auto-merge is off for PR #${pr.number}. Wire tests-result to your test job to merge on a pass`,
+          )
         }
       } catch (e) {
         // Disabling an auto-merge that was never on errors too; either way nothing merged here.

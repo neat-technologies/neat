@@ -50,7 +50,7 @@ inputs:
     required: false
     default: 'off'
   tests-result:
-    description: 'The result of your test job, for the gate''s test condition. Wire it to the result of that job, needs.<test-job>.result, written as a workflow expression: "success" is a green suite, "failure" a red one. Anything else (cancelled, skipped, unset) leaves the condition unknown, which fails the gate closed when it blocks.'
+    description: 'The result of your test job, for the gate''s test condition. Wire it to the result of that job, needs.<test-job>.result, written as a workflow expression: "success" is a green suite, "failure" a red one. A job that was cancelled or skipped keeps the gate from passing. Merge on pass needs "success".'
     required: false
     default: ''
   gate-max-files:
@@ -62,7 +62,7 @@ inputs:
     required: false
     default: ''
   merge-on-pass:
-    description: 'Merge on pass for the no-regression gate. "off" (default) never merges. "auto" merges a pull request whose gate verdict passed: it turns on GitHub auto-merge (squash), and when GitHub refuses that because the PR can already be merged, it merges directly, pinned to the head commit the gate checked. Any other verdict turns auto-merge off and never merges. Needs a token with pull-requests: write and contents: write, and the repository to allow auto-merge for the first route.'
+    description: 'Merge on pass for the no-regression gate. "off" (default) never merges. "auto" merges a pull request whose gate verdict passed with a green tests-result: it turns on GitHub auto-merge (squash), and when GitHub refuses that because the PR can already be merged, it merges directly, pinned to the head commit the gate checked. Any other verdict turns auto-merge off and never merges. Needs a token with pull-requests: write and contents: write, and the repository to allow auto-merge for the first route.'
     required: false
     default: 'off'
 runs:

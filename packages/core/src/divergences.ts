@@ -41,6 +41,7 @@ import {
   NodeType,
   parseDatabaseId,
   parseEdgeId,
+  fileId,
   parseFileId,
   parseSymbolId,
   Provenance,
@@ -129,7 +130,22 @@ function bucketSourceFor(graph: NeatGraph, edge: GraphEdge): string {
   return serviceId(parsed.service)
 }
 
-function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
+// A call production makes from a named function starts at that function's SymbolNode, while the
+// declared side starts at a file or a service. Compared as it is, it has no declared twin to meet, so
+// the function's file stands in for it (divergence-query.md §5d, #2701). Only what production was seen
+// doing: a call to another function stays out by its target (detectMissingDivergences).
+function callSourceFor(graph: NeatGraph, edge: GraphEdge): string {
+  const fn = parseSymbolId(edge.source)
+  const seen = edge.provenance === Provenance.OBSERVED || edge.provenance === Provenance.STALE
+  if (!fn || !seen || isCrmStep(graph, edge.source)) return bucketSourceFor(graph, edge)
+  const file = fileId(fn.service, fn.relPath)
+  return graph.hasNode(file) ? bucketSourceFor(graph, { ...edge, source: file }) : edge.source
+}
+
+function bucketEdges(
+  graph: NeatGraph,
+  sourceFor: (graph: NeatGraph, edge: GraphEdge) => string = bucketSourceFor,
+): Map<string, EdgeBucket> {
   const buckets = new Map<string, EdgeBucket>()
   graph.forEachEdge((id, attrs) => {
     const e = attrs as GraphEdge
@@ -137,7 +153,7 @@ function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
     // parseEdgeId can fall through to EXTRACTED for unknown shapes — fall
     // back to the edge's own provenance when the id doesn't parse cleanly.
     const provenance = parsed?.provenance ?? e.provenance
-    const source = bucketSourceFor(graph, e)
+    const source = sourceFor(graph, e)
     const key = bucketKey(source, e.target, e.type)
     const cur =
       buckets.get(key) ?? { source, target: e.target, type: e.type, runtime: [] }
@@ -147,7 +163,8 @@ function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
         break
       case Provenance.OBSERVED:
         cur.runtime.push(e)
-        cur.observed = e
+        // Several calls can share a bucket: a live one says the access is there.
+        if (cur.observed?.provenance !== Provenance.OBSERVED || e.provenance === Provenance.OBSERVED) cur.observed = e
         break
       case Provenance.INFERRED:
         cur.inferred = e
@@ -160,6 +177,15 @@ function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
     buckets.set(key, cur)
   })
   return buckets
+}
+
+// The calls that went quiet with no live one from the same environment, the latest first. One that is
+// live in staging says nothing about production (divergence-query.md §5j).
+function quietCalls(calls: readonly GraphEdge[]): GraphEdge[] {
+  const live = new Set(calls.filter((e) => e.provenance === Provenance.OBSERVED).map((e) => e.env))
+  return calls
+    .filter((e) => e.provenance === Provenance.STALE && !live.has(e.env))
+    .sort((a, b) => (b.lastObserved ?? '').localeCompare(a.lastObserved ?? '') || (a.env ?? '').localeCompare(b.env ?? ''))
 }
 
 function addressOf(graph: NeatGraph, nodeId: string): string {
@@ -266,9 +292,15 @@ function reasonForMissingObserved(source: string, target: string, type: string):
   return `Code declares ${source} → ${target} (${type}) but no production traffic has been observed for this edge.`
 }
 
-function reasonForStaleObserved(source: string, target: string, type: string, lastObserved?: string): string {
-  const when = lastObserved ? ` (last observed ${lastObserved})` : ''
-  return `Code declares ${source} → ${target} (${type}) and production once observed it, but the edge has gone quiet${when}: the declared dependency stopped being exercised.`
+const environmentsOf = (calls: readonly GraphEdge[]): string =>
+  [...new Set(calls.map((e) => e.env ?? 'traffic that names no environment'))].sort().join(', ')
+
+function reasonForStaleObserved(source: string, target: string, type: string, quiet: readonly GraphEdge[], live: readonly GraphEdge[]): string {
+  const when = quiet[0]?.lastObserved ? ` (last observed ${quiet[0].lastObserved})` : ''
+  const named = live.length > 0 || quiet.some((e) => e.env !== undefined)
+  const where = named ? ` in ${environmentsOf(quiet)}` : ''
+  const elsewhere = live.length > 0 ? ` Still seen in ${environmentsOf(live)}.` : ''
+  return `Code declares ${source} → ${target} (${type}) and production once observed it, but the edge has gone quiet${where}${when}: the declared dependency stopped being exercised.${elsewhere}`
 }
 
 function reasonForMissingExtracted(source: string, target: string, type: string): string {
@@ -353,12 +385,14 @@ function detectMissingDivergences(
   if (bucket.type === EdgeType.CONTAINS) return out
 
   // Symbol-grained buckets (heritage, symbol→symbol CALLS) are out of scope for
-  // the file/service-grain divergence surface — see nodeIsSymbol.
+  // the file/service-grain divergence surface — see nodeIsSymbol. A call production makes
+  // from a function to anything else is in its file's bucket already (callSourceFor).
   // One symbol source is compared: a workflow step's call to the CRM object it reads or
   // writes, which n8n executions observe (ADR-304), so its OBSERVED twin can exist.
   const crmStepCall = isCrmStep(graph, bucket.source) && !nodeIsSymbol(graph, bucket.target)
   if (!crmStepCall && (nodeIsSymbol(graph, bucket.source) || nodeIsSymbol(graph, bucket.target))) return out
 
+  const quiet = quietCalls(bucket.runtime)
   if (bucket.extracted && !bucket.observed && OBSERVABLE_EDGE_TYPES.has(bucket.type)) {
     // Skip when the would-be target is a FrontierNode — those represent
     // unresolved span peers, not real entities we expect OBSERVED traffic
@@ -402,8 +436,7 @@ function detectMissingDivergences(
   // quiet" (has `stale`, with its `lastObserved`) from "never ran" (no `stale`).
   else if (
     bucket.extracted &&
-    bucket.observed &&
-    bucket.observed.provenance === Provenance.STALE &&
+    quiet.length > 0 &&
     OBSERVABLE_EDGE_TYPES.has(bucket.type)
   ) {
     if (!nodeIsFrontier(graph, bucket.target) && !nodeIsServerAction(graph, bucket.target)) {
@@ -413,13 +446,14 @@ function detectMissingDivergences(
         target: bucket.target,
         edgeType: bucket.type,
         extracted: bucket.extracted,
-        stale: bucket.observed,
+        stale: quiet[0]!,
         confidence: gradedConfidence(bucket.extracted),
         reason: reasonForStaleObserved(
           bucket.source,
           bucket.target,
           bucket.type,
-          bucket.observed.lastObserved,
+          quiet,
+          bucket.runtime.filter((e) => e.provenance === Provenance.OBSERVED),
         ),
         recommendation: RECOMMENDATION_STALE_OBSERVED,
       })
@@ -1521,15 +1555,18 @@ export function computeDivergences(
   // Pass 1 — bucket every edge and emit missing-observed / missing-extracted,
   // plus observed-failing (ADR-220) for a declared+observed edge whose observed
   // calls predominantly fail.
-  const buckets = bucketEdges(graph)
   const tables = tableUse(graph)
   const use = declaredUse(graph)
-  for (const bucket of buckets.values()) {
+  for (const bucket of bucketEdges(graph, callSourceFor).values()) {
     const half = bucket.extracted && bucket.observed ? undefined : (bucket.observed ?? bucket.extracted)
     const told = half ? tables(half) : null
     if (told !== 'explained') {
       for (const d of detectMissingDivergences(graph, bucket, use)) all.push(told === 'unsure' ? cannotTellWhoNames(d) : d)
     }
+  }
+  // By its own source: two functions of a file can call one thing, and only one of them fail.
+  const buckets = bucketEdges(graph)
+  for (const bucket of buckets.values()) {
     for (const d of detectObservedFailingEdge(graph, bucket)) all.push(d)
   }
 

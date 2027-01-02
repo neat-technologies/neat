@@ -1,4 +1,5 @@
 import { ENV_UNKNOWN } from '@neat.is/types'
+import { PoliciesUnreadableError, readPolicySource, readPolicyText } from './policy-text.js'
 import { runtimeEnvironments } from './runtime-env.js'
 import { staticView, viewForEnvironment } from './runtime-view.js'
 import { promises as fs } from 'node:fs'
@@ -934,13 +935,9 @@ function matchPolicyToNode(
 // throw with the Zod error so the daemon surfaces malformed files loudly
 // instead of silently dropping rules.
 export async function loadPolicyFile(policyPath: string): Promise<Policy[]> {
-  let raw: string
-  try {
-    raw = await fs.readFile(policyPath, 'utf8')
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw err
-  }
+  // A valid neat.json beside it holds the policies instead (ADR-333, policy-text.ts).
+  const raw = await readPolicyText(policyPath)
+  if (raw === null) return []
   const json = JSON.parse(raw) as unknown
   const file: PolicyFile = PolicyFileSchema.parse(json)
   return file.policies
@@ -954,6 +951,8 @@ export async function loadPolicyFile(policyPath: string): Promise<Policy[]> {
 // ref). A policy.json that fails to parse throws, as loadPolicyFile does.
 export interface PolicySources {
   policies: Policy[]
+  // Which of neat.json and policy.json was read, when both are in play (policy-text.ts).
+  notice?: string
   specs: Map<string, OpenApiSpec>
   errors: OpenApiSpecError[]
   skipped: OpenApiSpecError[]
@@ -963,8 +962,10 @@ export async function loadPolicySources(
   policyPath: string,
   root: string = path.dirname(policyPath),
 ): Promise<PolicySources> {
-  const policies = await loadPolicyFile(policyPath)
-  return { policies, ...(await loadPolicySpecs(policies, root)) }
+  const source = await readPolicySource(policyPath)
+  if (source.unreadable) throw new PoliciesUnreadableError(source.unreadable)
+  const policies = source.text === null ? [] : PolicyFileSchema.parse(JSON.parse(source.text) as unknown).policies
+  return { policies, ...(await loadPolicySpecs(policies, root)), ...(source.notice ? { notice: source.notice } : {}) }
 }
 
 // The OpenAPI specs a set of parsed policies name, each read once, from `root`

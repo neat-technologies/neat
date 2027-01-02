@@ -23,7 +23,7 @@ import {
   type ToolResponse,
 } from '../format.js'
 import { emptyWithReadiness, postJson, projectPath, withMissingNodeFallback } from './shared.js'
-import { defineTool, projectField } from './registry.js'
+import { defineTool, projectField, defineOp, isQueryOp, type QueryOpDef, type ToolDef } from './registry.js'
 
 function formatActions(actions: Array<{ action: TouchAction; count: number }>): string {
   if (actions.length === 0) return 'touched'
@@ -113,8 +113,9 @@ export async function submitSession(
   }
 }
 
-export const sessionTools = [
-  defineTool({
+const sessionDefs: Array<ToolDef | QueryOpDef> = [
+  defineOp({
+    op: 'sessions',
     name: 'get_file_sessions',
     description:
       'Which recorded agent coding sessions touched a file, and what they did to it (read, edited, wrote), most recent first. Opt-in: returns nothing unless session recording is on (NEAT_RECORD_SESSIONS). Read-only.',
@@ -142,3 +143,7 @@ export const sessionTools = [
       },
   }),
 ]
+
+export const sessionTools: ToolDef[] = sessionDefs.filter((d): d is ToolDef => !isQueryOp(d))
+// The reads `query` answers (query.ts).
+export const sessionOps: QueryOpDef[] = sessionDefs.filter(isQueryOp)

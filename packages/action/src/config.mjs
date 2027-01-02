@@ -28,7 +28,8 @@ export const NO_REGRESSION_GATE =
 export const ceilingInput = (raw) => (Number(raw) >= 1 ? Math.floor(Number(raw)) : undefined)
 export const GATE_MAX_FILES = ceilingInput(env.INPUT_GATE_MAX_FILES)
 export const GATE_MAX_SERVICES = ceilingInput(env.INPUT_GATE_MAX_SERVICES)
-export const GATE_TESTS = mapTestsResult(env.INPUT_GATE_TESTS)
+export const GATE_TESTS_RAW = env.INPUT_GATE_TESTS || ''
+export const GATE_TESTS = mapTestsResult(GATE_TESTS_RAW)
 // Merge on pass (Deniz 2026-11-29). Off by default; `auto` turns on GitHub auto-merge
 // for the PR when the gate verdict passed, and turns it off when it did not.
 export const MERGE_ON_PASS = env.INPUT_MERGE_ON_PASS === 'auto' ? 'auto' : 'off'
