@@ -70,6 +70,14 @@ export interface DbNamespaceRule {
   reason: string
 }
 
+/** How a Node package is handed SQL as text (#2684). */
+export interface SqlClient {
+  methods: string[]
+  tag?: boolean
+  /** Its statements settle a table seen in production and are never reported as unseen. */
+  confirmsOnly?: boolean
+}
+
 /** A provider domain whose subdomains are one customer's each, and the hosts its SDK derives from one. */
 export interface TenantDomain {
   insert?: string[]
@@ -88,6 +96,7 @@ export interface CompatMatrix {
   dataClients?: Record<string, string | null>
   // HTTP data client -> what identifies one of its database calls (#2645).
   dataClientCalls?: Record<string, DataClientCall | string>
+  sqlClients?: Record<string, SqlClient | string>
   // Provider SDK -> the hosts it calls (#2670).
   providerHosts?: Record<string, string[] | string>
   tenantHosts?: Record<string, TenantDomain | string>
@@ -269,6 +278,7 @@ function mergeMatrices(a: CompatMatrix, b: CompatMatrix): CompatMatrix {
     packageConflicts: [...(a.packageConflicts ?? []), ...(b.packageConflicts ?? [])],
     deprecatedApis: [...(a.deprecatedApis ?? []), ...(b.deprecatedApis ?? [])],
     flagStores: [...(a.flagStores ?? []), ...(b.flagStores ?? [])],
+    sqlClients: { ...a.sqlClients, ...b.sqlClients },
     dataClients: { ...a.dataClients, ...b.dataClients },
     dataClientCalls: { ...a.dataClientCalls, ...b.dataClientCalls },
     providerHosts: { ...a.providerHosts, ...b.providerHosts },
@@ -421,6 +431,13 @@ export function isDataApiCall(host: string, path: string | undefined): boolean {
     if (isClientDatabaseCall(c, host, path)) return true
   }
   return false
+}
+
+/** The SQL client an import specifier names, a subpath of the package included (`mysql2/promise`). */
+export function sqlClientOf(specifier: string): SqlClient | undefined {
+  const pkg = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/')
+  const client = currentMatrix().sqlClients?.[pkg]
+  return typeof client === 'object' ? client : undefined
 }
 
 /** The engine a package is a client or driver of, canonical, whatever its language. Undefined for an ORM or any other package. */

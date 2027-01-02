@@ -312,6 +312,18 @@ function reasonForCannotTell(service: string, host: string, { what, others }: Un
   return `${service} uses a ${what}, its code doesn't say where that is, and production reached ${others.length + 1}${env ? ` in ${env}` : ''}: ${[host, ...others].join(', ')}. NEAT can't tell which one the code means. A replica or a pooled address of the same one looks like a second one.`
 }
 
+// Code of the service names the table, and nothing says where the service starts, so NEAT can't tell
+// whether that code runs (§5c-1a).
+function cannotTellWhoNames(d: Divergence): Divergence {
+  if (d.type !== 'missing-extracted') return d
+  return {
+    ...d,
+    cannotTell: true,
+    reason: `Production observed ${d.source} → ${d.target} (${d.edgeType}), and there is code that names it. NEAT can't tell where the service starts, so it can't tell whether that code is what runs.`,
+    recommendation: 'Give the service a start command NEAT can read: a `start` script, a Dockerfile, a Procfile, or `app.start` in neat.json. If nothing the service runs names this table, an old deployment may still be calling it.',
+  }
+}
+
 const RECOMMENDATION_CANNOT_TELL =
   'If the addresses lead to the same one, nothing is wrong. If one of them is not expected, find what still points at it: an old deployment, or a setting left behind by a migration.'
 const RECOMMENDATION_MISSING_OBSERVED =
@@ -1543,12 +1555,14 @@ export function computeDivergences(
   // Pass 1 — bucket every edge and emit missing-observed / missing-extracted,
   // plus observed-failing (ADR-220) for a declared+observed edge whose observed
   // calls predominantly fail.
-  const sameUse = tableUse(graph)
+  const tables = tableUse(graph)
   const use = declaredUse(graph)
   for (const bucket of bucketEdges(graph, callSourceFor).values()) {
-    const half = bucket.observed ?? bucket.extracted
-    const fused = bucket.observed !== undefined && bucket.extracted !== undefined
-    if (fused || half === undefined || !sameUse(half)) for (const d of detectMissingDivergences(graph, bucket, use)) all.push(d)
+    const half = bucket.extracted && bucket.observed ? undefined : (bucket.observed ?? bucket.extracted)
+    const told = half ? tables(half) : null
+    if (told !== 'explained') {
+      for (const d of detectMissingDivergences(graph, bucket, use)) all.push(told === 'unsure' ? cannotTellWhoNames(d) : d)
+    }
   }
   // By its own source: two functions of a file can call one thing, and only one of them fail.
   const buckets = bucketEdges(graph)

@@ -574,3 +574,100 @@ export function renderNextConfig(names: readonly string[]): string {
     '',
   ].join('\n')
 }
+
+/** A traced package a Next app reaches only through a workspace package, which webpack will bundle (neat#2692). */
+export interface BundledWorkspaceDriver {
+  // The app's package name.
+  service: string
+  driver: string
+  // The workspace package that declares it.
+  via: string
+  sentence: string
+}
+
+const readJsonFile = async (file: string): Promise<Record<string, unknown> | null> => {
+  try {
+    return JSON.parse(await fs.readFile(file, 'utf8')) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+const depsOf = (pkg: Record<string, unknown> | null, fields = ['dependencies']): Record<string, string> =>
+  Object.assign({}, ...fields.map((f) => (pkg?.[f] && typeof pkg[f] === 'object' ? (pkg[f] as Record<string, string>) : {})))
+
+/**
+ * The traced packages (a database driver, a cache client) a Next app at `appDir` reaches only through a workspace
+ * package it depends on, when the app is sure to build with webpack, which keeps a package external only when it
+ * resolves from the app's own folder. Such a package is bundled into the app's server chunks, where NEAT's hooks never
+ * see its calls; `neat init --apply` adds it to the app's dependencies and keeps it external, so this says to run it
+ * again, once per package. Read from the checkout's manifests, not node_modules, so it works on a clone that was never
+ * installed. Says nothing whenever it isn't sure:
+ * - the bundler: webpack only for Next before 16 without `--turbopack`, or Next 16 and later with `--webpack`, read from
+ *   the app's `next` range and build script;
+ * - the layout: only a pnpm workspace with no hoisting settings in `.npmrc`. npm and Yarn hoist a workspace package's
+ *   dependencies to the root, where the app resolves them, and Yarn's Plug'n'Play resolves differently again.
+ * - a package the app or the workspace root already declares resolves from the app, so it isn't named.
+ */
+export async function bundledWorkspaceDrivers(
+  repoRoot: string,
+  appDir: string,
+  traced: (name: string) => boolean,
+): Promise<BundledWorkspaceDriver[]> {
+  const app = await readJsonFile(path.join(appDir, 'package.json'))
+  const appDeps = depsOf(app)
+  // Anything the app itself declares resolves from its folder, whatever the field.
+  const appDeclares = depsOf(app, ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'])
+  const nextRange = appDeclares.next
+  if (!app || !nextRange) return []
+  // A range that could install either side of Next 16 (`>=15`, `*`, `latest`) doesn't say which bundler runs: silent.
+  let major: number | undefined
+  try {
+    const spansBoth = semver.intersects(nextRange, '<16.0.0-0') && semver.intersects(nextRange, '>=16.0.0-0')
+    major = spansBoth ? undefined : semver.minVersion(nextRange)?.major
+  } catch {
+    major = undefined
+  }
+  if (major === undefined) return []
+  const build = typeof (app.scripts as Record<string, unknown> | undefined)?.build === 'string' ? String((app.scripts as Record<string, string>).build) : ''
+  const webpack = major < 16 ? !/--turbo(?:pack)?\b/.test(build) : /--webpack\b/.test(build)
+  if (!webpack) return []
+  const exists = (f: string) => fs.access(f).then(() => true, () => false)
+  const pnpm =
+    (await exists(path.join(repoRoot, 'pnpm-workspace.yaml'))) ||
+    (await import('./package-manager.js').then((m) => m.detectPackageManager(repoRoot)).then((c) => c.pm === 'pnpm', () => false))
+  if (!pnpm) return []
+  for (const dir of new Set([repoRoot, appDir])) {
+    const npmrc = await fs.readFile(path.join(dir, '.npmrc'), 'utf8').catch(() => '')
+    if (/^\s*(?:shamefully-hoist|node-linker|public-hoist-pattern|hoist-pattern)\s*=/m.test(npmrc)) return []
+  }
+  // pnpm 10 also takes these settings in pnpm-workspace.yaml.
+  const workspaceYaml = await fs.readFile(path.join(repoRoot, 'pnpm-workspace.yaml'), 'utf8').catch(() => '')
+  if (/^\s*(?:shamefullyHoist|nodeLinker|publicHoistPattern|hoistPattern)\s*:/m.test(workspaceYaml)) return []
+  const { monorepoGlobs } = await import('../sandbox/test-scope.js')
+  const { expandWorkspaceGlobs } = await import('../extract/services.js')
+  const globs = await monorepoGlobs(repoRoot).catch(() => null)
+  if (!globs) return []
+  const packages = new Map<string, Record<string, unknown>>()
+  for (const dir of await expandWorkspaceGlobs(repoRoot, globs)) {
+    const pkg = await readJsonFile(path.join(dir, 'package.json'))
+    if (pkg && typeof pkg.name === 'string') packages.set(pkg.name, pkg)
+  }
+  const rootDeps = depsOf(await readJsonFile(path.join(repoRoot, 'package.json')), ['dependencies', 'devDependencies'])
+  const service = typeof app.name === 'string' ? app.name : path.basename(appDir)
+  const out = new Map<string, BundledWorkspaceDriver>()
+  for (const [name, spec] of Object.entries(appDeps)) {
+    if (!/^(?:workspace:|file:|link:|portal:)/.test(spec)) continue
+    const pkg = packages.get(name)
+    if (!pkg) continue
+    for (const driver of Object.keys({ ...depsOf(pkg, ['peerDependencies']), ...depsOf(pkg) })) {
+      if (out.has(driver) || driver in appDeclares || driver in rootDeps || packages.has(driver) || !traced(driver)) continue
+      out.set(driver, {
+        service,
+        driver,
+        via: name,
+        sentence: `${service} reaches ${driver} through ${name}, and Next will bundle it, so its calls can't be seen: run neat init --apply again, then install and build.`,
+      })
+    }
+  }
+  return [...out.values()].sort((a, b) => a.driver.localeCompare(b.driver))
+}

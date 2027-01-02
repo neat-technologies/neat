@@ -1,5 +1,5 @@
 // SQL-statement table and column recovery (identity.md, #1641 option B). The
-// static SQL-literal extractors (extract/calls/go, dbapi-python, mysql-js) and the
+// static SQL-literal extractors (extract/calls/go, dbapi-python, raw-sql-js) and the
 // observed span parser (otel.ts) both run these on a SQL statement, so a declared
 // SQL access and an observed one land on the same infra:sql-table:<name> node and
 // the same column attributes. Pure string/regex; no imports.
