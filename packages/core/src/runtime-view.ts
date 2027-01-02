@@ -1,6 +1,6 @@
 import { Provenance, type GraphEdge } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
-import { edgeEnv, isRuntimeEdge } from './runtime-env.js'
+import { isRuntimeEdge, outsideEnv } from './runtime-env.js'
 
 // In-memory views of one graph for a query that is evaluated per environment
 // (ADR-280 decision 7). A view is a copy; the live graph is never written. They
@@ -19,7 +19,7 @@ function dropping(graph: NeatGraph, drop: (e: GraphEdge) => boolean): NeatGraph 
 
 /** The graph with every other environment's runtime edges left out. */
 export function viewForEnvironment(graph: NeatGraph, env: string): NeatGraph {
-  return dropping(graph, (e) => isRuntimeEdge(e) && edgeEnv(e) !== env)
+  return dropping(graph, outsideEnv(graph, env))
 }
 
 /** The graph with no runtime edges at all: what static structure alone says. */

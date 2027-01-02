@@ -310,7 +310,8 @@ describe('the evidence read counts without copying', () => {
     const res = await app.inject({ method: 'GET', url: '/graph/evidence' })
     expect(res.json()).toMatchObject({ env: 'production', productionEdges: 2, otherEnvEdges: 2 })
     expect(copy).not.toHaveBeenCalled()
-    await app.inject({ method: 'GET', url: `/graph/blast-radius/${encodeURIComponent(ORDERS)}` })
+    // Production's graph, kept between reads. What it left out is found without another copy.
+    for (let i = 0; i < 2; i++) await app.inject({ method: 'GET', url: `/graph/blast-radius/${encodeURIComponent(ORDERS)}` })
     expect(copy).toHaveBeenCalledTimes(1)
   })
 })
