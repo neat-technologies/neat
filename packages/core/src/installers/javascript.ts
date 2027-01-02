@@ -1964,28 +1964,50 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
 
 const GENERATED_BY_NEAT = /^\s*(?:\/\/|#)\s*(?:Generated|Added) by `neat init/
 
-// Whether the app's own source loads @prisma/instrumentation: a file outside node_modules and build output that names
-// it in a require or an import, other than a file NEAT generated. At most 2000 files.
-async function appLoadsPrismaInstrumentation(serviceDir: string): Promise<boolean> {
+// Whether the app may load @prisma/instrumentation itself: 'yes' when a package script `--require`s or imports it, or a
+// source file outside node_modules and build output names it anywhere (a require, an import, a dynamic load, a
+// string), other than a file NEAT generated; 'unknown' when the search couldn't read every file (more than 5000 source
+// files, or a folder it couldn't list); 'no' only when it read them all and none does (#2752 review). Only 'no' lets
+// NEAT remove a package.
+const PRISMA_SCAN_LIMIT = 5000
+async function appMayLoadPrismaInstrumentation(serviceDir: string, pkg: PackageJsonShape): Promise<'yes' | 'no' | 'unknown'> {
+  const NAME = /@prisma\/instrumentation/
+  for (const script of Object.values((pkg as { scripts?: Record<string, unknown> }).scripts ?? {})) {
+    if (typeof script === 'string' && NAME.test(script)) return 'yes'
+  }
   const SKIP = new Set(['node_modules', '.next', 'dist', 'build', 'out', '.git', '.neat', 'neat-out', 'coverage', '.turbo'])
-  const NAMES = /(?:require\(|from\s+|import\(|import\s+)\s*['"]@prisma\/instrumentation['"]/
-  let budget = 2000
+  let budget = PRISMA_SCAN_LIMIT
+  let complete = true
   const walk = async (dir: string): Promise<boolean> => {
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+    let entries: Array<import('node:fs').Dirent>
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true })
+    } catch {
+      complete = false
+      return false
+    }
     for (const e of entries) {
-      if (budget <= 0) return false
       const at = path.join(dir, e.name)
       if (e.isDirectory()) {
         if (!SKIP.has(e.name) && (await walk(at))) return true
       } else if (e.isFile() && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(e.name)) {
+        if (budget <= 0) {
+          complete = false
+          return false
+        }
         budget--
-        const text = await fs.readFile(at, 'utf8').catch(() => '')
-        if (NAMES.test(text) && !GENERATED_BY_NEAT.test(text)) return true
+        const text = await fs.readFile(at, 'utf8').catch(() => null)
+        if (text === null) {
+          complete = false
+          continue
+        }
+        if (NAME.test(text) && !GENERATED_BY_NEAT.test(text)) return true
       }
     }
     return false
   }
-  return walk(serviceDir)
+  if (await walk(serviceDir)) return 'yes'
+  return complete ? 'no' : 'unknown'
 }
 
 // Whether NEAT registered @prisma/instrumentation for this app on an earlier run: .env.neat, or a .neat/services.json
@@ -2022,11 +2044,21 @@ async function prismaInstrumentationRepair(
   const envLine = (await readFileMaybe(envNeat))?.includes('@prisma/instrumentation#')
     ? ` ${envNeat} still names it in NEAT_OTEL_INSTRUMENTATIONS and is never rewritten; delete that entry if you load that file.`
     : ''
-  if (await appLoadsPrismaInstrumentation(serviceDir)) {
+  const loads = await appMayLoadPrismaInstrumentation(serviceDir, pkg)
+  if (loads === 'yes') {
     return {
       edits: [],
       warnings: [
         `${serviceDir} loads @prisma/instrumentation itself, so NEAT leaves it as it is and doesn't register it with NEAT's tracing: on this Prisma release it doesn't work with NEAT's OpenTelemetry (#2752).${envLine}`,
+      ],
+    }
+  }
+  if (loads === 'unknown') {
+    if (!(await neatRegisteredPrisma(serviceDir))) return none
+    return {
+      edits: [],
+      warnings: [
+        `NEAT couldn't read every file in ${serviceDir} to tell whether the app loads @prisma/instrumentation itself, so it left the package as it is and no longer registers it with NEAT's tracing (#2752). If only an earlier \`neat init\` added it, remove it from package.json: on this Prisma release it stops the app once tracing is on.${envLine}`,
       ],
     }
   }

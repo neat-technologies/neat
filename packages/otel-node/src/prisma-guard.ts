@@ -75,9 +75,14 @@ function guardHelper(helper: TracingHelper, state: PrismaGuardState, warn: (mess
   const turnOff = (err: unknown) => {
     if (state.off) return
     state.off = true
-    warn(
-      `[neat] Prisma's tracing failed (${String((err as Error)?.message ?? err)}), so NEAT turned it off: the app runs on, and its Prisma queries won't be traced. (#2752)`,
-    )
+    // The error's class only: its text can carry a query's values.
+    const e = err as { name?: unknown; constructor?: { name?: unknown } } | null
+    const kind = typeof e?.name === 'string' && e.name ? e.name : typeof e?.constructor?.name === 'string' ? e.constructor.name : typeof err
+    warn(`[neat] Prisma's tracing failed (${kind}), so NEAT turned it off: the app runs on, and its Prisma queries won't be traced. (#2752)`)
+  }
+  // A promise a tracing-only call hands back: its rejection turns tracing off and goes nowhere else.
+  const swallow = (value: unknown): void => {
+    if (isThenable(value)) (value as Promise<unknown>).then(undefined, (err) => turnOff(err))
   }
   const guarded: TracingHelper = {
     [GUARDED]: true,
@@ -102,7 +107,7 @@ function guardHelper(helper: TracingHelper, state: PrismaGuardState, warn: (mess
     createEngineSpan(...args: unknown[]) {
       if (state.off) return
       try {
-        helper.createEngineSpan?.(...args)
+        swallow(helper.createEngineSpan?.(...args))
       } catch (err) {
         turnOff(err)
       }
@@ -110,7 +115,7 @@ function guardHelper(helper: TracingHelper, state: PrismaGuardState, warn: (mess
     dispatchEngineSpans(...args: unknown[]) {
       if (state.off) return
       try {
-        helper.dispatchEngineSpans?.(...args)
+        swallow(helper.dispatchEngineSpans?.(...args))
       } catch (err) {
         turnOff(err)
       }
@@ -134,6 +139,11 @@ function guardHelper(helper: TracingHelper, state: PrismaGuardState, warn: (mess
       // Prisma hands the callback the span it opened for this step; only the operation span is marked (#2753).
       const marks = operationName(options) === 'operation'
       const inner = (...args: unknown[]) => {
+        // The app's query runs once, whatever the helper does: a second call hands back the first outcome.
+        if (called) {
+          if (outcome && 'error' in outcome) throw outcome.error
+          return outcome ? outcome.value : undefined
+        }
         called = true
         try {
           let value = callback(...args)
@@ -168,6 +178,25 @@ function guardHelper(helper: TracingHelper, state: PrismaGuardState, warn: (mess
         turnOff(err)
         if (outcome && 'error' in outcome) throw outcome.error
         return outcome ? outcome.value : undefined
+      }
+      if (!called && isThenable(result)) {
+        // The helper handed back a promise before running the query. If it rejects and the query still hasn't run, the
+        // query runs once, untraced; if the query ran meanwhile, the app gets its outcome.
+        return (result as Promise<unknown>).then(
+          (value) => value,
+          (err) => {
+            if (!called) {
+              turnOff(err)
+              return callback()
+            }
+            if (outcome && 'error' in outcome) {
+              if (outcome.error !== err) turnOff(err)
+              throw outcome.error
+            }
+            turnOff(err)
+            return outcome?.value
+          },
+        )
       }
       if (!called || !outcome || !isThenable(result)) return result
       if ('error' in outcome) return result

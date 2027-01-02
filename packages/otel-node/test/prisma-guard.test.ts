@@ -37,7 +37,9 @@ describe("Prisma's tracing never stops the app (#2752)", () => {
     expect(helper.isEnabled!()).toBe(false)
     expect(helper.getTraceParent!()).toBe('00-10-10-00')
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toContain("Prisma's tracing failed (parentTracer.getSpanLimits is not a function)")
+    // The class only: an error's text can carry a query's values.
+    expect(warnings[0]).toContain("Prisma's tracing failed (TypeError)")
+    expect(warnings[0]).not.toContain('getSpanLimits')
     expect(warnings[0]).toContain("the app runs on, and its Prisma queries won't be traced")
   })
 
@@ -190,6 +192,51 @@ describe("Prisma's tracing never stops the app (#2752)", () => {
       const inner = recordingSpan()
       await expect(helperWith(inner).runInChildSpan({ name: 'serialize' }, async () => { throw new Error('x') })).rejects.toThrow('x')
       expect(inner.status).toBeUndefined()
+    })
+  })
+
+  describe('hardening (#2770 review)', () => {
+    function guardedWith(helperImpl: Record<string, unknown>) {
+      const scope: Record<string, unknown> = {}
+      const warnings: string[] = []
+      const inst = fakeInstrumentation(scope, { isEnabled: () => true, ...helperImpl })
+      guardPrismaInstrumentation(inst, (m) => warnings.push(m), scope)
+      inst.enable()
+      return { helper: (scope.PRISMA_INSTRUMENTATION as { helper: Record<string, (...a: unknown[]) => unknown> }).helper, warnings }
+    }
+
+    it('runs the query once even when the helper calls it twice', async () => {
+      let runs = 0
+      const { helper } = guardedWith({ runInChildSpan: async (_o: unknown, cb: () => Promise<unknown>) => { await cb(); return cb() } })
+      await expect(helper.runInChildSpan!({}, async () => ++runs)).resolves.toBe(1)
+      expect(runs).toBe(1)
+    })
+
+    it('a rejected promise from an engine-span call goes nowhere but the switch-off', async () => {
+      const unhandled: unknown[] = []
+      const onUnhandled = (e: unknown) => unhandled.push(e)
+      process.on('unhandledRejection', onUnhandled)
+      try {
+        const { helper, warnings } = guardedWith({
+          createEngineSpan: () => Promise.reject(new TypeError('engine')),
+          dispatchEngineSpans: () => Promise.reject(new TypeError('engine')),
+        })
+        expect(() => helper.createEngineSpan!({})).not.toThrow()
+        expect(() => helper.dispatchEngineSpans!([])).not.toThrow()
+        await new Promise((r) => setTimeout(r, 20))
+        expect(unhandled).toEqual([])
+        expect(warnings).toHaveLength(1)
+      } finally {
+        process.off('unhandledRejection', onUnhandled)
+      }
+    })
+
+    it('a helper promise that rejects before the query ran: the query runs once, untraced', async () => {
+      let runs = 0
+      const { helper, warnings } = guardedWith({ runInChildSpan: () => Promise.reject(new TypeError('setup')) })
+      await expect(helper.runInChildSpan!({}, async () => ++runs)).resolves.toBe(1)
+      expect(runs).toBe(1)
+      expect(warnings).toHaveLength(1)
     })
   })
 

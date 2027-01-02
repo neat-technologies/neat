@@ -324,6 +324,26 @@ describe('Prisma tracing preview flag', () => {
       expect(JSON.parse(next)).toEqual({ '.': { name: 'svc' }, other: { name: 'x' } })
     })
 
+    it("keeps the package when it can't read every file, even with the app's own import past the limit (#2770 review)", async () => {
+      const dir = await changed({ registered: true, appLoadsIt: false })
+      await fs.mkdir(path.join(dir, 'a-many'), { recursive: true })
+      await Promise.all(Array.from({ length: 5001 }, (_, i) => fs.writeFile(path.join(dir, 'a-many', `f${i}.js`), 'module.exports = 1\n')))
+      await fs.mkdir(path.join(dir, 'z-late'), { recursive: true })
+      await fs.writeFile(path.join(dir, 'z-late', 'tracing.js'), "module.exports = require('@prisma/instrumentation')\n")
+      const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+      expect(plan.dependencyEdits.some((d) => d.name === '@prisma/instrumentation')).toBe(false)
+      expect((plan.warnings ?? []).join('\n')).toMatch(/couldn't read every file .* so it left the package as it is|loads @prisma\/instrumentation itself/)
+    }, 60000)
+
+    it('counts a package script that requires it as the app loading it', async () => {
+      const dir = await changed({ registered: true, appLoadsIt: false })
+      const pkg = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'))
+      pkg.scripts = { start: 'node --require @prisma/instrumentation/register index.js' }
+      await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2))
+      const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+      expect(plan.dependencyEdits.some((d) => d.name === '@prisma/instrumentation' && d.kind === 'remove')).toBe(false)
+    })
+
     it('leaves a package NEAT never registered alone', async () => {
       const dir = await changed({ registered: false, appLoadsIt: false })
       const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
