@@ -27,6 +27,42 @@ interface TracingHelper {
 
 const GUARDED = Symbol.for('neat.prisma-guard')
 
+// #2753: Prisma's instrumentation ends a query's span the same way whether the query succeeded or failed, so a query
+// that fails and is caught by the app leaves no error in the trace. The operation span (prisma:client:operation, one
+// per model or raw call) gets the failure here, before Prisma ends it: an error status, `error.type`, and an
+// exception event, each carrying only the error's class and Prisma's code (P2010, P2021). Never the message, which
+// can hold the query's values.
+interface SpanLike {
+  setStatus?: (status: { code: number; message?: string }) => unknown
+  setAttribute?: (key: string, value: unknown) => unknown
+  addEvent?: (name: string, attributes?: Record<string, unknown>) => unknown
+  isRecording?: () => boolean
+}
+
+const SPAN_STATUS_ERROR = 2
+
+function operationName(options: unknown): string | undefined {
+  const name = typeof options === 'string' ? options : (options as { name?: unknown } | null)?.name
+  return typeof name === 'string' ? name : undefined
+}
+
+function markFailed(span: unknown, error: unknown): void {
+  const s = span as SpanLike | undefined
+  if (!s || typeof s.setStatus !== 'function') return
+  try {
+    if (typeof s.isRecording === 'function' && !s.isRecording()) return
+    const e = error as { name?: unknown; code?: unknown; constructor?: { name?: unknown } } | null
+    const kind = typeof e?.name === 'string' && e.name ? e.name : typeof e?.constructor?.name === 'string' ? e.constructor.name : 'Error'
+    const code = typeof e?.code === 'string' && /^P\d{4}$/.test(e.code) ? e.code : undefined
+    const label = code ? `${kind} ${code}` : kind
+    s.setStatus({ code: SPAN_STATUS_ERROR, message: label })
+    s.setAttribute?.('error.type', code ?? kind)
+    s.addEvent?.('exception', { 'exception.type': kind, 'exception.message': label })
+  } catch {
+    // Marking is best effort; it never changes what the app gets.
+  }
+}
+
 export interface PrismaGuardState {
   off: boolean
 }
@@ -95,13 +131,26 @@ function guardHelper(helper: TracingHelper, state: PrismaGuardState, warn: (mess
       if (state.off || !helper.runInChildSpan) return callback()
       let called = false
       let outcome: { value: unknown } | { error: unknown } | undefined
+      // Prisma hands the callback the span it opened for this step; only the operation span is marked (#2753).
+      const marks = operationName(options) === 'operation'
       const inner = (...args: unknown[]) => {
         called = true
         try {
-          const value = callback(...args)
+          let value = callback(...args)
+          if (marks && isThenable(value)) {
+            const span = args[0]
+            value = (value as Promise<unknown>).then(
+              (v) => v,
+              (error) => {
+                markFailed(span, error)
+                throw error
+              },
+            )
+          }
           outcome = { value }
           return value
         } catch (error) {
+          if (marks) markFailed(args[0], error)
           outcome = { error }
           throw error
         }

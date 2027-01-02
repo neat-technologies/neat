@@ -140,6 +140,59 @@ describe("Prisma's tracing never stops the app (#2752)", () => {
     })
   })
 
+  describe('a failed query leaves an error on its operation span (#2753)', () => {
+    function recordingSpan() {
+      const span = {
+        status: undefined as { code: number; message?: string } | undefined,
+        attrs: {} as Record<string, unknown>,
+        events: [] as Array<{ name: string; attributes?: Record<string, unknown> }>,
+        setStatus(st: { code: number; message?: string }) { this.status = st },
+        setAttribute(k: string, v: unknown) { this.attrs[k] = v },
+        addEvent(name: string, attributes?: Record<string, unknown>) { this.events.push({ name, attributes }) },
+        isRecording: () => true,
+      }
+      return span
+    }
+    function helperWith(span: ReturnType<typeof recordingSpan>) {
+      const scope: Record<string, unknown> = {}
+      const inst = fakeInstrumentation(scope, {
+        isEnabled: () => true,
+        // As Prisma's helper does: the callback gets the span, and the span ends once the result settles.
+        runInChildSpan: (_o: unknown, cb: (s: unknown) => unknown) => {
+          const r = cb(span)
+          return r && typeof (r as Promise<unknown>).then === 'function' ? (r as Promise<unknown>).finally(() => {}) : r
+        },
+      })
+      guardPrismaInstrumentation(inst, () => {}, scope)
+      inst.enable()
+      return (scope.PRISMA_INSTRUMENTATION as { helper: { runInChildSpan: (o: unknown, cb: (s: unknown) => unknown) => unknown } }).helper
+    }
+    class PrismaClientKnownRequestError extends Error {
+      code: string
+      constructor(message: string, code: string) { super(message); this.name = 'PrismaClientKnownRequestError'; this.code = code }
+    }
+
+    it('marks the operation span with the error class and code, never the message', async () => {
+      const span = recordingSpan()
+      const helper = helperWith(span)
+      const failure = new PrismaClientKnownRequestError("Raw query failed. Code: `1`. Message: `no such table: secret_customers`", 'P2010')
+      await expect(helper.runInChildSpan({ name: 'operation' }, async () => { throw failure })).rejects.toBe(failure)
+      expect(span.status).toEqual({ code: 2, message: 'PrismaClientKnownRequestError P2010' })
+      expect(span.attrs['error.type']).toBe('P2010')
+      expect(span.events).toEqual([{ name: 'exception', attributes: { 'exception.type': 'PrismaClientKnownRequestError', 'exception.message': 'PrismaClientKnownRequestError P2010' } }])
+      expect(JSON.stringify(span)).not.toContain('secret_customers')
+    })
+
+    it('leaves a successful query and a failing inner step unmarked', async () => {
+      const ok = recordingSpan()
+      await expect(helperWith(ok).runInChildSpan({ name: 'operation' }, async () => 'rows')).resolves.toBe('rows')
+      expect(ok.status).toBeUndefined()
+      const inner = recordingSpan()
+      await expect(helperWith(inner).runInChildSpan({ name: 'serialize' }, async () => { throw new Error('x') })).rejects.toThrow('x')
+      expect(inner.status).toBeUndefined()
+    })
+  })
+
   it('guards the versioned key later releases use, and passes through what it does not know', () => {
     const scope: Record<string, unknown> = {}
     const extra = () => 'kept'
