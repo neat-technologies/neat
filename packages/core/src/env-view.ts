@@ -30,20 +30,23 @@ export function countOtherEnvEdges(graph: NeatGraph, env: string, scope?: Readon
 
 const isUnlabelled = (e: GraphEdge): boolean => isRuntimeEdgeIn(e, ENV_UNKNOWN) && !isObservedStructure(e)
 
-const wider = new WeakMap<NeatGraph, { mutation: number; env: string; view: NeatGraph }>()
-
-/** `env`'s graph with the links that name no environment kept in: what an answer may have left out. The last one is kept, as `envView`'s are. */
-export function withUnlabelled(graph: NeatGraph, env: string): NeatGraph {
-  const mutation = mutationCount(graph)
-  const hit = wider.get(graph)
-  if (hit && hit.mutation === mutation && hit.env === env) return hit.view
-  const view = graph.copy() as NeatGraph
-  const outside = outsideEnv(graph, env)
-  graph.forEachEdge((key, attrs) => {
-    if (outside(attrs as GraphEdge) && !isUnlabelled(attrs as GraphEdge)) view.dropEdge(key)
-  })
-  wider.set(graph, { mutation, env, view })
-  return view
+/**
+ * What `ask` finds in `view`, `graph` narrowed to one environment, with the links that name no environment in
+ * it: what an answer may have left out. They go into the view for this one question and out again, so nothing
+ * is copied or kept. `ask` has to answer before it returns.
+ */
+export function withUnlabelled<T>(graph: NeatGraph, view: NeatGraph, ask: (graph: NeatGraph) => T): T {
+  const added: string[] = []
+  try {
+    graph.forEachEdge((key, attrs, source, target) => {
+      if (!isUnlabelled(attrs as GraphEdge) || view.hasEdge(key)) return
+      view.addEdgeWithKey(key, source, target, attrs)
+      added.push(key)
+    })
+    return ask(view)
+  } finally {
+    for (const key of added) view.dropEdge(key)
+  }
 }
 
 /** The graph narrowed to `env`. Pure: `graph` is read, never written. */

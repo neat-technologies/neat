@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { MultiDirectedGraph } from 'graphology'
 import { EdgeType, NodeType, type EdgeTypeValue, type GraphEdge, type GraphNode } from '@neat.is/types'
 import { buildApi } from '../src/api.js'
+import { envView } from '../src/env-view.js'
 import type { NeatGraph } from '../src/graph.js'
 import { upsertObservedEdge } from '../src/ingest/edges.js'
+import { notCounted } from '../src/not-counted.js'
 
 // An answer for one environment says what it left out because nothing names its environment (env-dimension.md §7).
 
@@ -55,6 +57,16 @@ describe('what an answer could not count', () => {
     expect((await said(graph(), '/graph/divergences')).notCounted).toMatch(/^5 parts aren't counted here/)
     expect((await said(graph(), '/graph/divergences?node=service:mail')).notCounted).toBe(one)
     expect((await said(graph(), '/graph/divergences?node=service:web')).notCounted).toBeUndefined()
+  })
+
+  it('leaves the graph and the kept view as they were, also when the question fails', () => {
+    const live = graph()
+    const { graph: view } = envView(live, 'production')
+    const before = JSON.stringify([live.export(), view.export()])
+    expect(notCounted(live, view, (g) => g.inNeighbors('service:orders'))).toBe(one)
+    expect(() => notCounted(live, view, (g) => { if (g.hasNode('service:cron') && g.outDegree('service:cron') > 0) throw new Error('failed'); return [] })).toThrow('failed')
+    expect(JSON.stringify([live.export(), view.export()])).toBe(before)
+    expect(envView(live, 'production').graph).toBe(view)
   })
 
   it('is not said when the answer already counts the part', async () => {

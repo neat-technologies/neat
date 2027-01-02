@@ -612,7 +612,7 @@ function withRef<T extends object>(
 
 /** What the answer to `ask` left out because nothing names its environment. */
 function leftOutOf(read: ReadTarget, ask: (graph: NeatGraph) => Iterable<string>): string | undefined {
-  return read.env !== undefined && read.unlabelled ? notCounted(read.whole, read.graph, read.env, ask) : undefined
+  return read.env !== undefined && read.unlabelled ? notCounted(read.whole, read.graph, ask) : undefined
 }
 
 const reachedFrom = (graph: NeatGraph, nodeId: string, depth?: number): string[] => getBlastRadius(graph, nodeId, depth).affectedNodes.map((n) => n.nodeId)

@@ -30,10 +30,10 @@ function say(whole: NeatGraph, ids: ReadonlySet<string>): string | undefined {
   return `${what} ${one ? "isn't" : "aren't"} counted here, because ${why}`
 }
 
-/** What `ask` would also have found in `env`'s graph with the links that name no environment in it. */
-export function notCounted(whole: NeatGraph, narrowed: NeatGraph, env: string, ask: (graph: NeatGraph) => Iterable<string>): string | undefined {
+/** What `ask` would also have found in `narrowed`, an environment's view of `whole`, with the links that name no environment in it. */
+export function notCounted(whole: NeatGraph, narrowed: NeatGraph, ask: (graph: NeatGraph) => Iterable<string>): string | undefined {
   const counted = new Set(ask(narrowed))
-  return say(whole, new Set([...ask(withUnlabelled(whole, env))].filter((id) => !counted.has(id))))
+  return say(whole, new Set(withUnlabelled(whole, narrowed, (g) => [...ask(g)]).filter((id) => !counted.has(id))))
 }
 
 /** The parts of the whole graph, or of `node`'s own links, that only links naming no environment reach. */
