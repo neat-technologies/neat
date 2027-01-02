@@ -1,0 +1,108 @@
+name: Driver matrix
+
+# Which database drivers NEAT traces when a Next.js app reaches them only through a shared workspace package
+# (neat#2692). Each job builds a generated pnpm or npm workspace with Next 15.5.4 under webpack or Turbopack,
+# with and without `neat init --apply`, and counts the database spans the running app exports.
+# packages/otel-node/test/driver-matrix/run.mjs holds the scenarios and what fails the job.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [2692-driver-matrix]
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    name: ${{ matrix.pm }}, ${{ matrix.bundler }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        pm: [pnpm, npm]
+        bundler: [webpack, turbopack]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+      # Neon's websocket proxy in front of the same Postgres, reached by its service name.
+      neon-ws:
+        image: ghcr.io/neondatabase/wsproxy:latest
+        env:
+          APPEND_PORT: 'postgres:5432'
+          ALLOW_ADDR_REGEX: '.*'
+          LOG_TRAFFIC: 'true'
+        ports: ['5433:80']
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: matrix
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -proot" --health-interval 3s --health-timeout 5s --health-retries 40
+      mongodb:
+        image: mongo:7
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'" --health-interval 3s --health-timeout 5s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - if: matrix.pm == 'pnpm'
+        run: npm install --global pnpm@10.34.11
+      - run: npm ci
+      - run: npx turbo build --filter=@neat.is/otel-node --filter=@neat.is/core
+      - name: Pack @neat.is/otel-node
+        run: |
+          mkdir -p "$RUNNER_TEMP/packed"
+          npm pack --pack-destination "$RUNNER_TEMP/packed" -w packages/otel-node
+          ls -l "$RUNNER_TEMP/packed"
+      - name: Run the matrix
+        env:
+          PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+          NEON_WS_PORT: '5433'
+          MYSQL_URL: mysql://root:root@127.0.0.1:3306/matrix
+          MONGO_URL: mongodb://127.0.0.1:27017
+          REDIS_URL: redis://127.0.0.1:6379
+        run: |
+          node packages/otel-node/test/driver-matrix/run.mjs --pm '${{ matrix.pm }}' --bundler '${{ matrix.bundler }}' \
+            --tarball "$(ls "$RUNNER_TEMP"/packed/neat.is-otel-node-*.tgz)" --cli packages/core/dist/cli.cjs \
+            --out "$RUNNER_TEMP/driver-matrix"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: driver-matrix-${{ matrix.pm }}-${{ matrix.bundler }}
+          path: ${{ runner.temp }}/driver-matrix
+          retention-days: 14
+
+  summary:
+    name: One table
+    needs: matrix
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: driver-matrix-*
+          path: ${{ runner.temp }}/all
+      - run: node packages/otel-node/test/driver-matrix/run.mjs --summarize "$RUNNER_TEMP/all"
