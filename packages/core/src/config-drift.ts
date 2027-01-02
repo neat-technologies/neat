@@ -17,6 +17,7 @@
 // node kind and generic configuration semantics, never on a provider, framework,
 // language or service name (the ADR-158 §6 scan covers this file).
 
+import { plainHost } from './identity/host.js'
 import type {
   ConfigEvidence,
   ConfigMismatchDivergence,
@@ -456,7 +457,8 @@ function parseAddress(value: string): { host?: string; port?: number } | null {
       const u = new URL(v)
       if (u.port === '') return null
       const port = Number(u.port)
-      return isPort(port) ? { host: u.hostname, port } : null
+      const host = plainHost(u.hostname)
+      return isPort(port) && host ? { host, port } : null
     } catch {
       return null
     }

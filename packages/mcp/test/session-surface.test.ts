@@ -49,6 +49,27 @@ describe('lean session switches', () => {
     }
   })
 
+  it('over HTTP the extend family is on only when the value is all or names extend', () => {
+    const ext = TOOL_GROUPS.extend
+    const on = (env: Record<string, string>) => ext.every((t) => !hiddenTools(env, { remote: true }).has(t))
+    const off = (env: Record<string, string>) => ext.every((t) => hiddenTools(env, { remote: true }).has(t))
+    expect(off({})).toBe(true)
+    expect(off({ NEAT_MCP_TOOLS: 'navigaton' })).toBe(true)
+    expect(off({ NEAT_MCP_TOOLS: 'investigation,ops' })).toBe(true)
+    expect(off({ NEAT_MCP_TOOLS: 'core' })).toBe(true)
+    expect(on({ NEAT_MCP_TOOLS: 'all' })).toBe(true)
+    expect(on({ NEAT_MCP_TOOLS: 'core,extend' })).toBe(true)
+    expect(on({ NEAT_MCP_TOOLS: 'investigation, extend' })).toBe(true)
+    // `legacy` is taken out first: alone it reads as unset, beside `all` or `extend` it changes nothing.
+    expect(off({ NEAT_MCP_TOOLS: 'legacy' })).toBe(true)
+    expect(on({ NEAT_MCP_TOOLS: 'all,legacy' })).toBe(true)
+    expect(on({ NEAT_MCP_TOOLS: 'legacy, all' })).toBe(true)
+    expect(on({ NEAT_MCP_TOOLS: 'core,extend,legacy' })).toBe(true)
+    expect(off({ NEAT_MCP_TOOLS: 'core,legacy' })).toBe(true)
+    // Locally nothing changes: an unknown value still falls back to the default set, extend included.
+    expect(ext.every((t) => !hiddenTools({ NEAT_MCP_TOOLS: 'navigaton' }).has(t))).toBe(true)
+  })
+
   it('the session-start lead is on by default; 0 or false turns it off', () => {
     expect(sessionLeadEnabled({})).toBe(true)
     expect(sessionLeadEnabled({ NEAT_SESSION_LEAD: '1' })).toBe(true)

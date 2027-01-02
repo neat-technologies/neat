@@ -163,7 +163,7 @@ Six surgical instrumentation tools. Three read-only, three operative (file-scope
 | `GET /extend/list-uninstrumented` | Libraries needing instrumentation beyond the bundle (first-party, third-party, gap), read from each known service's `package.json` (ServiceNode `repoPath`) and the project root's; a library from a service's manifest carries `service`. 404 naming where it looked when no `package.json` exists at the root or in any service directory (#1972) | `{ libraries: LibraryCoverageResult[] }` |
 | `GET /extend/lookup?library=X&version=Y` | Registry entry for a specific library | `LibraryCoverageResult` or 404 |
 | `GET /extend/describe` | Current OTel hook state: hook files, .env.neat, installed OTel deps, read from the same manifests as `/extend/list-uninstrumented`, with `byService` for each service that has its own `package.json`. Same 404 when there is none (#1972) | `ProjectInstrumentationState` |
-| `POST /extend/apply` | Install instrumentation pkg + splice registration into hook file; body `{ library, instrumentation_package, version, registration_snippet }` | `ExtensionApplyResult` |
+| `POST /extend/apply` | Install the instrumentation NEAT's registry lists for `library` and splice its registration into the hook file. Body `{ library }`; any of `instrumentation_package`, `version`, `registration_snippet` sent must equal the registry's, else `422`. A library the project doesn't declare, or the registry has no package for, is `422`. Installs only that package, at the registry's exact version, with install scripts off, in the member that declares the library. `409` when the project's packages aren't installed yet; `502` when the install fails, with every file NEAT touched put back | `ExtensionApplyResult` |
 | `POST /extend/dry-run` | Preview what apply would do; same body as apply | `ExtensionDiff` |
 | `POST /extend/rollback` | Undo last apply for a library; body `{ library }` | `{ undone: boolean, message: string }` |
 
@@ -182,6 +182,10 @@ An `extraction-complete` frame on `/events` carries `{ project, fileCount, nodes
 `GET /incident-triggers`: incident-only stream for the hosted Sniper bridge, also available on the legacy `/projects/:project/incident-triggers` mount. It requires a dedicated stream bearer distinct from the general daemon bearer, carries bounded source-free `IncidentEventPayload` fields, and attests stream scope, resolved project, and replay completeness only when the durable incident ledger is enabled. It never carries the other `/events` types; see [`incident-trigger-stream.md`](./incident-trigger-stream.md).
 
 `GET /finding-triggers`: finding-only stream beside the incident one (ADR-279), also available on the `/projects/:project/finding-triggers` mount. It requires the same dedicated stream bearer and the same durability assertion, replays `findings.ndjson` after the exact `Last-Event-ID`, and carries `event: finding` frames with `id: <findingId>:<sha>` and the source-free ledger row as data, under `X-NEAT-Event-Scope: finding-only-v1`. It never carries an incident or any other `/events` type; see [`finding-triggers.md`](./finding-triggers.md).
+
+## Checking the token before the body
+
+Every route checks its caller before it reads, unzips or parses the body, so a request without the token is `401` whatever it carries: a body over the route's limit or one that isn't JSON is told apart only for a caller who holds the token. `mountBearerAuth` runs in `onRequest`. No route sends CORS headers ([`one-command-cli.md`](./one-command-cli.md) §3b), so a preflight gets no grant and a `401` carries none. The probes (`/health`, `/healthz`, `/readyz`, `/api/config`) are open to `GET` and `HEAD` only. A route that stands aside from the REST bearer and takes a `POST` (`/v1/traces`, `/cpu-hold`) makes its own check in `onRequest` too.
 
 ## Error responses
 
