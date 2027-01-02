@@ -73,7 +73,7 @@ export interface SpanIngest {
   isError: boolean
   durationMs: number | undefined
   errorDetail: ReturnType<typeof edgeErrorDetailFromSpan>
-  callSiteEvidence: { file: string; line?: number } | undefined
+  callSiteEvidence: { file: string; line?: number; approximate?: true; reason?: string } | undefined
   // The OBSERVED origin: the call-site FileNode when there is one, the service otherwise.
   observedSource: () => string
   mintsFromCallerSide: boolean
