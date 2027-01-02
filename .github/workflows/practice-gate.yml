@@ -80,7 +80,8 @@ jobs:
       fail-fast: false
       matrix:
         app: [toolshed]
-        step: [truth, good, broken, removed]
+        # `production` only on a pull request: the comparison is switched off, so it never holds a release.
+        step: ${{ fromJSON(github.event_name == 'pull_request' && '["truth","good","broken","removed","production"]' || '["truth","good","broken","removed"]') }}
     services:
       postgres:
         image: postgres:17-alpine

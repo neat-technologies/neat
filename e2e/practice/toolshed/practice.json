@@ -17,6 +17,11 @@
     "changes": {
       "broken": { "breaks": "lend a tool", "says": "500" },
       "removed": { "breaks": "lend a tool", "says": "404", "reports": "removed by this change: POST /api/loans" }
+    },
+    "production": {
+      "change": "removed",
+      "route": { "method": "POST", "pathTemplate": "/api/loans" },
+      "others": [{ "method": "GET", "pathTemplate": "/api/health" }]
     }
   }
 }

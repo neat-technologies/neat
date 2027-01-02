@@ -10,7 +10,7 @@ npm pack --pack-destination /tmp/neat-packed -w packages/types -w packages/core 
 PRACTICE_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/practice node e2e/practice/run.mjs --packages /tmp/neat-packed
 ```
 
-It needs Docker, `psql`, pnpm and a Postgres database named `practice`, which it empties. `--step truth`, `--step good`, `--step broken` and `--step removed` run one part each. Exit 0 means every part asked for is PASS. Logs and NEAT's own answers stay in the printed directory.
+It needs Docker, `psql`, pnpm and a Postgres database named `practice`, which it empties. `--step truth`, `--step good`, `--step broken` and `--step removed` run one part each. `--step production` runs only when it is named. Exit 0 means every part asked for is PASS. Logs and NEAT's own answers stay in the printed directory.
 
 ## What it asserts
 
@@ -19,6 +19,8 @@ It needs Docker, `psql`, pnpm and a Postgres database named `practice`, which it
 | truth | the app without the change, with the good one and with each broken one installs, builds, passes its own tests, and does what `practice.json` says | the running app and `psql`. NEAT isn't installed for this |
 | good | `neat gate --sandbox` exits 0, the app started, its routes answered, every case ran and passed, and nothing required failed or is unknown | NEAT's verdict, against `practice.json` |
 | broken, removed | the gate doesn't pass, the named case fails, NEAT says it passes without the change and says what went wrong, and nothing else required failed or is unknown | the same |
+
+**Production (neat#2626), on pull requests only.** `--step production` gives NEAT the `removed` change twice, with made-up production data: once where production used the deleted route, which has to fail, and once where it didn't, which has to be mentioned and not fail. The comparison is switched off for everyone, so this step never holds a release.
 
 **FAIL** is NEAT being wrong: a false alarm, a miss, or a catch for a reason that isn't there. **NOT PROVEN** is NEAT not having answered: no verdict, a crash, a timeout, any required check `unknown`, a case that isn't in the evidence, or a package that came from npm and not from the packed build. Only PASS lets a release out. `judge.mjs` holds these rules and `judge.test.mjs` tests them.
 

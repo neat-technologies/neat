@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { judge, outcome } from './judge.mjs'
+import { judge, judgeProduction, outcome } from './judge.mjs'
 
 const spec = { cases: ['list', 'write'], breaks: 'write', says: '500' }
 const ok = (name) => ({ name, status: 'pass', detail: 'fine' })
@@ -81,4 +81,17 @@ test('a change that deletes a route has to be reported as one', () => {
   assert.equal(gone(ok('routes')), 'FAIL')
   // Removing a route on purpose is no break by itself, so the check that reports it must not fail for it.
   assert.equal(gone({ ...told, status: 'fail' }), 'FAIL')
+})
+
+test('a deleted route is a break when production used it, and a mention when it did not', () => {
+  const route = { method: 'POST', pathTemplate: '/write' }
+  const said = (status, detail) => ({ code: 1, stdout: JSON.stringify({ verdict: { passed: false, conditions: [{ name: 'recon-observed-breaks', status, detail }] }, sandbox: { 'recon-observed-breaks': { working: 1, broken: 0 } } }) })
+  const answer = (used, run) => outcome(judgeProduction(used, route, run))
+  const [broke, told] = [said('fail', 'This change removes POST /write. It was last used in production 2 hours ago.'), said('pass', 'This change also removes POST /write. NEAT saw no one use it')]
+  assert.equal(answer(true, broke), 'PASS')
+  assert.equal(answer(false, told), 'PASS')
+  assert.equal(answer(true, told), 'FAIL')
+  assert.equal(answer(false, broke), 'FAIL')
+  assert.equal(answer(true, said('unknown', 'x')), 'NOT PROVEN')
+  assert.equal(answer(true, { code: 2, stdout: '' }), 'NOT PROVEN')
 })

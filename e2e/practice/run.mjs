@@ -2,7 +2,7 @@
 // Is this build of NEAT fit to release? Runs a packed build on a practice app: it must pass a good
 // change and catch the broken ones. What each change really does is settled first, without NEAT.
 //
-//   node e2e/practice/run.mjs --packages <dir of .tgz> [--app toolshed] [--step all|truth|good|broken|removed] [--out <dir>]
+//   node e2e/practice/run.mjs --packages <dir of .tgz> [--app toolshed] [--step all|truth|good|broken|removed|production] [--out <dir>]
 //
 // Exit 0 only when every step asked for is PASS. FAIL is NEAT being wrong (or the app not doing what
 // practice.json says), NOT PROVEN is NEAT not having answered. Neither lets a release out.
@@ -12,17 +12,19 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync
 import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
-import { judge, outcome } from './judge.mjs'
+import { judge, judgeProduction, outcome } from './judge.mjs'
 
 const HERE = import.meta.dirname
 const CHANGES = ['good', 'broken', 'removed']
 const STEPS = ['truth', ...CHANGES]
+// Asked for by name only, so never part of a release: the comparison with production is switched off (neat#2626).
+const EXTRA = ['production']
 const { values: args } = parseArgs({
   options: { packages: { type: 'string' }, app: { type: 'string', default: 'toolshed' }, step: { type: 'string', default: 'all' }, out: { type: 'string' } },
 })
 const steps = args.step === 'all' ? STEPS : [args.step]
 const appDir = path.join(HERE, args.app)
-if (!steps.every((s) => STEPS.includes(s)) || !existsSync(path.join(appDir, 'practice.json'))) fail(`unknown step or app: --step ${args.step} --app ${args.app}`)
+if (!steps.every((s) => [...STEPS, ...EXTRA].includes(s)) || !existsSync(path.join(appDir, 'practice.json'))) fail(`unknown step or app: --step ${args.step} --app ${args.app}`)
 const spec = JSON.parse(readFileSync(path.join(appDir, 'practice.json'), 'utf8'))
 const OUT = path.resolve(args.out ?? mkdtempSync(path.join(os.tmpdir(), 'neat-practice-')))
 mkdirSync(OUT, { recursive: true })
@@ -135,19 +137,41 @@ function installNeat() {
   return neat
 }
 
-function change(which) {
-  const { bin, checks } = installNeat()
-  if (outcome(checks) !== 'PASS') return checks
+function gate(which, log, extra = []) {
+  const { bin } = installNeat()
   const home = mkdtempSync(path.join(os.tmpdir(), 'neat-practice-home-'))
   // A user's machine, not ours: nothing of this repository's environment reaches NEAT.
   const env = { PATH: process.env.PATH, HOME: home, NEAT_HOME: path.join(home, '.neat'), ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}) }
   const started = Date.now()
-  const ran = sh(bin, ['gate', '--base', 'main', '--head', 'change', '--sandbox', '--json'], { cwd: checkout(which), env, timeout: 40 * MINUTE })
+  const ran = sh(bin, ['gate', '--base', 'main', '--head', 'change', '--sandbox', ...extra, '--json'], { cwd: checkout(which), env, timeout: 40 * MINUTE })
   const took = Math.round((Date.now() - started) / 1000)
-  writeFileSync(path.join(OUT, `${which}-gate.json`), ran.stdout)
-  writeFileSync(path.join(OUT, `${which}-gate-stderr.txt`), ran.stderr)
+  writeFileSync(path.join(OUT, `${log}-gate.json`), ran.stdout)
+  writeFileSync(path.join(OUT, `${log}-gate-stderr.txt`), ran.stderr)
   console.log(`neat gate on the ${which} change: exit ${ran.code} after ${took}s`)
-  return [...checks, ...judge(which, { cases: spec.neat.cases, ...spec.neat.changes[which] }, ran)]
+  return ran
+}
+
+function change(which) {
+  const { checks } = installNeat()
+  if (outcome(checks) !== 'PASS') return checks
+  return [...checks, ...judge(which, { cases: spec.neat.cases, ...spec.neat.changes[which] }, gate(which, which))]
+}
+
+/** The change that deletes a route, twice: with made-up production data that uses the route, and without (production-comparison.md). */
+function production() {
+  const checks = [...installNeat().checks]
+  if (outcome(checks) !== 'PASS') return checks
+  const { change: which, route, others } = spec.neat.production
+  const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString()
+  const entry = (r) => ({ service: 'the-name-production-uses', calls: 12, lastSeenAt: ago(2), ...r })
+  for (const used of [true, false]) {
+    const log = `production-${used ? 'used' : 'unused'}`
+    const file = path.join(OUT, `${log}.json`)
+    const list = { state: 'routes', environment: 'production', readAt: ago(0), watchedSince: ago(24 * 90), lastSeenAt: ago(2), leftOut: 0, routes: [...others, ...(used ? [route] : [])].map(entry) }
+    writeFileSync(file, JSON.stringify(list, null, 2))
+    checks.push(...judgeProduction(used, route, gate(which, log, ['--production', file])))
+  }
+  return checks
 }
 
 // ---- The report.
@@ -157,7 +181,7 @@ const results = []
 for (const step of steps) {
   let checks
   try {
-    checks = step === 'truth' ? await truth() : change(step)
+    checks = step === 'truth' ? await truth() : step === 'production' ? production() : change(step)
   } catch (e) {
     checks = [{ name: 'the step ran to its end', ok: null, seen: e.message }]
   }

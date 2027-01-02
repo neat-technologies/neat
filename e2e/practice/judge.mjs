@@ -69,3 +69,23 @@ export function judge(change, spec, { code, stdout }) {
   )
   return checks
 }
+
+/**
+ * Whether NEAT compared a change that deletes `route` with production rightly: a break when production used it,
+ * and only a mention when it didn't (production-comparison.md section 3).
+ */
+export function judgeProduction(used, route, { code, stdout }) {
+  const when = used ? 'production used it' : 'production never used it'
+  const run = readRun(stdout)
+  if (!run) return [{ name: `${when}: NEAT gave a verdict`, ok: null, seen: `exit ${code}, no verdict printed` }]
+  const c = run.verdict.conditions.find((x) => x.name === 'recon-observed-breaks')
+  const seen = c ? `${c.status}: ${c.detail}` : 'not in the verdict'
+  const name = `${route.method} ${route.pathTemplate}`
+  const answered = c && c.status !== 'unknown'
+  const evidence = run.sandbox?.['recon-observed-breaks']
+  return [
+    { name: `${when}: the check ${used ? 'fails' : 'passes'}`, ok: answered ? c.status === (used ? 'fail' : 'pass') : null, seen },
+    { name: `${when}: NEAT names the route`, ok: answered ? c.detail.includes(`This change ${used ? '' : 'also '}removes ${name}.`) : null, seen },
+    { name: `${when}: a route production uses still works`, ok: answered ? evidence?.working > 0 : null, seen: `${evidence?.working ?? 0} working, ${evidence?.broken ?? 0} broken` },
+  ]
+}

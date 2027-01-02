@@ -97,6 +97,8 @@ describe('runGateCommand usage', () => {
     const base = ['--base', '/tmp', '--head', '/tmp', '--max-files', '10', '--max-services', '10']
     expect(await runGateCommand([...base, '--findings', '/tmp/findings.json'])).toBe(2)
     expect(await runGateCommand([...base, '--sandbox', '--findings', '/nonexistent/findings.json'])).toBe(2)
+    expect(await runGateCommand([...base, '--production', '/tmp/production.json'])).toBe(2)
+    expect(await runGateCommand([...base, '--sandbox', '--production', '/nonexistent/production.json'])).toBe(2)
   })
 
   it('exits 2 when a checkout is not a directory', async () => {
@@ -649,6 +651,30 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
     }) as unknown as typeof gateFromCheckouts
     await runGateCommand(['--base', base, '--head', head, '--sandbox', '--findings', file], { out: () => undefined, err: () => undefined, gate })
     expect(names.slice(-3)).toEqual(['proven-policies', 'recon-agent', 'recon-repro'])
+  })
+
+  it('--production changes one check and no other, a repository can set it to warn, and a bad file is a usage error (production-comparison.md)', async () => {
+    const plain = await side('production')
+    const warns = await side('production-warn', 'checks:\n  recon-observed-breaks: warn\n')
+    const file = path.join(plain, 'production.json')
+    const gateOf = async (dir: string, flags: string[]) => {
+      let seen: Array<{ name: string; required: boolean; applies?: unknown; note?: unknown }> = []
+      const gate = (async (input: { providers?: typeof seen }) => {
+        seen = input.providers ?? []
+        throw new Error('providers only')
+      }) as unknown as typeof gateFromCheckouts
+      const code = await runGateCommand(['--base', dir, '--head', dir, '--sandbox', ...flags], { out: () => undefined, err: () => undefined, gate })
+      return { code, names: seen.map((p) => p.name), mine: seen.find((p) => p.name === 'recon-observed-breaks') }
+    }
+    await fs.writeFile(file, JSON.stringify({ state: 'none', reason: 'quiet', readAt: '2027-01-02T12:00:00.000Z' }))
+    const [off, on] = [await gateOf(plain, []), await gateOf(plain, ['--production', file])]
+    expect([...on.names].sort()).toEqual([...off.names].sort())
+    expect(on.names.indexOf('recon-observed-breaks')).toBeGreaterThan(on.names.indexOf('routes'))
+    expect(on.mine).toMatchObject({ required: true })
+    expect(await (on.mine!.applies as () => unknown)()).toBe(false)
+    expect((await gateOf(warns, ['--production', file])).mine).toMatchObject({ required: false })
+    await fs.writeFile(file, JSON.stringify({ state: 'routes', routes: [] }))
+    expect((await gateOf(plain, ['--production', file])).code).toBe(2)
   })
 
   it('with no file every one of them blocks', async () => {
