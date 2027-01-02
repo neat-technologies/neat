@@ -3,7 +3,7 @@ import Parser from 'tree-sitter'
 import JavaScript from 'tree-sitter-javascript'
 import { infraId } from '@neat.is/types'
 import { sqlClientOf, type SqlClient } from '../../compat.js'
-import { tableFromSqlStatement, columnsFromSqlStatement } from '../../identity/sql-table.js'
+import { tableFromSqlStatement } from '../../identity/sql-table.js'
 import { GRAMMAR_BY_EXT, parseSource } from '../symbols.js'
 import { collectJsImports, resolveJsImport, type RawImport, type TsPathConfig } from '../imports.js'
 import { isTestOrFixturePath } from '../shared.js'
@@ -26,8 +26,7 @@ import { snippet, toPosix, type ExternalEndpoint, type SourceFile } from './shar
 // dedicated table attribute — ADR-152), so this recognizer runs the EXACT SAME
 // shared helper on the SAME SQL text and the extracted table is byte-identical to
 // the observed one — the two fuse on `infraId('sql-table', <name>)` rather than
-// twinning. `columnsFromSqlStatement` does the same for the touched columns (ADR-157
-// §3). Both live in identity/sql-table.ts, their one home — never a second SQL parser here, since
+// twinning. It lives in identity/sql-table.ts, its one home, and never a second SQL parser here, since
 // divergence from the ingest parse is the one way this breaks.
 //
 // Statement shape (#1432 ruling a): a statement whose literal HEAD parses to
@@ -60,8 +59,7 @@ const IMPORT_SPECIFIER_RE = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)['"`]
 function sqlClientIn(content: string): SqlClient | undefined {
   const found = [...content.matchAll(IMPORT_SPECIFIER_RE)].flatMap((m) => sqlClientOf(m[1]!) ?? [])
   if (found.length === 0) return undefined
-  // With two clients in one file, which of them ran a statement isn't known: one that only confirms decides.
-  return { methods: found.flatMap((c) => c.methods), tag: found.some((c) => c.tag), confirmsOnly: found.some((c) => c.confirmsOnly) }
+  return { methods: found.flatMap((c) => c.methods), tag: found.some((c) => c.tag) }
 }
 
 // A tag and a call on an imported name say less about what they take, so there the
@@ -252,7 +250,6 @@ function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.SyntaxNo
     const statement = node.type === 'call_expression' ? statementOf(node, root, client, imported) : null
     const table = statement !== null ? tableFromSqlStatement(statement) : null
     if (statement !== null && table) {
-      const columns = client.confirmsOnly ? [] : columnsFromSqlStatement(statement)
       const line = node.startPosition.row + 1
       out.push({
         infraId: infraId('sql-table', table),
@@ -260,12 +257,12 @@ function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.SyntaxNo
         kind: 'sql-table',
         edgeType: 'CALLS',
         confidenceKind: 'verified-call-site',
-        ...(columns.length > 0 ? { columns } : {}),
         evidence: {
           file: toPosix(path.relative(serviceDir, file.path)),
           line,
           snippet: snippet(file.content, line),
-          ...(client.confirmsOnly ? { confirmsOnly: true } : {}),
+          // A query names the columns it uses, which isn't the table's schema, so none are claimed (#2684).
+          confirmsOnly: true,
         },
       })
     }

@@ -42,12 +42,13 @@ describe('the statements a Postgres client is handed', () => {
     expect(tables(js + 'const where = sql`AND id IN (1) from orders`')).toEqual([])
   })
 
-  it('only confirms in a file that uses a second client too', () => {
-    const both = "import mysql from 'mysql2'\n" + pg + "await pool.query('SELECT id FROM orders')"
-    const only = "import mysql from 'mysql2'\nconst pool = mysql.createPool({})\npool.query('SELECT id FROM orders')"
-    const evidence = (content: string) => rawSqlJsEndpointsFromFile({ path: '/svc/q.ts', content }, '/svc')[0]!.evidence
-    expect(evidence(both).confirmsOnly).toBe(true)
-    expect(evidence(only).confirmsOnly).toBeUndefined()
+  it('only confirms, whichever client runs it', () => {
+    const own = { mysql: "import mysql from 'mysql2'\nconst pool = mysql.createPool({})\n", pg, both: "import mysql from 'mysql2'\n" + pg }
+    for (const client of Object.values(own)) {
+      const [endpoint] = rawSqlJsEndpointsFromFile({ path: '/svc/q.ts', content: client + "await pool.query('INSERT INTO orders (id, total) VALUES (1, 2)')" }, '/svc')
+      expect(endpoint!.evidence.confirmsOnly).toBe(true)
+      expect(endpoint!.columns).toBeUndefined()
+    }
   })
 
   it('reads a tag only for a client that is one, and nothing without a client', () => {

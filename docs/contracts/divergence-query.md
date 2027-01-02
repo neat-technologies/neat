@@ -150,7 +150,7 @@ A SQL table is named in one file and read from another: a query module holds the
 
 So the two are one access when the service's running code reaches the place that names the table, in its own files as in a package's (section 5c-2). A table that only a script or a seed file of the service names is not explained by it, and both findings stay.
 
-**A statement confirms; it doesn't accuse (#2684).** A `sql-table` edge read from SQL text on a client marked `confirmsOnly` in `compat.json` carries `evidence.confirmsOnly`. Such an edge answers "does the code use this table", so it settles a `missing-extracted` when the running code reaches it. It isn't reported as `missing-observed` while no service that reaches it has been seen calling the table: a code base names many more statements than one day's traffic runs, and each would outrank the findings that matter. Once one has, and that traffic goes STALE, it is reported as any declared edge is.
+**A statement confirms; it doesn't accuse (#2684).** A `sql-table` edge read from SQL text handed to a Node client carries `evidence.confirmsOnly`. Such an edge answers "does the code use this table", so it settles a `missing-extracted` when the running code reaches it. It isn't reported as `missing-observed` while no service that reaches it has been seen calling the table: a code base names many more statements than one day's traffic runs, and each would outrank the findings that matter. Once one has, and that traffic goes STALE, it is reported as any declared edge is.
 
 **The limit.** A file whose query never runs isn't reported while another part of the same service reads the same table.
 
