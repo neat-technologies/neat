@@ -1,0 +1,7 @@
+const express = require('express')
+const app = express()
+app.get('/users/health', (req, res) => res.send('ok'))
+app.get('/users/:id', (req, res) => res.send('user'))
+app.delete('/users/:id', (req, res) => res.send('gone'))
+app.get('/v1/items', (req, res) => res.send('items'))
+app.listen(3000)

@@ -25,6 +25,7 @@ import { declared } from '../declare.js'
 import { clientCallSite, type ClientCallSite } from './client-site.js'
 import { makeGoParser } from './go-ast.js'
 import { goClientCallSitesFromSource } from './go-http.js'
+import { makePythonParser, pythonClientCallSitesFromSource } from './python-http.js'
 
 export type { ClientCallSite } from './client-site.js'
 
@@ -99,6 +100,15 @@ function resolveStaticString(
   }
   if (node.type === 'identifier') return constMap.get(node.text) ?? null
   if (node.type === 'binary_expression') {
+    const op = node.childForFieldName('operator')?.text
+    // `a + b`: a value only when both sides are (`BASE + '/v1'`), as Go's constant concatenation (#2739). It used to
+    // take the left side alone, so `const API = BASE + '/v1'` read as BASE.
+    if (op === '+') {
+      const left = resolveStaticString(node.childForFieldName('left'), constMap, depth + 1)
+      const right = left === null ? null : resolveStaticString(node.childForFieldName('right'), constMap, depth + 1)
+      return left !== null && right !== null ? left + right : null
+    }
+    if (op !== '||' && op !== '??') return null
     // `a || b` / `a ?? b` — take whichever side resolves. Covers an env read
     // with a literal dev default, where the literal is the statically-known value.
     const left = resolveStaticString(node.childForFieldName('left'), constMap, depth + 1)
@@ -169,6 +179,34 @@ function reconstructUrl(
       return { url: raw.length >= 2 ? raw.slice(1, -1) : '', approximate: false }
     }
     return { url: out, approximate }
+  }
+  // `BASE + '/users/' + id` (#2739): each part as a template's would be, a constant base resolved, anything else
+  // `:param`. Only when some part is a string, so `a + b` over numbers or objects is no URL.
+  if (node.type === 'binary_expression' && node.childForFieldName('operator')?.text === '+') {
+    const parts: Parser.SyntaxNode[] = []
+    const flatten = (n: Parser.SyntaxNode | null): void => {
+      if (!n) return
+      if (n.type === 'parenthesized_expression' && n.namedChild(0)) return flatten(n.namedChild(0))
+      if (n.type === 'binary_expression' && n.childForFieldName('operator')?.text === '+') {
+        flatten(n.childForFieldName('left'))
+        flatten(n.childForFieldName('right'))
+      } else parts.push(n)
+    }
+    flatten(node)
+    if (parts.length > 16 || !parts.some((p) => p.type === 'string' || p.type === 'template_string')) return null
+    let url = ''
+    let approximate = false
+    for (const part of parts) {
+      const literal = part.type === 'string' || part.type === 'template_string' ? reconstructUrl(part, constMap) : null
+      const resolved = literal ? literal.url : resolveStaticString(part, constMap)
+      if (literal?.approximate) approximate = true
+      if (resolved !== null) url += resolved
+      else {
+        url += ':param'
+        approximate = true
+      }
+    }
+    return { url, approximate }
   }
   return null
 }
@@ -372,6 +410,7 @@ export async function addRouteCallEdges(
 ): Promise<{ nodesAdded: number; edgesAdded: number }> {
   const jsParser = makeJsParser()
   const goParser = makeGoParser()
+  const pyParser = makePythonParser()
   const { knownHosts, hostToNodeId } = buildServiceHostIndex(services)
   const routeIndex = buildRouteIndex(graph)
   if (routeIndex.size === 0) return { nodesAdded: 0, edgesAdded: 0 }
@@ -389,13 +428,16 @@ export async function addRouteCallEdges(
       if (isTestPath(file.path)) continue
       const ext = path.extname(file.path)
       const isGo = ext === '.go'
-      if (!isGo && !JS_CLIENT_EXTENSIONS.has(ext)) continue
+      const isPy = ext === '.py'
+      if (!isGo && !isPy && !JS_CLIENT_EXTENSIONS.has(ext)) continue
 
       let sites: ClientCallSite[]
       try {
         sites = isGo
           ? goClientCallSitesFromSource(file.content, goParser, knownHosts)
-          : clientCallSitesFromSource(file.content, jsParser, knownHosts)
+          : isPy
+            ? pythonClientCallSitesFromSource(file.content, pyParser, knownHosts)
+            : clientCallSitesFromSource(file.content, jsParser, knownHosts)
       } catch (err) {
         recordExtractionError('route-match call extraction', file.path, err)
         continue
