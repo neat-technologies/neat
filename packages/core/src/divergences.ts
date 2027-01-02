@@ -128,11 +128,11 @@ function bucketSourceFor(graph: NeatGraph, edge: GraphEdge): string {
 // A call production makes from a named function starts at that function's SymbolNode, while the
 // declared side starts at a file or a service. Compared as it is, it has no declared twin to meet, so
 // the function's file stands in for it (divergence-query.md §5d, #2701). Only what production was seen
-// doing, and never to another function: that call stays inside the process.
+// doing: a call to another function stays out by its target (detectMissingDivergences).
 function callSourceFor(graph: NeatGraph, edge: GraphEdge): string {
   const fn = parseSymbolId(edge.source)
   const seen = edge.provenance === Provenance.OBSERVED || edge.provenance === Provenance.STALE
-  if (!fn || !seen || nodeIsSymbol(graph, edge.target) || isCrmStep(graph, edge.source)) return bucketSourceFor(graph, edge)
+  if (!fn || !seen || isCrmStep(graph, edge.source)) return bucketSourceFor(graph, edge)
   const file = fileId(fn.service, fn.relPath)
   return graph.hasNode(file) ? bucketSourceFor(graph, { ...edge, source: file }) : edge.source
 }
