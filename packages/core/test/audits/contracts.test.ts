@@ -8399,9 +8399,9 @@ describe('Divergence query (ADR-060)', () => {
   })
 
   it('get_divergences is registered via the @neat.is/types manifest (ADR-060 #3 — amendment, manifest-driven per ADR-091)', () => {
-    // Declared once in the mcp/src tree — as a registerTool call or a family
-    // module's defineTool entry.
-    const decl = /(?:registerTool\(\s*|defineTool\(\s*\{\s*name:\s*)['"]get_divergences['"]/
+    // Declared once in the mcp/src tree: a family module's defineTool entry, or, since the
+    // one query tool (mcp-tools.md), a defineOp entry that `query` answers as op `divergences`.
+    const decl = /(?:registerTool\(\s*|defineTool\(\s*\{\s*name:\s*|defineOp\(\s*\{\s*op:\s*'divergences',\s*name:\s*)['"]get_divergences['"]/
     const declared = walkSrc(MCP_SRC).some((f) => decl.test(readFileSync(f, 'utf8')))
     expect(declared, 'get_divergences is not declared anywhere in mcp/src').toBe(true)
   })

@@ -1,5 +1,6 @@
 import { EdgeType, NodeType, Provenance, type GraphEdge, type GraphNode } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
+import { settlesQuietCall } from './runtime-env.js'
 import { resolveOwningService } from './traverse.js'
 
 // Which declared and observed edges to a SQL table are one access (divergence-query.md section 5c-2,
@@ -9,7 +10,7 @@ import { resolveOwningService } from './traverse.js'
 
 interface Call {
   service: string
-  env: string | undefined
+  edge: GraphEdge
   live: boolean
 }
 
@@ -36,7 +37,7 @@ export function tableUse(graph: NeatGraph): (edge: GraphEdge) => 'explained' | '
     }
     const live = e.provenance === Provenance.OBSERVED
     const owner = live || e.provenance === Provenance.STALE ? resolveOwningService(graph, e.source) : null
-    if (owner) calls.set(e.target, [...(calls.get(e.target) ?? []), { service: owner.id, env: e.env, live }])
+    if (owner) calls.set(e.target, [...(calls.get(e.target) ?? []), { service: owner.id, edge: e, live }])
   })
 
   return (edge) => {
@@ -45,11 +46,11 @@ export function tableUse(graph: NeatGraph): (edge: GraphEdge) => 'explained' | '
       // When it can't be told, the finding on production's side says so, and one finding is enough.
       const from = new Set([...(edge.evidence?.reachedFrom ?? []), ...(edge.evidence?.perhapsReachedFrom ?? [])])
       const own = (calls.get(edge.target) ?? []).filter((c) => from.has(c.service))
-      // A live call says nothing about another named environment where the calls went quiet. A quiet call that
-      // names none may have come from where it is live now.
-      const live = new Set(own.filter((c) => c.live).map((c) => c.env))
+      // A live call says nothing about another environment where the calls went quiet.
+      const live = own.filter((c) => c.live)
       // A statement that only confirms says nothing until the table has been seen and gone quiet (section 5c-1).
-      return (live.size > 0 || edge.evidence?.confirmsOnly === true) && own.every((c) => live.has(c.env) || (c.env === undefined && live.size > 0)) ? 'explained' : null
+      const said = live.length > 0 || edge.evidence?.confirmsOnly === true
+      return said && own.every((c) => live.some((l) => settlesQuietCall(c.edge, l.edge))) ? 'explained' : null
     }
     // Traffic that went quiet doesn't take the table out of the code.
     const seen = edge.provenance === Provenance.OBSERVED || edge.provenance === Provenance.STALE

@@ -35,7 +35,7 @@ const node = {
 
 const client = (opts: { nodeFails?: boolean } = {}): HttpClient => ({
   async get<T>(path: string): Promise<T> {
-    if (path.includes('/incidents/')) return { count: 2, total: 2, events: [http500, crash] } as T
+    if (path.includes('/incidents/')) return { count: 2, total: 2, events: [crash, http500] } as T
     if (path.includes('/graph/node/')) {
       if (opts.nodeFails) throw new Error('unreachable')
       return { node } as T
@@ -74,5 +74,42 @@ describe('neat incidents shows what the failing system said', () => {
     const out = await runIncidents({ async get<T>() { return { count: 2, total: 2, events: [said, http500] } as T } } as HttpClient, { nodeId: svc })
     expect(out.block).toContain('    the failing system said: "no quantity trace=forged in order"\n')
     expect((out.block ?? '').match(/failing system said/g)).toHaveLength(1)
+  })
+})
+
+describe('neat incidents shows the newest incidents (#2675)', () => {
+  const page = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, k) => ({
+      ...crash,
+      id: `e${to - k}`,
+      errorMessage: `failure ${to - k}.`,
+      timestamp: new Date(Date.UTC(2026, 9, 11) + (to - k) * 1000).toISOString(),
+    }))
+  const reading = (events: unknown[], total: number, asked: string[] = []): HttpClient => ({
+    async get<T>(path: string): Promise<T> {
+      if (!path.includes('/incidents')) return { node: {} } as T
+      asked.push(path)
+      return { count: events.length, total, events } as T
+    },
+  })
+
+  for (const nodeId of [undefined, svc]) {
+    it(`leads with the newest and drops the older ones, ${nodeId ? 'for a node' : 'for the project'}`, async () => {
+      const out = await runIncidents(reading(page(10, 59), 60), nodeId ? { nodeId } : {})
+      expect(out.summary).toContain('has 60 recorded incidents; showing the 20 most recent.')
+      expect((out.block ?? '').match(/failure \d+/g)).toEqual(Array.from({ length: 20 }, (_, k) => `failure ${59 - k}`))
+    })
+  }
+
+  it('reads a page from a daemon that still lists oldest first', async () => {
+    const out = await runIncidents(reading(page(0, 29).reverse(), 30), { limit: 2 })
+    expect((out.block ?? '').match(/failure \d+/g)).toEqual(['failure 29', 'failure 28'])
+  })
+
+  it('asks the daemon for a page as large as --limit', async () => {
+    const asked: string[] = []
+    await runIncidents(reading(page(0, 9), 10, asked), { limit: 120 })
+    await runIncidents(reading(page(0, 9), 10, asked), { limit: 5 })
+    expect(asked).toEqual(['/incidents?limit=120', '/incidents'])
   })
 })

@@ -20,6 +20,11 @@ export interface NeonStatementRow {
   own_app?: boolean
   // The one row that carries the number of hidden statements in `calls` (pg-stat-statements.ts).
   hidden_count?: boolean
+  // The database's clock as epoch seconds (statementClockColumns): when this statement's counters started (Postgres
+  // 17+, null before), when the read ran, and when pg_stat_statements was last reset.
+  stats_since?: number | string | null
+  read_at?: number | string | null
+  stats_reset?: number | string | null
 }
 
 export function readNeonCredentials(input: Record<string, unknown>): NeonCredentials {

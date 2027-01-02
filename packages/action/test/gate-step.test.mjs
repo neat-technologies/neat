@@ -49,6 +49,39 @@ test('a passing verdict posts the comment, a success check on the head sha, and 
   assert.equal(process.exitCode, 0)
 })
 
+// An engine from ADR-348 on: no outcome handed in, so no `tests` in the verdict.
+const untested = { conditions: [{ name: 'security', status: 'pass', detail: 'ok' }], findings: [], passed: true }
+
+for (const result of ['cancelled', 'skipped', 'something else']) {
+  test(`a test job that ended ${result} fails the gate and never merges`, async () => {
+    const { calls, api } = fakeApi()
+    process.exitCode = 0
+    await noRegressionGateStep('o', 'r', pr, 'basesha', { gate: () => untested, api, testsResult: result })
+    assert.equal(calls.find((c) => c[0] === 'check')[4].conclusion, 'failure')
+    assert.deepEqual(calls.at(-1), ['disable', 'PR_node'])
+    assert.equal(process.exitCode, 1)
+    process.exitCode = 0
+  })
+}
+
+test('with no tests-result the gate can pass, and nothing is merged on it', async () => {
+  const { calls, api } = fakeApi()
+  process.exitCode = 0
+  await noRegressionGateStep('o', 'r', pr, 'basesha', { gate: () => untested, api, testsResult: '' })
+  assert.equal(calls.find((c) => c[0] === 'check')[4].conclusion, 'success')
+  assert.deepEqual(calls.at(-1), ['disable', 'PR_node'])
+  assert.equal(process.exitCode, 0)
+})
+
+test("an older engine's own unknown tests condition is kept once", async () => {
+  const { calls, api } = fakeApi()
+  const older = { ...untested, passed: false, conditions: [...untested.conditions, { name: 'tests', status: 'unknown', detail: 'no test outcome provided' }] }
+  await noRegressionGateStep('o', 'r', pr, 'basesha', { gate: () => older, api, testsResult: 'cancelled' })
+  assert.equal(calls.find((c) => c[0] === 'comment')[5].match(/Test suite green/g).length, 1)
+  assert.deepEqual(calls.at(-1), ['disable', 'PR_node'])
+  process.exitCode = 0
+})
+
 test('an unevaluable gate fails the check and the job, and turns auto-merge off', async () => {
   const { calls, api } = fakeApi()
   process.exitCode = 0

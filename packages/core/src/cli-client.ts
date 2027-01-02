@@ -32,7 +32,7 @@ import { Provenance } from '@neat.is/types'
 import { gzipSync } from 'node:zlib'
 import * as style from './style.js'
 import { localTokenFor } from './local-token.js'
-import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase, incidentDetailLines, specDivergencePhrase } from './incidents-render.js'
+import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase, incidentDetailLines, newestFirst, specDivergencePhrase } from './incidents-render.js'
 
 // ──────────────────────────────────────────────────────────────────────────
 // REST client
@@ -411,9 +411,13 @@ export async function runIncidents(
   client: HttpClient,
   input: IncidentsInput,
 ): Promise<VerbResult> {
-  const path = input.nodeId
-    ? projectPath(input.project, `/incidents/${encodeURIComponent(input.nodeId)}`)
-    : projectPath(input.project, '/incidents')
+  const limit = input.limit ?? 20
+  const route = projectPath(
+    input.project,
+    input.nodeId ? `/incidents/${encodeURIComponent(input.nodeId)}` : '/incidents',
+  )
+  // The route's own default page is 50, so only a larger `--limit` is sent.
+  const path = limit > 50 ? `${route}?limit=${limit}` : route
   try {
     const body = await client.get<{ count: number; total: number; events: ErrorEvent[] }>(path)
     const events = body.events
@@ -424,7 +428,7 @@ export async function runIncidents(
           : 'No incidents recorded.',
       }
     }
-    const ordered = [...events].reverse().slice(0, input.limit ?? 20)
+    const ordered = newestFirst(events).slice(0, limit)
     const contexts = await deployContextsFor(ordered, (nodeId) =>
       client
         .get<{ node?: { observedDeployContext?: unknown } }>(
