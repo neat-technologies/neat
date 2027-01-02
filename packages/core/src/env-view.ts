@@ -12,8 +12,8 @@ export interface EnvView {
   graph: NeatGraph
   /** Runtime edges of other environments the view left out. Narrowing is never silent. */
   otherEnvEdges: number
-  /** How many of those name no environment, so nothing says they aren't this one's. */
-  unlabelledEdges: number
+  /** Whether any of those name no environment, so nothing says they aren't this one's. */
+  unlabelled: boolean
 }
 
 /** Runtime edges of an environment other than `env`, optionally only those touching `scope`. */
@@ -28,20 +28,28 @@ export function countOtherEnvEdges(graph: NeatGraph, env: string, scope?: Readon
   return n
 }
 
-function runtimeEdgesOf(graph: NeatGraph, env: string): number {
-  return graph.filterEdges((_id, e) => isRuntimeEdgeIn(e as GraphEdge, env) && !isObservedStructure(e as GraphEdge)).length
+const isUnlabelled = (e: GraphEdge): boolean => isRuntimeEdgeIn(e, ENV_UNKNOWN) && !isObservedStructure(e)
+
+/** `env`'s graph with the links that name no environment kept in: what an answer may have left out. */
+export function withUnlabelled(graph: NeatGraph, env: string): NeatGraph {
+  const view = graph.copy() as NeatGraph
+  const outside = outsideEnv(graph, env)
+  graph.forEachEdge((key, attrs) => {
+    if (outside(attrs as GraphEdge) && !isUnlabelled(attrs as GraphEdge)) view.dropEdge(key)
+  })
+  return view
 }
 
 /** The graph narrowed to `env`. Pure: `graph` is read, never written. */
 export function narrowToEnv(graph: NeatGraph, env: string): EnvView {
   const otherEnvEdges = countOtherEnvEdges(graph, env)
-  if (otherEnvEdges === 0) return { graph, otherEnvEdges, unlabelledEdges: 0 }
+  if (otherEnvEdges === 0) return { graph, otherEnvEdges, unlabelled: false }
   const view = graph.copy() as NeatGraph
   const outside = outsideEnv(graph, env)
   graph.forEachEdge((key, attrs) => {
     if (outside(attrs as GraphEdge)) view.dropEdge(key)
   })
-  return { graph: view, otherEnvEdges, unlabelledEdges: env === ENV_UNKNOWN ? 0 : runtimeEdgesOf(graph, ENV_UNKNOWN) }
+  return { graph: view, otherEnvEdges, unlabelled: env !== ENV_UNKNOWN && graph.someEdge((_id, e) => isUnlabelled(e as GraphEdge)) }
 }
 
 // The last view per source graph and environment, reused while the graph hasn't

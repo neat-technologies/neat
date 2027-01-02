@@ -266,7 +266,7 @@ describe('n8n Cloud connector: executions fuse onto the extracted workflow (ADR-
     expect(links('production')).toEqual({ owned: true, runs: 0 })
     expect(links('staging').owned).toBe(true)
     expect(links('staging').runs).toBeGreaterThan(0)
-    expect(envView(graph, 'production').unlabelledEdges).toBe(0)
+    expect(envView(graph, 'production').unlabelled).toBe(false)
   })
 
   it('reads nothing new once the watermark is past every execution', async () => {

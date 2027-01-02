@@ -176,6 +176,8 @@ export function createHttpClient(
 }
 
 export class HttpError extends Error {
+  /** What core said the answer couldn't count (not-counted.ts). */
+  notCounted?: string
   constructor(
     public readonly status: number,
     message: string,
@@ -229,7 +231,14 @@ function httpErrorFor(
         'Set NEAT_AUTH_TOKEN in mcpServers.neat.env (or export it and re-run `npx neat.is claude install` from the project directory), then restart the agent session.',
     )
   }
-  return new HttpError(status, `${status} ${statusText} on ${method} ${path}: ${body}`)
+  const error = new HttpError(status, `${status} ${statusText} on ${method} ${path}: ${body}`)
+  try {
+    const said = (JSON.parse(body) as { notCounted?: unknown } | null)?.notCounted
+    if (typeof said === 'string') error.notCounted = said
+  } catch {
+    // Not JSON: it says nothing about what wasn't counted.
+  }
+  return error
 }
 
 // Thrown when a request exceeds its deadline. Not an HttpError — there was no

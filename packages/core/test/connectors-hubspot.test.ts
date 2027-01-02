@@ -537,8 +537,8 @@ describe("a HubSpot workflow's environment (#2747)", () => {
     const api = await buildApi({ graph })
     try {
       const res = await api.inject({ url: `/graph/blast-radius/${encodeURIComponent(node)}${env ? `?env=${env}` : ''}` })
-      const body = res.json() as { affectedNodes: Array<{ nodeId: string }>; env?: string; unlabelledEdges?: number }
-      return { env: body.env, unlabelled: body.unlabelledEdges, reached: body.affectedNodes.map((n) => n.nodeId).filter((id) => id.startsWith('workflow:') || id.includes('hubspot-portal')).sort() }
+      const body = res.json() as { affectedNodes: Array<{ nodeId: string }>; env?: string; notCounted?: string }
+      return { env: body.env, unlabelled: body.notCounted, reached: body.affectedNodes.map((n) => n.nodeId).filter((id) => id.startsWith('workflow:') || id.includes('hubspot-portal')).sort() }
     } finally {
       await api.close()
     }
@@ -569,8 +569,11 @@ describe("a HubSpot workflow's environment (#2747)", () => {
     const answer = await ask(graph, CONTACTS)
     expect(answer.env).toBe('production')
     expect(answer.reached).toEqual([])
-    expect(answer.unlabelled).toBe(graph.filterEdges((_id, e) => e.provenance === Provenance.OBSERVED && e.env === undefined).length)
-    expect(answer.unlabelled).toBeGreaterThan(0)
+    expect(answer.unlabelled).toBe("1 workflow isn't counted here, because its connection doesn't say which environment it belongs to. For a hosted project, give that connection's environment a runtime label in Settings.")
+    // Nothing was left out of an answer these links don't touch.
+    graph.addNode('service:web', { id: 'service:web', type: 'ServiceNode', name: 'web' } as GraphNode)
+    upsertObservedEdge(graph, EdgeType.CALLS, 'service:web', 'service:shop', '2026-12-08T10:00:00.000Z', false, { env: 'production' })
+    expect((await ask(graph, 'service:shop')).unlabelled).toBeUndefined()
   })
 
   it('replaces the links it wrote before its connection had an environment', async () => {
