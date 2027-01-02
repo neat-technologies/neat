@@ -144,15 +144,19 @@ The five divergence types are not symmetric peers. `missing-extracted` is the he
 
 Static extraction now reaches route grain: the HTTP client↔route matcher mints a `file ──CALLS──▶ route` EXTRACTED edge whose target is a `RouteNode` at `(method, path-template)` grain (see [`static-extraction.md`](./static-extraction.md), ADR-119). Because that RouteNode is the same node an OBSERVED server-span edge lands on (issue #576), the `missing-observed` / `missing-extracted` pair compares a declared client↔route call against its observed twin at route grain — sharper than the service-grained comparison a host-only edge allows. This is the file-awareness §7 "shared grain" principle applied one level finer: same triple `(source, target, type)`, now with a route as the target. The five divergence types and their weighting (§5a) are unchanged — a route-grained edge is an ordinary EXTRACTED CALLS edge to the query; what changes is how precisely the target names the thing both sides are talking about.
 
+### 5c-1a. When a warning goes away
+
+A `missing-extracted` or `missing-observed` finding goes away only when NEAT can show that the running service's own code explains it. When it can't tell, it keeps the finding, or reports one that says it can't tell. It never drops a finding because an explanation is possible.
+
 ### 5c-2. A table declared in a package the service imports (#2691)
 
 An app often keeps its tables and queries in a shared workspace package. The query runs inside the app, so its OBSERVED edge starts at the app, while the declared edge starts at the package's file. Compared by source, one access is then two findings: `missing-extracted` on the app and `missing-observed` on the package.
 
-So when a service is observed calling a `sql-table`, and a file that declares that table is the service's own or is reached from one of its files along EXTRACTED IMPORTS edges, neither is reported. Only the comparison changes: the edges keep their own sources.
+So when a service is observed calling a `sql-table`, and the declared edge says the service's running code reaches the place that names the table (`evidence.reachedFrom`, static-extraction.md, "Which services reach a table"), neither is reported. Only the comparison changes: the edges keep their own sources.
 
-- **Reached, not merely present.** The package being in the repository, or in the service's manifest, isn't enough: the path runs file by file. A table only an unreached file declares is still reported on both sides.
-- **Test material doesn't count,** as the start of a path or as the file that declares the table: what a test imports is not what production runs.
-- **Traffic that went quiet.** A STALE edge still isn't `missing-extracted` when a reached file declares the table: the code holds it, whether or not production calls it today. The declared side is reported, as it isn't called any more.
+- **By name, not by file.** An app that imports `users` from a package doesn't explain a call to `orders`, whether the two tables share an index file or a file. Both findings on `orders` stay.
+- **From where the service starts.** A table only a script, a seed or a test names is not explained by it.
+- **Traffic that went quiet.** A STALE edge still isn't `missing-extracted` when the code reaches the table: the code holds it, whether or not production calls it today. The declared side is reported, as it isn't called any more.
 
 ### 5d. OBSERVED-only nodes are excluded from `missing-extracted` (ADR-125)
 

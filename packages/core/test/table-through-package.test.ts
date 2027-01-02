@@ -18,9 +18,11 @@ const SPANS = path.join(__dirname, 'fixtures', 'otel-node-pg-table', 'healthy.ot
 const ORDERS = 'infra:sql-table:orders'
 const TABLE = "import { pgTable, serial } from 'drizzle-orm/pg-core'\nexport const orders = pgTable('orders', { id: serial('id') })\n"
 
+const USERS = TABLE.replaceAll('orders', 'users')
+
 const REPO: Record<string, string> = {
   'package.json': JSON.stringify({ name: 'acme', private: true, workspaces: ['apps/*', 'packages/*'] }),
-  'apps/shop/package.json': JSON.stringify({ name: 'shop', version: '1.0.0', dependencies: { '@acme/db': '*' } }),
+  'apps/shop/package.json': JSON.stringify({ name: 'shop', version: '1.0.0', scripts: { start: 'tsx server.ts' }, dependencies: { '@acme/db': '*' } }),
   'apps/shop/server.ts': "import { orders } from '@acme/db'\nexport const handler = () => orders\n",
   'packages/db/package.json': JSON.stringify({ name: '@acme/db', version: '1.0.0', main: './src/index.ts', dependencies: { 'drizzle-orm': '0.44.0' } }),
   'packages/db/src/index.ts': "export { orders } from './orders'\n",
@@ -96,10 +98,87 @@ describe('a table declared in a package the service imports', () => {
     expect(onOrders(graph)).toEqual(['missing-observed file:@acme/db:src/orders.ts'])
   })
 
-  it('carries the blast radius of a file through the index that re-exports it', async () => {
+  describe('follows the names the app uses, not the files they pass through', () => {
+    const server = (code: string) => ({ 'apps/shop/server.ts': code })
+    const usesUsers = server("import { users } from '@acme/db'\nexport const handler = () => users\n")
+    const barrel = { 'packages/db/src/index.ts': "export * from './orders'\nexport * from './users'\n", 'packages/db/src/users.ts': USERS }
+    const oneFile = { 'packages/db/src/index.ts': "export * from './orders'\n", 'packages/db/src/orders.ts': TABLE + USERS.split('\n')[1] + '\n' }
+
+    it('keeps both warnings when the app imports another table from the same index', async () => {
+      expect(onOrders(await graphOf({ ...barrel, ...usesUsers }))).toEqual(BOTH)
+    })
+    it('keeps both when the other table is in the same file', async () => {
+      expect(onOrders(await graphOf({ ...oneFile, ...usesUsers }))).toEqual(BOTH)
+    })
+    it('keeps both when the index re-exports only the other table', async () => {
+      expect(onOrders(await graphOf({ ...barrel, ...usesUsers, 'packages/db/src/index.ts': "export { users } from './users'\n" }))).toEqual(BOTH)
+    })
+
+    it.each([
+      ['through export *', "import { orders } from '@acme/db'\nexport const handler = () => orders\n"],
+      ['under another name', "import { orders as o } from '@acme/db'\nexport const handler = () => o\n"],
+      ['as a member of a namespace', "import * as db from '@acme/db'\nexport const handler = () => db.orders\n"],
+      ['in a namespace handed on whole', "import * as db from '@acme/db'\nexport const handler = (f: (x: unknown) => void) => f(db)\n"],
+      ['by require', "const { orders } = require('@acme/db')\nexports.handler = () => orders\n"],
+      ['loaded inside the handler', "export async function handler() {\n  const { orders } = await import('@acme/db')\n  return orders\n}\n"],
+    ])('fuses a use %s', async (_how, code) => {
+      expect(onOrders(await graphOf({ ...barrel, ...server(code) }))).toEqual([])
+      expect(onOrders(await graphOf({ ...oneFile, ...server(code) }))).toEqual([])
+    })
+
+    it.each([
+      ['another member of a namespace', "import * as db from '@acme/db'\nexport const handler = () => db.users\n"],
+      ['an import nothing uses', "import { orders, users } from '@acme/db'\nexport const handler = () => users\n"],
+      ['only its type', "import { orders, users } from '@acme/db'\nexport const handler = (_o: typeof orders.$inferSelect) => users\n"],
+      ['a type-only import', "import type { orders } from '@acme/db'\nexport type Order = typeof orders\n"],
+      ['a name a local one hides', "import { orders } from '@acme/db'\nexport const handler = (orders: unknown) => orders\n"],
+      ['a client over the whole schema', "import { drizzle } from 'drizzle-orm/node-postgres'\nimport * as schema from '@acme/db'\nexport const handler = drizzle('', { schema })\n"],
+    ])('keeps both for %s', async (_how, code) => {
+      expect(onOrders(await graphOf({ ...barrel, ...server(code) }))).toEqual(BOTH)
+    })
+
+    it("doesn't count a table another one is keyed to", async () => {
+      const keyed = "import { pgTable, serial, integer } from 'drizzle-orm/pg-core'\nimport { orders } from './orders'\nexport const users = pgTable('users', { id: serial('id'), last: integer('last').references(() => orders.id) })\n"
+      expect(onOrders(await graphOf({ ...barrel, ...usesUsers, 'packages/db/src/users.ts': keyed }))).toEqual(BOTH)
+    })
+
+    it('follows a helper in the package to the table it reads', async () => {
+      const helpers = "import { orders } from './orders'\nimport { users } from './users'\nexport const listOrders = () => orders\nexport function listUsers() {\n  return users\n}\n"
+      const pkg = { ...barrel, 'packages/db/src/index.ts': "export * from './helpers'\n", 'packages/db/src/helpers.ts': helpers }
+      expect(onOrders(await graphOf({ ...pkg, ...server("import { listOrders } from '@acme/db'\nlistOrders()\n") }))).toEqual([])
+      expect(onOrders(await graphOf({ ...pkg, ...server("import { listUsers } from '@acme/db'\nlistUsers()\n") }))).toEqual(BOTH)
+    })
+  })
+
+  describe('starts at the files the service runs', () => {
+    const idle = { 'apps/shop/server.ts': 'export const handler = () => 1\n' }
+    const script = "import { orders } from '@acme/db'\nvoid orders\n"
+    const shop = ({ dependencies = {}, ...manifest }: { dependencies?: Record<string, string>; scripts?: Record<string, string> }) => ({
+      'apps/shop/package.json': JSON.stringify({ name: 'shop', version: '1.0.0', dependencies: { '@acme/db': '*', ...dependencies }, ...manifest }),
+    })
+
+    it('not at a script nothing loads, wherever it is', async () => {
+      expect(onOrders(await graphOf({ ...idle, 'apps/shop/fix-orders.ts': script }))).toEqual(BOTH)
+      expect(onOrders(await graphOf({ ...idle, ...shop({ scripts: { start: 'node dist/server.js', fix: 'tsx fix-orders.ts' } }) }))).toEqual(BOTH)
+    })
+    it('at what the start command runs, through another script and back from the build', async () => {
+      expect(onOrders(await graphOf(shop({ scripts: { start: 'npm run serve', serve: 'NODE_ENV=production node --enable-source-maps dist/server.js' } })))).toEqual([])
+    })
+    it('at the files Next.js loads by their place', async () => {
+      const next = shop({ scripts: { start: 'next start' }, dependencies: { next: '16.0.0' } })
+      expect(onOrders(await graphOf({ ...idle, ...next, 'apps/shop/app/orders/page.tsx': 'import { orders } from "@acme/db"\nexport default function Page() {\n  return <p>{String(orders)}</p>\n}\n' }))).toEqual([])
+      const page = { 'apps/shop/app/orders/page.tsx': 'export default function Page() {\n  return <p>none</p>\n}\n' }
+      expect(onOrders(await graphOf({ ...idle, ...next, ...page, 'apps/shop/lib/unused.ts': script }))).toEqual(BOTH)
+    })
+    it('at every file but one-off code when nothing says where it starts', async () => {
+      expect(onOrders(await graphOf(shop({})))).toEqual([])
+      expect(onOrders(await graphOf({ ...idle, ...shop({}), 'apps/shop/scripts/backfill.ts': script, 'apps/shop/db/seed.ts': script }))).toEqual(BOTH)
+    })
+  })
+
+  it('leaves the import edges and the blast radius as they are', async () => {
     const graph = await graphOf({}, false)
-    const reached = getBlastRadius(graph, 'file:@acme/db:src/orders.ts').affectedNodes.map((n) => n.nodeId)
-    expect(reached).toContain('file:@acme/db:src/index.ts')
-    expect(reached).toContain('file:shop:server.ts')
+    expect(graph.hasEdge('IMPORTS:file:@acme/db:src/index.ts->file:@acme/db:src/orders.ts')).toBe(false)
+    expect(getBlastRadius(graph, 'file:@acme/db:src/orders.ts').affectedNodes.map((n) => n.nodeId)).not.toContain('file:shop:server.ts')
   })
 })
