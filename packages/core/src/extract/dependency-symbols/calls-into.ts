@@ -12,6 +12,8 @@ import {
   extractedEdgeId,
   fileId,
   isDependencySymbolId,
+  parseFileId,
+  parseSymbolId,
   symbolId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
@@ -524,6 +526,6 @@ export async function writeCallsIntoPackages(
 
 /** The service and file a first-party file or symbol id sits in, or undefined for anything else. */
 function fileOfSource(id: string): { service: string; rel: string } | undefined {
-  const m = /^(?:file|symbol):([^:]+):(.+?)(?:#.*)?$/.exec(id)
-  return m ? { service: m[1]!, rel: m[2]! } : undefined
+  const at = parseFileId(id) ?? parseSymbolId(id)
+  return at ? { service: at.service, rel: at.relPath } : undefined
 }
