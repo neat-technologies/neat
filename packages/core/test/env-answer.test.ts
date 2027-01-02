@@ -104,6 +104,10 @@ describe('an answer for one environment', () => {
     expect(text(body.sections)).toContain(STAGING_DB)
     // A word that only looks like one is no environment: the default stands.
     expect((await ask('why is shop failing in stage?')).body.env).toBe('production')
+    // An environment word the graph has seen nothing in is said, never a silent fallback.
+    const preview = (await ask('why is shop failing in preview?')).body
+    expect(preview.env).toBe('production')
+    expect(preview.notCounted).toMatch(/^NEAT has seen no traffic labelled "preview", so this answer is for production\./)
   })
 
   it("gives a staging incident's card staging's cause, whatever the default", async () => {

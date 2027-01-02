@@ -32,6 +32,16 @@ export function environmentAsked(question: string, known: readonly string[]): st
   return hits.length === 1 ? hits[0] : undefined
 }
 
+// Words that name an environment in a question. Closed and short: "test" and "stage" are left out, being too common
+// in questions that name no environment.
+const ENVIRONMENT_WORDS = ['production', 'prod', 'staging', 'preview', 'dev', 'development', 'qa', 'uat']
+
+/** The environment word `question` uses that the graph has no evidence in, for the answer to say so. */
+export function environmentUnseen(question: string, known: readonly string[]): string | undefined {
+  const words = question.toLowerCase().split(/[^a-z0-9_.-]+/)
+  return words.find((w) => ENVIRONMENT_WORDS.includes(w) && !known.includes(normalizeEnv(w)))
+}
+
 export interface FailuresFor {
   /** The failures the answer uses: its environment's, and those that name none NEAT knows. */
   kept: ErrorEvent[]
@@ -124,6 +134,8 @@ export interface ElsewhereInput {
 /** The sentences for what only another environment has, or undefined when there is nothing to say. */
 export function elsewhere(input: ElsewhereInput): string | undefined {
   const { whole, env } = input
+  // Asked for the traffic that names no environment: the caller chose to leave the rest out.
+  if (env === ENV_UNKNOWN) return undefined
   const known = namedEnvironments(whole)
   const said: string[] = []
   const codeAlone = env === CODE_ONLY

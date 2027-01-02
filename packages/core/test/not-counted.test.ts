@@ -76,7 +76,10 @@ describe('what an answer could not count', () => {
 
   it('is not said of another environment, or when the answer is for what names none', async () => {
     const g = graphOf([['service:web', CALLS, 'service:orders', 'production'], ['service:cron', CALLS, 'service:orders', 'staging']])
-    expect((await said(g, '/graph/blast-radius/service:orders')).notCounted).toBeUndefined()
+    // What only staging has gets its own sentence (#2759), never this one.
+    const onlyStaging = (await said(g, '/graph/blast-radius/service:orders')).notCounted
+    expect(onlyStaging).not.toContain('counted here, because')
+    expect(onlyStaging).toBe('1 part was only seen in staging and isn\'t in this answer, which is for production. To ask about staging, name it in ask: "… in staging".')
     expect((await said(graph(), '/graph/blast-radius/service:orders?env=unknown')).notCounted).toBeUndefined()
   })
 })
