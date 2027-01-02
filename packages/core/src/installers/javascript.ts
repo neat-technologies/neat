@@ -1600,6 +1600,12 @@ async function planNextHook(
   const traced = await tracedPackagesToKeepExternal(serviceDir, existingDeps, keptOutOfBundles)
   const externals = [NEXT_HOOK_PACKAGE, ...traced.names]
   const warnings: string[] = customServerNotes(serviceDir, pkg)
+  // What NEAT can't see yet for a library the app uses, directly or through a workspace package, said plainly rather
+  // than left to look like a working setup (#2728: Neon's websocket Pool). The sentence is the registry's.
+  for (const name of traced.used) {
+    const unseen = resolveRegistry(name)?.unseen
+    if (unseen) warnings.push(`${serviceDir}: ${unseen}`)
+  }
   warnings.push(...traced.unread.map(
     (name) =>
       `${serviceDir}: the workspace package ${name} isn't installed, so NEAT couldn't check whether it uses a database driver or client Next would bundle, whose calls would then go unseen. Install, then re-run \`neat init --apply\`.`,

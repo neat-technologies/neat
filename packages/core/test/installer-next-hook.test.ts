@@ -401,6 +401,43 @@ export const onRequestError: Instrumentation.onRequestError = async (
     expect(again.startPath?.edits).toEqual([])
   })
 
+  it('reads a workspace package npm and Yarn link in with a plain range, and keeps its driver out of the bundle (#2727)', async () => {
+    const root = await tree({
+      'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@mono/db': '*' } },
+      'next.config.mjs': 'export default {}\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+      // npm hoisted the driver where the app resolves it.
+      'node_modules/postgres/package.json': { name: 'postgres', version: '3.4.7' },
+      // The workspace package's own folder, outside any node_modules.
+      'workspace/db/package.json': { name: '@mono/db', version: '1.0.0', dependencies: { postgres: '^3.4.7' } },
+    })
+    await fs.mkdir(path.join(root, 'node_modules/@mono'), { recursive: true })
+    await fs.symlink(path.join(root, 'workspace/db'), path.join(root, 'node_modules/@mono/db'))
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node', 'postgres'])
+  })
+
+  it('never takes a registry package written as a plain range for a workspace package (#2727)', async () => {
+    const root = await tree({
+      'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', 'some-lib': '*' } },
+      'next.config.mjs': 'export default {}\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+      'node_modules/some-lib/package.json': { name: 'some-lib', version: '1.0.0', dependencies: { postgres: '^3.4.7' } },
+    })
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node'])
+  })
+
+  it("says plainly what NEAT can't see yet for a library the app uses (#2728: Neon's Pool)", async () => {
+    const root = await tree({
+      'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@neondatabase/serverless': '^0.10.0' } },
+      'next.config.mjs': 'export default {}\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+    })
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect((plan.warnings ?? []).join('\n')).toContain("NEAT can't see queries made with @neondatabase/serverless's Pool or Client in this setup yet, only those made with neon() (#2728).")
+  })
+
   it('says so when a workspace package is not installed yet, since its drivers could not be checked', async () => {
     const root = await tree(app({ 'package.json': { name: 'web', dependencies: { next: '^16.5.3', '@mono/db': 'workspace:*' } } }))
     const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })

@@ -460,7 +460,7 @@ export async function tracedPackagesToKeepExternal(
   serviceDir: string,
   deps: Record<string, string>,
   traced: (name: string) => boolean,
-): Promise<{ names: string[]; unread: string[]; viaWorkspace: Record<string, string> }> {
+): Promise<{ names: string[]; unread: string[]; viaWorkspace: Record<string, string>; used: string[] }> {
   const used = new Set(Object.keys(deps))
   const unread: string[] = []
   // A package only a workspace package declares, with the range it declares. Webpack (Next 15, or
@@ -469,8 +469,12 @@ export async function tracedPackagesToKeepExternal(
   const viaWorkspace: Record<string, string> = {}
   // One level into the workspace packages the app depends on, read where the install put them.
   for (const [name, spec] of Object.entries(deps)) {
-    if (!/^(?:workspace:|file:|link:|portal:)/.test(spec)) continue
+    // A workspace package: its range says so (pnpm's `workspace:`, a `file:` or `link:` path), or it is linked into
+    // the repository, as npm and Yarn workspaces do for a plain range like "*" (#2727): its installed path resolves
+    // outside any node_modules.
     const installed = await readInstalledManifest(serviceDir, name)
+    const linked = installed !== null && !installed.dir.split(path.sep).includes('node_modules')
+    if (!/^(?:workspace:|file:|link:|portal:)/.test(spec) && !linked) continue
     if (!installed) unread.push(name)
     const manifest = installed?.manifest
     for (const [dep, range] of Object.entries({ ...(manifest?.peerDependencies ?? {}), ...(manifest?.dependencies ?? {}) })) {
@@ -492,7 +496,7 @@ export async function tracedPackagesToKeepExternal(
     .sort()
   const kept: Record<string, string> = {}
   for (const n of names) if (viaWorkspace[n] !== undefined) kept[n] = viaWorkspace[n]!
-  return { names, unread: unread.sort(), viaWorkspace: kept }
+  return { names, unread: unread.sort(), viaWorkspace: kept, used: [...used].sort() }
 }
 
 interface InstalledManifest {

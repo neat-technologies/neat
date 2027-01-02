@@ -6,6 +6,9 @@ const VersionEntryBaseSchema = z.object({
   range: z.string(),
   coverage: z.enum(['bundled', 'first-party', 'third-party', 'http-only', 'gap']),
   notes: z.string(),
+  // What NEAT can't see yet for this library in a usual setup, as the one sentence neat init prints when an app uses
+  // it (#2728). Absent when there is nothing to say.
+  unseen: z.string().optional(),
 })
 
 const VersionEntryInstallSchema = VersionEntryBaseSchema.extend({
@@ -36,6 +39,7 @@ export interface RegistryEntry {
   package_version_exact?: string
   registration?: string
   notes?: string
+  unseen?: string
 }
 
 const RegistrySchema = z.record(z.object({ versions: z.array(VersionEntrySchema) }))
@@ -58,6 +62,7 @@ export function resolve(library: string, installedVersion?: string): RegistryEnt
         ...(v['package_version_exact'] ? { package_version_exact: v['package_version_exact'] } : {}),
         registration: v['registration'],
         notes: v['notes'],
+        ...(v['unseen'] ? { unseen: v['unseen'] } : {}),
       }
     }
   }
@@ -76,6 +81,7 @@ export function list(): RegistryEntry[] {
       package_version: first['package_version'],
       registration: first['registration'],
       notes: first['notes'],
+      ...(first['unseen'] ? { unseen: first['unseen'] } : {}),
     }
   })
 }
