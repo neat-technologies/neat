@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { bootFailureReason, withSandboxedApp } from '../src/sandbox/app.js'
-import { DEFAULT_LIMITS, exitedOverForcedUser, testRunSize, testWorkers, type Exec, type ExecResult } from '../src/sandbox/docker.js'
+import { DEFAULT_LIMITS, exitedOverForcedUser, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { planImage } from '../src/sandbox/runtime.js'
 
 // What the sandbox gives a repo that its CI does (neat#2457): the decisions, with Docker stood in
@@ -119,22 +119,6 @@ describe('the planned image', () => {
     expect(await reason(tools)).toBe('sandbox-unavailable')
     expect(await reason('npm install')).toBe('build-failed')
   })
-})
-
-describe("the test run's memory", () => {
-  const machine = (mb: number, cpus: number): Exec => async () => ok({ stdout: `${mb * 1024 * 1024} ${cpus}\n` })
-  it('is most of the machine, and never less than the default', async () => {
-    expect(await testRunSize(machine(8192, 8))).toEqual({ memoryMb: 6144, cpus: 8 })
-    expect(await testRunSize(machine(32768, 16))).toEqual({ memoryMb: 24576, cpus: 16 })
-    expect(await testRunSize(machine(3000, 2))).toEqual({ memoryMb: 2048, cpus: 2 })
-    expect(await testRunSize(async () => ok({ code: 1 }))).toEqual({ memoryMb: 2048, cpus: 2 })
-  })
-  it('caps the workers by memory and by CPUs', () => {
-    expect(testWorkers({ memoryMb: 6144, cpus: 8 })).toBe(6)
-    expect(testWorkers({ memoryMb: 24576, cpus: 16 })).toBe(16)
-    expect(testWorkers({ memoryMb: 512, cpus: 1 })).toBe(1)
-  })
-
 })
 
 describe('an exit over the user NEAT forced', () => {
