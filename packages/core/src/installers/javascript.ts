@@ -1598,6 +1598,7 @@ async function planNextHook(
   const traced = await tracedPackagesToKeepExternal(serviceDir, existingDeps, keptOutOfBundles)
   const externals = [NEXT_HOOK_PACKAGE, ...traced.names]
   const warnings: string[] = customServerNotes(serviceDir, pkg)
+  warnings.push(...traced.problems)
   warnings.push(...traced.unread.map(
     (name) =>
       `${serviceDir}: the workspace package ${name} isn't installed, so NEAT couldn't check whether it uses a database driver or client Next would bundle, whose calls would then go unseen. Install, then re-run \`neat init --apply\`.`,

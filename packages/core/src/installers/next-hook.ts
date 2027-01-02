@@ -460,13 +460,13 @@ export async function tracedPackagesToKeepExternal(
   serviceDir: string,
   deps: Record<string, string>,
   traced: (name: string) => boolean,
-): Promise<{ names: string[]; unread: string[]; viaWorkspace: Record<string, string> }> {
+): Promise<{ names: string[]; unread: string[]; viaWorkspace: Record<string, string>; problems: string[] }> {
   const used = new Set(Object.keys(deps))
   const unread: string[] = []
-  // A package only a workspace package declares, with the range it declares. Webpack (Next 15, or
+  // Each traced package only workspace packages declare, as each declares it. Webpack (Next 15, or
   // \`next build --webpack\`) keeps a package external only when it resolves from the app's own folder, which under
   // pnpm it doesn't, so the planner adds it to the app's dependencies too (measured: bundled until then).
-  const viaWorkspace: Record<string, string> = {}
+  const declared = new Map<string, Array<{ from: string; range: string; version?: string }>>()
   // One level into the workspace packages the app depends on, read where the install put them.
   for (const [name, spec] of Object.entries(deps)) {
     if (!/^(?:workspace:|file:|link:|portal:)/.test(spec)) continue
@@ -475,14 +475,10 @@ export async function tracedPackagesToKeepExternal(
     const manifest = installed?.manifest
     for (const [dep, range] of Object.entries({ ...(manifest?.peerDependencies ?? {}), ...(manifest?.dependencies ?? {}) })) {
       used.add(dep)
-      if (dep in deps || dep in viaWorkspace) continue
-      // The version really installed under the workspace package, so the app gets the same major, never whatever a
-      // broad range (\`>=8\`) resolves to today. A workspace: or catalog: reference stays as written.
-      if (/^(?:workspace:|catalog:)/.test(range)) viaWorkspace[dep] = range
-      else {
-        const version = (await readInstalledManifest(installed!.dir, dep))?.manifest.version
-        viaWorkspace[dep] = version && semver.valid(version) ? (range.trim().startsWith('~') ? `~${version}` : semver.valid(range.trim()) ? version : `^${version}`) : range
-      }
+      if (dep in deps) continue
+      // The version really installed under the workspace package, so the app gets the same one.
+      const version = /^(?:workspace:|catalog:)/.test(range) ? undefined : (await readInstalledManifest(installed!.dir, dep))?.manifest.version
+      declared.set(dep, [...(declared.get(dep) ?? []), { from: name, range, ...(version ? { version } : {}) }])
     }
   }
   const builtIn = await nextBuiltInExternals(serviceDir)
@@ -492,10 +488,34 @@ export async function tracedPackagesToKeepExternal(
   const names = tracedUsed.filter((n) => !builtIn.has(n))
   // But webpack keeps even those external only when they resolve from the app's folder, so one only a workspace
   // package declares still goes into the app's dependencies (#2704: pg, mongodb, mongoose and @prisma/client were
-  // bundled and untraced).
+  // bundled and untraced). Never a guess: nothing is added when the package already resolves from the app (npm and
+  // Yarn hoist it), and when it isn't installed or the workspace packages disagree, the person is told what to do.
   const kept: Record<string, string> = {}
-  for (const n of tracedUsed) if (viaWorkspace[n] !== undefined) kept[n] = viaWorkspace[n]!
-  return { names, unread: unread.sort(), viaWorkspace: kept }
+  const problems: string[] = []
+  for (const n of tracedUsed) {
+    const from = declared.get(n)
+    if (!from) continue
+    if (await readInstalledManifest(serviceDir, n)) continue
+    const refs = from.filter((f) => /^(?:workspace:|catalog:)/.test(f.range))
+    if (refs.length === from.length) {
+      if (new Set(refs.map((f) => f.range)).size === 1) kept[n] = refs[0]!.range
+      else problems.push(`${serviceDir}: ${from.map((f) => `${f.from} declares ${n} as ${f.range}`).join(', ')}, so NEAT added no ${n} to the app, and its calls may go unseen. Add ${n} to the app's dependencies at the version you want, then install and build again.`)
+      continue
+    }
+    const missing = from.filter((f) => !f.version || !semver.valid(f.version))
+    if (missing.length > 0) {
+      problems.push(`${serviceDir}: ${n}, which ${missing.map((f) => f.from).join(' and ')} uses, isn't installed, so NEAT couldn't tell which version the app should get and added none, and its calls may go unseen. Install, then re-run \`neat init --apply\`.`)
+      continue
+    }
+    const majors = new Set(from.map((f) => semver.major(f.version!)))
+    if (majors.size > 1) {
+      problems.push(`${serviceDir}: ${from.map((f) => `${f.from} uses ${n} ${f.version}`).join(' and ')}, so NEAT couldn't pick one for the app and added none, and its calls may go unseen. Use one major version in both, or add ${n} to the app's dependencies yourself, then install and build again.`)
+      continue
+    }
+    const f = from[0]!
+    kept[n] = f.range.trim().startsWith('~') ? `~${f.version}` : semver.valid(f.range.trim()) ? f.version! : `^${f.version}`
+  }
+  return { names, unread: unread.sort(), viaWorkspace: kept, problems }
 }
 
 interface InstalledManifest {
