@@ -8607,9 +8607,9 @@ The 57 undecided before 0.14.5 also had the app's own checks undecided, because 
 
 ### Decision
 
-1. **Recon never runs a repository's own tests, and they never decide its result.** The sandboxed tests check is removed. `tests` is in a verdict only when a caller hands in its outcome with `neat gate --tests`, which is that repository's CI speaking. That one still counts, because it's asked for by name, and because a merge on a passing gate would otherwise merge over red tests the workflow had just reported.
+1. **Recon never runs a repository's own tests, and they never decide its result.** The sandboxed tests check is removed. An outcome a caller hands in with `neat gate --tests pass|fail` is that repository's CI speaking, and still counts. Leaving `tests` out is asked for by name: `--tests none`, which `--sandbox` implies, and the hosted check's own request. A `neat gate` that is told nothing keeps its `unknown`, because every version of our action runs the newest engine, and an older one would otherwise merge on a cancelled test job.
 2. **The order is the one a customer meets the app in:** it starts and its routes answer; then its pages, its journeys, its steps, its cases and its API calls; then the rest. Every check decides except `visual`, the QA agent's own pass, and what the repository sets to `warn`. Blast radius informs as ADR-325 says.
-3. **A repository with no app to run is not blocked and is not told its app passed.** Each check says it had nothing to check, and the run says NEAT found no app and how to name one. Routes with no way to start them is still an open question, not this case.
+3. **A repository with no app to run is not blocked and is not told its app passed.** That is a repository where neither side has one. Each check says it had nothing to check, and the run says NEAT found no app and how to name one. Routes with no way to start them is still an open question, not this case.
 4. **A configuration that names `tests` keeps working.** Either level is accepted, on base or head, and the run says once that tests are left to the repository's CI.
 5. **A check NEAT generates stays only if it runs the real app.** `cases`, `replay`, `recon-repro` (a found bug, replayed) and the three oracles do. `n8n-workflows` runs the real n8n with the repository's workflows, which are the app there. `proven-policies`, `stated-conditions`, `security` and `blast-radius` run nothing and never claimed to. No generated check on main runs a piece of code on its own, so none is removed for this.
 6. **For a CRM write, `tests` stays.** It is a replay in the sandbox of the n8n workflows that read the changed record (ADR-295 decision 8, ADR-303). It was never the repository's suite. It has its own gate, which doesn't go through the built-in condition, and the write is still refused without it.
@@ -8621,8 +8621,12 @@ The 57 undecided before 0.14.5 also had the app's own checks undecided, because 
    - **A change that can't reach the app**, documentation only, gets a short check.
    - **A regression that was there before the change is never blamed on it.**
    - The selection is built (`recon-selection.ts`, neat#1985) and no run uses it. `recon-selection.md` section 8 is the wiring. It is its own pull request after this one.
-9. **When the settings name `app.start`, the app is always started**, and has to start and stay up, also where NEAT finds no route and no page. That decides.
-10. **What only the tests check used is deleted:** `tests-provider.ts`, `tests-ran.ts`, `test-commands.ts`, `failed-tests.ts`, `missing-command.ts`, `tests-rerun.ts`, the workspace scope of `test-scope.ts` with `NEAT_GATE_SCOPE`, the test command, test layout and test browsers in `runtime.ts`, and their tests. What the app's start also uses stays: the image plan, the workspace globs, the machine's size, the time kept for a re-run. The reasons, `testRunner` and `testNeeds` stay in the schemas, so stored runs still read.
+9. **What only the suite used to catch in the running app, the app's own checks now catch.**
+   - **Routes come from both sides.** Base's routes are called on the new version too. One the change removed is reported as removed and isn't a break by itself. A change that leaves none never passes.
+   - **A start that worked before and fails now is a break.** When the change touches how the app starts, it is started that way as well.
+   - **When either side's settings name `app.start`, the app is always started**, and has to start and stay up, also where NEAT finds no route and no page. That decides.
+   - **neat#2673 lands first.** It names the writes nobody tested. Without it, an app whose routes only write would be covered by nothing once the suite is gone, and nobody would be told.
+10. **What only the tests check used is deleted:** `tests-provider.ts`, `tests-ran.ts`, `test-commands.ts`, `failed-tests.ts`, `missing-command.ts`, `tests-rerun.ts`, the workspace scope of `test-scope.ts` with `NEAT_GATE_SCOPE`, the test command, test layout and test browsers in `runtime.ts`, and their tests. What the app's start also uses stays: the image plan, the workspace globs, the machine's size, the time kept for a re-run (`RERUN_RESERVE_MS` moves to `docker.ts`, beside the sandbox's other limits). The reasons, `testRunner` and `testNeeds` stay in the schemas, so stored runs still read.
 
 ### What compares before and after, and what it needs
 
@@ -8639,7 +8643,7 @@ So for a repository that has set nothing up, the Lean proofs check nothing today
 
 ### What `tests` means elsewhere
 
-- `neat gate --tests pass|fail` and the action's `tests-result`: an outcome handed in. Kept (decision 1).
+- `neat gate --tests pass|fail|none` and the action's `tests-result`: an outcome handed in. Kept (decision 1).
 - A CRM write's `tests`: a replay. Kept (decision 6).
 - `GateConditionNameSchema`, and stored or older runs that hold a `tests` condition: kept, to be read.
 - Folders named `test` or `tests` in extraction: unrelated.
@@ -8647,7 +8651,8 @@ So for a repository that has set nothing up, the Lean proofs check nothing today
 ### Consequences
 
 - A change that breaks a unit test and nothing in the running app passes Recon. The repository's CI is what catches it, so a repository with no CI has no one checking its tests.
-- `neat gate` with neither `--tests` nor `--sandbox` can now pass with nothing run. Before, the missing test outcome always held it. Its words say that only the code was checked and no app was run.
-- An action workflow whose `tests-result` is neither success nor failure (a cancelled job) used to be held by that. Now the engine doesn't hold it, so the action has to, and never merges on it (neat#2708). That goes out before or together with the release that carries this, never after.
+- `neat gate --tests none` without `--sandbox` can pass with nothing run. Its words say that only the code was checked and no app was run.
+- Nothing changes for a repository that never updates our action: it hands in no flag, and gets the same `unknown`.
+- A run may start the app up to four times more: base's when a route is missing or head doesn't start, and both sides' own way when the change edits it. Only such changes pay for it.
 - The issues about running a suite more faithfully (tools, databases, network, flaky tests, memory) no longer describe anything NEAT does.
 - Which of the hosted results a repository with no app gets is not decided here.
