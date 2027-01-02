@@ -401,6 +401,29 @@ export const onRequestError: Instrumentation.onRequestError = async (
     expect(again.startPath?.edits).toEqual([])
   })
 
+  it('adds a driver Next keeps external itself to the app when only a workspace package declares it (#2704)', async () => {
+    const root = await tree(
+      app({
+        'package.json': { name: 'web', dependencies: { next: '15.5.4', '@mono/db': 'workspace:*' } },
+        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { pg: '8.13.1', mongodb: '^6.12.0', '@prisma/client': '^6.2.1' } },
+        'node_modules/pg/package.json': { name: 'pg', version: '8.13.1' },
+        'node_modules/mongodb/package.json': { name: 'mongodb', version: '6.12.0' },
+        'node_modules/@prisma/client/package.json': { name: '@prisma/client', version: '6.2.1' },
+        'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+        'node_modules/next/dist/lib/server-external-packages.json': JSON.stringify(['pg', 'mongodb', '@prisma/client']),
+      }),
+    )
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    // Next keeps them external itself, so no serverExternalPackages entry...
+    expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node'])
+    // ...but webpack does so only when they resolve from the app, so the app gets them, at the installed versions.
+    expect(plan.dependencyEdits.filter((d) => d.name !== '@neat.is/otel-node').map((d) => [d.kind, d.name, d.version])).toEqual([
+      ['add', '@prisma/client', '^6.2.1'],
+      ['add', 'mongodb', '^6.12.0'],
+      ['add', 'pg', '8.13.1'],
+    ])
+  })
+
   it('says so when a workspace package is not installed yet, since its drivers could not be checked', async () => {
     const root = await tree(app({ 'package.json': { name: 'web', dependencies: { next: '^16.5.3', '@mono/db': 'workspace:*' } } }))
     const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })

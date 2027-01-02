@@ -487,11 +487,14 @@ export async function tracedPackagesToKeepExternal(
   }
   const builtIn = await nextBuiltInExternals(serviceDir)
   const builtins = new Set(builtinModules)
-  const names = [...used]
-    .filter((n) => n !== 'next' && n !== NEXT_HOOK_PACKAGE && !builtins.has(n) && !builtIn.has(n) && traced(n))
-    .sort()
+  const tracedUsed = [...used].filter((n) => n !== 'next' && n !== NEXT_HOOK_PACKAGE && !builtins.has(n) && traced(n)).sort()
+  // A package Next keeps external on its own needs no serverExternalPackages entry.
+  const names = tracedUsed.filter((n) => !builtIn.has(n))
+  // But webpack keeps even those external only when they resolve from the app's folder, so one only a workspace
+  // package declares still goes into the app's dependencies (#2704: pg, mongodb, mongoose and @prisma/client were
+  // bundled and untraced).
   const kept: Record<string, string> = {}
-  for (const n of names) if (viaWorkspace[n] !== undefined) kept[n] = viaWorkspace[n]!
+  for (const n of tracedUsed) if (viaWorkspace[n] !== undefined) kept[n] = viaWorkspace[n]!
   return { names, unread: unread.sort(), viaWorkspace: kept }
 }
 
