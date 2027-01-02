@@ -395,12 +395,13 @@ export async function checkBundledDrivers(cwd: string): Promise<DoctorCheck | un
     if (up === root) return undefined
     root = up
   }
-  const { readWorkspaces } = await import('./sandbox/test-scope.js')
-  const workspaces = await readWorkspaces(root).catch(() => null)
-  if (!workspaces) return undefined
+  const { monorepoGlobs } = await import('./sandbox/package-files.js')
+  const { expandWorkspaceGlobs } = await import('./extract/services.js')
+  const globs = await monorepoGlobs(root).catch(() => null)
+  if (!globs) return undefined
   const sentences: string[] = []
-  for (const w of workspaces) {
-    for (const d of await bundledWorkspaceDrivers(root, path.join(root, w.dir), keptOutOfBundles).catch(() => [])) sentences.push(d.sentence)
+  for (const dir of await expandWorkspaceGlobs(root, globs).catch(() => [])) {
+    for (const d of await bundledWorkspaceDrivers(root, dir, keptOutOfBundles).catch(() => [])) sentences.push(d.sentence)
   }
   if (sentences.length === 0) return undefined
   return { name: 'bundling', ok: true, warning: true, detail: sentences.join(' '), fix: '`neat init --apply`, then install and rebuild' }

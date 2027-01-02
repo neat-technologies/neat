@@ -628,7 +628,7 @@ export async function bundledWorkspaceDrivers(
   // pnpm 10 also takes these settings in pnpm-workspace.yaml.
   const workspaceYaml = await fs.readFile(path.join(repoRoot, 'pnpm-workspace.yaml'), 'utf8').catch(() => '')
   if (/^\s*(?:shamefullyHoist|nodeLinker|publicHoistPattern|hoistPattern)\s*:/m.test(workspaceYaml)) return []
-  const { monorepoGlobs } = await import('../sandbox/test-scope.js')
+  const { monorepoGlobs } = await import('../sandbox/package-files.js')
   const { expandWorkspaceGlobs } = await import('../extract/services.js')
   const globs = await monorepoGlobs(repoRoot).catch(() => null)
   if (!globs) return []
