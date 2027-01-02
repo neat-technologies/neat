@@ -45,6 +45,9 @@ describe('a call production makes from a named function', () => {
     graph.mapEdges((_id, e) => e).filter((e) => e.target === target && e.provenance === 'OBSERVED').map((e) => e.source).sort()
 
   it('is reported when the code never names what it reaches', async () => {
+    // The statement comes from a setting, so the code names no table.
+    const work = path.join(shop, 'lib/work.js')
+    await fs.writeFile(work, (await fs.readFile(work, 'utf8')).replace("'SELECT id FROM orders'", 'process.env.ORDERS_SQL'))
     const graph = await run()
     // The control: every one of them starts at a function, and none at the file.
     expect(callers(graph, HOST)).toEqual(['symbol:shop:lib/work.js#rates'])
@@ -53,6 +56,12 @@ describe('a call production makes from a named function', () => {
     expect(about(graph, HOST)).toEqual([`missing-extracted ${FILE}`])
     expect(about(graph, ORDERS)).toEqual([`missing-extracted ${FILE}`])
     expect(about(graph, DB)).toEqual(['missing-extracted service:shop'])
+  })
+
+  it('meets the statement its file sends', async () => {
+    const graph = await run()
+    expect(callers(graph, ORDERS)).toEqual(['symbol:shop:lib/work.js#listOrders'])
+    expect(about(graph, ORDERS)).toEqual([])
   })
 
   it('meets what its file, or its service for a database, declares', async () => {
