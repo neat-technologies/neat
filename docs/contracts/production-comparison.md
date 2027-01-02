@@ -49,6 +49,7 @@ A hosted Recon run never had the project's production evidence, so "compared wit
 
 - **`neat gate --sandbox --production <file>`** reads the list from a JSON file. A usage error without `--sandbox`, or when the file can't be read or doesn't parse as one of the answers above or `{ "state": "unreadable" }`.
 - **The worker** ([`recon-worker.md`](./recon-worker.md) rule 13) fetches it as the run starts, writes it outside the checkout, readable by the worker only, and removes it with the run. Code under test never sees it.
+- **`--private-repository`** says the repository is private, and the check then answers in full. Without it the repository counts as public (section 6). A usage error without `--production`.
 - **The run's other checks don't read it.** It reaches `recon-observed-breaks` and nothing else.
 
 ## 3. What it decides
@@ -67,6 +68,7 @@ With `--production`, `recon-observed-breaks` answers from the list and from what
 | it was not called, or its answer says nothing | `not-checked`, with a `why` |
 
 - **The `why`s are closed:** `changes-data` (a write), `deletes-data` (a destructive GET), `needs-sign-in` (401 or 403), `page` (the `ui` check opens it), `no-record` (a 404 where NEAT had to make up an id), `fails-already` (it errors on base too), `not-certain` (it errored once, base couldn't be asked, or nothing NEAT heard settles it).
+- **A removed route NEAT didn't call** carries `notCalled: true`, and the sentence says NEAT found it in the code and didn't call it. A used one blocks like any other: the ruling makes no exception for a route that changes data.
 - **A break is `fail`.** An owner or admin can let it through as they can any failed check, and a repository can set the check to `warn` ([`recon-suite.md`](./recon-suite.md)).
 - **A removed route nobody used is never a break.** It is an item with `used: false`, and the sentence gives the time NEAT really watched: 30 days only when it watched for all 30, whole days rounded down when it is less, and no time when `watchedSince` is absent.
 - **A used removal fails even when the change removes every route,** and when head's app then no longer starts.
@@ -87,12 +89,12 @@ With `--production`, `recon-observed-breaks` answers from the list and from what
 
 - **The counts.** `used` is the routes production used that base declares. `checked` is `working + broken + removed`. `removedUnused` is beside them, since no use was lost.
 - **`old: true`** when the newest use is more than 7 days before `readAt`.
-- **`items`** are `{ method, pathTemplate, page?, used, lastSeenAt?, result, why? }`, at most 50: used removals, breaks, unused removals, what wasn't checked, what works, each group by how much production calls it. **No call count leaves the gate.**
+- **`items`** are `{ method, pathTemplate, page?, used, lastSeenAt?, result, notCalled?, why? }`, at most 50: used removals, breaks, unused removals, what wasn't checked, what works, each group by how much production calls it. **No call count leaves the gate.**
 - It is `recon-observed-breaks`' evidence in the gate run. The worker sends it as `productionComparison`, and absent when there was no comparison to make.
 
 ## 5. The words
 
-Approved 2027-01-02. They are NEAT's only words for this, in the gate's detail and on the hosted page. The first two are never mixed up: one says there is nothing to compare with, the other that NEAT failed.
+Approved 2027-01-02. They are NEAT's only words for this: on the hosted page, behind sign-in, and in the gate's detail for a private repository. What a public one shows is section 6. The first two are never mixed up: one says there is nothing to compare with, the other that NEAT failed.
 
 | When | What it says |
 |---|---|
@@ -103,9 +105,28 @@ Approved 2027-01-02. They are NEAT's only words for this, in the gate's detail a
 | none of them is in this code | NEAT couldn't match the routes used in production to this code, so it couldn't compare them. |
 | removed and used | This change removes `GET /orders`. It was last used in production 2 hours ago. An owner or admin can let it through. |
 | a removed page | This change removes the page `/orders`. (and as above) |
+| removed, and not called | This change removes `POST /orders`. NEAT found this in the code and didn't call it. It was last used in production 2 hours ago. An owner or admin can let it through. |
 | breaks, and is used | This change breaks `GET /orders`. It was last used in production 2 hours ago. |
 | removed and unused | This change also removes `GET /old-export`. NEAT saw no one use it in production in the last 30 days. |
 | removed and unused, watched for less | This change also removes `GET /old-export`. NEAT saw no one use it in production in the last 3 days, which is as long as it has watched. |
+
+## 6. What a public repository shows
+
+What production uses is private to the customer, and a public repository's pull requests can be read by anyone. **Nothing NEAT posts to GitHub there says that production uses a route, when it was last used, or how many used routes were checked:** not a comment, a check's text or an annotation. Nor does it say that nobody uses one, or how old the data is.
+
+| What the check found | On a public repository |
+|---|---|
+| a used route is removed | This change removes a route your app needs. An owner or admin can let it through. See NEAT for details. |
+| removed, and NEAT called none of them | This change removes a route your app needs. NEAT found this in the code and didn't call it. An owner or admin can let it through. See NEAT for details. |
+| a used route breaks | This change breaks a route your app needs. See NEAT for details. |
+| no break, whatever it checked | NEAT found nothing here that blocks this change. See NEAT for details. |
+
+- **Private only when NEAT knows it is.** A public repository, and one whose visibility NEAT can't tell, both get these words.
+- **No route is named and nothing is counted,** so several read like one.
+- **Every pass reads the same.** Its coverage note is "See NEAT for details", with `empty: 'nothing-to-check'` even when something was checked: telling the two apart would say whether any used route was. It claims less than NEAT did, never more.
+- **The two sentences for no data and for data NEAT couldn't read** say nothing about a route, and are the same everywhere.
+- **The full answer is the result of section 4.** It goes to NEAT alone, and the signed-in page writes section 5 from it. Whoever draws it on GitHub follows this section. `neat gate --json` prints the result to whoever ran it, so its output doesn't belong in a public log.
+- **What the block itself gives away.** A failed check beside a pull request that removes one route lets a reader work out that the route matters. Nothing short of not blocking would hide that.
 
 ## Not in this step
 
@@ -117,4 +138,5 @@ Approved 2027-01-02. They are NEAT's only words for this, in the gate's detail a
 - `packages/core/test/production-routes.test.ts`: a STALE route inside 30 days and one outside; staging alone; an unnamed environment alone; each `reason`; the cap; no id, host or concrete path in the answer.
 - `packages/core/test/route-use.test.ts`, from a span to the list: a check after a use, checks alone, a span that arrives late. `packages/otel-node/test/check-mark.test.ts`: the mark, and no user agent.
 - `packages/core/test/production-breaks.test.ts`: each row of section 3's table, the service-name fallback, every route removed, an app that doesn't start, no data, unreadable.
+- The same file, for section 6: private, public and not known, each with a used removal, a break, an unused removal and nothing checked. `packages/core/test/recon-worker.test.ts`: what the worker passes on for each.
 - The practice app, with made-up production data: a change that removes a used route is caught, and the same change to an unused one is only mentioned.
