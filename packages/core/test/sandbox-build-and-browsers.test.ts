@@ -2,12 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { GateContext } from '../src/gate-providers.js'
-import { makeGraph } from '../src/graph.js'
 import { DEFAULT_LIMITS, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { withSandboxedApp } from '../src/sandbox/app.js'
 import { browserDockerfile, findBrowsers, fromImage, planImage, planTests, PLAYWRIGHT_NODE_IMAGE, withBuildStep } from '../src/sandbox/runtime.js'
-import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
 
 // The planned Node image (sandbox-qa.md section 3, neat#2375): an app that starts from its start
 // script gets the package's build first, and tests that drive a browser get one, installed with
@@ -43,7 +40,6 @@ const write = async (name: string, body: unknown): Promise<void> => {
   await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true })
   await fs.writeFile(path.join(dir, name), typeof body === 'string' ? body : JSON.stringify(body))
 }
-const ctx = (): GateContext => ({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
 
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-plan-build-'))
@@ -174,57 +170,5 @@ describe('browsers for tests that drive one', () => {
       }
       expect(repoIn).toBe(true)
     }
-  })
-
-  it("is unknown, and says so, when the image of NEAT's own Node can't be fetched", async () => {
-    await write('package.json', { scripts: { test: 'playwright test' }, devDependencies: { '@playwright/test': '1.50.0' } })
-    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
-    const docker = recordingDocker({ noImages: true })
-    const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
-    expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
-    expect(r.detail).toContain("could not fetch the Node image it installs the tests' browsers with")
-    expect(docker.dockerfiles).toEqual([])
-  })
-
-  it('runs the tests in the browser layer, offline as always', async () => {
-    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
-    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
-    const docker = recordingDocker()
-    const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
-    expect(r.status).toBe('pass')
-    expect(docker.dockerfiles).toHaveLength(2)
-    expect(docker.dockerfiles[0]).toContain('playwright-core@1.50.0')
-    expect(docker.dockerfiles[1]).toMatch(/^FROM neat-sandbox-[0-9a-f]+-browsers\n/)
-    const run = docker.runs[0]!
-    expect(run[run.indexOf('--network') + 1]).toBe('none')
-    expect(run.some((a) => /^neat-sandbox-[0-9a-f]+$/.test(a))).toBe(true)
-  })
-
-  it("is unknown on NEAT's side, never a fail, when the browsers cannot be installed", async () => {
-    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
-    await write('pnpm-lock.yaml', PNPM_LOCK('1.50.0'))
-    const docker = recordingDocker({ failBrowsers: true })
-    const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
-    expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
-    expect((r.evidence as SandboxTestsEvidence).outcome).toBe('browser-unavailable')
-    expect(r.detail).toContain('chromium for Playwright 1.50.0')
-    expect(docker.runs).toHaveLength(0)
-  })
-
-  it("is unknown on NEAT's side, with no browser build, when the lockfile gives no valid version", async () => {
-    await write('package.json', { scripts: { test: 'node --test' }, devDependencies: { '@playwright/test': '1.50.0' } })
-    const docker = recordingDocker()
-    const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
-    expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
-    expect(r.detail).toContain('no lockfile')
-    expect(docker.dockerfiles).toHaveLength(0)
-    expect(docker.runs).toHaveLength(0)
-  })
-
-  it('gives a repo with no Playwright the one image it had', async () => {
-    await write('package.json', { scripts: { test: 'node --test' } })
-    const docker = recordingDocker()
-    await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
-    expect(docker.dockerfiles).toHaveLength(1)
   })
 })

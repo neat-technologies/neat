@@ -3,7 +3,8 @@ import path from 'node:path'
 import { leavesRepository } from '../copy-links.js'
 import { parseYaml, TextLimitError } from '../safe-parse.js'
 import { expandWorkspaceGlobs, workspaceGlobs } from '../extract/services.js'
-import { WORKSPACE_LINE } from './tests-ran.js'
+
+const WORKSPACE_LINE = 'neat: tests of workspace '
 
 // What the `tests` check runs under each scope (sandbox-qa.md section 5, neat#2217, ruled by the
 // orchestrator 2026-12-16). `full` runs the checkout's test command. `blast-radius`, on a JS
