@@ -139,7 +139,7 @@ describe('readRecentIncidentsResource', () => {
     const body = JSON.parse(result.contents[0].text as string)
     expect(body.total).toBe(2)
     expect(body.count).toBe(2)
-    // Reversed → newest leads.
+    // The newest leads, whichever order the daemon listed them in.
     expect(body.events[0].id).toBe('e2')
     expect(body.events[1].id).toBe('e1')
   })
@@ -147,7 +147,7 @@ describe('readRecentIncidentsResource', () => {
   it('honours the limit', async () => {
     const events = Array.from({ length: 100 }, (_, i) => ({
       id: `e${i}`,
-      timestamp: `2026-05-01T${String(i).padStart(2, '0')}:00:00Z`,
+      timestamp: new Date(Date.UTC(2026, 4, 1) + i * 3_600_000).toISOString(),
       service: 'svc',
       traceId: 't',
       spanId: 's',
@@ -161,6 +161,22 @@ describe('readRecentIncidentsResource', () => {
     expect(body.count).toBe(5)
     expect(body.total).toBe(100)
     expect(body.events[0].id).toBe('e99')
+  })
+
+  it('keeps the newest first page as it came and reports the daemon total, not the page size (#2675)', async () => {
+    const events = [59, 58, 57].map((i) => ({
+      id: `e${i}`,
+      timestamp: new Date(Date.UTC(2026, 4, 1) + i * 1000).toISOString(),
+      service: 'svc',
+      traceId: 't',
+      spanId: 's',
+      errorMessage: 'boom',
+    }))
+    const { client } = clientFor({ '/incidents': { count: 3, total: 60, omitted: 57, events } })
+    const result = await readRecentIncidentsResource(client, 2)
+    const body = JSON.parse(result.contents[0].text as string)
+    expect(body).toMatchObject({ count: 2, total: 60 })
+    expect(body.events.map((e: { id: string }) => e.id)).toEqual(['e59', 'e58'])
   })
 })
 
