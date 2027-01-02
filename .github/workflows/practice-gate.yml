@@ -64,6 +64,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/packed"
           npm pack --pack-destination "$RUNNER_TEMP/packed" -w packages/types -w packages/core -w packages/mcp \
             -w packages/claude-skill -w packages/neat.is -w packages/otel-node -w packages/instrumentation-registry
+      # The release publishes these files, not folders. Nothing is sent and no token is used.
+      - name: npm would take each file
+        if: env.SKIP != 'true'
+        run: for file in "$RUNNER_TEMP"/packed/*.tgz; do npm publish --dry-run "$file"; done
       - uses: actions/upload-artifact@v4
         if: env.SKIP != 'true'
         with:
