@@ -971,6 +971,7 @@ describe('the routes production used on a hosted run (recon-worker.md rule 13, n
     ['not known', {}, false],
     ['said in a way the worker does not know', { privateRepository: 'yes' }, false],
   ])('asks for the full sentences only when the repository is private: %s', async (_name, said, full) => {
+    const { ReconDispatchSchema } = await import('../src/recon-worker.js')
     // Read as the worker reads it: an odd value is a public repository, and never a refused dispatch.
     const read = ReconDispatchSchema.parse(dispatch({ production: { url: PRODUCTION_URL, ...said } as never }))
     const r = await go({ production: read.production }, { status: 200, body: list })
