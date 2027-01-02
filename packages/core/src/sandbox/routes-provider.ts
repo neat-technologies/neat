@@ -9,8 +9,10 @@ import { startedServices } from './started-service.js'
 import { DEFAULT_LIMITS, RERUN_RESERVE_MS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
 import { aboutTheApp, confirmBreak, readStarts, startAsPackage } from './own-start.js'
-import { goneCalls, goneRoutes, hasRoutes, isRemoved, namesOf, notServed, NOWHERE, removedOf, removedText, stoppedServing, type GoneRoute, type HeardOutcome, type RoutesHeard } from './routes-both-sides.js'
+import { goneCalls, goneRoutes, hasRoutes, isRemoved, namesOf, notServed, NOWHERE, removedOf, removedText, stoppedServing, type GoneRoute, type HeardOutcome, type RouteCall, type RoutesHeard } from './routes-both-sides.js'
 import { onlyEveryMethod, startBase, startsOnNeither } from './routes-not-started.js'
+
+export type { RouteCall }
 
 // The gate's `routes` condition (#1777): boot the head checkout's app in the sandbox and call
 // every route NEAT extracted from it. A route that answers 5xx, or does not answer, is an
@@ -55,20 +57,6 @@ export interface SkippedRoute {
   pathTemplate: string
   reason: 'destructive-get'
   everyMethod?: true
-}
-
-export interface RouteCall extends AppRequest {
-  pathTemplate: string
-  // True when the path had parameters and was called with stand-in values.
-  standIn: boolean
-  // The route serves every method and no GET is declared for it: the GET is NEAT's choice.
-  everyMethod?: true
-  // NEAT can't read the prefix the route is served under, so the call may reach another route or none.
-  prefixUnknown?: true
-  // Base's code declares it and head's doesn't (routes-both-sides.ts).
-  gone?: true
-  // A page base declares and head doesn't.
-  page?: true
 }
 
 /** A route called without its unreadable prefix, whose answer says nothing about it (sandbox-qa.md section 5). */

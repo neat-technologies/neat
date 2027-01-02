@@ -1021,7 +1021,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   }
 
   const providers = input.providers ?? gateProviders.list()
-  const { evaluated: extra, notes: providerNotes } = await evaluateGateProviders(
+  const { evaluated, notes: providerNotes } = await evaluateGateProviders(
     providers,
     {
       baseDir: input.baseDir,
@@ -1033,6 +1033,8 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     input.deadline !== undefined ? { deadline: input.deadline } : {},
   )
   reportStage('verdict')
+  const noApp = ranNoApp(evaluated, providers)
+  const extra = noApp ? evaluated.map(asNoApp) : evaluated
   input.onEvaluated?.(extra)
 
   let observedEdges: ObservedEdgeEvidence[] = []
@@ -1061,12 +1063,18 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   // Run notes: the providers' (a check left out and why, no-regression-gate.md section 5) and the
   // unlinked workspace imports (ADR-291). Notes never affect `passed`.
   const note = unlinkedImportsNote(unlinked)
-  const notes = [...providerNotes, ...(ranNoApp(extra, providers) ? [NO_APP_FOUND] : []), ...(note ? [note] : [])]
+  const notes = [...providerNotes, ...(noApp ? [NO_APP_FOUND] : []), ...(note ? [note] : [])]
   return notes.length > 0 ? { ...withReason, coverage: { complete: true, notes } } : withReason
 }
 
 /** Said once when neither side has an app and no check found anything else to run (sandbox-qa.md section 5, ADR-348). */
 export const NO_APP_FOUND = "App Not Runnable: NEAT found no app to run here. This doesn't block the merge. If there is one, set app.start in neat.json"
+
+/** `routes` carries the code a host reads for it, `coverage.empty: 'no-app'` (no-regression-gate.md section 5). */
+function asNoApp(e: EvaluatedCondition): EvaluatedCondition {
+  const { condition: c } = e
+  return c.name === 'routes' && c.coverage ? { ...e, condition: { ...c, coverage: { ...c.coverage, empty: 'no-app' } } } : e
+}
 
 /** Whether `routes` found no app on either side and every sandboxed check of the run had nothing to check. */
 function ranNoApp(evaluated: readonly EvaluatedCondition[], providers: readonly GateConditionProvider[]): boolean {

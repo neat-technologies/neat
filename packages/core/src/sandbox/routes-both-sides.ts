@@ -1,11 +1,26 @@
 import { NodeType, isPageRoute, type GateUnknownReason, type RouteNode } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { normalizePathTemplate } from '../identity/route.js'
-import type { RouteCall } from './routes-provider.js'
+import type { AppRequest } from './app.js'
 
 // What a change does to the routes themselves (sandbox-qa.md section 5, ADR-348). The check plans its
 // calls from head's code, so a change that deletes or hides a route would leave nothing to call. These
 // say what base declares and head doesn't, and when a route that is still declared has stopped answering.
+
+/** One call the check makes. */
+export interface RouteCall extends AppRequest {
+  pathTemplate: string
+  // True when the path had parameters and was called with stand-in values.
+  standIn: boolean
+  // The route serves every method and no GET is declared for it: the GET is NEAT's choice.
+  everyMethod?: true
+  // NEAT can't read the prefix the route is served under, so the call may reach another route or none.
+  prefixUnknown?: true
+  // Base's code declares it and head's doesn't (routes-both-sides.ts).
+  gone?: true
+  // A page base declares and head doesn't.
+  page?: true
+}
 
 /** A route base's code declares and head's doesn't. A page has the method GET and `page`. */
 export interface GoneRoute {
