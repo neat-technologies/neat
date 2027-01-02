@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
-import { BLAST_RADIUS_WARNS_TEXT, blastRadiusWarns, blockingConditions } from '@neat.is/types'
+import { BLAST_RADIUS_WARNS_TEXT, blastRadiusWarns, blockingConditions, gateUntested } from '@neat.is/types'
 import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
@@ -160,6 +160,8 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * has an `openapi` rule covering `violated`.
  */
 export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
+  // What the environment says about this run is read here, before the first await.
+  const named = gateSuiteFromBase()
   // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
   const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv(), deadline: gateDeadlineFromEnv() })]
   const base = await readQaConfig(baseDir)
@@ -167,7 +169,6 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
   // a change can't skip routes for itself (recon-suite.md section 5). A relaxation is taken only from a known base.
   const baseRead = await readReconSuite(baseDir)
-  const named = gateSuiteFromBase()
   const baseSuite = named ? baseRead : suiteFromUnnamedBase(baseRead)
   const guarded = (list: GateConditionProvider[]) => (named ? list : withholdUnnamedSkips(list, baseSuite))
   // Base's methods can only add to what the routes check calls here.
@@ -659,12 +660,14 @@ const STATUS_COLOR = { pass: green, fail: red, unknown: amber } as const
 
 function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string {
   const v = run.verdict
+  const untested = gateUntested(v)
   // The wire name stays `security`; what a person reads says what it measures (ADR-291).
   const label = (name: string): string => (name === 'security' ? `security (${SECURITY_SCOPE})` : name)
   const width = Math.max(...v.conditions.map((c) => label(c.name).length))
   const lines = [
     `${bold('neat gate')} ${dim(`base ${(run.baseSha ?? "").slice(0, 7)} (${baseLabel}), head ${headLabel}`)}`,
     '',
+    ...(untested ? [`  ${amber(untested)}`, ''] : []),
     ...v.conditions.map((c) => `  ${STATUS_COLOR[c.status](c.status.padEnd(7))} ${label(c.name).padEnd(width)}  ${dim(c.detail)}${blastRadiusWarns(v, c) ? amber(` ${BLAST_RADIUS_WARNS_TEXT}`) : ''}`),
     '',
   ]
@@ -672,7 +675,7 @@ function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string
   const note = coverageNote(v.coverage)
   if (note) lines.push(`  ${amber(note)}`, '')
   const notPassing = blockingConditions(v).filter((c) => c.status !== 'pass').length
-  lines.push(v.passed ? green('passed.') : red(`did not pass: ${notPassing} condition(s) not passing.`), '')
+  lines.push(v.passed ? (untested ? amber(`passed what NEAT tested. ${untested}.`) : green('passed.')) : red(`did not pass: ${notPassing} condition(s) not passing.`), '')
   return lines.join('\n')
 }
 
