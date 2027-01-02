@@ -287,6 +287,9 @@
                                   "_array": "_string"
                                 }
                               },
+                              "confirmsOnly": {
+                                "_optional": "_boolean"
+                              },
                               "file": "_string",
                               "hostSource": {
                                 "_optional": {
@@ -705,6 +708,9 @@
                                 "_optional": {
                                   "_array": "_string"
                                 }
+                              },
+                              "confirmsOnly": {
+                                "_optional": "_boolean"
                               },
                               "file": "_string",
                               "hostSource": {
@@ -1160,6 +1166,9 @@
                                 "_optional": {
                                   "_array": "_string"
                                 }
+                              },
+                              "confirmsOnly": {
+                                "_optional": "_boolean"
                               },
                               "file": "_string",
                               "hostSource": {
@@ -1640,6 +1649,9 @@
                               "_optional": {
                                 "_array": "_string"
                               }
+                            },
+                            "confirmsOnly": {
+                              "_optional": "_boolean"
                             },
                             "file": "_string",
                             "hostSource": {
@@ -2227,6 +2239,9 @@
                                 "_optional": {
                                   "_array": "_string"
                                 }
+                              },
+                              "confirmsOnly": {
+                                "_optional": "_boolean"
                               },
                               "file": "_string",
                               "hostSource": {
@@ -3047,6 +3062,9 @@
                             "_array": "_string"
                           }
                         },
+                        "confirmsOnly": {
+                          "_optional": "_boolean"
+                        },
                         "file": "_string",
                         "hostSource": {
                           "_optional": {
@@ -3465,6 +3483,9 @@
                           "_optional": {
                             "_array": "_string"
                           }
+                        },
+                        "confirmsOnly": {
+                          "_optional": "_boolean"
                         },
                         "file": "_string",
                         "hostSource": {
@@ -3920,6 +3941,9 @@
                           "_optional": {
                             "_array": "_string"
                           }
+                        },
+                        "confirmsOnly": {
+                          "_optional": "_boolean"
                         },
                         "file": "_string",
                         "hostSource": {
@@ -4400,6 +4424,9 @@
                         "_optional": {
                           "_array": "_string"
                         }
+                      },
+                      "confirmsOnly": {
+                        "_optional": "_boolean"
                       },
                       "file": "_string",
                       "hostSource": {
@@ -4987,6 +5014,9 @@
                           "_optional": {
                             "_array": "_string"
                           }
+                        },
+                        "confirmsOnly": {
+                          "_optional": "_boolean"
                         },
                         "file": "_string",
                         "hostSource": {
@@ -5779,6 +5809,9 @@
               "_optional": {
                 "_array": "_string"
               }
+            },
+            "confirmsOnly": {
+              "_optional": "_boolean"
             },
             "file": "_string",
             "hostSource": {
