@@ -25,7 +25,7 @@ import {
 } from './docker.js'
 import { holdResources, type SandboxResources } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
-import { monorepoGlobs } from './test-scope.js'
+import { monorepoGlobs } from './package-files.js'
 import { BuildContextError, copyBuildContext, envNote, leavesRepository } from './context.js'
 import { readAppConfig } from './qa-config.js'
 import { planImage, toolsLayerFailed, withBuildStep, type PlanOptions } from './runtime.js'

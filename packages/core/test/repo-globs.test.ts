@@ -15,7 +15,7 @@ import { makeGraph } from '../src/graph.js'
 import { runGateCommand } from '../src/gate-cli.js'
 import { createPrVerdictRunner, gateFromCheckouts } from '../src/pr-verdict.js'
 import { BuildContextError, copyBuildContext } from '../src/sandbox/context.js'
-import { readWorkspaces } from '../src/sandbox/test-scope.js'
+import { monorepoGlobs } from '../src/sandbox/package-files.js'
 import { coverageOf } from '../src/recon-worker.js'
 import { runSecurityCommand } from '../src/security-cli.js'
 import { scanDiffLocal } from '../src/security-diff.js'
@@ -252,7 +252,7 @@ describe('a pattern that is not read never lets a check pass', () => {
       ...Object.fromEntries(folders.map((f) => [`${f}/package.json`, pkg({ name: f.replaceAll('/', '-') })])),
     })
     expect((await expandWorkspaceGlobs(root, list)).map((d) => path.relative(root, d)).sort()).toEqual(members)
-    expect((await readWorkspaces(root))!.map((w) => w.dir).sort()).toEqual(members)
+    expect(await monorepoGlobs(root)).toEqual(list)
     const found = (await discoverServices(root)).map((s) => path.relative(root, s.dir)).filter((d) => d !== '')
     // Service discovery alone keeps what the list leaves out.
     if (list.some((g) => /^!(?!!)/.test(g))) expect(found).toEqual(expect.arrayContaining(members))
@@ -376,7 +376,7 @@ describe('a pattern that is not read never lets a check pass', () => {
     await expect(copyBuildContext(dir, path.join(out, 'ctx'))).rejects.toThrow(BuildContextError)
     for (const glob of [`packages/${refused}*`, `!packages/${refused}*`]) {
       const repo = await tree({ 'package.json': pkg({ workspaces: ['packages/*', glob] }), 'packages/a/package.json': pkg({ name: 'a' }) })
-      await expect(readWorkspaces(repo)).rejects.toThrow(RefusedPatternError)
+      await expect(monorepoGlobs(repo).then((globs) => expandWorkspaceGlobs(repo, globs!))).rejects.toThrow(RefusedPatternError)
     }
   })
 })

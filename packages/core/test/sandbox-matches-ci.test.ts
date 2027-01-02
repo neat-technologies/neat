@@ -4,8 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { bootFailureReason, withSandboxedApp } from '../src/sandbox/app.js'
 import { DEFAULT_LIMITS, exitedOverForcedUser, testRunSize, testWorkers, type Exec, type ExecResult } from '../src/sandbox/docker.js'
-import { planImage, planTests } from '../src/sandbox/runtime.js'
-import { readWorkspaces } from '../src/sandbox/test-scope.js'
+import { planImage } from '../src/sandbox/runtime.js'
 
 // What the sandbox gives a repo that its CI does (neat#2457): the decisions, with Docker stood in
 // for. sandbox-matches-ci-e2e.test.ts runs the same causes in real Docker.
@@ -54,7 +53,7 @@ describe('the Node version', () => {
 
 describe('the planned image', () => {
   it('installs git and the build tools before anything of the repo enters', async () => {
-    await write('package.json', { scripts: { test: 'x' } })
+    await write('package.json', { scripts: { start: 'x' } })
     const node = await planImage(dir)
     await fs.rm(path.join(dir, 'package.json'))
     await write('requirements.txt', 'flask')
@@ -70,9 +69,9 @@ describe('the planned image', () => {
   })
 
   it('takes the package manager from packageManager with no lockfile, and fetches corepack where Node ships none', async () => {
-    await write('package.json', { packageManager: 'pnpm@10.28.0', scripts: { test: 'x' } })
+    await write('package.json', { packageManager: 'pnpm@10.28.0', scripts: { start: 'x' } })
     const p = await planImage(dir)
-    expect(p).toMatchObject({ ok: true, plan: { testCommand: ['pnpm', 'test'] } })
+    expect(p).toMatchObject({ ok: true, plan: { startCommand: ['pnpm', 'start'] } })
     const text = p.ok ? p.plan.dockerfile : ''
     expect(text).toContain('RUN pnpm install --no-frozen-lockfile\n')
     expect(text.indexOf('corepack@')).toBeGreaterThan(0)
@@ -82,12 +81,12 @@ describe('the planned image', () => {
     expect(older.ok && older.plan.dockerfile).not.toContain('corepack@')
     // The lockfile still decides when there is one.
     await write('package-lock.json', '{}')
-    expect(await planImage(dir)).toMatchObject({ ok: true, plan: { testCommand: ['npm', 'test'] } })
+    expect(await planImage(dir)).toMatchObject({ ok: true, plan: { startCommand: ['npm', 'start'] } })
   })
 
   it('pins the pnpm major that reads the lockfile and engines.pnpm allows, unless packageManager names one', async () => {
     const pnpm = async (lockfile: string, pkg: object) => {
-      await write('package.json', { scripts: { test: 'x' }, ...pkg })
+      await write('package.json', { scripts: { start: 'x' }, ...pkg })
       await write('pnpm-lock.yaml', lockfile)
       const p = await planImage(dir)
       return p.ok ? (/corepack prepare pnpm@(\S+)/.exec(p.plan.dockerfile)?.[1] ?? null) : p.reason
@@ -100,7 +99,7 @@ describe('the planned image', () => {
   })
 
   it('makes the copy a git repository after the checkout enters and before the install', async () => {
-    await write('package.json', { scripts: { test: 'x' } })
+    await write('package.json', { scripts: { start: 'x' } })
     const p = await planImage(dir)
     const lines = p.ok ? p.plan.dockerfile.split('\n') : []
     const at = (start: string) => lines.findIndex((l) => l.startsWith(start))
@@ -119,28 +118,6 @@ describe('the planned image', () => {
     }
     expect(await reason(tools)).toBe('sandbox-unavailable')
     expect(await reason('npm install')).toBe('build-failed')
-  })
-})
-
-describe('a workspace root with no test script', () => {
-  beforeEach(async () => {
-    await write('package.json', { private: true, workspaces: ['packages/*', '!packages/old'] })
-    await write('packages/lib/package.json', { name: 'lib', scripts: { build: 'b' } })
-    await write('packages/api/package.json', { name: 'api', scripts: { test: 't' }, dependencies: { lib: '*' } })
-    await write('packages/web/package.json', { name: 'web', scripts: { test: 't' } })
-    await write('packages/old/package.json', { name: 'old', scripts: { test: 't' } })
-  })
-
-  it("runs every workspace's own tests, after a build of what they depend on", async () => {
-    const p = await planTests(dir)
-    expect(p).toMatchObject({ ok: true, plan: { testRunner: 'npm-test', testWorkspaces: ['api', 'web'] } })
-    expect(p.ok && p.plan.testCommand[2]).toBe('status=0\nnpm run build -w lib || exit 1\necho \'neat: tests of workspace api\'; echo \'neat: tests of workspace api\' >&2\nnpm run test -w api || status=1\necho \'neat: tests of workspace web\'; echo \'neat: tests of workspace web\' >&2\nnpm run test -w web || status=1\nexit $status')
-    expect((await readWorkspaces(dir))!.map((w) => w.name)).not.toContain('old')
-  })
-
-  it('still has no test command when no workspace has tests either', async () => {
-    for (const w of ['api', 'web']) await write(`packages/${w}/package.json`, { name: w })
-    expect(await planTests(dir)).toEqual({ ok: false, reason: 'neither package.json nor any workspace has a test script', noTests: true })
   })
 })
 
