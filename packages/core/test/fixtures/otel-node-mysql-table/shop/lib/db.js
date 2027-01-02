@@ -1,0 +1,7 @@
+const mysql2 = require('mysql2/promise')
+const mysql = require('mysql')
+const pool = mysql2.createPool(process.env.DATABASE_URL)
+const older = mysql.createPool(process.env.DATABASE_URL)
+exports.listOrders = () => pool.query('SELECT id, total FROM orders')
+exports.addOrder = (total) => pool.execute('INSERT INTO orders (total) VALUES (?)', [total])
+exports.countRefunds = () => new Promise((resolve, reject) => older.query('SELECT id FROM refunds', (err, rows) => (err ? reject(err) : resolve(rows))))
