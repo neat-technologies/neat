@@ -128,13 +128,16 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
 // can say "nothing to check" without reading the note's text or a 0 of 0:
 // - `nothing-to-check`: there was nothing for the check to do (no page planned, no route, no step
 //   left to run, no case declared);
-// - `no-production-graph`: a production-evidence check had no production graph to read.
-export const GateCoverageEmptySchema = z.enum(['nothing-to-check', 'no-production-graph'])
+// - `no-production-graph`: a production-evidence check had no production graph to read;
+// - `no-app`: only on `routes`, and only when the repository has no app on either side and no sandboxed
+//   check of the run found anything to do (sandbox-qa.md section 5, ADR-348).
+export const GateCoverageEmptySchema = z.enum(['nothing-to-check', 'no-production-graph', 'no-app'])
 export type GateCoverageEmpty = z.infer<typeof GateCoverageEmptySchema>
 
 /** The plain words for a pass that checked nothing, the same as the hosted check's (neat-infra#757). */
 export function gateCoverageEmptyText(name: string, empty: GateCoverageEmpty): string {
   if (empty === 'no-production-graph') return 'production edges not checked: no production graph'
+  if (empty === 'no-app') return 'no app to run'
   return name === 'ui' ? 'no pages were opened' : 'nothing to check'
 }
 
