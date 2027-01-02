@@ -46,6 +46,7 @@ const DEPLOY_EVERY_SERVICE = [
   '  on every deployed service or process:',
   '    NODE_OPTIONS=<the value in that service\'s .env.neat>, unless its start command carries the preload',
   '    OTEL_SERVICE_NAME=<a distinct name per service>',
+  '    OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=<environment>, where the platform doesn\'t report it (NEAT reads Vercel\'s and Railway\'s)',
 ]
 
 // A hosted NEAT project: the same two lines the console's instrument step
