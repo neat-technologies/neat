@@ -9,6 +9,7 @@ import semver from 'semver'
 import Parser from 'tree-sitter'
 import JavaScript from 'tree-sitter-javascript'
 import TypeScript from 'tree-sitter-typescript'
+import { detectPackageManager } from './package-manager.js'
 
 export const NEXT_HOOK_PACKAGE = '@neat.is/otel-node'
 const HOOK_IMPORT = '@neat.is/otel-node/next'
@@ -460,25 +461,48 @@ export async function tracedPackagesToKeepExternal(
   serviceDir: string,
   deps: Record<string, string>,
   traced: (name: string) => boolean,
-): Promise<{ names: string[]; unread: string[]; viaWorkspace: Record<string, string>; problems: string[] }> {
+): Promise<{
+  names: string[]
+  unread: string[]
+  viaWorkspace: Record<string, string>
+  problems: string[]
+  // Each package the app uses, directly or through a workspace package, with the folders whose source uses it.
+  usedIn: Record<string, string[]>
+}> {
   const used = new Set(Object.keys(deps))
+  const usedIn = new Map<string, Set<string>>(Object.keys(deps).map((d) => [d, new Set([path.resolve(serviceDir)])]))
+  const repo = await repositoryRoot(serviceDir)
+  const workspaceNames = await workspacePackageNames(repo)
   const unread: string[] = []
   // Each traced package only workspace packages declare, as each declares it. Webpack (Next 15, or
   // \`next build --webpack\`) keeps a package external only when it resolves from the app's own folder, which under
   // pnpm it doesn't, so the planner adds it to the app's dependencies too (measured: bundled until then).
-  const declared = new Map<string, Array<{ from: string; range: string; version?: string }>>()
+  const declared = new Map<string, Array<{ from: string; dir: string; range: string; version?: string }>>()
   // One level into the workspace packages the app depends on, read where the install put them.
   for (const [name, spec] of Object.entries(deps)) {
-    if (!/^(?:workspace:|file:|link:|portal:)/.test(spec)) continue
+    // A workspace package: a `workspace:` range, which can only name one of this repository's packages (pnpm may
+    // inject it as a copy under node_modules), or any other range whose installed real path is inside the repository
+    // and outside any node_modules (#2727). That covers a `file:`, `link:` or `portal:` path into the repository, and
+    // npm and Yarn workspaces, which link a plain range like "*". One whose real path is elsewhere (`npm link`, a
+    // `file:`, `link:` or `portal:` path outside the repository) is never read, and neither is a `file:` tarball, which
+    // the install unpacks into node_modules.
     const installed = await readInstalledManifest(serviceDir, name)
-    if (!installed) unread.push(name)
-    const manifest = installed?.manifest
-    for (const [dep, range] of Object.entries({ ...(manifest?.peerDependencies ?? {}), ...(manifest?.dependencies ?? {}) })) {
+    if (installed) {
+      const fromRepo = isInside(repo, installed.dir) && !path.relative(repo, installed.dir).split(path.sep).includes('node_modules')
+      if (!spec.startsWith('workspace:') && !fromRepo) continue
+    } else {
+      // Not installed yet: said so, without reading anything, when the range or the repository's workspaces name it.
+      if (/^(?:workspace:|file:|link:|portal:)/.test(spec) || workspaceNames.has(name)) unread.push(name)
+      continue
+    }
+    const manifest = installed.manifest
+    for (const [dep, range] of Object.entries({ ...(manifest.peerDependencies ?? {}), ...(manifest.dependencies ?? {}) })) {
       used.add(dep)
+      usedIn.set(dep, (usedIn.get(dep) ?? new Set()).add(installed.dir))
       if (dep in deps) continue
       // The version really installed under the workspace package, so the app gets the same one.
-      const version = /^(?:workspace:|catalog:)/.test(range) ? undefined : (await readInstalledManifest(installed!.dir, dep))?.manifest.version
-      declared.set(dep, [...(declared.get(dep) ?? []), { from: name, range, ...(version ? { version } : {}) }])
+      const version = /^(?:workspace:|catalog:)/.test(range) ? undefined : (await readInstalledManifest(installed.dir, dep))?.manifest.version
+      declared.set(dep, [...(declared.get(dep) ?? []), { from: name, dir: installed.dir, range, ...(version ? { version } : {}) }])
     }
   }
   const builtIn = await nextBuiltInExternals(serviceDir)
@@ -495,7 +519,20 @@ export async function tracedPackagesToKeepExternal(
   for (const n of tracedUsed) {
     const from = declared.get(n)
     if (!from) continue
-    if (await readInstalledManifest(serviceDir, n)) continue
+    const fromApp = await readInstalledManifest(serviceDir, n)
+    if (fromApp) {
+      // Resolving from the app isn't enough when a workspace package has its own copy: webpack bundles the copy the
+      // workspace package resolves, and its calls go unseen (measured: npm nested mongodb under the workspace package
+      // when it was added later, and the app's copy didn't help, 0 spans on webpack).
+      const twice: string[] = []
+      for (const f of from) {
+        const own = await readInstalledManifest(f.dir, n)
+        if (own && own.dir !== fromApp.dir) twice.push(f.from)
+      }
+      if (twice.length > 0)
+        problems.push(`${serviceDir}: ${n} is installed twice, once for the app and once under ${twice.join(' and ')}, so a webpack build bundles the copy under ${twice.join(' and ')} and its calls may go unseen. Make them share one copy (the same version in both, then \`npm dedupe\` or a fresh install), then build again.`)
+      continue
+    }
     const refs = from.filter((f) => /^(?:workspace:|catalog:)/.test(f.range))
     if (refs.length === from.length) {
       if (new Set(refs.map((f) => f.range)).size === 1) kept[n] = refs[0]!.range
@@ -515,7 +552,101 @@ export async function tracedPackagesToKeepExternal(
     const f = from[0]!
     kept[n] = f.range.trim().startsWith('~') ? `~${f.version}` : semver.valid(f.range.trim()) ? f.version! : `^${f.version}`
   }
-  return { names, unread: unread.sort(), viaWorkspace: kept, problems }
+  return {
+    names,
+    unread: unread.sort(),
+    viaWorkspace: kept,
+    problems,
+    usedIn: Object.fromEntries([...usedIn].map(([k, v]) => [k, [...v].sort()])),
+  }
+}
+
+function isInside(root: string, dir: string): boolean {
+  const rel = path.relative(root, dir)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
+// The repository an app sits in: the folder that owns its install (the lockfile's, or the nearest `packageManager`
+// field's), or, before any install, the nearest folder that declares workspaces or has a `.git`. Falls back to the
+// app's own folder.
+async function repositoryRoot(serviceDir: string): Promise<string> {
+  const pm = await detectPackageManager(serviceDir)
+  const app = path.resolve(serviceDir)
+  if (pm.cwd !== app) return await fs.realpath(pm.cwd).catch(() => pm.cwd)
+  const has = (p: string) => fs.stat(p).then(() => true, () => false)
+  for (let dir = app; ; ) {
+    const declares = await fs.readFile(path.join(dir, 'package.json'), 'utf8').then((t) => (JSON.parse(t) as { workspaces?: unknown }).workspaces !== undefined, () => false)
+    if (declares || (await has(path.join(dir, 'pnpm-workspace.yaml'))) || (await has(path.join(dir, '.git')))) return await fs.realpath(dir).catch(() => dir)
+    const parent = path.dirname(dir)
+    if (parent === dir) return await fs.realpath(app).catch(() => app)
+    dir = parent
+  }
+}
+
+// The names of the repository's own workspace packages, from the root's `workspaces` (npm, Yarn, Bun) and
+// `pnpm-workspace.yaml`. Only plain folders and one-level `dir/*` globs are read; anything else is left out.
+async function workspacePackageNames(repo: string): Promise<Set<string>> {
+  const patterns: string[] = []
+  try {
+    const pkg = JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8')) as { workspaces?: unknown }
+    const ws = Array.isArray(pkg.workspaces) ? pkg.workspaces : (pkg.workspaces as { packages?: unknown } | undefined)?.packages
+    if (Array.isArray(ws)) patterns.push(...ws.filter((w): w is string => typeof w === 'string'))
+  } catch {
+    // no package.json, or not JSON
+  }
+  try {
+    const yaml = await fs.readFile(path.join(repo, 'pnpm-workspace.yaml'), 'utf8')
+    for (const m of yaml.matchAll(/^\s*-\s*['"]?([^'"#\n]+?)['"]?\s*$/gm)) patterns.push(m[1]!)
+  } catch {
+    // no pnpm workspace file
+  }
+  const dirs: string[] = []
+  for (const raw of patterns) {
+    if (raw.startsWith('!')) continue
+    const p = raw.replace(/\/+$/, '')
+    if (/^[^*?{[]+\/\*{1,2}$/.test(p)) {
+      const base = path.join(repo, p.replace(/\/\*{1,2}$/, ''))
+      const entries = await fs.readdir(base, { withFileTypes: true }).catch(() => [])
+      for (const e of entries) if (e.isDirectory()) dirs.push(path.join(base, e.name))
+    } else if (!/[*?{[]/.test(p)) dirs.push(path.join(repo, p))
+  }
+  const names = new Set<string>()
+  for (const dir of dirs) {
+    try {
+      const name = (JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8')) as { name?: unknown }).name
+      if (typeof name === 'string') names.add(name)
+    } catch {
+      // no package here
+    }
+  }
+  return names
+}
+
+const SOURCE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/
+const SKIPPED_DIRS = new Set(['node_modules', '.next', '.vercel', 'dist', 'build', 'out', '.git', '.turbo', 'coverage'])
+
+// Whether any source file under these folders imports one of `names` from `pkg`: the file names the package and
+// one of the names as a whole word (#2728: Neon's Pool and Client, where neon() alone is seen). At most 2000 files.
+export async function sourceUsesNames(dirs: string[], pkg: string, names: string[]): Promise<boolean> {
+  const word = new RegExp(`\\b(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`)
+  let budget = 2000
+  const walk = async (dir: string): Promise<boolean> => {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const e of entries) {
+      if (budget <= 0) return false
+      const at = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        if (!SKIPPED_DIRS.has(e.name) && (await walk(at))) return true
+      } else if (e.isFile() && SOURCE_FILE.test(e.name)) {
+        budget--
+        const text = await fs.readFile(at, 'utf8').catch(() => '')
+        if (text.includes(pkg) && word.test(text)) return true
+      }
+    }
+    return false
+  }
+  for (const dir of dirs) if (await walk(dir)) return true
+  return false
 }
 
 interface InstalledManifest {
@@ -558,6 +689,21 @@ async function nextBuiltInExternals(serviceDir: string): Promise<Set<string>> {
     if (parent === dir) return new Set()
     dir = parent
   }
+}
+
+/** The next.config NEAT creates for an app that has none (#2711): only serverExternalPackages. */
+export function renderNextConfig(names: readonly string[]): string {
+  return [
+    "// Added by `neat init`: keeps NEAT's tracing package, and the database drivers it traces, out of Next's server",
+    '// bundle, so their calls can be seen (sdk-install.md, Framework hooks). Add your own settings beside it.',
+    "/** @type {import('next').NextConfig} */",
+    'const nextConfig = {',
+    `  serverExternalPackages: [${names.map((n) => `'${n}'`).join(', ')}],`,
+    '}',
+    '',
+    'export default nextConfig',
+    '',
+  ].join('\n')
 }
 
 /** A traced package a Next app reaches only through a workspace package, which webpack will bundle (neat#2692). */

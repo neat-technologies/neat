@@ -55,7 +55,7 @@ import {
   type InstallPlan,
   runtimeServiceName,
 } from './installers/index.js'
-import { appFrameworkDependencies, uninstrumentedLibraries } from './installers/javascript.js'
+import { skippedAppNote, uninstrumentedLibraries } from './installers/javascript.js'
 import { goAttachMessage } from './installers/go.js'
 import { startPathEditLine, startPathNextSteps, type ServiceStartPath } from './installers/node-start-path.js'
 import { goStartPathReport } from './installers/go-start-path.js'
@@ -367,16 +367,8 @@ export async function applyInstallersOver(
       // user has no idea why. Name the dependency we found and the recovery path
       // loudly. A genuine library with no app signal stays quiet — there's
       // nothing for its runtime layer to engage.
-      const appDeps = svc.pkg ? appFrameworkDependencies(svc.pkg) : []
-      if (appDeps.length > 0) {
-        const svcName = path.basename(svc.dir)
-        const list = appDeps.join(', ')
-        console.warn(
-          `neat: runtime layer won't engage for ${svcName}: no entry point found.\n` +
-            `  ${svc.dir} depends on ${list} — a runnable app — but neat couldn't resolve an entry to instrument.\n` +
-            `  Add a "start" script to package.json, or point neat at the entry file directly.`,
-        )
-      }
+      const note = await skippedAppNote(svc.dir)
+      if (note) console.warn(note)
     }
     else if (outcome.outcome === 'browser-bundle') {
       browserBundle++

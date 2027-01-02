@@ -402,6 +402,156 @@ export const onRequestError: Instrumentation.onRequestError = async (
     expect(again.startPath?.edits).toEqual([])
   })
 
+  it('reads a workspace package npm and Yarn link in with a plain range, and keeps its driver out of the bundle (#2727)', async () => {
+    const root = await tree({
+      'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@mono/db': '*' } },
+      'next.config.mjs': 'export default {}\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+      // npm hoisted the driver where the app resolves it.
+      'node_modules/postgres/package.json': { name: 'postgres', version: '3.4.7' },
+      // The workspace package's own folder, outside any node_modules.
+      'workspace/db/package.json': { name: '@mono/db', version: '1.0.0', dependencies: { postgres: '^3.4.7' } },
+    })
+    await fs.mkdir(path.join(root, 'node_modules/@mono'), { recursive: true })
+    await fs.symlink(path.join(root, 'workspace/db'), path.join(root, 'node_modules/@mono/db'))
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node', 'postgres'])
+  })
+
+  it('never takes a registry package written as a plain range for a workspace package (#2727)', async () => {
+    const root = await tree({
+      'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', 'some-lib': '*' } },
+      'next.config.mjs': 'export default {}\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+      'node_modules/some-lib/package.json': { name: 'some-lib', version: '1.0.0', dependencies: { postgres: '^3.4.7' } },
+    })
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node'])
+  })
+
+  it("says plainly what NEAT can't see yet for a library the app uses (#2728: Neon's Pool)", async () => {
+    const root = await tree({
+      'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@neondatabase/serverless': '^0.10.0' } },
+      'next.config.mjs': 'export default {}\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+      'app/api/db/route.ts': "import { Pool } from '@neondatabase/serverless'\nexport const pool = new Pool()\n",
+    })
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect((plan.warnings ?? []).join('\n')).toContain("NEAT can't see queries made with @neondatabase/serverless's Pool or Client in this setup yet, only those made with neon() (#2728).")
+  })
+
+  it('says nothing about Neon for an app that only uses neon(), which NEAT sees (#2728)', async () => {
+    const root = await tree({
+      'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@neondatabase/serverless': '^0.10.0' } },
+      'next.config.mjs': 'export default {}\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+      'app/api/db/route.ts': "import { neon } from '@neondatabase/serverless'\nexport const sql = neon(process.env.DATABASE_URL!)\n",
+    })
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect((plan.warnings ?? []).join('\n')).not.toContain('@neondatabase/serverless')
+  })
+
+  it('never reads a package linked in from outside the repository as a workspace package (#2727)', async () => {
+    const outside = await tree({ 'package.json': { name: '@me/tools', version: '1.0.0', dependencies: { postgres: '^3.4.7' } } })
+    const root = await tree({
+      'package-lock.json': '{}',
+      'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@me/tools': '*' } },
+      'next.config.mjs': 'export default {}\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+    })
+    await fs.mkdir(path.join(root, 'node_modules/@me'), { recursive: true })
+    await fs.symlink(outside, path.join(root, 'node_modules/@me/tools'))
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node'])
+  })
+
+  for (const range of ['file:', 'link:', 'portal:']) {
+    it(`never reads a ${range} package whose real path is outside the repository (#2727 review)`, async () => {
+      const outside = await tree({ 'package.json': { name: '@me/tools', version: '1.0.0', dependencies: { postgres: '^3.4.7' } } })
+      const root = await tree({
+        'package-lock.json': '{}',
+        'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@me/tools': `${range}${outside}` } },
+        'next.config.mjs': 'export default {}\n',
+        'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+      })
+      await fs.mkdir(path.join(root, 'node_modules/@me'), { recursive: true })
+      await fs.symlink(outside, path.join(root, 'node_modules/@me/tools'))
+      const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+      expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node'])
+      expect(plan.dependencyEdits.map((d) => d.name)).not.toContain('postgres')
+    })
+
+    it(`still reads a ${range} package inside the repository (#2727 review)`, async () => {
+      const root = await tree({
+        'package-lock.json': '{}',
+        'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@mono/db': `${range}./workspace/db` } },
+        'next.config.mjs': 'export default {}\n',
+        'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+        'node_modules/postgres/package.json': { name: 'postgres', version: '3.4.7' },
+        'workspace/db/package.json': { name: '@mono/db', version: '1.0.0', dependencies: { postgres: '^3.4.7' } },
+      })
+      await fs.mkdir(path.join(root, 'node_modules/@mono'), { recursive: true })
+      await fs.symlink(path.join(root, 'workspace/db'), path.join(root, 'node_modules/@mono/db'))
+      const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+      expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node', 'postgres'])
+    })
+  }
+
+  it('says so when an npm workspace package is not installed yet, rather than skipping it (#2727)', async () => {
+    const root = await tree({
+      'package.json': { name: 'mono', private: true, workspaces: ['apps/*', 'packages/*'] },
+      'apps/web/package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@mono/db': '*' } },
+      'apps/web/next.config.mjs': 'export default {}\n',
+      'packages/db/package.json': { name: '@mono/db', version: '1.0.0', dependencies: { postgres: '^3.4.7' } },
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+    })
+    const plan = await javascriptInstaller.plan(path.join(root, 'apps/web'), { project: 'shop', serviceName: 'web' })
+    expect((plan.warnings ?? []).join('\n')).toContain("the workspace package @mono/db isn't installed")
+  })
+
+  it('treats a Next app with no next.config as a Next app, and creates one holding only serverExternalPackages (#2711)', async () => {
+    const root = await tree({
+      'package.json': { name: 'web', scripts: { build: 'next build', start: 'next start' }, dependencies: { next: '15.5.4', react: '19.1.1' } },
+      'app/page.js': 'export default function P() { return null }\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+    })
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.libOnly).toBeFalsy()
+    const created = plan.startPath?.edits.find((e) => e.kind === 'framework-hook' && e.file.endsWith('next.config.mjs'))
+    expect(created?.after).toContain("serverExternalPackages: ['@neat.is/otel-node'],")
+    expect(plan.startPath?.edits.some((e) => e.kind === 'framework-hook' && e.file.endsWith('instrumentation.js'))).toBe(true)
+    await javascriptInstaller.apply(plan)
+    expect(await read(root, 'next.config.mjs')).toContain("serverExternalPackages: ['@neat.is/otel-node'],")
+    const again = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(again.startPath?.edits).toEqual([])
+  })
+
+  it('takes a package for a Next app only when it has a config or runs the next CLI (#2711)', async () => {
+    const lib = await tree({ 'package.json': { name: 'ui', dependencies: { next: '15.5.4' } }, 'index.js': 'module.exports = {}\n' })
+    const plan = await javascriptInstaller.plan(lib, { project: 'shop', serviceName: 'ui' })
+    expect(plan.startPath?.edits.some((e) => e.file.endsWith('next.config.mjs'))).toBeFalsy()
+  })
+
+  it('never skips an app in silence: one plain sentence says why and what it needs (#2711)', async () => {
+    const { skippedAppNote } = await import('../src/installers/javascript.js')
+    const withStart = await tree({ 'package.json': { name: 'svc', scripts: { start: 'node dist/server.js' } } })
+    expect(await skippedAppNote(withStart)).toMatch(/looks like an app \(its start script runs `node dist\/server\.js`\), but NEAT found nothing there it can attach to, so it won't be traced\./)
+    const nuxt = await tree({ 'package.json': { name: 'site', scripts: { dev: 'nuxt dev' }, dependencies: { nuxt: '^3.15.0' } } })
+    expect(await skippedAppNote(nuxt)).toContain('Add a nuxt.config file, then re-run `neat init --apply`.')
+    const library = await tree({ 'package.json': { name: 'utils', dependencies: { lodash: '^4.17.21' } } })
+    expect(await skippedAppNote(library)).toBeNull()
+    // A library's dev script that only builds or shows stories isn't a server (#2718 review).
+    for (const dev of ['tsup --watch', 'storybook dev -p 6006', 'tsc -w']) {
+      const lib = await tree({ 'package.json': { name: 'lib', scripts: { dev } } })
+      expect(await skippedAppNote(lib)).toBeNull()
+    }
+    // One that runs a server is.
+    for (const dev of ['tsx watch src/server.ts', 'nodemon index.js', 'next dev']) {
+      const svc = await tree({ 'package.json': { name: 'svc', scripts: { dev } } })
+      expect(await skippedAppNote(svc)).toContain(`its start script runs \`${dev}\``)
+    }
+  })
+
   it('adds a driver Next keeps external itself to the app when only a workspace package declares it (#2704)', async () => {
     const root = await tree(
       app({
@@ -445,6 +595,24 @@ export const onRequestError: Instrumentation.onRequestError = async (
         'node_modules/postgres/package.json': { name: 'postgres', version: '3.4.7' },
       }))
       expect(r.deps).toEqual([])
+    })
+
+    it('says so when the app and a workspace package each have their own copy, as npm nests one (#2727)', async () => {
+      const r = await added(await base({
+        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { mongodb: '6.12.0' } },
+        'node_modules/@mono/db/node_modules/mongodb/package.json': { name: 'mongodb', version: '6.12.0' },
+        'node_modules/mongodb/package.json': { name: 'mongodb', version: '6.12.0' },
+      }))
+      expect(r.deps).toEqual([])
+      expect(r.warnings.join('\n')).toMatch(/mongodb is installed twice, once for the app and once under @mono\/db, so a webpack build bundles the copy under @mono\/db/)
+    })
+
+    it('says nothing when the app and the workspace package share one copy', async () => {
+      const r = await added(await base({
+        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { mongodb: '6.12.0' } },
+        'node_modules/mongodb/package.json': { name: 'mongodb', version: '6.12.0' },
+      }))
+      expect(r.warnings.join('\n')).not.toContain('installed twice')
     })
 
     it('adds nothing for two workspace packages on different majors, and says what to do', async () => {
