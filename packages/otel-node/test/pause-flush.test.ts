@@ -7,7 +7,7 @@ import { context, diag, ROOT_CONTEXT, SpanKind, trace, type Context } from '@ope
 import { tracing } from '@opentelemetry/sdk-node'
 import { NeatPauseFlushProcessor } from '../src/pause-flush.js'
 import { buildSpanProcessors } from '../src/wire.js'
-import { exporterProcessorsFromEnv } from '../src/exporter.js'
+import { exporterProcessorsFromEnv, NeatExportGate } from '../src/exporter.js'
 
 const CONTEXT = Symbol.for('@vercel/request-context')
 const g = globalThis as unknown as Record<symbol, unknown>
@@ -268,7 +268,7 @@ describe('the pause flush in the real pipeline', () => {
     await provider.shutdown()
   })
 
-  it('waits for a batch the timer already started sending', async () => {
+  it('the pause flush waits for a batch the timer already started sending', async () => {
     const bodies = await collect(150)
     process.env.OTEL_BSP_SCHEDULE_DELAY = '1'
     const [batch] = exporterProcessorsFromEnv(req)
@@ -276,8 +276,57 @@ describe('the pause flush in the real pipeline', () => {
     context.with(ROOT_CONTEXT, () => provider.getTracer('t').startSpan('early').end())
     await tick(50)
     expect(bodies).toHaveLength(0)
-    await batch!.forceFlush()
+    await new NeatExportGate([batch!]).flushForPause()
     expect(bodies).toHaveLength(1)
     await provider.shutdown()
+  })
+
+  // Review of #2667: only the pause flush waits longer. An app or wrapper calling provider.forceFlush(), on any host,
+  // gets what a stock BatchSpanProcessor gives, in time and in result.
+  async function appFlush(make: () => unknown): Promise<{ ms: number; sent: number; threw: boolean }> {
+    const batch = make() as { forceFlush(): Promise<void> }
+    const provider = new tracing.BasicTracerProvider({ spanProcessors: [batch as never] } as never)
+    context.with(ROOT_CONTEXT, () => provider.getTracer('t').startSpan('early').end())
+    await tick(50)
+    const t0 = Date.now()
+    let threw = false
+    await provider.forceFlush().catch(() => (threw = true))
+    const out = { ms: Date.now() - t0, sent: 0, threw }
+    void provider.shutdown().catch(() => {})
+    return out
+  }
+  const stock = () => {
+    const { OTLPTraceExporter } = req('@opentelemetry/exporter-trace-otlp-http') as { OTLPTraceExporter: new () => unknown }
+    return new tracing.BatchSpanProcessor(new OTLPTraceExporter() as never, { scheduledDelayMillis: 1 } as never)
+  }
+
+  it("leaves an app's provider.forceFlush() as a stock batch processor's, in time and in result", async () => {
+    const bodies = await collect(300)
+    process.env.OTEL_BSP_SCHEDULE_DELAY = '1'
+    const ours = await appFlush(() => exporterProcessorsFromEnv(req)[0])
+    const sentOurs = bodies.length
+    await tick(400)
+    bodies.length = 0
+    const theirs = await appFlush(stock)
+    const sentTheirs = bodies.length
+    // Neither waits for the batch the timer is already sending: it lands later, the same for both.
+    expect(sentOurs).toBe(sentTheirs)
+    expect(ours.threw).toBe(theirs.threw)
+    expect(ours.ms).toBeLessThan(200)
+    expect(Math.abs(ours.ms - theirs.ms)).toBeLessThan(150)
+  })
+
+  it('and the same with NEAT unreachable', async () => {
+    const closed = createServer()
+    await new Promise<void>((r) => closed.listen(0, '127.0.0.1', r))
+    const port = (closed.address() as AddressInfo).port
+    await new Promise<void>((r) => closed.close(() => r()))
+    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = `http://127.0.0.1:${port}/v1/traces`
+    process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'http/json'
+    process.env.OTEL_BSP_SCHEDULE_DELAY = '1'
+    const ours = await appFlush(() => exporterProcessorsFromEnv(req)[0])
+    const theirs = await appFlush(stock)
+    expect(ours.threw).toBe(theirs.threw)
+    expect(Math.abs(ours.ms - theirs.ms)).toBeLessThan(150)
   })
 })

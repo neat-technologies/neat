@@ -81,12 +81,15 @@ export function exporterProcessorsFromEnv(req: OtelRequire, env: Env = process.e
       maxExportBatchSize: nonNegative(env.OTEL_BSP_MAX_EXPORT_BATCH_SIZE),
     }) as SpanProcessorLike
     // The batch processor's own forceFlush doesn't wait for a batch its timer
-    // already handed to the exporter; the exporter's does (#2665).
-    const flushQueue = processor.forceFlush.bind(processor)
+    // already handed to the exporter; the exporter's does (#2665). Only the
+    // pause flush waits for that (flushForPause): the processor's forceFlush,
+    // which an app or a wrapper may call on any host, is left exactly as it was.
     const sending = exporter as { forceFlush?: () => Promise<void> }
-    processor.forceFlush = async () => {
-      await Promise.all([flushQueue(), sending.forceFlush?.()])
-    }
+    Object.defineProperty(processor, FLUSH_FOR_PAUSE, {
+      value: async () => {
+        await Promise.all([processor.forceFlush(), sending.forceFlush?.()])
+      },
+    })
     return processor
   }
   for (const name of traceExporterNames(env)) {
@@ -117,6 +120,10 @@ export function exporterProcessorsFromEnv(req: OtelRequire, env: Env = process.e
 // onEnd for it, so a span that skipped the strip, or reached the end of the
 // list before the strip's onEnd ran, or whose stripping threw, is never
 // exported. A throw is caught there and never reaches the app. The same records answer the startup check (`check`).
+// The pause flush's own flush on a batch processor: its queue and the batch its
+// exporter is already sending (#2665). Not part of the processor's interface.
+const FLUSH_FOR_PAUSE = Symbol('neat.flushForPause')
+
 export class NeatExportGate implements SpanProcessorLike {
   private readonly required: string[] = []
   private readonly started = new WeakMap<object, Set<string>>()
@@ -179,6 +186,16 @@ export class NeatExportGate implements SpanProcessorLike {
   }
   async forceFlush(): Promise<void> {
     await Promise.all(this.exporters.map((p) => p.forceFlush()))
+  }
+  // The pause flush (pause-flush.ts): each exporter's queue and the batch it is
+  // already sending, so what a request made leaves before the platform pauses.
+  async flushForPause(): Promise<void> {
+    await Promise.all(
+      this.exporters.map((p) => {
+        const own = (p as unknown as Record<symbol, (() => Promise<void>) | undefined>)[FLUSH_FOR_PAUSE]
+        return own ? own() : p.forceFlush()
+      }),
+    )
   }
   async shutdown(): Promise<void> {
     await Promise.all(this.exporters.map((p) => p.shutdown()))

@@ -212,7 +212,7 @@ export function buildSpanProcessors(req: OtelRequire): {
   if (own.redactor) processors.push(gate.require('NEAT_OTEL_REDACT_MODULE', own.redactor))
   processors.push(own.session, own.callSite)
   // Sends a request's spans before a platform that pauses (Vercel) does (#2665).
-  processors.push(new NeatPauseFlushProcessor(() => gate.forceFlush()) as unknown as SpanProcessorLike)
+  processors.push(new NeatPauseFlushProcessor(() => gate.flushForPause()) as unknown as SpanProcessorLike)
   const slot = new NeatProcessorSlot()
   processors.push(slot, gate)
   return { processors, gate, slot }
