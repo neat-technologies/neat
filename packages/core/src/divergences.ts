@@ -177,11 +177,13 @@ function bucketEdges(
 }
 
 // The calls that went quiet with no live one from the same environment, the latest first. One that is
-// live in staging says nothing about production (divergence-query.md §5j).
+// live in staging says nothing about production, but any live one settles a quiet one that names no
+// environment: that is what a project's earlier calls look like once it labels its traffic
+// (divergence-query.md §5j).
 function quietCalls(calls: readonly GraphEdge[]): GraphEdge[] {
   const live = new Set(calls.filter((e) => e.provenance === Provenance.OBSERVED).map((e) => e.env))
   return calls
-    .filter((e) => e.provenance === Provenance.STALE && !live.has(e.env))
+    .filter((e) => e.provenance === Provenance.STALE && !live.has(e.env) && (e.env !== undefined || live.size === 0))
     .sort((a, b) => (b.lastObserved ?? '').localeCompare(a.lastObserved ?? '') || (a.env ?? '').localeCompare(b.env ?? ''))
 }
 

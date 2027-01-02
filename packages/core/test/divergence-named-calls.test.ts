@@ -7,7 +7,7 @@ import { observedEdgeId, type GraphEdge, type GraphNode } from '@neat.is/types'
 import { computeDivergences } from '../src/divergences.js'
 import { extractFromDirectory } from '../src/extract.js'
 import type { NeatGraph } from '../src/graph.js'
-import { handleSpan } from '../src/ingest.js'
+import { handleSpan, markStaleEdges } from '../src/ingest.js'
 import { parseOtlpRequest } from '../src/otel.js'
 
 // Calls that start in a named function (#2701). fixtures/otel-node-named-calls is one real request
@@ -30,13 +30,27 @@ describe('a call production makes from a named function', () => {
     await fs.rm(root, { recursive: true, force: true })
   })
 
+  const DAY = 86_400_000
+  // The fixture's request, `days` later, and from a service that labels its environment when `env` is given.
+  async function replay(graph: NeatGraph, days = 0, env?: string): Promise<number> {
+    const text = (await fs.readFile(path.join(FIXTURE, 'healthy.otlp.ndjson'), 'utf8'))
+      .replaceAll('__SHOP__', shop)
+      .replace(/("(?:start|end)?[tT]imeUnixNano":\s*")(\d+)"/g, (_m, key: string, at: string) => `${key}${BigInt(at) + BigInt(days * DAY) * 1_000_000n}"`)
+    let last = 0
+    for (const line of text.trim().split('\n')) {
+      const body = JSON.parse(line) as { resourceSpans: Array<{ resource: { attributes: unknown[] } }> }
+      if (env) for (const r of body.resourceSpans) r.resource.attributes.push({ key: 'deployment.environment.name', value: { stringValue: env } })
+      for (const span of parseOtlpRequest(body as never)) {
+        await handleSpan({ graph, errorsPath: path.join(root, 'errors.ndjson'), scanPath: shop }, span)
+        last = Math.max(last, Number(BigInt(span.endTimeUnixNano) / 1_000_000n))
+      }
+    }
+    return last
+  }
   async function run(): Promise<NeatGraph> {
     const graph: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
     await extractFromDirectory(graph, shop)
-    const text = (await fs.readFile(path.join(FIXTURE, 'healthy.otlp.ndjson'), 'utf8')).replaceAll('__SHOP__', shop)
-    for (const line of text.trim().split('\n')) {
-      for (const span of parseOtlpRequest(JSON.parse(line) as never)) await handleSpan({ graph, errorsPath: path.join(root, 'errors.ndjson'), scanPath: shop }, span)
-    }
+    await replay(graph)
     return graph
   }
   const about = (graph: NeatGraph, target: string) =>
@@ -86,7 +100,6 @@ describe('a call production makes from a named function', () => {
 
   it.each<[string, string | undefined, string | undefined, string[]]>([
     ['another environment', 'staging', 'production', ['in production', 'Still seen in staging.']],
-    ['a named environment, when the quiet one has no name', 'production', undefined, ['in traffic that names no environment', 'Still seen in production.']],
     ['no named environment, when the quiet one has a name', undefined, 'production', ['in production', 'Still seen in traffic that names no environment.']],
   ])('is not spoken for by a live call in %s', async (_what, live, quiet, says) => {
     await fs.appendFile(path.join(shop, 'lib/work.js'), "\nconst { pgTable, serial } = require('drizzle-orm/pg-core')\nexports.orders = pgTable('orders', { id: serial('id') })\n")
@@ -110,6 +123,45 @@ describe('a call production makes from a named function', () => {
     // Another function still calling it from the environment that went quiet settles it.
     add('rates', quiet, 'OBSERVED')
     expect(about(graph, ORDERS)).toEqual([])
+  })
+
+  it('is not reported as gone when the project starts labelling its traffic', async () => {
+    await fs.appendFile(path.join(shop, 'lib/work.js'), "\nconst { pgTable, serial } = require('drizzle-orm/pg-core')\nexports.orders = pgTable('orders', { id: serial('id') })\n")
+    await fs.writeFile(path.join(shop, 'db-config.yaml'), 'host: 127.0.0.1\nport: 5432\ndatabase: shop\nengine: postgresql\nengineVersion: "15"\n')
+    const calls = (g: NeatGraph) =>
+      g.mapEdges((_id, e) => e).filter((e) => (e.target === ORDERS || e.target === DB) && /OBSERVED|STALE/.test(e.provenance) && e.source !== e.target)
+        .map((e) => `${e.provenance} ${e.env ?? 'no name'} ${e.target}`).sort()
+    const missing = (g: NeatGraph) => computeDivergences(g).divergences.filter((d) => d.type === 'missing-observed' && (d.target === ORDERS || d.target === DB))
+
+    const graph = await run()
+    const labelled = await replay(graph, 10, 'production')
+    await markStaleEdges(graph, { now: labelled + 60_000 })
+    // The control: every call from before the label went quiet, and the same ones are live in production.
+    expect(calls(graph)).toEqual([`OBSERVED production ${DB}`, `OBSERVED production ${ORDERS}`, `STALE no name ${DB}`, `STALE no name ${ORDERS}`])
+    expect(missing(graph)).toEqual([])
+
+    // Production going quiet too is still news, and it is production's call the finding carries.
+    await markStaleEdges(graph, { now: labelled + 10 * DAY })
+    const gone = missing(graph)
+    expect(gone.map((d) => d.target).sort()).toEqual([DB, ORDERS])
+    for (const d of gone) expect(d).toMatchObject({ stale: { env: 'production' } })
+
+    // Staging speaks for the calls that name no environment, and not for production's.
+    await replay(graph, 20, 'staging')
+    const left = missing(graph)
+    expect(left.map((d) => d.target).sort()).toEqual([DB, ORDERS])
+    for (const d of left) {
+      expect(d).toMatchObject({ stale: { env: 'production' } })
+      expect(d.reason).toContain('Still seen in staging.')
+      expect(d.reason).not.toContain('names no environment')
+    }
+  })
+
+  it('is reported when it names no environment and is live nowhere', async () => {
+    await fs.appendFile(path.join(shop, 'lib/work.js'), "\nconst { pgTable, serial } = require('drizzle-orm/pg-core')\nexports.orders = pgTable('orders', { id: serial('id') })\n")
+    const graph = await run()
+    await markStaleEdges(graph, { now: Date.now() + 3650 * DAY })
+    expect(about(graph, ORDERS)).toEqual([`missing-observed ${FILE}`])
   })
 
   it('leaves calls between functions and inheritance out', async () => {
