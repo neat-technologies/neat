@@ -86,7 +86,9 @@ describe('visitPage', () => {
           }
         },
       })
-      return (await driver.visitPage(page, asked, { ...opts, ...more })).landed
+      const r = await driver.visitPage(page, asked, { ...opts, ...more })
+      expect(r.outcome).toBe('loaded')
+      return r.landed
     }
     expect(await visit(['/shop/1', '/sign-in?redirect_url=/shop/1', '/shop/1'])).toBe('sign-in')
     expect(await visit(['/shop/1', '/sign-in'])).toBe('sign-in')
@@ -107,6 +109,12 @@ describe('visitPage', () => {
       expect(await visit(['/'], undefined, at('/'), more)).toBeUndefined()
       // A page with a sign-in word in its path, sent to the real sign-in, was not let in.
       expect(await visit(['/auth/settings', '/login', '/auth/settings'], undefined, at('/auth/settings'), more)).toBe('sign-in')
+      // Nor one whose own sign-in sits below it: only a last part that is the word makes a page the sign-in page.
+      expect(await visit(['/auth/settings', '/auth/settings/login', '/auth/settings'], undefined, at('/auth/settings'), more)).toBe('sign-in')
+      expect(await visit(['/login-history', '/login-history/login'], undefined, at('/login-history'), more)).toBe('sign-in')
+      expect(await visit(['/auth/sign-in'], undefined, at('/auth/sign-in'), more)).toBeUndefined()
+      expect(await visit(['/sign-in', '/sign-in/factor-one'], undefined, at('/sign-in'), more)).toBeUndefined()
+      expect(await visit(['/sign-in/factor-one'], undefined, at('/sign-in/factor-one'), more)).toBeUndefined()
     }
   })
 

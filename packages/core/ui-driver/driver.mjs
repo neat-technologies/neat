@@ -68,7 +68,9 @@ export function landedAt(baseUrl, wanted, url) {
   const home = to.origin === from.origin
   if (home && bare(to.pathname) === bare(from.pathname)) return null
   // A sign-in page that moves on within itself, `/login` to `/login/password`, is still the page that was asked for.
-  if (home && SIGN_IN.test(from.pathname) && to.pathname.startsWith(`${bare(from.pathname)}/`)) return null
+  // Only when the last part of its path is the word: `/auth/settings` sent to `/auth/settings/login` was not let in.
+  const last = bare(from.pathname).split('/').pop()
+  if (home && last && SIGN_IN.exec(last)?.[0] === last && to.pathname.startsWith(`${bare(from.pathname)}/`)) return null
   return SIGN_IN.test(home ? to.pathname : to.hostname + to.pathname) ? 'sign-in' : 'redirect'
 }
 
