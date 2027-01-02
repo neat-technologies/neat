@@ -110,6 +110,19 @@ The same rules as the start path hold: every edit is listed in the plan with its
 - **What it covers.** Next's own server spans carry the route (`http.route`, as `/items/[id]`), and outbound calls from route handlers and server components are traced. In a production build the app's code is bundled and minified, so a span's call-site file is the compiled chunk, not the source file: the route lands, the exact file doesn't yet (#2632). Middleware and edge routes are not traced; the Node SDK doesn't run in the edge runtime. Vercel deployments are not claimed until measured on a real deployment; what NEAT does about a function pausing after the response is under Platforms that pause, below. A custom server (a start script that runs its own `server.js`) serves some routes itself; under the hook those are traced only once `http` is loaded after startup, and the plan says so in one line with the start command that traces them from the first request (`NODE_OPTIONS="--require @neat.is/otel-node/register"` before it).
 - **Apply** writes the hook file (created; an apply that finds the file already there with other contents fails before writing), the `next.config` edit and the `package.json` edit, all checked against the plan, and restores or removes each on a failed apply.
 
+#### The environment from the platform (#2657)
+
+Nothing NEAT installs sets `deployment.environment`, so traffic from a deployed app arrived with no environment and NEAT found no production evidence for a project that was sending it. When the app starts, `@neat.is/otel-node` (the preload and `/next`) and Python's `neat-otel` add the environment the hosting platform reports, and only that:
+
+- **Only on the platform, proven by a variable a laptop or a build doesn't have.** Both platforms' CLIs load their environment variables on a laptop (`vercel dev`, `railway run`), so the platform's name for the environment is read only when the app is really running there (measured on one deployment per platform, #2657):
+  - **Vercel:** both `VERCEL_DEPLOYMENT_ID` and `VERCEL_REGION` are set (the first isn't set by `vercel dev`, `vercel env run` or `vercel env pull`; the second isn't set at build). The environment is `VERCEL_TARGET_ENV`, else `VERCEL_ENV` (`production`, `preview`, or a custom environment's name).
+  - **Railway:** `RAILWAY_DEPLOYMENT_ID` or `RAILWAY_REPLICA_ID` is set (neither is set by `railway run`). The environment is `RAILWAY_ENVIRONMENT_NAME`.
+- **No platform, no proof, or no name: no label.** It never defaults to `production`. A wrong label is worse than none, because staging or a laptop would then count as production.
+- **The customer's label wins.** When `OTEL_RESOURCE_ATTRIBUTES` already names `deployment.environment.name` or `deployment.environment`, nothing is added. Otherwise `deployment.environment.name=<name>` is appended to `OTEL_RESOURCE_ATTRIBUTES`, keeping what is there. The name is trimmed and percent-encoded as that variable's format requires, and an empty name adds nothing.
+- **Read once, at start,** before the SDK reads its resource, from the process's own environment. Nothing from the platform is written to disk or into a span beyond that one attribute.
+- **Go and the `--source-edit` templates don't do this yet.** A Go binary under eBPF, and a source-edit `otel-init`, get the label only from `OTEL_RESOURCE_ATTRIBUTES`.
+- **`.env.neat`'s deploy notes** say to set `OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=<environment>` in each deployed environment whose platform doesn't report one, with `<environment>` as a placeholder, never a value to copy.
+
 #### Tooling skip list (the fallback)
 
 When the preload reaches a process through an inherited `NODE_OPTIONS` (the `.env.neat` fallback for a start NEAT can't rewrite), package managers and task runners inherit it too. The preload doesn't start the SDK in those (ADR-322 decision 2, #2271):
