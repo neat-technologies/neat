@@ -294,6 +294,7 @@ The declared edge to a `sql-table` starts at the file that names it. `evidence.r
 - **To a top-level declaration.** A function, class, object or table is used or it isn't: one method of a class counts for the whole class. Statements in no declaration run when a module is loaded.
 - **What is no use.** A type, a foreign key or a `relations` entry that points at a table, and a client built over a whole schema (`drizzle(client, { schema })`), don't say that the table is queried.
 - **What can't be told** leaves `reachedFrom` without the service: a module loaded by a computed path, a name a local one hides, a table found only through the client (`db.query.orders`), and files in other languages.
+- **The limit.** A computed member of a namespace (`db[n]`) doesn't say which name it reads, so it counts as the whole namespace, as `f(db)` does. A table of that namespace the code never reads is then taken for one it does, and a call production makes to it isn't reported.
 
 It adds no edge. IMPORTS edges, and so blast radius and the gate's ceiling, are as they were.
 

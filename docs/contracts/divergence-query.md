@@ -166,6 +166,7 @@ So when a service is observed calling a `sql-table`, and the declared edge says 
 
 - **By name, not by file.** An app that imports `users` from a package doesn't explain a call to `orders`, whether the two tables share an index file or a file. Both findings on `orders` stay.
 - **From where the service starts.** A table only a script, a seed or a test names is not explained by it.
+- **Each environment on its own.** A live call speaks for one that went quiet only in the same environment. When production stopped calling the table and staging still does, the declared side is reported. Traffic that names no environment is compared only with traffic that names none.
 - **Traffic that went quiet.** A STALE edge still isn't `missing-extracted` when the code reaches the table: the code holds it, whether or not production calls it today. The declared side is reported, as it isn't called any more.
 
 ### 5d. OBSERVED-only nodes are excluded from `missing-extracted` (ADR-125)

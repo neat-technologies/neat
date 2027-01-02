@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { MultiDirectedGraph } from 'graphology'
-import type { GraphEdge, GraphNode } from '@neat.is/types'
+import { observedEdgeId, type GraphEdge, type GraphNode } from '@neat.is/types'
 import { computeDivergences } from '../src/divergences.js'
 import { extractFromDirectory } from '../src/extract.js'
 import type { NeatGraph } from '../src/graph.js'
@@ -98,6 +98,22 @@ describe('a table declared in a package the service imports', () => {
     expect(onOrders(graph)).toEqual(['missing-observed file:@acme/db:src/orders.ts'])
   })
 
+  it('reports it when production went quiet and staging did not', async () => {
+    const graph = await graphOf()
+    const live = graph.getEdgeAttributes(`CALLS:OBSERVED:service:shop->${ORDERS}`)
+    graph.dropEdge(live.id)
+    const add = (env: string, provenance: 'OBSERVED' | 'STALE') => {
+      const id = observedEdgeId('service:shop', ORDERS, 'CALLS', env)
+      graph.mergeEdgeWithKey(id, 'service:shop', ORDERS, { ...live, id, env, provenance } as GraphEdge)
+    }
+    add('staging', 'OBSERVED')
+    expect(onOrders(graph)).toEqual([])
+    add('production', 'STALE')
+    expect(onOrders(graph)).toEqual(['missing-observed file:@acme/db:src/orders.ts'])
+    add('production', 'OBSERVED')
+    expect(onOrders(graph)).toEqual([])
+  })
+
   describe('follows the names the app uses, not the files they pass through', () => {
     const server = (code: string) => ({ 'apps/shop/server.ts': code })
     const usesUsers = server("import { users } from '@acme/db'\nexport const handler = () => users\n")
@@ -119,6 +135,8 @@ describe('a table declared in a package the service imports', () => {
       ['under another name', "import { orders as o } from '@acme/db'\nexport const handler = () => o\n"],
       ['as a member of a namespace', "import * as db from '@acme/db'\nexport const handler = () => db.orders\n"],
       ['in a namespace handed on whole', "import * as db from '@acme/db'\nexport const handler = (f: (x: unknown) => void) => f(db)\n"],
+      // The limit: which member this reads can't be told, so it counts as all of them.
+      ['as a computed member of a namespace', "import * as db from '@acme/db'\nexport const handler = (n: string) => db[n]\n"],
       ['by require', "const { orders } = require('@acme/db')\nexports.handler = () => orders\n"],
       ['loaded inside the handler', "export async function handler() {\n  const { orders } = await import('@acme/db')\n  return orders\n}\n"],
     ])('fuses a use %s', async (_how, code) => {
