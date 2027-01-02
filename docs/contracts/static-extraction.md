@@ -289,7 +289,15 @@ One endpoint is emitted per call site, so a SELECT and an INSERT to the same tab
 
 The declared edge to a `sql-table` starts at the file that names it. `evidence.reachedFrom` on that edge lists the services (node ids, sorted) whose running code reaches the declaration that names it. It is written after the call edges of every pass, for JavaScript and TypeScript, and is absent when no service reaches it or when that can't be told.
 
-- **Where a service starts.** The files its `start` script runs, through other scripts it calls, with built output mapped back to source; and, with `next` among its dependencies, the files Next.js loads by their place (pages, routes, layouts, middleware, instrumentation). Without either, its `main`; without that, the files that declare its routes. When none of these is there, all its files count but one-off code by name (`scripts/`, `bin/`, `tools/`, `seeds/`, `migrations/`, `backfills/`, and files named `seed`, `backfill` or `migrate`). Test material never counts.
+- **Where a service starts.** The files named by the commands the repo says it is started with, through package scripts they call, with built output mapped back to source:
+  - its `start` script;
+  - `app.start` in `neat.json` or `.neat/qa.json`;
+  - a `Procfile`, without its `release` line, which runs once before a deploy;
+  - the `ENTRYPOINT` and `CMD` of the last stage of its `Dockerfile`, or of one a compose file builds it from;
+  - the `command` and `entrypoint` of its compose service. A second compose service on the same folder that runs one-off code by name is left out.
+
+  Each is read in the service's folder and at the root of the repo, where it counts for the service whose files it names. With `next` among the dependencies, the files Next.js loads by their place count too (pages, routes, layouts, middleware, instrumentation). Without any of these, its `main`; without that, the files that declare its routes.
+- **When nothing says where it starts,** whether its code runs can't be told. The services whose files name the table, one-off code left out (`scripts/`, `bin/`, `tools/`, `seeds/`, `migrations/`, `backfills/`, and files named `seed`, `backfill` or `migrate`), are then listed as `evidence.perhapsReachedFrom` and never as `reachedFrom`. Test material never counts.
 - **Names, not files.** From there it follows the names the code uses. A named import or re-export passes only its own names, `export *` passes on the ones asked for, and a member of a namespace (`schema.orders`) is that name alone. A namespace handed on whole, or a module loaded without naming what is taken, is all of the module.
 - **To a top-level declaration.** A function, class, object or table is used or it isn't: one method of a class counts for the whole class. Statements in no declaration run when a module is loaded.
 - **What is no use.** A type, a foreign key or a `relations` entry that points at a table, and a client built over a whole schema (`drizzle(client, { schema })`), don't say that the table is queried.

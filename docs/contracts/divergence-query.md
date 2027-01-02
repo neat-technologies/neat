@@ -159,6 +159,8 @@ So the two are one access when the service's running code reaches the place that
 
 A `missing-extracted` or `missing-observed` finding goes away only when NEAT can show that the running service's own code explains it. When it can't tell, it keeps the finding, or reports one that says it can't tell. It never drops a finding because an explanation is possible.
 
+For a `sql-table`, NEAT can't tell when code of the service names the table and nothing in the repo says where the service starts (`evidence.perhapsReachedFrom`, static-extraction.md, "Which services reach a table"). Production's call is then reported as `missing-extracted` with `cannotTell: true` and that reason, and the declared side isn't reported beside it: one finding says it. No reader words it as missing from the code.
+
 ### 5c-2. A table declared in a package the service imports (#2691)
 
 An app often keeps its tables and queries in a shared workspace package. The query runs inside the app, so its OBSERVED edge starts at the app, while the declared edge starts at the package's file. Compared by source, one access is then two findings: `missing-extracted` on the app and `missing-observed` on the package.
@@ -167,7 +169,7 @@ So when a service is observed calling a `sql-table`, and the declared edge says 
 
 - **By name, not by file.** An app that imports `users` from a package doesn't explain a call to `orders`, whether the two tables share an index file or a file. Both findings on `orders` stay.
 - **From where the service starts.** A table only a script, a seed or a test names is not explained by it.
-- **Each environment on its own.** A live call speaks for one that went quiet only in the same environment. When production stopped calling the table and staging still does, the declared side is reported. Traffic that names no environment is compared only with traffic that names none.
+- **Each environment on its own.** A live call speaks for one that went quiet only in the same environment. When production stopped calling the table and staging still does, the declared side is reported. A quiet call that names no environment is reported only while no environment has a live one: a project that starts sending labels leaves its old calls unlabelled, and where those came from can't be told.
 - **Traffic that went quiet.** A STALE edge still isn't `missing-extracted` when the code reaches the table: the code holds it, whether or not production calls it today. The declared side is reported, as it isn't called any more.
 
 ### 5d. OBSERVED-only nodes are excluded from `missing-extracted` (ADR-125)
@@ -190,7 +192,7 @@ All three are **signal-preserving, not signal-hiding**: there is no static edge 
 
 ### 5d-1. What the code can't tell is not a divergence (#2670)
 
-**When a warning goes away.** A `missing-extracted` or `missing-observed` finding goes away only when NEAT can show that the running service's own code explains it. When it can't tell, it keeps the finding, or reports one that says it can't tell.
+Section 5c-1a holds here: a finding goes away only when the service's own code explains it, and otherwise stays or says that NEAT can't tell.
 
 Every rule above compares a declared fact with an observed one. An address read from the environment, or held inside a provider's SDK, is not a declared fact: the code says the service uses the database or the provider, and not where it is. Production then supplies the address. While there is one such address, it completes what the code said and contradicts nothing, so no divergence is reported. From the second on, the code can't explain them all. The OBSERVED edge stays in the graph, where every other query reads it.
 
