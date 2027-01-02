@@ -1,0 +1,125 @@
+import { NodeType, fileId, type GateCondition, type GraphNode, type RouteNode } from '@neat.is/types'
+import { isTestOrFixturePath, isNonSourcePath } from './extract/shared.js'
+import type { AppAnswer, EvaluatedCondition, GateConditionProvider, GateContext } from './gate-providers.js'
+import type { NeatGraph } from './graph.js'
+import { findRouteNodeByRequestPath } from './ingest/route.js'
+
+// A pass rests on something the running app answered, and for a change to code on something that leads to a
+// changed file (sandbox-qa.md section 5, ADR-348). Every check can pass on its own and the run still have seen
+// nothing of the app, so this is asked of the run's answers together. It only ever takes a pass away.
+
+/** How a changed path is found in a graph, and which files lead to a file. Given by the verdict, which has both. */
+export interface FileReach {
+  nodesOf(graph: NeatGraph, changedPath: string): string[]
+  dependentsOf(graph: NeatGraph, files: readonly string[]): string[]
+}
+
+// Source that SERVICE_FILE_EXTENSIONS leaves out because NEAT doesn't extract it. A change to one is still code.
+const UNREAD_SOURCE = new Set(['.jsx', '.mts', '.cts', '.vue', '.svelte', '.astro', '.swift', '.scala', '.ex', '.exs'])
+
+/** Whether a changed path is the app's own code: not a test, a fixture, a type declaration, configuration or a migration. */
+function isAppCode(p: string): boolean {
+  if (isTestOrFixturePath(p) || /\.d\.[cm]?ts$/.test(p)) return false
+  return !isNonSourcePath(p, UNREAD_SOURCE)
+}
+
+const routesOf = (graph: NeatGraph): RouteNode[] => {
+  const routes: RouteNode[] = []
+  graph.forEachNode((_id, a) => {
+    if ((a as GraphNode).type === NodeType.RouteNode) routes.push(a as RouteNode)
+  })
+  return routes
+}
+const filesOf = (routes: readonly RouteNode[]): Set<string> => new Set(routes.flatMap((r) => (r.path ? [fileId(r.service, r.path)] : [])))
+
+/** The files of the handlers behind the answers that ran the app's code. An answer two files could have given says nothing of either. */
+function handlersOf(graph: NeatGraph, answers: readonly AppAnswer[]): Set<string> {
+  const routes = routesOf(graph)
+  const services = [...new Set(routes.map((r) => r.service))]
+  const out = new Set<string>()
+  for (const { ran, method, path: asked, services: of } of answers) {
+    if (!ran || method === undefined || asked === undefined) continue
+    const from = services.filter((s) => of === undefined || of.includes(s))
+    const at = routes.filter((r) => from.includes(r.service) && r.pathTemplate === asked)
+    let hits = at.filter((r) => r.method === method)
+    if (hits.length === 0) hits = at.filter((r) => r.method === 'ALL')
+    if (hits.length === 0) {
+      hits = from.flatMap((s) => {
+        const id = findRouteNodeByRequestPath(graph, s, method, asked)
+        return id ? [graph.getNodeAttributes(id) as RouteNode] : []
+      })
+    }
+    const files = filesOf(hits)
+    if (files.size === 1) for (const f of files) out.add(f)
+  }
+  return out
+}
+
+/** The changed paths whose code none of the handlers leads to. */
+function unreached(ctx: GateContext, code: readonly string[], handlers: ReadonlySet<string>, reach: FileReach): string[] {
+  const routed = new Map([ctx.headGraph, ctx.baseGraph].map((g) => [g, filesOf(routesOf(g))]))
+  return code.filter((p) => {
+    // A deleted file is only in base's graph. What led to it there, and still answers, is what the deletion reaches.
+    const graph = reach.nodesOf(ctx.headGraph, p).length > 0 ? ctx.headGraph : ctx.baseGraph
+    const own = routed.get(graph)!
+    const seen = new Set<string>()
+    // A file with routes of its own is where the search stops: what imports it registers those routes, and
+    // another route answering there (a health check in the file that starts the app) never ran them.
+    for (let next = reach.nodesOf(graph, p); next.length > 0; ) {
+      for (const id of next) seen.add(id)
+      const through = next.filter((id) => !own.has(id))
+      next = through.length === 0 ? [] : reach.dependentsOf(graph, through).filter((id) => !seen.has(id))
+    }
+    return ![...seen].some((id) => handlers.has(id))
+  })
+}
+
+const LINE_MAX = 200
+
+const unreachedCount = (files: readonly string[]): string => `${files.length} changed ${files.length === 1 ? "file wasn't" : "files weren't"} reached`
+
+/** `2 changed files weren't reached: lib/a.ts, lib/b.ts`, or only the count when the names don't fit. */
+function unreachedLine(files: readonly string[]): string {
+  const named = `${unreachedCount(files)}: ${files.join(', ')}`
+  return named.length <= LINE_MAX ? named : unreachedCount(files)
+}
+
+const some = (files: readonly string[]): string => `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}`
+
+/**
+ * The run's conditions, with `routes` taken back when every required sandboxed check passed and the app answered
+ * nothing, or nothing that leads to the changed code. Without a `routes` pass there is nothing to take back.
+ */
+export function holdToAnswers(evaluated: readonly EvaluatedCondition[], providers: readonly GateConditionProvider[], ctx: GateContext, reach: FileReach): EvaluatedCondition[] {
+  const sandboxed = new Set(providers.filter((p) => p.section === 'sandbox').map((p) => p.name))
+  const routes = evaluated.find((e) => e.condition.name === 'routes' && sandboxed.has('routes'))
+  if (!routes || routes.condition.status !== 'pass') return [...evaluated]
+  if (evaluated.some((e) => e.required && e.condition.status !== 'pass' && (sandboxed.has(e.condition.name) || e.condition.name === 'ui'))) return [...evaluated]
+  const ran = evaluated.filter((e) => sandboxed.has(e.condition.name))
+  // No app on either side, and nothing else to run: App Not Runnable says it (pr-verdict.ts).
+  if ((routes.evidence as { noApp?: true } | undefined)?.noApp === true && ran.every((e) => e.condition.coverage?.empty !== undefined)) return [...evaluated]
+
+  const answers = evaluated.flatMap((e) => e.answers ?? [])
+  const put = (condition: GateCondition): EvaluatedCondition[] => evaluated.map((e) => (e === routes ? { ...routes, condition } : e))
+  const { coverage, ...was } = routes.condition
+  const takenBack = (why: string): EvaluatedCondition[] => {
+    const { empty: _empty, untested: _untested, ...note } = coverage ?? { note: '' }
+    return put({ ...was, status: 'unknown', reason: 'nothing-judged', detail: `${why}. ${was.detail}`, ...(note.note ? { coverage: note } : {}) })
+  }
+  if (answers.length === 0) return takenBack("NEAT got no answer from the running app that it could judge, so it can't say whether this change is safe")
+
+  const code = ctx.changedPaths.filter(isAppCode)
+  if (code.length === 0) return [...evaluated]
+  const missed = unreached(ctx, code, handlersOf(ctx.headGraph, answers), reach)
+  if (missed.length === code.length) {
+    if (answers.every((a) => a.stayedUp)) return takenBack(`the app started and stayed up, and nothing NEAT can call reaches this change (${some(missed)})`)
+    return takenBack(`nothing that answered leads to the changed code (${some(missed)}), so NEAT can't say whether this change is safe. To test it, declare a case that reaches it`)
+  }
+  if (missed.length === 0) return [...evaluated]
+  // Beside what's already untested when both fit, by count alone when the names don't.
+  const own = unreachedLine(missed)
+  const line = coverage?.untested === undefined ? own : ([`${coverage.untested}; ${own}`, `${coverage.untested}; ${unreachedCount(missed)}`].find((l) => l.length <= LINE_MAX) ?? own)
+  const rest = coverage?.note ?? ''
+  const note = `${line}; ${rest}`
+  return put({ ...was, detail: `${own}. ${was.detail}`, coverage: { ...coverage, note: rest !== '' && note.length <= LINE_MAX ? note : line, untested: line } })
+}

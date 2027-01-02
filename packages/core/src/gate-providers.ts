@@ -27,6 +27,19 @@ export interface GateContext {
   liveGraph?: NeatGraph
 }
 
+/** One answer the running app gave on head, and a check judged (sandbox-qa.md section 5, ADR-348). */
+export interface AppAnswer {
+  /** The app's own code for it ran: not a sign-in, a redirect or a refusal. */
+  ran: boolean
+  /** What was asked: a route's template or a request's path. Absent for an answer no route stands behind. */
+  method?: string
+  path?: string
+  /** The services whose route it is, when the check knows. */
+  services?: readonly string[]
+  /** Nothing was asked: the app started and stayed up. */
+  stayedUp?: true
+}
+
 export interface GateConditionProvider {
   // The condition's name in the verdict. Unique across the providers in one run.
   name: string
@@ -62,7 +75,10 @@ export interface GateConditionProvider {
 // `judged: true`. A pass with neither doesn't type-check, and the condition rebuild turns one
 // that gets past the types into `unknown`, so a check that looked at nothing never reads as a
 // real pass. `judged` is the provider's word to the rebuild and never reaches the condition.
-type ProviderExtras = { evidence?: unknown; required?: boolean }
+//
+// `answers` is what the running app answered on head for the check, kept beside a pass and dropped with any other
+// status (gate-answers.ts). It never reaches the condition.
+type ProviderExtras = { evidence?: unknown; required?: boolean; answers?: readonly AppAnswer[] }
 type ProviderPass = Omit<GateCondition, 'status' | 'coverage'> & { status: 'pass' } & (
   | { coverage: GateCoverageNote & { empty: GateCoverageEmpty }; judged?: never }
   | { coverage?: GateCoverageNote & { empty?: never }; judged: true }
@@ -120,6 +136,8 @@ export interface EvaluatedCondition {
   required: boolean
   section?: GateEvidenceSection
   evidence?: unknown
+  /** Only on a pass: what the running app answered (gate-answers.ts). */
+  answers?: readonly AppAnswer[]
 }
 
 export class GateProviderRegistry {
@@ -203,6 +221,7 @@ function filed(p: GateConditionProvider, result: GateProviderResult): EvaluatedC
     condition,
     required: weighted ? result.required! : p.required,
     ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
+    ...(result.status === 'pass' && result.answers && result.answers.length > 0 ? { answers: result.answers } : {}),
   }
 }
 

@@ -219,7 +219,7 @@ export function uiReplayVerdict(outcomes: readonly UiReplayOutcome[]): GateProvi
       reason: first.reason,
     }
   }
-  return { name: 'ui-replay', status: 'pass', judged: true, detail: `${outcomes.length} flows replayed with no regression` }
+  return { name: 'ui-replay', status: 'pass', judged: true, detail: `${outcomes.length} flows replayed with no regression`, answers: [{ ran: true }] }
 }
 
 /**

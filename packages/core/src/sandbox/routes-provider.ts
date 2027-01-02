@@ -1,6 +1,6 @@
 import type { GateUnknownReason } from '@neat.is/types'
 import { NodeType, isPageRoute, type RouteNode } from '@neat.is/types'
-import { emptyPass, providerStatus, type GateConditionProvider, type GateContext, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
+import { type AppAnswer, emptyPass, providerStatus, type GateConditionProvider, type GateContext, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { normalizePathTemplate } from '../identity/route.js'
 import { templateMatchesPath } from '../ingest/route.js'
@@ -401,6 +401,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       let silentHandlers: { full: string; short: string } | undefined
       let appStopped: { full: string; short: string } | undefined
       let untested: { full: string; short: string; line: string } | undefined
+      // What the app answered on head, for a pass (gate-answers.ts).
+      let appAnswers: AppAnswer[] = []
       // Each side's app gets its own database, when base's suite asks for one (section 10).
       const appOptions: AppOptions = { exec, limits, installScripts: options.installScripts, configDir: ctx.baseDir }
       const wanted = await readSeededDatabase(ctx.baseDir)
@@ -454,7 +456,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const every = calls.length > 0 && !calls.some((c) => c.page) && onlyEveryMethod([plan, basePlan])
           const base = every || aboutTheApp(ran) ? await startBase(ctx, ran, { ...side(ctx.baseDir).options, ...up }, stopAt, tookMs, every) : null
           for (const n of base?.notes ?? []) notes.add(n)
-          if (base?.alike && every) return startsOnNeither(calls.length, ran.detail, { ...none, outcome: 'starts-on-neither', baseFailure: ran.failure } satisfies SandboxRoutesEvidence)
+          if (base?.alike && every) return startsOnNeither(calls.length, ran.detail, failureReason(head.beside, ran.failure), { ...none, outcome: 'starts-on-neither', baseFailure: ran.failure } satisfies SandboxRoutesEvidence)
           const said = `the app could not be booted in the sandbox: ${ran.detail}`
           const failed = { ...none, outcome: ran.failure, ...(base && !base.alike && base.baseFailure ? { baseFailure: base.baseFailure } : {}) }
           if (base && !base.alike && base.started) {
@@ -474,6 +476,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const ran = await withSandboxedApp(ctx.headDir, { ...head.options, ...up }, async (app) => app.bootMs)
           for (const n of ran.notes) notes.add(n)
           if (!ran.ok) return notStarted(ran, Date.now() - at, up)
+          appAnswers = [{ ran: false, stayedUp: true }]
           return result('judged', silent ? 'the app started and stayed up. NEAT found no route to call' : 'the app started and answered. NEAT called no route of it', { ...none, bootMs: ran.value, outcome: 'stays-up' })
         }
         if (calls.length === 0) {
@@ -627,6 +630,11 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const removed = removedOf(gone, at.map((r) => ({ ...r, removed: droppedCalls.includes(r) })))
         const asked = at.filter((r) => !unsure.includes(r) && !mute.includes(r) && !droppedCalls.includes(r))
         const total = asked.length
+        // An error says nothing of the app, on base too or not, and neither does a 404.
+        appAnswers = asked.filter((r) => !isError(r.status) && r.status !== 404).map(({ call, status }) => {
+          const services = plan.owners.get(`${call.method} ${call.path}`)
+          return { ran: status! < 300, method: call.method, path: call.pathTemplate, ...(services && services.size > 0 ? { services: [...services] } : {}) }
+        })
         const notCertain = `${unsure.length} not checked for certain, because NEAT can't read the prefix ${unsure.length === 1 ? 'it is' : 'they are'} served under (${named(unsure.map((r) => r.call), false)})`
         const locked = asked
           .map(({ call, status }): LockedRoute | null => {
@@ -676,7 +684,10 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           }
         }
         if (total === 0) {
-          if (unsure.length === 0) return result('judged', 'the app started and answered. Every route NEAT could call is gone with this change', { ...counts, errored: [], alreadyErroring: 0, outcome: 'stays-up' })
+          if (unsure.length === 0) {
+            appAnswers = [{ ran: false, stayedUp: true }]
+            return result('judged', 'the app started and answered. Every route NEAT could call is gone with this change', { ...counts, errored: [], alreadyErroring: 0, outcome: 'stays-up' })
+          }
           const why = `called no route it can judge: ${notCertain}`
           return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...counts, errored: [], alreadyErroring: 0, outcome: 'passed' } })
         }
@@ -805,7 +816,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           outcome: 'failed',
         })
       })()
-      const out = await withPackageStart(ctx, main, (dir) => side(dir).options, (options.deadline ?? Infinity) - RERUN_RESERVE_MS, notes)
+      const held = await withPackageStart(ctx, main, (dir) => side(dir).options, (options.deadline ?? Infinity) - RERUN_RESERVE_MS, notes)
+      const out: GateProviderResult = held.status === 'pass' ? { ...held, answers: appAnswers } : held
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).
       // A pass opens with the writes nobody tested, so it never looks complete. Anything else opens with its own reason.

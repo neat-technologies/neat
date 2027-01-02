@@ -1,4 +1,5 @@
-import { emptyPass, type GateContext, type GateProviderResult } from '../gate-providers.js'
+import type { GateUnknownReason } from '@neat.is/types'
+import type { GateContext, GateProviderResult } from '../gate-providers.js'
 import { stoppedAlike, withSandboxedApp, type AppNotStarted, type AppOptions, type BootFailure } from './app.js'
 
 // `routes` when head's app can't start: base's app is started too, so a start that only the change breaks is
@@ -43,9 +44,9 @@ async function tryBase(ctx: GateContext, head: AppNotStarted, options: AppOption
   return { alike: false, why: `base's app can't be started either, but NEAT can't say it stops in the same way: ${base.detail}`, notes, baseFailure: base.failure }
 }
 
-/** The pass that judged nothing: the app starts on neither side, and stops in the same way. */
-export function startsOnNeither(calls: number, detail: string, evidence: object): GateProviderResult {
+/** The app starts on neither side, and stops in the same way: nothing of it was seen, so this is never a pass (ADR-348). */
+export function startsOnNeither(calls: number, detail: string, reason: GateUnknownReason, evidence: object): GateProviderResult {
   const why = "NEAT called nothing: the app can't be started in the sandbox, with this change or without it"
   const routes = calls === 1 ? 'The one route it would call serves' : `All ${calls} routes it would call serve`
-  return emptyPass('routes', `${why}, and stops in the same way (${detail}). ${routes} every method, and nobody declared a GET`, { note: why, empty: 'nothing-to-check' }, { evidence })
+  return { name: 'routes', status: 'unknown', reason, detail: `${why}, and stops in the same way (${detail}). ${routes} every method, and nobody declared a GET`, coverage: { note: why }, evidence }
 }

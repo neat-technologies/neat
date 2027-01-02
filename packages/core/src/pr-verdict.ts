@@ -72,6 +72,7 @@ import { gapNote, packageGaps, passNote, type PackageGaps } from './extract/depe
 import { makeGraph, type NeatGraph } from './graph.js'
 import { stagedCountForCommit } from './staged.js'
 import { getObservedDependencies } from './traverse.js'
+import { holdToAnswers, type FileReach } from './gate-answers.js'
 import { gateProviders, evaluateGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { reportStage } from './gate-progress.js'
 import { CONDITIONS_FILE, formalGateProviders } from './formal/gate-providers.js'
@@ -658,6 +659,19 @@ export function blastReach(graph: NeatGraph, changedFiles: readonly string[]): {
   return { dependents: [...dependents].sort(), services: [...services].sort() }
 }
 
+/** What gate-answers.ts asks of the two graphs. A graph is exported once, for matching paths to its files. */
+function fileReach(): FileReach {
+  const exported = new Map<NeatGraph, ReturnType<typeof graphFromExport>>()
+  return {
+    nodesOf: (graph, changedPath) => {
+      let g = exported.get(graph)
+      if (!g) exported.set(graph, (g = graphFromExport(graph.export())))
+      return changedFileNodeIds(g, [changedPath])
+    },
+    dependentsOf: (graph, files) => blastReach(graph, files).dependents,
+  }
+}
+
 const WORKSPACE_VERSION = /^(?:workspace:|file:|link:|portal:)/
 
 /**
@@ -1021,17 +1035,13 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   }
 
   const providers = input.providers ?? gateProviders.list()
-  const { evaluated, notes: providerNotes } = await evaluateGateProviders(
+  const ctx = { baseDir: input.baseDir, headDir: input.headDir, baseGraph, headGraph, changedPaths }
+  const { evaluated: answered, notes: providerNotes } = await evaluateGateProviders(
     providers,
-    {
-      baseDir: input.baseDir,
-      headDir: input.headDir,
-      baseGraph,
-      headGraph,
-      changedPaths,
-    },
+    ctx,
     input.deadline !== undefined ? { deadline: input.deadline } : {},
   )
+  const evaluated = holdToAnswers(answered, providers, ctx, fileReach())
   reportStage('verdict')
   const noApp = ranNoApp(evaluated, providers)
   const extra = noApp ? evaluated.map(asNoApp) : evaluated

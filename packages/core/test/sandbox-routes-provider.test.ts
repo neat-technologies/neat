@@ -130,6 +130,8 @@ describe('the sandboxed routes provider', () => {
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/'], ['GET', '/boom']]))
     expect(r.status).toBe('pass')
     expect(r.evidence as SandboxRoutesEvidence).toMatchObject({ errored: [], alreadyErroring: 1, outcome: 'passed' })
+    // A route that fails on both sides is no answer, so a pass can't rest on it (ADR-348, gate-answers.ts).
+    expect(r.answers).toEqual([{ ran: true, method: 'GET', path: '/', services: [expect.any(String)] }])
   })
 
   describe('a route that errors on head and that base never answered', () => {

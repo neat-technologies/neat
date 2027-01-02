@@ -1,0 +1,152 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { EdgeType, NodeType, Provenance, extractedEdgeId, fileId } from '@neat.is/types'
+import type { AppAnswer, GateConditionProvider, GateProviderResult } from '../src/gate-providers.js'
+import type { NeatGraph } from '../src/graph.js'
+import { gateFromCheckouts } from '../src/pr-verdict.js'
+
+// A pass rests on an answer, and for a change to code on one that leads to it (sandbox-qa.md section 5, ADR-348).
+let root: string
+beforeEach(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-answers-'))
+})
+afterEach(() => fs.rm(root, { recursive: true, force: true }))
+
+/**
+ * page.ts imports lib.ts, which imports deep.ts. other.ts is another route's. alone.ts is used by nothing. server.ts
+ * has a health check and imports both route files. `/twin` is declared in two files.
+ */
+const FILES = ['page.ts', 'other.ts', 'lib.ts', 'deep.ts', 'alone.ts', 'server.ts', 'twin-a.ts', 'twin-b.ts']
+const IMPORTS = [['page.ts', 'lib.ts'], ['lib.ts', 'deep.ts'], ['server.ts', 'page.ts'], ['server.ts', 'other.ts']] as const
+const ROUTES = [['GET', '/page', 'page.ts', 'svc'], ['GET', '/other/:id', 'other.ts', 'svc'], ['GET', '/health', 'server.ts', 'svc'], ['GET', '/twin', 'twin-a.ts', 'svc'], ['ALL', '/twin', 'twin-b.ts', 'svc'], ['GET', '/both', 'twin-a.ts', 'svc'], ['GET', '/both', 'twin-b.ts', 'svc']] as const
+
+function fill(graph: NeatGraph, dir: string, files: readonly string[]): void {
+  graph.addNode('service:svc', { id: 'service:svc', type: NodeType.ServiceNode, name: 'svc', repoPath: '', language: 'javascript' } as never)
+  for (const f of files) {
+    const id = fileId('svc', f)
+    graph.addNode(id, { id, type: NodeType.FileNode, name: f, service: 'svc', path: f } as never)
+    graph.addEdgeWithKey(`c:${f}`, 'service:svc', id, { id: `c:${f}`, type: EdgeType.CONTAINS, source: 'service:svc', target: id, provenance: Provenance.EXTRACTED } as never)
+  }
+  for (const [a, b] of IMPORTS) {
+    if (!files.includes(a) || !files.includes(b)) continue
+    const key = extractedEdgeId(fileId('svc', a), fileId('svc', b), EdgeType.IMPORTS)
+    graph.addEdgeWithKey(key, fileId('svc', a), fileId('svc', b), { id: key, type: EdgeType.IMPORTS, source: fileId('svc', a), target: fileId('svc', b), provenance: Provenance.EXTRACTED } as never)
+  }
+  for (const [method, pathTemplate, file, service] of ROUTES) {
+    const id = `route:${service}:${method} ${pathTemplate} ${file}`
+    graph.addNode(id, { id, type: NodeType.RouteNode, name: pathTemplate, service, method, pathTemplate, path: file, declaredBy: 'code' } as never)
+  }
+}
+
+const check = (name: string, over: Partial<GateProviderResult>): GateConditionProvider => ({
+  name, required: true, section: 'sandbox',
+  run: async () => ({ name, status: 'pass', judged: true, detail: `${name} said so`, ...over }) as GateProviderResult,
+})
+const ok = (p: string, over: Partial<AppAnswer> = {}): AppAnswer => ({ ran: true, method: 'GET', path: p, ...over })
+
+/** A run over a change to `changed`. `gone`: files head no longer has. */
+async function run(providers: GateConditionProvider[], changed: readonly string[], gone: readonly string[] = []) {
+  for (const side of ['base', 'head']) {
+    for (const f of new Set([...FILES, ...changed])) {
+      if (side === 'head' && gone.includes(f)) continue
+      await fs.mkdir(path.dirname(path.join(root, side, f)), { recursive: true })
+      await fs.writeFile(path.join(root, side, f), side === 'head' && changed.includes(f) ? 'new' : 'old')
+    }
+  }
+  const verdict = await gateFromCheckouts({
+    baseDir: path.join(root, 'base'), headDir: path.join(root, 'head'), gate: { tests: 'none' }, providers,
+    deps: {
+      extract: async (graph: NeatGraph, dir: string) => {
+        fill(graph, dir, path.basename(dir) === 'head' ? FILES.filter((f) => !gone.includes(f)) : FILES)
+        return { nodesAdded: 0, edgesAdded: 0, errors: [] } as never
+      },
+      scanDiff: async () => null,
+    },
+  })
+  return verdict.conditions.find((c) => c.name === 'routes')!
+}
+
+describe('a pass rests on an answer', () => {
+  it.each<[string, GateConditionProvider[]]>([
+    ['no check got an answer', [check('routes', {})]],
+    ['only the traces passed', [check('routes', {}), check('recon-errors', {})]],
+    ['routes had nothing to check', [check('routes', { judged: undefined, coverage: { note: 'n', empty: 'nothing-to-check' } } as never)]],
+  ])('is unknown when %s, whatever changed', async (_name, providers) => {
+    for (const changed of [['README.md'], ['page.ts']]) {
+      const r = await run(providers, changed)
+      expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
+      expect(r.detail).toContain('NEAT got no answer from the running app')
+      expect(r.coverage?.empty).toBeUndefined()
+    }
+  })
+
+  it('passes on any answer when the change touches no code', async () => {
+    for (const changed of ['README.md', 'page.test.ts', 'tests/seed.ts', 'types.d.ts', 'next.config.js']) {
+      expect((await run([check('routes', { answers: [ok('/page', { ran: false })] })], [changed])).status, changed).toBe('pass')
+    }
+  })
+
+  it('leaves a check that blocks as it is', async () => {
+    const r = await run([check('routes', {}), check('steps', { status: 'unknown', reason: 'build-failed', judged: undefined } as never)], ['page.ts'])
+    expect(r).toMatchObject({ status: 'pass', detail: 'routes said so' })
+  })
+})
+
+describe('a change to code needs an answer that leads to it', () => {
+  it.each<[string, string, AppAnswer]>([
+    ["the route's own file", 'page.ts', ok('/page')],
+    ['a file it imports through another', 'deep.ts', ok('/page')],
+    ['a request that fills a parameter', 'other.ts', ok('/other/7')],
+    ['a service the check named', 'lib.ts', ok('/page', { services: ['svc'] })],
+  ])('passes when an answer came from %s', async (_name, changed, answer) => {
+    expect((await run([check('routes', { answers: [answer] })], [changed])).status).toBe('pass')
+  })
+
+  it.each<[string, string, AppAnswer]>([
+    ['the route that answered is another one', 'other.ts', ok('/page')],
+    ['only the health check of the file that starts the app answered', 'page.ts', ok('/health')],
+    ['the same, for a file the route uses', 'deep.ts', ok('/health')],
+    ['two files declare what answered', 'twin-a.ts', ok('/both')],
+    ['a handler of every method stood behind another', 'twin-b.ts', ok('/twin')],
+    ['the changed file is used by nothing', 'alone.ts', ok('/page')],
+    ['the graph has no such file', 'web/view.jsx', ok('/page')],
+    ['the app refused, or sent the call elsewhere', 'page.ts', ok('/page', { ran: false })],
+    ['it was asked with another method', 'page.ts', ok('/page', { method: 'POST' })],
+    ['the answer came from another service', 'page.ts', ok('/page', { services: ['web'] })],
+    ['no route stands behind the answer', 'page.ts', { ran: true }],
+  ])('is unknown when %s, and names the changed file', async (_name, changed, answer) => {
+    const r = await run([check('routes', { answers: [answer] })], [changed])
+    expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
+    expect(r.detail).toContain(`nothing that answered leads to the changed code (${changed})`)
+  })
+
+  it('takes an answer from any check: a page, a step or a case', async () => {
+    expect((await run([check('routes', {}), check('cases', { answers: [ok('/page')] })], ['deep.ts'])).status).toBe('pass')
+  })
+
+  it('reads what a deleted file led to from base', async () => {
+    expect((await run([check('routes', { answers: [ok('/page')] })], [], ['deep.ts'])).status).toBe('pass')
+    expect((await run([check('routes', { answers: [ok('/other/1')] })], [], ['deep.ts'])).status).toBe('unknown')
+  })
+
+  it('says what it saw of a worker: it stayed up, and nothing reaches the change', async () => {
+    const up = check('routes', { answers: [{ ran: false, stayedUp: true }] })
+    const r = await run([up], ['alone.ts'])
+    expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
+    expect(r.detail).toContain('the app started and stayed up, and nothing NEAT can call reaches this change (alone.ts)')
+    expect((await run([up], ['README.md'])).status).toBe('pass')
+  })
+
+  it('passes and names the changed files nothing reached', async () => {
+    const writes = "1 write wasn't tested"
+    const r = await run([check('routes', { answers: [ok('/page')], coverage: { note: writes, untested: writes } } as never)], ['deep.ts', 'alone.ts'])
+    expect(r.status).toBe('pass')
+    expect(r.coverage?.untested).toBe(`${writes}; 1 changed file wasn't reached: alone.ts`)
+    expect(r.coverage!.note.startsWith(r.coverage!.untested!)).toBe(true)
+    const long = Array.from({ length: 9 }, (_, i) => `a-rather-long-directory-name/file-number-${i}.ts`)
+    const many = await run([check('routes', { answers: [ok('/page')] })], ['deep.ts', ...long])
+    expect(many.coverage?.untested).toBe("9 changed files weren't reached")
+  })
+})

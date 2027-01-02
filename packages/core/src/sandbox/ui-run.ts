@@ -16,7 +16,7 @@ import {
   type UiDriverReplayOutput,
   type UiFlowRecording,
 } from '@neat.is/types'
-import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
+import type { AppAnswer, GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { gateDeadlineFromEnv } from '../gate-progress.js'
 import { databaseBeside } from './database-beside.js'
 import { readSeededDatabase } from './seeded-postgres.js'
@@ -221,6 +221,16 @@ interface SideRun {
   brokeOnHeadOnly?: Array<{ template: string; status: number | null }>
   /** The declared pages and what became of each on this side (recon-ui.md section 3). Never judged. */
   declared?: { pages: DeclaredPage[]; outcomes: Map<string, PageOutcome> }
+}
+
+/** What head's pages answered: one that opened ran its own code, one that sent the browser elsewhere didn't. */
+function pageAnswers(head: SideRun): AppAnswer[] {
+  const visited = 'runs' in head.side ? head.side.runs.flatMap((r) => r.pages).filter((p) => p.outcome === 'loaded') : []
+  const declared = [...(head.declared?.outcomes ?? [])].filter(([, o]) => o === 'opened' || o === 'sign-in' || o === 'redirect')
+  return [
+    ...visited.map((p): AppAnswer => (p.page.kind === 'route' ? { ran: p.landed === undefined && p.statusClass !== '4xx', method: 'GET', path: p.page.template } : { ran: true })),
+    ...declared.map(([path, o]): AppAnswer => ({ ran: o === 'opened', method: 'GET', path })),
+  ]
 }
 
 /** The pages for one side, from its route answers and the selected accepted flow steps. */
@@ -589,6 +599,7 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
   if (!out) return null
   // The declared pages are said in ui's result and never change its status (recon-ui.md section 6).
   out.ui.result = withDeclaredPages(out.ui.result, head.declared?.pages ?? [], head.declared?.outcomes ?? null, base?.declared?.outcomes ?? null)
+  if (out.ui.result.status === 'pass') out.ui.result = { ...out.ui.result, answers: pageAnswers(head) }
   if (compareFailed && out.visual.result.reason !== 'visual-unproven') {
     return { ui: out.ui.result, visual: { name: 'visual', status: 'unknown', reason: 'sandbox-unavailable', detail: "the screenshot comparison couldn't run", ...(out.visual.result.coverage ? { coverage: out.visual.result.coverage } : {}), required: out.visual.required } }
   }

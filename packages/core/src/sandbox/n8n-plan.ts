@@ -374,7 +374,7 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
   }
   const news = added.length > 0 ? `; ${added.length} new in this change, no base to compare: ${tail(added)}` : ''
   const detail = `${ran} of ${workflows.length} workflows compared, no covered node regressed${news}${unknowns.length > 0 ? `; ${unknowns.length} not judged: ${tail(unknowns)}` : ''}`
-  return { name, status: 'pass', judged: true, detail, coverage, evidence }
+  return { name, status: 'pass', judged: true, detail, coverage, evidence, answers: [{ ran: true }] }
 }
 
 const NODE_ORDER: Record<N8nNodeEvidence['outcome'], number> = { regressed: 0, 'not-judged': 1, held: 2, 'not-run': 3 }

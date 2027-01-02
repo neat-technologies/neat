@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { NodeType, type CaseTarget, type CasesEvidence, type GateUnknownReason, type QaCase } from '@neat.is/types'
-import type { GateConditionProvider, GateContext, GateProviderBody, GateProviderResult } from '../gate-providers.js'
+import type { AppAnswer, GateConditionProvider, GateContext, GateProviderBody, GateProviderResult } from '../gate-providers.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import type { NeatGraph } from '../graph.js'
 import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
@@ -20,7 +20,7 @@ import { overlappingFaults, planStub } from './stub-plan.js'
 import { STUB_LIMITS, startStub, stubControlArgs, trustLayerDockerfile } from './stub-container.js'
 import type { StubLogRow } from './stub-server.js'
 import { readStubFixtures } from './stubs.js'
-import { toRequest } from './steps-provider.js'
+import { declaredAnswers, toRequest } from './steps-provider.js'
 import { isN8nCase, N8N_SERVICE, runN8nCases, type WorkflowTrigger } from './n8n-cases.js'
 import { n8nWorkflows } from './n8n-plan.js'
 import { loadSeed, POSTGRES_SERVICE, readSeededDatabase, startSeededPostgres, topologyDatabase } from './seeded-postgres.js'
@@ -280,7 +280,8 @@ function summarize(judged: readonly JudgedCase[], hosts: SandboxCasesEvidence['h
     const mayBeWhy = unknown.find((r) => r.mayBeWhy)?.mayBeWhy
     return { name: 'cases', status: 'unknown', detail, reason, coverage: mayBeWhy ? { ...coverage, note: `${coverage.note}; ${mayBeWhy}` } : coverage, evidence }
   }
-  return { name: 'cases', status: 'pass', judged: true, detail, coverage, evidence }
+  const answers = judged.flatMap(({ kase }): AppAnswer[] => (kase.request ? declaredAnswers([{ request: kase.request }]) : [{ ran: true }]))
+  return { name: 'cases', status: 'pass', judged: true, detail, coverage, evidence, answers }
 }
 
 export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateConditionProvider {

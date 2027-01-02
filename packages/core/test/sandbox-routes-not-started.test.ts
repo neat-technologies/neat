@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { NodeType } from '@neat.is/types'
 import { makeGraph, type NeatGraph } from '../src/graph.js'
+import { bootFailureReason, type BootFailure } from '../src/sandbox/app.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import { sandboxRoutesProvider, type SandboxRoutesEvidence } from '../src/sandbox/routes-provider.js'
 
@@ -94,9 +95,12 @@ describe('routes when the app cannot start and only handlers that serve every me
       { dockerfile: 'FROM node:20\nCMD ["x"]\n', exits: 1, logs: 'mkdir: EACCES: permission denied' },
       'user-refused',
     ],
-  ])('does not block when %s on both sides, and says it called nothing', async (_name, head, base, failure) => {
+  ])('never passes when %s on both sides, and says it called nothing', async (_name, head, base, failure) => {
     const { result, evidence, built } = await run({ head, base })
-    expect(result).toMatchObject({ status: 'pass', coverage: { empty: 'nothing-to-check' } })
+    // nickjj/docker-django-example: two broken views passed here while the app never started (ADR-348).
+    expect(result.status).toBe('unknown')
+    expect(result.reason).toBe(bootFailureReason(failure as BootFailure))
+    expect(result.coverage?.empty).toBeUndefined()
     expect(result.detail).toContain("NEAT called nothing: the app can't be started in the sandbox, with this change or without it")
     expect(result.coverage!.note).toContain('NEAT called nothing')
     expect(result.coverage!.note!.length).toBeLessThanOrEqual(200)

@@ -1,6 +1,5 @@
-import path from 'node:path'
 import { EdgeType, NodeType, Provenance, fileId, serviceId, type GraphEdge, type RouteNode } from '@neat.is/types'
-import { SERVICE_FILE_EXTENSIONS, isConfigFile } from './extract/shared.js'
+import { isNonSourcePath } from './extract/shared.js'
 import { composeView } from './extract/ref-view.js'
 import type { NeatGraph } from './graph.js'
 import { findRouteNodeByRequestPath } from './ingest/route.js'
@@ -58,26 +57,6 @@ function full(input: SelectionInput, because: string): Selection {
   return { mode: 'full', fullBecause: because, selected: input.flows.map((f) => ({ ref: f.ref, reason: 'full suite' })), skipped: [], radiusSize: 0 }
 }
 
-// Config and migrations written in a source language. Extraction classifies config by
-// extension and a curated JSON list (isConfigFile), and has no list for these, so they are
-// named here: a `*.config.*` file (next.config.js, vite.config.ts) and anything under a
-// migrations directory (Rails db/migrate, Django, Prisma, Knex, Laravel). A shared-table
-// migration can break another service's flows, so either runs the full suite.
-const SOURCE_LANGUAGE_CONFIG = /\.config\.[a-z]+$/i
-const MIGRATION_DIRS = new Set(['migrations', 'migrate'])
-
-/**
- * A changed path that isn't source NEAT maps (recon-selection.md section 2): configuration,
- * a lockfile, a Dockerfile, compose, a migration, policy, .neat/, CI, documentation. Any of
- * them runs the full suite, the safe direction.
- */
-function isNonSource(p: string): boolean {
-  const base = path.basename(p)
-  if (!SERVICE_FILE_EXTENSIONS.has(path.extname(p).toLowerCase())) return true
-  if (isConfigFile(base).match || SOURCE_LANGUAGE_CONFIG.test(base)) return true
-  return p.split('/').slice(0, -1).some((seg) => MIGRATION_DIRS.has(seg.toLowerCase()))
-}
-
 // Only production OBSERVED runtime edges count (recon-selection.md section 1): a
 // staging-only edge never widens or narrows a selection.
 function productionObserved(env: string): (id: string, e: GraphEdge) => boolean {
@@ -100,7 +79,7 @@ function routesFor(graph: NeatGraph, step: { method: string; path: string }): st
 export function selectFlows(input: SelectionInput): Selection {
   if (input.trigger !== 'pr') return full(input, `${input.trigger} runs the full suite`)
 
-  const nonSource = input.changedPaths.filter(isNonSource)
+  const nonSource = input.changedPaths.filter((p) => isNonSourcePath(p))
   if (nonSource.length > 0) return full(input, `a non-source path changed (${nonSource.length})`)
   const { changedFiles: changed, uncoveredPaths: uncovered } = mapChangedPaths(input)
   if (uncovered.length > 0) return full(input, `a changed path NEAT couldn't map (${uncovered.length})`)

@@ -59,7 +59,7 @@ describe('a repository with no app', () => {
   })
 
   it.each<[string, object]>([
-    ['judged something', { judged: true }],
+    ['judged something', { judged: true, answers: [{ ran: true }] }],
     ['failed to build', { status: 'unknown', reason: 'build-failed' }],
     ['had a service that exited', { status: 'unknown', reason: 'service-exited' }],
     ['failed', { status: 'fail' }],
