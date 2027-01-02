@@ -75,6 +75,8 @@ It repeats again at **v8**. [ADR-274](../decisions.md#adr-274) adds `DependencyN
 
 [ADR-167](../decisions.md#adr-167) grows `ColumnAttr` by one optional dimension: `sdkWrites: ('client'|'admin')[]`, a deduped set like `provenances`, recording which Firestore SDK wrote each field on a `firestore-collection` node (`client` = firebase/firestore, `admin` = firebase-admin/firestore). This is plain optional growth on top of the v7 wire format, **not** a version step of its own: the field is `.optional()`, appears only on nodes minted after the feature ships, needs no backfill, and rides no `migrateV*`. It is folded by a parallel `foldSdkWrites` helper, leaving `foldColumns` untouched, and is the seam the field-guard policy (ADR-169) joins on. The schema-snapshot records the added enum-typed optional field; `SCHEMA_VERSION` stays at v7.
 
+`ColumnAttr` also carries two optional dates (#2743): `lastObserved`, when production last used the column, and `unnamedSince`, when a code read stopped naming it. Both are ISO 8601 and absent on a column saved before they existed, so there's no version step. divergence-query.md section 5c-1 says how they're read.
+
 On main, `SCHEMA_VERSION` is 12 (packages/core/src/persist.ts:20): v9 re-keys a networked `DatabaseNode` on engine and host (ADR-276), v10 adds `declaredBy`, v11 makes environment a dimension of runtime evidence (ADR-280), v12 adds `AgentSessionNode` (ADR-287), each through its `migrateV*` function in persist.ts.
 
 ## What's snapshotted
