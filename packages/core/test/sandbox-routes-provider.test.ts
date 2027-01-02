@@ -502,8 +502,8 @@ describe('the sandboxed routes provider', () => {
     const docker = fakeDocker()
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([]))
     expect(r.status).toBe('pass')
-    expect(r.detail).toBe('none extracted, not applicable')
-    expect(r.coverage).toEqual({ note: 'none extracted, not applicable', empty: 'nothing-to-check' })
+    expect(r.detail).toBe('NEAT found no app to run')
+    expect(r.coverage).toEqual({ note: 'NEAT found no app to run', empty: 'nothing-to-check' })
     expect(docker.calls).toEqual([])
   })
 

@@ -98,13 +98,47 @@ describe('routes: a change that takes routes away', () => {
     expect(result.status).toBe('pass')
     expect(result.detail).toContain('called 1 route in the sandbox, none errored')
     expect(result.detail).toContain('removed by this change: GET /b')
-    expect(evidence.removed).toEqual([{ method: 'GET', pathTemplate: '/b' }])
+    expect(evidence.removed).toEqual([{ method: 'GET', pathTemplate: '/b', service: 'svc', status: 404 }])
   })
 
   it('reports a removed write route and a removed page too', async () => {
-    const { result } = await run({ routes: [...A, ['POST', '/a'], ['PAGE', '/home']], serves: both }, { routes: A, serves: both })
+    const { result, evidence } = await run({ routes: [...A, ['POST', '/a'], ['PAGE', '/home']], serves: both }, { routes: A, serves: both })
     expect(result.status).toBe('pass')
     expect(result.detail).toContain('removed by this change: POST /a, page /home')
+    // NEAT didn't call the write, so it has no status.
+    expect(evidence.removed).toEqual([{ method: 'POST', pathTemplate: '/a', service: 'svc' }, { method: 'GET', pathTemplate: '/home', service: 'svc', page: true, status: 404 }])
+  })
+
+  it('calls a removed page: one that still answers was only declared elsewhere', async () => {
+    const base: Side = { routes: [...A, ['PAGE', '/home']], serves: { '/a': 200, '/home': 200 } }
+    const moved = await run(base, { routes: A, serves: { '/a': 200, '/home': 200 } })
+    expect(moved.result.status).toBe('pass')
+    expect(moved.evidence.removed).toBeUndefined()
+    expect((await run(base, { routes: A, serves: { '/a': 200, '/home': 500 } })).result.status).toBe('fail')
+  })
+
+  it('reports a removed page that the app answers like any address it does not know', async () => {
+    const { result, evidence } = await run({ routes: [...A, ['PAGE', '/home']], serves: both }, { routes: A, serves: { '/a': 200, '/home': 200, '/neat-checks-for-no-such-page': 200 } })
+    expect(result.detail).toContain('removed by this change: page /home')
+    expect(evidence.removed).toEqual([{ method: 'GET', pathTemplate: '/home', service: 'svc', page: true, status: 200 }])
+  })
+
+  it('never opens a removed page on the deny list, and never excuses a broken start because of one', async () => {
+    const { evidence } = await run({ routes: [...A, ['PAGE', '/logout']], serves: both }, { routes: A, serves: both })
+    expect(evidence.removed).toEqual([{ method: 'GET', pathTemplate: '/logout', service: 'svc', page: true }])
+    const broken: string[] = ['node server.js']
+    expect((await run({ routes: [['PAGE', '/x'], ['PAGE', '/y']], broken }, { routes: [['PAGE', '/y']], broken })).result.status).toBe('unknown')
+  })
+
+  it('names a route once when two services declared it, and lists each', async () => {
+    const { result, evidence } = await run({ routes: [...A, ['GET', '/b', 'one'], ['GET', '/b', 'two']], serves: both }, { routes: A, serves: { '/a': 200 } })
+    expect(result.detail).toMatch(/removed by this change: GET \/b(?!, GET \/b)/)
+    expect(evidence.removed?.map((r) => r.service)).toEqual(['one', 'two'])
+  })
+
+  it('counts the app as started when the only routes it could call are gone', async () => {
+    const { result } = await run({ routes: [['GET', '/b'], ['POST', '/a']], serves: both }, { routes: [['POST', '/a']], serves: {} })
+    expect(result).toMatchObject({ status: 'pass', judged: true, evidence: { outcome: 'stays-up', removedCount: 1 } })
   })
 
   it('judges a route NEAT can no longer read in the new code by what the app answers', async () => {

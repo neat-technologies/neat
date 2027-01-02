@@ -11,7 +11,11 @@ import type { RouteCall } from './routes-provider.js'
 export interface GoneRoute {
   method: string
   pathTemplate: string
+  /** The service whose code declared it on base. */
+  service: string
   page?: true
+  /** What head's app answered at its path. Left out when NEAT didn't call it, so only the code says it's gone. */
+  status?: number
 }
 
 const routesOf = (graph: NeatGraph): RouteNode[] => {
@@ -39,16 +43,47 @@ export function goneRoutes(base: NeatGraph, head: NeatGraph): GoneRoute[] {
     const method = isPageRoute(r) ? 'GET' : r.method.toUpperCase()
     const now = still.get(at(r))
     if (now && (now.has(method) || now.has('ALL') || method === 'ALL')) continue
-    out.set(`${method} ${r.pathTemplate}`, { method, pathTemplate: r.pathTemplate, ...(isPageRoute(r) ? { page: true as const } : {}) })
+    out.set(`${r.service} ${method} ${r.pathTemplate}`, { method, pathTemplate: r.pathTemplate, service: r.service, ...(isPageRoute(r) ? { page: true as const } : {}) })
   }
-  return [...out.values()].sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
+  return [...out.values()].sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method) || a.service.localeCompare(b.service))
 }
 
-/** Base's calls for its gone routes, left out where head's own plan already calls that method and path. */
-export function goneCalls(gone: readonly GoneRoute[], baseCalls: readonly RouteCall[], headCalls: readonly RouteCall[]): RouteCall[] {
-  const names = new Set(gone.filter((r) => !r.page).map((r) => `${r.method === 'ALL' ? 'GET' : r.method} ${r.pathTemplate}`))
+const nameOf = (r: { method: string; pathTemplate: string }): string => `${r.method === 'ALL' ? 'GET' : r.method} ${r.pathTemplate}`
+
+/**
+ * The calls for what base declares and head doesn't, left out where head's own plan already makes them.
+ * `pageCalls` are the gone pages NEAT may open.
+ */
+export function goneCalls(gone: readonly GoneRoute[], baseCalls: readonly RouteCall[], pageCalls: readonly RouteCall[], headCalls: readonly RouteCall[]): RouteCall[] {
+  const names = new Set(gone.filter((r) => !r.page).map(nameOf))
   const called = new Set(headCalls.map((c) => `${c.method} ${c.path}`))
-  return baseCalls.filter((c) => names.has(`${c.method} ${c.pathTemplate}`) && !called.has(`${c.method} ${c.path}`)).map((c) => ({ ...c, gone: true as const }))
+  const out: RouteCall[] = []
+  for (const c of [...baseCalls.filter((b) => names.has(nameOf(b))), ...pageCalls]) {
+    const at = `${c.method} ${c.path}`
+    if (called.has(at)) continue
+    called.add(at)
+    out.push({ ...c, gone: true })
+  }
+  return out
+}
+
+/** A path no app declares. What it answers is what an app says to any address, such as one page for all of them. */
+export const NOWHERE = '/neat-checks-for-no-such-page'
+
+/**
+ * Whether head's app no longer has what a gone call asked for. `nowhere` is what it answered at a path no app
+ * declares: a removed page that answers the same is the app's catch-all speaking, not the page.
+ */
+export const isRemoved = (call: RouteCall, status: number | null, nowhere: number | null): boolean =>
+  call.gone === true && (notServed(status) || (call.page === true && status !== null && status < 500 && status === nowhere))
+
+/** What is really gone, each with the answer head gave. One that still answers was only declared elsewhere. */
+export function removedOf(gone: readonly GoneRoute[], answered: ReadonlyArray<{ call: RouteCall; status: number | null; removed: boolean }>): GoneRoute[] {
+  const by = new Map(answered.filter((a) => a.call.gone).map((a) => [nameOf(a.call), a]))
+  return gone.flatMap((r) => {
+    const a = by.get(nameOf(r))
+    return !a ? [r] : a.removed ? [{ ...r, ...(a.status === null ? {} : { status: a.status }) }] : []
+  })
 }
 
 /** The app says it has no such route. */
@@ -60,8 +95,12 @@ export const notServed = (status: number | null): boolean => status === 404 || s
  */
 export const stoppedServing = (head: number | null, base: number | null): boolean => notServed(head) && base !== null && base < 500 && !notServed(base)
 
+/** Each once, also when two services declared it. */
+export const namesOf = (gone: readonly GoneRoute[]): string[] => [...new Set(gone.map((r) => (r.page ? `page ${r.pathTemplate}` : `${r.method === 'ALL' ? 'every method of' : r.method} ${r.pathTemplate}`)))]
+
 /** `GET /a, page /b and 3 more`, for the sentence that says what a change removed. */
 export function removedText(gone: readonly GoneRoute[]): string {
-  const more = gone.length - 5
-  return `removed by this change: ${gone.slice(0, 5).map((r) => (r.page ? `page ${r.pathTemplate}` : `${r.method === 'ALL' ? 'every method of' : r.method} ${r.pathTemplate}`)).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+  const names = namesOf(gone)
+  const more = names.length - 5
+  return `removed by this change: ${names.slice(0, 5).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }

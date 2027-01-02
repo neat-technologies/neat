@@ -195,7 +195,7 @@ export const GateConditionSchema = z
     detail: z.string(),
     // Only on an `unknown` condition: why, from the closed set above.
     reason: GateUnknownReasonSchema.optional(),
-    // What a check that ran could not cover ({ note: 'none extracted, not applicable' },
+    // What a check that ran could not cover ({ note: 'NEAT found no app to run' },
     // { note: 'production edges exercised', covered: 37, total: 40 }). Shown beside the
     // status and never read by `passed` (no-regression-gate.md section 5).
     coverage: GateCoverageNoteSchema.optional(),

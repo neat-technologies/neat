@@ -1066,7 +1066,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
 }
 
 /** Said once when neither side has an app and no check found anything else to run (sandbox-qa.md section 5, ADR-348). */
-export const NO_APP_FOUND = 'NEAT found no app to run here, so it ran nothing. If there is one, set app.start in neat.json'
+export const NO_APP_FOUND = "App Not Runnable: NEAT found no app to run here. This doesn't block the merge. If there is one, set app.start in neat.json"
 
 /** Whether `routes` found no app on either side and every sandboxed check of the run had nothing to check. */
 function ranNoApp(evaluated: readonly EvaluatedCondition[], providers: readonly GateConditionProvider[]): boolean {

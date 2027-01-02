@@ -32,6 +32,7 @@ const notes = async (providers: GateConditionProvider[]) =>
 describe('the note for a repository with no app', () => {
   it('is said when nothing else had anything to check', async () => {
     expect(await notes([])).toContain(NO_APP_FOUND)
+    expect(NO_APP_FOUND).toMatch(/^App Not Runnable: /)
     expect(await notes([other({ coverage: { note: 'n', empty: 'nothing-to-check' } })])).toContain(NO_APP_FOUND)
   })
 
