@@ -5,6 +5,7 @@ import path from 'node:path'
 import { NodeType } from '@neat.is/types'
 import { makeGraph } from '../src/graph.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
+import { NOWHERE } from '../src/sandbox/routes-both-sides.js'
 import { sandboxRoutesProvider, type SandboxRoutesEvidence } from '../src/sandbox/routes-provider.js'
 
 // Before `routes` fails, head is started again and asked what base was asked (neat#2510). Docker is
@@ -52,6 +53,8 @@ async function run(apps: { base: App; head: App; deadline?: number; onHeadAgain?
       const app = apps[box.side]
       const requests = JSON.parse(last) as Array<{ path: string }>
       const ready = requests.length === 1 && requests[0]!.path === '/'
+      // NEAT's own question, whether the app answers any address. This one doesn't.
+      if (requests.some((r) => r.path.includes(NOWHERE))) return ok({ stdout: JSON.stringify(requests.map(() => (box.up ? 404 : null))) + '\n' })
       if (!ready) asked.push(`${box.side}${box.start}:${requests.map((r) => r.path.slice(1)).join('')}`)
       const answers = requests.map(({ path: route }) => {
         if (!box.up) return null
