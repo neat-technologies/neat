@@ -232,6 +232,14 @@ function mergeEdgeAttributes(into: Record<string, unknown>, from: Record<string,
   const la = typeof into.lastObserved === 'string' ? into.lastObserved : undefined
   const lb = typeof from.lastObserved === 'string' ? from.lastObserved : undefined
   if (lb && (!la || lb > la)) into.lastObserved = lb
+  // A route's real use (production-comparison.md section 1): the newest of the two, watched since the earlier.
+  if (from.useCount !== undefined) into.useCount = num(into.useCount) + num(from.useCount)
+  const later = (k: string, newer: boolean): void => {
+    const [x, y] = [into[k], from[k]]
+    if (typeof y === 'string' && (typeof x !== 'string' || (newer ? y > x : y < x))) into[k] = y
+  }
+  later('lastUse', true)
+  later('useSince', false)
 }
 
 function migrateV10ToV11(payload: PersistedGraph): PersistedGraph {

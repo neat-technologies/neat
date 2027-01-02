@@ -8,6 +8,7 @@ import {
   type GraphEdge,
   type RouteNode,
 } from '@neat.is/types'
+import { isCheckRequest } from '@neat.is/types/redact'
 import { normalizePathTemplate, observedRouteTemplate, templateProducesPath } from '../identity/route.js'
 import type { NeatGraph } from '../graph.js'
 import type { ParsedSpan } from '../otel.js'
@@ -235,6 +236,18 @@ export function fillObservedRouteLocation(
 }
 
 /**
+ * Keep the newest real use of a route apart from its newest request (production-comparison.md section 1). A check
+ * (a health check, an uptime monitor, NEAT itself) starts the watch and is never use. Spans can arrive out of order.
+ */
+function recordUse(graph: NeatGraph, edgeId: string, ts: string, used: boolean): void {
+  const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+  const since = e.useSince === undefined || Date.parse(ts) < Date.parse(e.useSince) ? ts : e.useSince
+  graph.setEdgeAttribute(edgeId, 'useSince', since)
+  graph.setEdgeAttribute(edgeId, 'useCount', (e.useCount ?? 0) + (used ? 1 : 0))
+  if (used && (e.lastUse === undefined || Date.parse(ts) > Date.parse(e.lastUse))) graph.setEdgeAttribute(edgeId, 'lastUse', ts)
+}
+
+/**
  * Count one response status code on a route edge (ADR-297, otel-ingest.md). Keeps at
  * most ROUTE_STATUS_CODES_LIMIT distinct codes and counts any further one under
  * `other`. Returns undefined for a value that isn't an HTTP status code, which leaves
@@ -361,6 +374,7 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
         else if (fusionRoute && (ctx.graph.getEdgeAttributes(up.edge.id) as GraphEdge).routeUnverified)
           ctx.graph.removeEdgeAttribute(up.edge.id, 'routeUnverified')
       }
+      if (up) recordUse(ctx.graph, up.edge.id, ts, !isCheckRequest(span.attributes))
       const status = httpResponseStatus(span)
       if (up && status !== undefined) {
         const statusCodes = countStatusCode((ctx.graph.getEdgeAttributes(up.edge.id) as GraphEdge).statusCodes, status)

@@ -18,6 +18,10 @@ interface Use {
   calls?: number
   provenance?: string
   page?: true
+  /** Hours since the newest request that was a health check, when that is newer than the use. */
+  check?: number
+  /** From before NEAT told use from checks. */
+  legacy?: true
   seenOnly?: true
 }
 
@@ -28,7 +32,7 @@ function graphOf(uses: Record<string, Use>): NeatGraph {
     const [method, pathTemplate] = key.split(' ') as [string, string]
     const id = `route:shop:${key}`
     g.addNode(id, { id, type: NodeType.RouteNode, name: key, service: 'shop', method, pathTemplate, declaredBy: 'code', ...(u.page ? { page: true } : {}), discoveredVia: u.seenOnly ? 'otel' : 'merged' } as never)
-    const edge = { id: `edge:${id}:${u.env ?? ''}`, source: 'service:shop', target: id, type: 'CONTAINS', provenance: u.provenance ?? Provenance.OBSERVED, confidence: 1, callCount: u.calls ?? 1, lastObserved: ago(u.hours), firstObserved: ago(u.first ?? u.hours), ...(u.env === undefined ? {} : { env: u.env }) }
+    const edge = { id: `edge:${id}:${u.env ?? ''}`, source: 'service:shop', target: id, type: 'CONTAINS', provenance: u.provenance ?? Provenance.OBSERVED, confidence: 1, callCount: 1000, lastObserved: ago(u.check ?? u.hours), firstObserved: ago(24 * 365), ...(u.legacy ? {} : { useSince: ago(u.first ?? u.hours), useCount: u.calls ?? 1, lastUse: ago(u.hours) }), ...(u.env === undefined ? {} : { env: u.env }) }
     g.addEdgeWithKey(edge.id, edge.source, edge.target, edge as unknown as GraphEdge)
   }
   return g
@@ -65,6 +69,23 @@ describe('the routes production used', () => {
     ['a last use 31 days ago', { 'GET /orders': { env: 'production', hours: 24 * 31, provenance: Provenance.STALE } }, 'quiet'],
   ])('has no list with %s', (_name, uses, reason) => {
     expect(productionRoutes(graphOf(uses), 'production', NOW)).toEqual({ state: 'none', reason, readAt: ago(0) })
+  })
+
+  it('takes the newest real use, never a newer health check', () => {
+    const r = productionRoutes(graphOf({ 'GET /orders': { env: 'production', hours: 50, check: 0.1 } }), 'production', NOW)
+    expect(r).toMatchObject({ lastSeenAt: ago(50), routes: [{ calls: 1, lastSeenAt: ago(50) }] })
+    const gone = productionRoutes(graphOf({ 'GET /orders': { env: 'production', hours: 24 * 40, check: 0.1 } }), 'production', NOW)
+    expect(gone).toMatchObject({ state: 'none', reason: 'quiet' })
+  })
+
+  it('leaves out a route named for health checks, and keeps a page or a path that only looks like one', () => {
+    const at = { env: 'production', hours: 1 }
+    const r = productionRoutes(graphOf({ 'GET /health': at, 'GET /healthz': at, 'GET /api/health-check': at, 'GET /health/ready': at, 'GET /ping': at, 'GET /wellness': at, 'GET /health/articles': at, 'GET /shipping': at, 'GET /blog/health': { ...at, page: true } }), 'production', NOW)
+    expect(named(r).sort()).toEqual(['GET /blog/health', 'GET /health/articles', 'GET /shipping', 'GET /wellness'])
+  })
+
+  it('takes no use from before NEAT told use from checks', () => {
+    expect(productionRoutes(graphOf({ 'GET /orders': { env: 'production', hours: 1, legacy: true } }), 'production', NOW)).toMatchObject({ state: 'none', reason: 'never-seen' })
   })
 
   it('says which routes no code declares', () => {

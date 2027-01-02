@@ -151,11 +151,11 @@ export function compareWithProduction(
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`
 
 /** `2 hours`, from one time to another. */
-function span(fromIso: string, toIso: string): string {
-  const minutes = Math.max(1, Math.round((Date.parse(toIso) - Date.parse(fromIso)) / 60_000))
+function span(fromIso: string, toIso: string, round: (n: number) => number = Math.round): string {
+  const minutes = Math.max(1, round((Date.parse(toIso) - Date.parse(fromIso)) / 60_000))
   if (minutes < 60) return plural(minutes, 'minute')
-  if (minutes < 48 * 60) return plural(Math.round(minutes / 60), 'hour')
-  return plural(Math.round(minutes / 1440), 'day')
+  if (minutes < 48 * 60) return plural(round(minutes / 60), 'hour')
+  return plural(round(minutes / 1440), 'day')
 }
 
 const WHY: Readonly<Record<ProductionWhy, string>> = {
@@ -174,8 +174,9 @@ export function comparisonWords(c: ComparedWithProduction): string {
   const some = (list: ProductionItem[], say: (i: ProductionItem) => string, total: number): string[] => [...list.slice(0, 5).map(say), ...(total > 5 ? [`${total - 5} more like it.`] : [])]
   const gone = c.items.filter((i) => i.result === 'removed' && i.used)
   const unused = c.items.filter((i) => i.result === 'removed' && !i.used)
-  const short = c.watchedSince !== undefined && Date.parse(c.readAt) - Date.parse(c.watchedSince) < PRODUCTION_USE_DAYS * DAY_MS
-  const watched = short ? `${span(c.watchedSince!, c.readAt)}, which is as long as it has watched` : `${PRODUCTION_USE_DAYS} days`
+  // The 30 days are said only when NEAT watched for all of them.
+  const since = c.watchedSince
+  const watched = since === undefined ? '' : Date.parse(c.readAt) - Date.parse(since) < PRODUCTION_USE_DAYS * DAY_MS ? ` in the last ${span(since, c.readAt, Math.floor)}, which is as long as it has watched` : ` in the last ${PRODUCTION_USE_DAYS} days`
   const left = c.items.filter((i) => i.result === 'not-checked')
   const whys = [...new Set(left.map((i) => i.why!))].map((w) => `${left.filter((i) => i.why === w).length} ${WHY[w]}`)
   // Only 50 routes are named, so the rest are counted without their reason.
@@ -183,9 +184,10 @@ export function comparisonWords(c: ComparedWithProduction): string {
   if (unnamed > 0) whys.push(`${unnamed} more`)
   return [
     ...some(gone, (i) => `This change removes ${name(i)}. It was last used in production ${span(i.lastSeenAt!, c.readAt)} ago.`, c.removed),
+    ...(c.removed > 0 ? ['An owner or admin can let it through.'] : []),
     ...some(c.items.filter((i) => i.result === 'breaks'), (i) => `This change breaks ${name(i)}. It was last used in production ${span(i.lastSeenAt!, c.readAt)} ago.`, c.broken),
-    ...some(unused, (i) => `This change also removes ${name(i)}. NEAT saw no one use it in production in the last ${watched}.`, c.removedUnused),
-    c.used === 0 ? 'None of the routes used in production is one this code declares.' : `NEAT checked ${c.checked} of the ${plural(c.used, 'route')} used in production.${whys.length > 0 ? ` Not checked: ${whys.join(', ')}.` : ''}`,
+    ...some(unused, (i) => `This change also removes ${name(i)}. NEAT saw no one use it in production${watched}.`, c.removedUnused),
+    c.used === 0 ? "NEAT couldn't match the routes used in production to this code, so it couldn't compare them." : `NEAT checked ${c.checked} of the ${plural(c.used, 'route')} used in production.${whys.length > 0 ? ` Not checked: ${whys.join(', ')}.` : ''}`,
     ...(c.old ? [`The newest production data NEAT has is ${span(c.lastSeenAt, c.readAt)} old, so this comparison can miss recent use.`] : []),
   ].join(' ')
 }

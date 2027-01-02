@@ -18,5 +18,6 @@ export {
   type DbErrorSpan,
   type RedactOptions,
 } from './db-error.js'
+export { CHECK_ATTRIBUTE, isCheckAgent, isCheckRequest } from './check-agent.js'
 export { MAX_STATEMENT_CHARS, dialectOf, maskJsonStatement, maskSqlStatement } from './sql-mask.js'
 export { maskStatementAttributes, statementsAreMasked } from './statement.js'

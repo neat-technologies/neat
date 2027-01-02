@@ -90,7 +90,7 @@ describe('a change that removes a route', () => {
     // `routes` still says a removal alone is no break, so there is one answer and not two.
     expect(r.routes.status).toBe('pass')
     expect(r.condition).toMatchObject({ status: 'fail' })
-    expect(r.condition!.detail).toContain('This change removes GET /orders. It was last used in production 2 hours ago.')
+    expect(r.condition!.detail).toContain('This change removes GET /orders. It was last used in production 2 hours ago. An owner or admin can let it through. NEAT checked')
     expect(r.evidence).toMatchObject({ used: 1, checked: 1, removed: 1, broken: 0, working: 0, removedUnused: 0 })
   })
 
@@ -105,6 +105,18 @@ describe('a change that removes a route', () => {
   it('says how long it has really watched when that is less', async () => {
     const r = await run(list([use('GET', '/orders')], { watchedSince: ago(72) }), { routes: SHOP, serves: up }, without('/old-export'))
     expect(r.condition!.detail).toContain('in the last 3 days, which is as long as it has watched.')
+    // 29 days and 20 hours is not 30 days.
+    const nearly = await run(list([use('GET', '/orders')], { watchedSince: ago(24 * 30 - 4) }), { routes: SHOP, serves: up }, without('/old-export'))
+    expect(nearly.condition!.detail).toContain('in the last 29 days, which is as long as it has watched.')
+    const full = await run(list([use('GET', '/orders')], { watchedSince: ago(24 * 30) }), { routes: SHOP, serves: up }, without('/old-export'))
+    expect(full.condition!.detail).toContain('in the last 30 days.')
+  })
+
+  it('claims no time when the list does not say how long it watched', async () => {
+    const l = list([use('GET', '/orders')]) as { watchedSince?: string }
+    delete l.watchedSince
+    const r = await run(l as never, { routes: SHOP, serves: up }, without('/old-export'))
+    expect(r.condition!.detail).toContain('NEAT saw no one use it in production. NEAT checked')
   })
 
   it('passes a move: the app still answers there', async () => {
@@ -118,6 +130,8 @@ describe('a change that removes a route', () => {
     const r = await run(list([use('POST', '/orders'), use('GET', '/cart', { page: true })]), base, { routes: SHOP, serves: up })
     expect(r.condition).toMatchObject({ status: 'fail' })
     expect(r.evidence!.items.map((i) => `${i.method} ${i.pathTemplate} ${i.result}`)).toEqual(['GET /cart removed', 'POST /orders removed'])
+    expect(r.condition!.detail).toContain('This change removes the page /cart.')
+    expect(r.condition!.detail!.match(/let it through/g)).toHaveLength(1)
   })
 
   it.each<[string, Routes[number]]>([
