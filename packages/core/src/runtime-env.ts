@@ -20,6 +20,21 @@ export function edgeEnv(e: GraphEdge): string {
   return e.env ?? ENV_UNKNOWN
 }
 
+/** How long a rollout can run both the version that names its environment and the one that doesn't. */
+const LABEL_ROLLOUT_MS = 60 * 60 * 1000
+
+/**
+ * Whether a live call shows that a quiet one's access is still there (divergence-query.md §5j): one from the same
+ * environment does, and for a quiet call that names none, one in a named environment that took over from it. An edge
+ * from before `firstObserved` was kept counts as taking over.
+ */
+export function settlesQuietCall(quiet: GraphEdge, live: GraphEdge): boolean {
+  if (live.env === quiet.env) return true
+  if (quiet.env !== undefined) return false
+  if (!live.firstObserved || !quiet.lastObserved) return true
+  return Date.parse(live.firstObserved) >= Date.parse(quiet.lastObserved) - LABEL_ROLLOUT_MS
+}
+
 /** A runtime edge of exactly this environment. */
 export function isRuntimeEdgeIn(e: GraphEdge, env: string): boolean {
   return isRuntimeEdge(e) && edgeEnv(e) === env

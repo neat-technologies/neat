@@ -43,8 +43,9 @@ composes the same from an exact node id; `ask` what is failing first if you don'
 know the node.) It is one view of the incident, not a separate source of truth;
 NEAT also pushes this card to you when it detects a failure worth one (via `neat
 monitor`), the work order handed to you rather than fetched. Then
-`get_incident_history` and `get_root_cause` for the parts, and `expand` one hop at
-a time with `relate` to test whether a suspected cause and symptom share a signal.
+`get_incident_history` and `get_root_cause` for the parts, and `query` with
+`op: "step"` one hop at a time, with `op: "path"` to test whether a suspected cause
+and symptom share a signal.
 
 Read the answers this way:
 
@@ -59,8 +60,8 @@ Read the answers this way:
   `postgresql call failed (<db> at <host>)`, `500 from <service> on GET /path`.
   A call to `localhost` counts as reaching the service whose route serves it,
   when exactly one does.
-- Ask at service grain and you get file-grain answers: `expand`,
-  `get_divergences` and `get_dependencies` reach through the files a service owns.
+- Ask at service grain and you get file-grain answers: `query`'s `step`,
+  `divergences` and `dependencies` reach through the files a service owns.
 - Blast-radius confidence says a dependent exists, not that it is healthy.
 - In a monorepo, blast radius follows an import into a sibling package when the
   importer's manifest resolves the name to the local copy. A note that imports
@@ -76,13 +77,13 @@ Read the answers this way:
 - Incident history is newest first. A database id is `database:<engine>:<host>`,
   the host the app connects to.
 
-Before a change, use `get_blast_radius` and `check_policies` to see dependents
-and advisory architectural rules. Use `get_divergences` to compare declared
-intent with observed behavior, `get_graph_diff` to compare a saved snapshot
-with the live graph, and `get_recent_stale_edges` when traffic goes quiet.
-`get_dependencies` maps a node's outgoing graph; `get_observed_dependencies`
-shows only seen runtime/provider calls. `semantic_search` finds node labels,
-not arbitrary source text.
+Before a change, use `query` with `op: "dependents"` and `check_policies` to see
+dependents and advisory architectural rules. `query` is one tool for every exact
+read of the graph, picked by `op`: `divergences` compares declared intent with
+observed behavior, `diff` compares a saved snapshot with the live graph, and
+`stale` lists traffic that went quiet. `dependencies` maps a node's outgoing
+graph; `observed` shows only seen runtime/provider calls. `search` finds node
+labels, not arbitrary source text.
 
 After a change, run Recon, NEAT's end-to-end QA: call `recon_run`, then
 `recon_status` until it finishes, and fix what it lists. A change isn't done
