@@ -168,6 +168,8 @@ export function classifyChange(relPath: string, specFiles?: ReadonlySet<string>)
   // policy-source state, not the graph, but the phases that already read the file
   // (configs records a YAML file's existence) still run, below, with openapi added.
   if (posix === 'policy.json') return new Set(['policies'])
+  // neat.json holds the policies when it's there (ADR-333), and the Recon settings, which no extractor reads.
+  if (posix === 'neat.json') return new Set(['policies'])
 
   if (
     base === 'package.json' ||
