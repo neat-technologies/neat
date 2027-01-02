@@ -8614,7 +8614,28 @@ The 57 undecided before 0.14.5 also had the app's own checks undecided, because 
 5. **A check NEAT generates stays only if it runs the real app.** `cases`, `replay`, `recon-repro` (a found bug, replayed) and the three oracles do. `n8n-workflows` runs the real n8n with the repository's workflows, which are the app there. `proven-policies`, `stated-conditions`, `security` and `blast-radius` run nothing and never claimed to. No generated check on main runs a piece of code on its own, so none is removed for this.
 6. **For a CRM write, `tests` stays.** It is a replay in the sandbox of the n8n workflows that read the changed record (ADR-295 decision 8, ADR-303). It was never the repository's suite. It has its own gate, which doesn't go through the built-in condition, and the write is still refused without it.
 7. **The release gate asks for the app, not its tests.** A practice change is judged by whether the app started and each case ran. The practice apps' own tests still run in the step that settles, without NEAT, what each change does.
-8. **What only the tests check used is deleted:** `tests-provider.ts`, `tests-ran.ts`, `test-commands.ts`, `failed-tests.ts`, `tests-rerun.ts`, the workspace scope of `test-scope.ts` with `NEAT_GATE_SCOPE`, the test command, test layout and test browsers in `runtime.ts`, and their tests. What the app's start also uses stays: the image plan, the workspace globs, the machine's size, the time kept for a re-run. The reasons, `testRunner` and `testNeeds` stay in the schemas, so stored runs still read.
+8. **Recon still checks for regressions, and the change steers it.** Deniz, 2027-01-02: "ok but recon also does anti regression checks too", and "lean vs the codebase and diffs etc be smart about it". Only the repository's own suite goes.
+   - **What stays and decides compares the code, or the running app, before and after the change.** The Lean proofs (ADR-281), the project's rules, `no-new-divergence`, `security`, and the oracles, which read the real app's traces on base and on head. Blast radius informs (ADR-325). The table below says what each needs.
+   - **The diff steers the real-app checks.** From the changed code and the graph NEAT works out which routes, pages and journeys the change can reach, and opens those first, on base and on head. What worked before and doesn't now is the regression, and NEAT names the changed code that leads there. A few main journeys follow, for what the graph can't see.
+   - **When NEAT can't work out the reach** (a config, a dependency, a shared file) it says so and runs the wider set. It never skips quietly.
+   - **A change that can't reach the app**, documentation only, gets a short check.
+   - **A regression that was there before the change is never blamed on it.**
+   - The selection is built (`recon-selection.ts`, neat#1985) and no run uses it. `recon-selection.md` section 8 is the wiring. It is its own pull request after this one.
+9. **When the settings name `app.start`, the app is always started**, and has to start and stay up, also where NEAT finds no route and no page. That decides.
+10. **What only the tests check used is deleted:** `tests-provider.ts`, `tests-ran.ts`, `test-commands.ts`, `failed-tests.ts`, `missing-command.ts`, `tests-rerun.ts`, the workspace scope of `test-scope.ts` with `NEAT_GATE_SCOPE`, the test command, test layout and test browsers in `runtime.ts`, and their tests. What the app's start also uses stays: the image plan, the workspace globs, the machine's size, the time kept for a re-run. The reasons, `testRunner` and `testNeeds` stay in the schemas, so stored runs still read.
+
+### What compares before and after, and what it needs
+
+| Check | Decides | What a customer needs for it |
+|---|---|---|
+| `no-new-divergence`, `security` | yes | nothing |
+| `blast-radius` | informs | nothing |
+| `recon-errors`, `recon-divergences` | yes | nothing, when NEAT can start the app and has a route to call |
+| `recon-observed-breaks` | yes | production traces in NEAT. Without them it passes as having nothing to check |
+| `proven-policies` | yes | a `policy.json`. Without one it isn't in the run |
+| `stated-conditions` | yes | a `.neat/conditions.json`, which an agent writes for its change. Without one it isn't in the run |
+
+So for a repository that has set nothing up, the Lean proofs check nothing today.
 
 ### What `tests` means elsewhere
 
@@ -8626,7 +8647,7 @@ The 57 undecided before 0.14.5 also had the app's own checks undecided, because 
 ### Consequences
 
 - A change that breaks a unit test and nothing in the running app passes Recon. The repository's CI is what catches it, so a repository with no CI has no one checking its tests.
-- `neat gate` with neither `--tests` nor `--sandbox` can now pass. Before, the missing test outcome always held it.
-- An action workflow whose `tests-result` is neither success nor failure (a cancelled job) used to be held by that. Now it isn't, so the action should not merge on a pass when it was given such a result. That is a change in neat-action, not made here.
+- `neat gate` with neither `--tests` nor `--sandbox` can now pass with nothing run. Before, the missing test outcome always held it. Its words say that only the code was checked and no app was run.
+- An action workflow whose `tests-result` is neither success nor failure (a cancelled job) used to be held by that. Now the engine doesn't hold it, so the action has to, and never merges on it (neat#2708). That goes out before or together with the release that carries this, never after.
 - The issues about running a suite more faithfully (tools, databases, network, flaky tests, memory) no longer describe anything NEAT does.
-- A repository whose settings name `app.start` but in which NEAT finds no route and no page is still not started. It reads as having nothing to check.
+- Which of the hosted results a repository with no app gets is not decided here.
