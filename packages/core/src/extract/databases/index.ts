@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import type {
   CompatibleDriver,
@@ -13,6 +14,7 @@ import {
   Provenance,
   configId,
   confidenceForExtracted,
+  fileId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
 import { databaseIdentity } from '../../identity/database.js'
@@ -46,7 +48,8 @@ import { csharpParser } from './csharp.js'
 import { springDatasourceParser } from './spring.js'
 import { dockerComposeParser } from './docker-compose.js'
 import type { DbConfig } from './shared.js'
-import { declared } from '../declare.js'
+import { authorityHost, plainHost } from '../../identity/host.js'
+import { declared, liveGraphOf } from '../declare.js'
 
 export type { DbConfig } from './shared.js'
 
@@ -80,6 +83,84 @@ function compatibleDriversFor(engine: string): CompatibleDriver[] {
 
 // Keyed on (engine, host) (ADR-276), the engine canonicalized through the compat
 // matrix so the id equals the one OTel ingest computes for the same store.
+// The host the parser before identity/host.ts read out of a connection string (extract/databases/shared.ts at
+// 236e2386, copied as it was). Used only to recognise a node that reading made, never to read a host.
+const PRE_FIX_CONNECTION = /^(?<scheme>[a-z][a-z+]*):\/\/(?:[^@/]+(?::[^@]*)?@)?(?<host>[^:/?]+)(?::(?<port>\d+))?(?:\/(?<db>[^?#]*))?/i
+
+/**
+ * The connection strings in `text` whose pre-fix reading gave exactly `host`, while the reading now gives another host
+ * or none: the strings an older NEAT misread into a database named `host`. Each comes back with the host it now names,
+ * if any.
+ */
+export function misreadAs(text: string, host: string): Array<{ now?: string }> {
+  const out: Array<{ now?: string }> = []
+  for (const m of text.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+/gi)) {
+    const word = m[0]
+    const before = PRE_FIX_CONNECTION.exec(word)?.groups?.host
+    if (before !== host) continue
+    const now = authorityHost(word.slice(word.indexOf('://') + 3))?.host
+    if (now === host) continue
+    out.push(now ? { now } : {})
+  }
+  return out
+}
+
+/**
+ * A database this service's config file declared on an earlier pass, whose host is exactly what the parser before
+ * identity/host.ts read out of a connection string in that same file, where the reading now gives another host or
+ * none. Its id holds a piece of the password. This pass doesn't declare it, and the missing-file sweep keeps it
+ * because the file is still there, so it is retired here: its runtime edges move onto the database that same string
+ * names now, when that is declared this pass, with counts merged where an edge is already there, and the node is
+ * dropped. Otherwise its edges go with it: history never moves to any other database.
+ */
+function retireCredentialFragments(graph: NeatGraph, serviceName: string, declaredNow: DatabaseNode[], scanPath: string): void {
+  const now = new Set(declaredNow.map((d) => d.id))
+  const prefix = fileId(serviceName, '')
+  const stale = new Map<string, string>()
+  graph.forEachEdge((_id, attrs, source, target) => {
+    const e = attrs as GraphEdge
+    if (e.type !== EdgeType.CONNECTS_TO || e.provenance !== Provenance.EXTRACTED || !source.startsWith(prefix) || now.has(target)) return
+    if (!graph.hasNode(target) || stale.has(target)) return
+    const node = graph.getNodeAttributes(target) as DatabaseNode
+    if (node.type !== NodeType.DatabaseNode || !node.host || !e.evidence?.file) return
+    let text: string
+    try {
+      text = readFileSync(path.join(scanPath, e.evidence.file), 'utf8')
+    } catch {
+      return
+    }
+    const misread = misreadAs(text, node.host)
+    if (misread.length === 0) return
+    // Its history goes only to the database that same string names now, when that is declared this pass.
+    const named = [...new Set(misread.flatMap((r) => (r.now ? [databaseIdentity(node.engine, r.now).id] : [])))]
+    stale.set(target, named.length === 1 && now.has(named[0]!) ? named[0]! : '')
+  })
+  for (const [id, onto] of stale) {
+    const into = onto && graph.hasNode(onto) ? onto : undefined
+    if (into) {
+      for (const edgeId of [...graph.edges(id)]) {
+        const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+        if (e.provenance === Provenance.EXTRACTED) continue
+        const source = graph.source(edgeId) === id ? into : graph.source(edgeId)
+        const target = graph.target(edgeId) === id ? into : graph.target(edgeId)
+        const key = edgeId.split(id).join(into)
+        if (graph.hasEdge(key)) {
+          const there = graph.getEdgeAttributes(key) as GraphEdge & { callCount?: number; signal?: { spanCount?: number; errorCount?: number } }
+          const here = e as GraphEdge & { callCount?: number; signal?: { spanCount?: number; errorCount?: number } }
+          const merged = { ...there } as typeof there
+          if (there.callCount !== undefined || here.callCount !== undefined) merged.callCount = (there.callCount ?? 0) + (here.callCount ?? 0)
+          if (there.signal && here.signal) merged.signal = { ...there.signal, spanCount: (there.signal.spanCount ?? 0) + (here.signal.spanCount ?? 0), errorCount: (there.signal.errorCount ?? 0) + (here.signal.errorCount ?? 0) }
+          if (here.lastObserved && (!there.lastObserved || here.lastObserved > there.lastObserved)) merged.lastObserved = here.lastObserved
+          graph.replaceEdgeAttributes(key, merged)
+        } else {
+          graph.addEdgeWithKey(key, source, target, { ...e, id: key, source, target })
+        }
+      }
+    }
+    graph.dropNode(id)
+  }
+}
+
 export function toDatabaseNode(config: DbConfig): DatabaseNode {
   const { id, engine } = databaseIdentity(config.engine, config.host)
   return {
@@ -225,7 +306,10 @@ export async function addDatabasesAndCompat(
         continue
       }
       for (const config of configs) {
-        if (!config.host) continue
+        // Only a plain host name or address names a database (identity/host.ts).
+        const host = plainHost(config.host)
+        if (!host) continue
+        config.host = host
         const key = `${canonicalEngine(config.engine)}\0${config.host}`
         if (!merged.has(key)) merged.set(key, config)
         const sources = declaring.get(key) ?? []
@@ -289,6 +373,10 @@ export async function addDatabasesAndCompat(
         }
       }
     }
+
+    // A database an older NEAT named after a piece of a password with no `@` left in it
+    // (`postgres://user:p@ss/x@db/app` read as host `ss`), which this pass no longer declares.
+    retireCredentialFragments(liveGraphOf(graph), service.pkg.name, [...merged.values()].map((c) => toDatabaseNode(c)), scanPath)
 
     // Service-level declared DB target. When a service declares exactly one DB
     // connection in config — a `postgres://…` string in .env, a db-config.yaml,

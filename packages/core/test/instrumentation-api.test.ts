@@ -5,16 +5,17 @@ import os from 'node:os'
 import { promises as fs } from 'node:fs'
 import { resetGraph, getGraph } from '../src/graph.js'
 import { buildApi } from '../src/api.js'
+import { OTEL_INIT_CJS } from '../src/installers/templates.js'
 import { NodeType } from '@neat.is/types'
 
 // #823 — GET /instrumentation backs the instrumentation honesty probe.
 // The daemon serves the ROOT `/instrumentation` a read client (the hosted
-// overlay) hits. It fuses
-// describeProjectInstrumentation (hook state) with listUninstrumented (registry
-// coverage gaps) and answers the overlay's contract shape:
-//   { engaged: boolean | null, diagnosis?: { reason, fixCommand, detail } }.
+// overlay) hits. It puts each service's wiring (#2663) together with
+// listUninstrumented (registry coverage gaps) and answers
+//   { engaged: boolean | null, diagnosis?: { reason, fixCommand?, detail }, services? }.
 // Honesty rule: only a real, named gap yields engaged:false + a diagnosis; a
 // wired-and-clean setup is engaged:true; an undeterminable one is engaged:null.
+// What the real installer writes is covered in instrumentation-wiring.test.ts.
 
 describe('GET /instrumentation (ObservedOverlay probe)', () => {
   let app: FastifyInstance | null = null
@@ -23,13 +24,14 @@ describe('GET /instrumentation (ObservedOverlay probe)', () => {
   async function writePkg(deps: Record<string, string>): Promise<void> {
     await fs.writeFile(
       path.join(scan, 'package.json'),
-      JSON.stringify({ name: 'probe-fixture', dependencies: deps }, null, 2),
+      JSON.stringify({ name: 'probe-fixture', scripts: { start: 'node server.js' }, dependencies: deps }, null, 2),
     )
+    await fs.writeFile(path.join(scan, 'server.js'), '')
   }
 
   async function writeHook(): Promise<void> {
-    // A basename starting with `otel-init` is a hook file (extend/index.ts).
-    await fs.writeFile(path.join(scan, 'otel-init.cjs'), '// hook\nnew NodeSDK({})\n')
+    // What --source-edit generates: a file with a hook's name alone doesn't count.
+    await fs.writeFile(path.join(scan, 'otel-init.cjs'), OTEL_INIT_CJS)
   }
 
   async function start(scanPath?: string): Promise<void> {
@@ -47,19 +49,19 @@ describe('GET /instrumentation (ObservedOverlay probe)', () => {
     await fs.rm(scan, { recursive: true, force: true }).catch(() => {})
   })
 
-  it('reports engaged:false with a `neat init` diagnosis when no OTel hook exists', async () => {
+  it('reports engaged:false with a `neat init --apply` diagnosis when no OTel hook exists', async () => {
     await writePkg({ lodash: '^4.17.0' })
     await start(scan)
     const res = await app!.inject({ method: 'GET', url: '/instrumentation' })
     expect(res.statusCode).toBe(200)
     const body = res.json()
     expect(body.engaged).toBe(false)
-    expect(body.diagnosis.fixCommand).toBe('neat init')
-    expect(body.diagnosis.reason).toMatch(/entry point/i)
+    expect(body.diagnosis.fixCommand).toBe('neat init --apply')
+    expect(body.diagnosis.reason).toContain('probe-fixture')
     expect(typeof body.diagnosis.detail).toBe('string')
   })
 
-  it('reports engaged:false with a `neat extend` diagnosis naming an uninstrumented library', async () => {
+  it('reports engaged:false with a neat_apply_extension diagnosis naming an uninstrumented library', async () => {
     await writeHook()
     // hono resolves to a `gap` registry entry — listUninstrumented keeps it.
     await writePkg({ hono: '^4.0.0' })
@@ -68,7 +70,7 @@ describe('GET /instrumentation (ObservedOverlay probe)', () => {
     expect(res.statusCode).toBe(200)
     const body = res.json()
     expect(body.engaged).toBe(false)
-    expect(body.diagnosis.fixCommand).toBe('neat extend')
+    expect(body.diagnosis.fixCommand).toBe('neat_apply_extension')
     expect(body.diagnosis.reason).toContain('hono')
     expect(body.diagnosis.detail).toContain('hono')
   })
@@ -80,7 +82,7 @@ describe('GET /instrumentation (ObservedOverlay probe)', () => {
     await start(scan)
     const res = await app!.inject({ method: 'GET', url: '/instrumentation' })
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toEqual({ engaged: true })
+    expect(res.json()).toEqual({ engaged: true, services: [{ service: 'probe-fixture', wired: true }] })
   })
 
   it('is dual-mounted: the same verdict under /projects/default/instrumentation', async () => {
@@ -89,7 +91,7 @@ describe('GET /instrumentation (ObservedOverlay probe)', () => {
     await start(scan)
     const res = await app!.inject({ method: 'GET', url: '/projects/default/instrumentation' })
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toEqual({ engaged: true })
+    expect(res.json()).toEqual({ engaged: true, services: [{ service: 'probe-fixture', wired: true }] })
   })
 
   it('reports engaged:null (neutral) when the project has no scan path', async () => {
@@ -100,12 +102,12 @@ describe('GET /instrumentation (ObservedOverlay probe)', () => {
   })
 
   it('reports engaged:null (neutral) rather than erroring when package.json is unreadable', async () => {
-    // Scan path set but no package.json — describeProjectInstrumentation throws;
-    // the probe swallows it into a neutral verdict, never a fabricated cause.
+    await fs.writeFile(path.join(scan, 'package.json'), '{ not json')
     await start(scan)
     const res = await app!.inject({ method: 'GET', url: '/instrumentation' })
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toEqual({ engaged: null })
+    expect(res.json()).toMatchObject({ engaged: null, services: [{ wired: null }] })
+    expect(res.json().diagnosis).toBeUndefined()
   })
 })
 

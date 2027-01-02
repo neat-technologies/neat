@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { ApplyResult, DependencyEdit, EntrypointEdit, GeneratedFile, Installer, InstallPlan, PlanOptions } from './shared.js'
+import type { ApplyResult, DependencyEdit, EntrypointEdit, GeneratedFile, Installer, InstallPlan, PlanOptions, Wiring } from './shared.js'
 import { OTELHTTP_IMPORT, OTELSQL_IMPORT, wrapGoSource } from './go-source-edit.js'
 import { goUnplacedLines, planGoStartPath } from './go-start-path.js'
 
@@ -295,6 +295,20 @@ async function goSourceFiles(serviceDir: string): Promise<string[]> {
   return out.sort()
 }
 
+async function wiring(serviceDir: string): Promise<Wiring | undefined> {
+  const raw = await fs.readFile(path.join(serviceDir, 'go.mod'), 'utf8')
+  const binaries = await goBinaries(serviceDir, raw)
+  const mains = binaries.flatMap((b) => b.mains)
+  if (mains.length === 0) return undefined
+  const generated = await Promise.all(mains.map((m) => exists(path.join(path.dirname(m), 'neat_otel.go'))))
+  if (generated.every(Boolean)) return { wired: true }
+  const { placed, carried, unplaced } = await planGoStartPath(serviceDir, raw, binaries)
+  if (placed > 0) return { wired: false, reason: "a go build it runs as isn't built with otelc" }
+  if (unplaced[0]) return { wired: null, reason: `${path.relative(serviceDir, unplaced[0].file)}: ${unplaced[0].reason}` }
+  if (carried > 0) return { wired: true }
+  return { wired: null, reason: 'it is attached while it runs, which its files do not show' }
+}
+
 async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   const { serviceDir } = installPlan
   if (installPlan.libOnly) return { serviceDir, outcome: 'lib-only', writtenFiles: [] }
@@ -387,7 +401,7 @@ async function rollback(serviceDir: string, originals: Map<string, string>, crea
   await fs.writeFile(path.join(serviceDir, 'neat-rollback.patch'), lines.join('\n'), 'utf8').catch(() => undefined)
 }
 
-export const goInstaller: Installer = { name: 'go', detect, plan, apply }
+export const goInstaller: Installer = { name: 'go', detect, plan, wiring, apply }
 
 /**
  * What the bare run and `neat init --apply` print for a Go module attached by eBPF

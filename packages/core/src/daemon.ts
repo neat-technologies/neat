@@ -24,6 +24,7 @@
  *  - Auto-restart on crash. PID file is the supervisor handoff.
  */
 
+import { daemonLocalToken } from './local-token.js'
 import { projectIdentityAtRoot } from './project-resolve.js'
 import {
   promises as fs,
@@ -1346,6 +1347,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
         authToken: auth.authToken,
         trustProxy: auth.trustProxy,
         publicRead: auth.publicRead,
+        localToken: daemonLocalToken(auth),
         bindingHeader,
         bootstrap: {
           status: (name) => bootstrapStatus.get(name),

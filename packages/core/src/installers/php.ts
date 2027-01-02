@@ -37,6 +37,7 @@ import type {
   Installer,
   InstallPlan,
   PlanOptions,
+  Wiring,
 } from './shared.js'
 
 // Marker basenames, kept as bare string literals on their own lines to stay
@@ -351,4 +352,12 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   }
 }
 
-export const phpInstaller: Installer = { name: 'php', detect, plan, apply }
+async function wiring(serviceDir: string): Promise<Wiring | undefined> {
+  const body = await fs.readFile(path.join(serviceDir, 'composer.json'), 'utf8').catch(() => '')
+  if (body === '') return { wired: null, reason: "composer.json can't be read" }
+  if (/"type"\s*:\s*"library"/.test(body)) return undefined
+  if (!(await exists(path.join(serviceDir, NEAT_OTEL_FILENAME)))) return { wired: false, reason: `it has no ${NEAT_OTEL_FILENAME}` }
+  return { wired: null, reason: 'the opentelemetry PECL extension and the prepend are set outside the repository' }
+}
+
+export const phpInstaller: Installer = { name: 'php', detect, plan, wiring, apply }
