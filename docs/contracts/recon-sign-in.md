@@ -73,7 +73,7 @@ Draft, for Deniz to decide with [ADR-350](../decisions.md). Nothing here is buil
   - "3 pages behind sign-in weren't tested: NEAT couldn't sign up, because the form asks for a code sent by email."
   - "3 pages behind sign-in weren't tested: NEAT doesn't know this version of Clerk yet (8.1.0)."
   - "/workspace/:id wasn't tested: it answered 404 on both versions, so the made-up person may have no workspace."
-- A page that breaks signed in is reported and doesn't block, as other declared pages do, until Deniz decides (ADR-350).
+- A page that breaks signed in is reported and doesn't block, as other declared pages do. Deniz decided this on 2 January 2027, to look at again after more apps (ADR-350).
 
 ## 9. Apps with a provider and their own records
 

@@ -8622,7 +8622,7 @@ Measured in real Docker on an Express and Postgres app with no cases ([run 53207
 
 ### Status
 
-Proposed. Deniz decides. Nothing here is built, and it isn't ready to accept until the experiment has run in NEAT's own containers and the unmeasured case below has numbers. Refs #2761.
+Proposed. Deniz has decided one part, that a page breaking signed in doesn't block (below). The rest is still his to decide. Nothing here is built, and it isn't ready to accept until the experiment has run in NEAT's own containers and the unmeasured case below has numbers. Refs #2761.
 
 ### Contracts
 
@@ -8676,14 +8676,11 @@ A note on the builds: Next 16.4.2 stopped the Clerk demo's first build with a se
 6. **The result says in plain words what wasn't tested and why.**
 7. **First version:** apps with their own users and a plain sign-up form, and Clerk. For an app with a provider and its own records, only when it makes the user on the first signed-in page and the workspace from one plain form. Webhooks, hosts other than `localhost`, and special database logins come later and read as not tested until then.
 
-### The open question for Deniz
+### Decided by Deniz: a page that breaks signed in is reported, and doesn't block
 
-**Should a page that breaks signed in block the pull request?**
+Decided on 2 January 2027. Other declared pages work this way today. A real break is named, and nobody is stopped by a mistake of NEAT's.
 
-- **Report it only (proposed for now).** Other declared pages work this way today. A real break is named, and nobody is stopped by a mistake of NEAT's.
-- **Block.** It would have stopped every bad change above. But 0 wrong in 27 runs on two apps is too few to promise that a good change is never stopped.
-
-A fair point to ask again is after it has run in NEAT's containers on more apps, with the count of good changes wrongly called broken.
+Blocking would have stopped every bad change above. But 0 wrong in 27 runs on two apps is too few to promise that a good change is never stopped. We look at it again after more apps, with the count of good changes wrongly called broken.
 
 ### Consequences
 
