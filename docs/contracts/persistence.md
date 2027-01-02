@@ -66,6 +66,21 @@ The free text an edge carries, `evidence.snippet` (a source line) and `signal.la
 
 Nothing else reads `graph.json` per Rule 6.
 
+## What the graph holds, and what changed, in the log (#2742)
+
+A daemon writes one line to its log, as counts only, at each of these moments: after loading its snapshot, after the
+start's reading, after each repository sync, and after a periodic save when anything changed since the last line.
+- **What it holds:** nodes and edges, with edges by `TYPE/PROVENANCE`.
+- **What changed since the last line** (not after loading): edges added and removed by `TYPE/PROVENANCE`, nodes added
+  and removed by type, and, per ecosystem, how many removed edges went into each distinct package, largest first and
+  a few at most ("npm: 12 into one package, 2 into another"). No package is named: a lockfile doesn't always say
+  whether a package is public.
+- **What a step kept** though it didn't produce it again, by why: a file it couldn't read, or a package whose version is
+  uncertain (static-extraction, #2745).
+- Counted from the graph's own add and drop events, so no step can remove anything uncounted. No id, path, file name,
+  package, module, version, repository or value ever reaches the line; the project's name and the time say which
+  graph it is.
+
 ## Durable hosted tenants (ADR-302)
 
 On a durable hosted tenant (`NEAT_GRAPH_DURABLE=1`, set by the tenant template only where the snapshot sidecar serves `/graph-commit`), a graph write is committed before it is acknowledged:
