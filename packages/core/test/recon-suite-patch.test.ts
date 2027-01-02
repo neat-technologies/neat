@@ -75,7 +75,9 @@ describe('the starter file and a person\'s own edit (recon-suite.md section 10)'
     expect(out).toContain('# mine')
     expect(out).toContain('seed: db/seed.sql')
     expect(() => editReconSuite(null, [{ path: 'testData.seed', value: 'db/seed.sql' }])).toThrow(SuitePatchError)
-    expect(() => editReconSuite(null, [{ path: 'checks.tests', value: 'warn' }])).toThrow(/malformed/)
+    expect(() => editReconSuite(null, [{ path: 'checks.security', value: 'warn' }])).toThrow(/malformed/)
+    // `tests` takes either level: it changes nothing (ADR-348).
+    expect(editReconSuite(null, [{ path: 'checks.tests', value: 'warn' }])).toContain('tests: warn')
     expect(editReconSuite(null, [{ path: 'checks.replay', value: 'warn' }])).toContain('# NEAT Recon suite')
   })
 

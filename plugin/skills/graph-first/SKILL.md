@@ -70,7 +70,7 @@ shipped server.
 | `is_reachable` | Is a known-vulnerable version of this package reached by the project's own code? Without symbol it answers at dependency grain: reachable is true when an affected version is imported by a first-party file, with one line per advisory on the package and its fix. With symbol it answers at symbol grain: reachable is true when an EXTRACTED call path runs from the project's code to that function in the package, and returns the path. Use it to check a fix: after upgrading, the package should read reachable: false. For a finding's full card, call get_reachable_cves with its advisory. |
 | `scan_diff` | Did a change fix the vulnerability, and add none? Compares the known vulnerabilities of two revisions of the project (base against head, or against the working tree): which ones the change introduced, removed and left in place, each as a compact line with the package versions on both sides and the fix, capped per bucket with "N more". Both sides are judged against the same advisories, so a difference comes from the change. Pass advisory=<GHSA/CVE id> for the full before/after card. Use it to verify a dependency upgrade before calling it done. |
 | `security_fix_plan` | What is the upgrade plan to clear this project's known vulnerabilities? Returns, per dependency, the ones a single version bump fixes (fixable: package, current version, the version to move to, and the advisories that bump clears) and the ones a bump cannot fix (skipped: the reason, plus the breaking release that would clear it when one exists). Read-only; it proposes the plan and does not apply it. Run `neat security fix --apply` in the CLI to write the fixes. Both lists are capped with "N more"; pass package=<name> for one dependency's entry, or service=<name> to narrow. For a finding's full card call get_reachable_cves. |
-| `gate_verdict` | Did this project's last `neat gate` run pass? Returns the stored run: pass or fail, each condition (blast radius, tests, no new divergence, security, and any added checks) with its evidence, the base and head it compared, when it ran, and its evidence line: checked against production only when the counted environment is production (`production: true`) with production edges in scope; static-only when none were, or the count is from staging or unlabelled traffic; unknown when there is no line, which is never static-only. A static-only pass is not an all-clear against production. Read-only; to gate a change now, run `neat gate` in the checkout. Answers "no gate has run" when none is stored. |
+| `gate_verdict` | Did this project's last `neat gate` run pass? Returns the stored run: pass or fail, each condition (blast radius, no new divergence, security, and any added checks) with its evidence, whether an app was run or only the code was checked, the base and head it compared, when it ran, and its evidence line: checked against production only when the counted environment is production (`production: true`) with production edges in scope; static-only when none were, or the count is from staging or unlabelled traffic; unknown when there is no line, which is never static-only. A static-only pass is not an all-clear against production. Read-only; to gate a change now, run `neat gate` in the checkout. Answers "no gate has run" when none is stored. |
 | `check_conditions` | State the conditions your change keeps true, check them now, and save them for `neat gate`. Kinds: no-path (no CALLS path, or the edgeTypes given, from one node to another), no-path-avoiding (every such path visits one of the through nodes), keeps-edge (an edge stays), no-new-edge (no new edge matching a pattern), no-new-node-of-type. Name nodes by id or exact name; a name must match exactly one node. Returns a preview over the daemon's graph: no-path, no-path-avoiding and keeps-edge say holds or fails, with the path or the missing edge. With dir (an absolute path in your git working tree) it writes .neat/conditions.json at the tree's root, only when every condition resolves. Commit that file with the change; `neat gate` and the GitHub check hold the change to it. |
 | `recon_run` | Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. On a hosted project it runs in NEAT's sandbox through the control plane, on a commit you have pushed; otherwise locally (neat gate --sandbox in Docker). Answers at once with the run and its id; it never waits it out. |
 | `recon_status` | Read a Recon run: its verdict and whether it blocks, why it isn't passing, each condition, and the directives, which are what the user must fix on the repo's side (a deploy, a credential, a dependency). Only `passed` is clear; in-flight, unknown, cancelled and none all block. |
@@ -245,9 +245,9 @@ with `npx neat.is list` or restart it with `npx neat.is up`; wire MCP with
 
 ## Recon: QA for each change
 
-Recon runs your change in a sandbox and judges it against the base: the repo's
-tests, a call to every route, the QA steps in `.neat/qa.json`, the graph checks,
-and the app's pages in a real browser. Run it with `recon_run` and read it with
+Recon starts the real app in a sandbox, with your change and without it, and
+compares: a call to every route, the app's pages in a real browser, the QA steps
+and cases in `.neat/qa.json`, and the graph checks. Run it with `recon_run` and read it with
 `recon_status`, as above.
 
 - **A pass speaks for one exact change.** It covers the commit and the working
@@ -256,11 +256,10 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   have pushed. Over NEAT's hosted MCP, pass that full SHA as `commit` to
   `recon_run`, and the run id it answers with (or the same `commit`) to
   `recon_status`.
-- **No test ran is not a pass.** When base ran tests and the change leaves
-  none, `tests` is `unknown` (`no-tests-ran`), which blocks: if your change took
-  the tests away, put them back or tell the user. With no tests on either side
-  it is a pass marked as having nothing to check, or `no-tests-ran` when the
-  runner exits with an error. Neither proves anything about the change.
+- **NEAT doesn't run the repo's own tests.** They are its CI's, so a Recon
+  pass says nothing about them: run them yourself or read the CI result.
+- **`neat gate` without `--sandbox` only reads the code.** Its output says
+  "Only the code was checked. No app was run." Never report that as tested.
 - **Directives are the user's.** A deploy, a credential or a dependency outside
   the repo is reported for the user to fix. Pass it on; don't work around it.
 - **`app.start` decides which app starts.** When base's `.neat/qa.json` sets

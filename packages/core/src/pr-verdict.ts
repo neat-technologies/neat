@@ -786,9 +786,10 @@ export interface GateVerdictInput {
 }
 
 /**
- * Assemble the four tri-state conditions and the parallel findings list (ADR-277). A condition
- * that cannot be evaluated is `unknown`, and `passed` is true only when all four are `pass`
- * (fail-closed). observed-break findings ride the list but never affect a condition or `passed`.
+ * Assemble the tri-state conditions and the parallel findings list (ADR-277). A condition
+ * that cannot be evaluated is `unknown`, and `passed` is true only when every one that counts is
+ * `pass` (fail-closed). `tests` is left out only when the caller asks for it by name and no provider
+ * takes its place: a repository's own tests are its CI's (ADR-348). observed-break findings ride the list but never affect a condition or `passed`.
  */
 /** The four built-in conditions' names. A provider under one of them replaces it and always counts. */
 export const BUILTIN_CONDITION_NAMES: readonly string[] = ['blast-radius', 'tests', 'no-new-divergence', 'security']
@@ -848,16 +849,16 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
         ? `${seenCount}; ${uncovered.length} changed source file(s) are not in NEAT's graph, so the reach is unknown: ${uncovered.slice(0, 5).join(', ')}${uncovered.length > 5 ? `, and ${uncovered.length - 5} more` : ''}`
         : seenCount,
   }
-  const tests: GateCondition = {
-    name: 'tests',
-    status: input.gate?.tests ?? 'unknown',
-    ...(input.gate?.tests ? {} : { reason: 'tests-not-run' as const }),
-    // An outcome handed in by the caller is attested, not run by NEAT. Saying so keeps a
-    // flag from reading as a test run NEAT made (a 'tests' gate provider replaces this).
-    detail: input.gate?.tests
-      ? `test suite: ${input.gate.tests} (attested by caller, not run by NEAT)`
-      : 'no test outcome provided',
-  }
+  // An outcome handed in by the caller is attested, not run by NEAT. Saying so keeps a
+  // flag from reading as a test run NEAT made (a 'tests' gate provider replaces this).
+  const handedIn = input.gate?.tests
+  const replaced = (input.extra ?? []).some((e) => e.condition.name === 'tests')
+  const tests: GateCondition[] =
+    handedIn === 'none'
+      ? replaced ? [{ name: 'tests', status: 'unknown', reason: 'tests-not-run', detail: '' }] : []
+      : handedIn
+        ? [{ name: 'tests', status: handedIn, detail: `test suite: ${handedIn} (attested by caller, not run by NEAT)` }]
+        : [{ name: 'tests', status: 'unknown', reason: 'tests-not-run', detail: 'no test outcome provided' }]
   const noNewDivergence: GateCondition = {
     name: 'no-new-divergence',
     status: counted.length === 0 ? 'pass' : 'fail',
@@ -905,7 +906,7 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
     refused.length === 0 || c.status !== 'pass' || c.name === 'tests'
       ? c
       : { name: c.name, status: 'unknown', reason: 'graph-uncovered', detail: `${c.detail}; ${refusedNote(refused, input.refusedAndFixed)}`, coverage: { note: refusedCount(refused, input.refusedAndFixed) } }
-  const builtins = [blastRadius, tests, noNewDivergence, security].map(unread)
+  const builtins = [blastRadius, ...tests, noNewDivergence, security].map(unread)
   const extra = (input.extra ?? []).map((e) => ({ ...e, condition: unread(e.condition) }))
   // One name, one condition (no-regression-gate.md section 5), whichever entry point
   // built `extra`: runGateProviders refuses duplicates, and so does this, so a direct
@@ -1060,8 +1061,21 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   // Run notes: the providers' (a check left out and why, no-regression-gate.md section 5) and the
   // unlinked workspace imports (ADR-291). Notes never affect `passed`.
   const note = unlinkedImportsNote(unlinked)
-  const notes = [...providerNotes, ...(note ? [note] : [])]
+  const notes = [...providerNotes, ...(ranNoApp(extra, providers) ? [NO_APP_FOUND] : []), ...(note ? [note] : [])]
   return notes.length > 0 ? { ...withReason, coverage: { complete: true, notes } } : withReason
+}
+
+/** Said once when neither side has an app and no check found anything else to run (sandbox-qa.md section 5, ADR-348). */
+export const NO_APP_FOUND = "App Not Runnable: NEAT found no app to run here. This doesn't block the merge. If there is one, set app.start in neat.json"
+
+/** Whether `routes` found no app on either side and every sandboxed check of the run had nothing to check. */
+function ranNoApp(evaluated: readonly EvaluatedCondition[], providers: readonly GateConditionProvider[]): boolean {
+  const sandboxed = new Set(providers.filter((p) => p.section === 'sandbox').map((p) => p.name))
+  const ran = evaluated.filter((e) => sandboxed.has(e.condition.name))
+  return (
+    ran.some((e) => e.condition.name === 'routes' && (e.evidence as { noApp?: true } | undefined)?.noApp === true) &&
+    ran.every((e) => e.condition.status === 'pass' && e.condition.coverage?.empty !== undefined)
+  )
 }
 
 // Files that mark a directory as an app or service in some language: a manifest, a

@@ -17,8 +17,9 @@ export function readRun(stdout) {
 }
 
 /**
- * @param {'good' | 'broken'} change which change NEAT looked at
- * @param {{ cases: string[], breaks: string, says: string }} spec the app's `neat` block in practice.json
+ * @param {string} change which change NEAT looked at: `good`, or the name of a broken one
+ * @param {{ cases: string[], breaks?: string, says?: string, reports?: string }} spec the app's cases, and what this
+ *   change breaks: the case, what NEAT must say went wrong, and what `routes` must report beside it
  * @param {{ code: number | null, stdout: string }} ran how `neat gate` ended
  */
 export function judge(change, spec, { code, stdout }) {
@@ -37,8 +38,10 @@ export function judge(change, spec, { code, stdout }) {
   const caseOf = (name) => judged.find((c) => c.name === name)
   const sayCase = (c) => (c ? `${c.status}${c.detail ? `: ${c.detail}` : ''}` : 'not in the evidence')
 
-  // The app's own tests pass on every side, so a change is never judged by them alone.
-  check("the app's own tests ran and pass", AGREED[condition('tests')?.status] ?? null, say(condition('tests')))
+  // NEAT has to have run the app. Its own tests are its CI's, and no part of the verdict (ADR-348).
+  const routes = run.sandbox?.routes
+  check('the app started and its routes answered', condition('routes')?.status === 'pass' && routes?.called > 0 ? true : AGREED[condition('routes')?.status] === false ? false : null, `${routes?.called ?? 0} called, ${say(condition('routes'))}`)
+  check("the app's own tests are left to its CI", condition('tests') === undefined ? true : false, say(condition('tests')))
   for (const name of spec.cases.filter((n) => change === 'good' || n !== spec.breaks)) {
     check(`the case "${name}" ran and passes`, AGREED[caseOf(name)?.status] ?? null, sayCase(caseOf(name)))
   }
@@ -53,6 +56,7 @@ export function judge(change, spec, { code, stdout }) {
     check(`NEAT says the case "${spec.breaks}" fails`, caught, sayCase(broke))
     check('and that it passes without the change', caught !== true ? null : broke.base?.status === 'pass' ? true : null, broke?.base?.status ?? 'not said')
     check(`and what went wrong: ${spec.says}`, caught !== true ? null : (broke.detail ?? '').includes(spec.says), broke?.detail ?? '')
+    if (spec.reports) check(`and NEAT reports: ${spec.reports}`, condition('routes') ? condition('routes').detail.includes(spec.reports) : null, say(condition('routes')))
     check('that fails the required check "cases"', AGREED[condition('cases')?.status] === undefined ? null : condition('cases').status === 'fail', say(condition('cases')))
   }
   // Nothing else may fail, or the change was stopped for a reason that isn't there. Nothing may be

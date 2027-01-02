@@ -10,7 +10,6 @@ import { clearIgnoreCache } from '../src/extract/gitignore.js'
 import { BuildContextError, copyBuildContext, envNote, markWrittenFromTree } from '../src/sandbox/context.js'
 import { imageRunsAsRoot, labelStages, labelStagesIfSafe, removeBuild, STAGES_NOT_LABELLED, UNPRIVILEGED_USER, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
-import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
 
 // What a sandbox build may read, and who a booted container runs as (#1777, sandbox-qa.md §1).
 
@@ -213,18 +212,16 @@ describe('what the build is handed', () => {
     return { baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph, changedPaths: [] }
   }
 
-  it('is the filtered copy for the tests check, a planned app and a repo Dockerfile alike, and never the checkout', async () => {
+  it('is the filtered copy for a planned app and a repo Dockerfile alike, and never the checkout', async () => {
     await write('package.json', JSON.stringify({ scripts: { test: 'node --test', start: 'node server.js' } }))
     await write('.env', 'TOKEN=abc')
-    const tests = record()
-    await sandboxTestsProvider({ exec: tests.exec }).run(ctx())
     const planned = record()
     await sandboxRoutesProvider({ exec: planned.exec }).run(ctx())
     await write('package.json', '{}')
     await write('Dockerfile', 'FROM node:20-slim\nCOPY . .\nCMD ["node", "server.js"]\n')
     const own = record()
     await sandboxRoutesProvider({ exec: own.exec }).run(ctx())
-    for (const run of [tests, planned, own]) {
+    for (const run of [planned, own]) {
       const build = run.calls.find((c) => c[1] === 'build')!
       expect(build[build.length - 1]!.startsWith(dir)).toBe(false)
       expect(build[build.indexOf('--file') + 1]!.startsWith(dir)).toBe(false)
@@ -233,7 +230,7 @@ describe('what the build is handed', () => {
     }
   })
 
-  it('makes no copy and no build when git cannot answer inside a git checkout, and every check reports unknown', async () => {
+  it('makes no copy and no build when git cannot answer inside a git checkout, and the check reports unknown', async () => {
     // A `.git` git does not accept, standing in for dubious ownership or a damaged checkout.
     await write('.git/HEAD', 'not a repository')
     await write('package.json', JSON.stringify({ scripts: { test: 'node --test', start: 'node server.js' } }))
@@ -242,16 +239,12 @@ describe('what the build is handed', () => {
     await expect(copyBuildContext(dir, path.join(out, 'ctx'))).rejects.toBeInstanceOf(BuildContextError)
     expect(await fs.stat(path.join(out, 'ctx')).catch(() => null)).toBeNull()
 
-    const tests = record()
-    const testsResult = await sandboxTestsProvider({ exec: tests.exec }).run(ctx())
-    expect(testsResult.status).toBe('unknown')
-    expect(testsResult.detail).toMatch(/git could not say which files are ignored \(.*not a git repository/)
-    expect((testsResult.evidence as { outcome: string }).outcome).toBe('context-failed')
     const routes = record()
     const routesResult = await sandboxRoutesProvider({ exec: routes.exec }).run(ctx())
     expect(routesResult.status).toBe('unknown')
-    expect(routesResult.detail).toMatch(/git could not say which files are ignored/)
-    for (const run of [tests, routes]) expect(run.calls.some((c) => c[1] === 'build')).toBe(false)
+    expect(routesResult.detail).toMatch(/git could not say which files are ignored \(.*not a git repository/)
+    expect((routesResult.evidence as { outcome: string }).outcome).toBe('context-failed')
+    expect(routes.calls.some((c) => c[1] === 'build')).toBe(false)
   })
 
   it('still reads .gitignore alone for a directory that is not a git checkout', async () => {
@@ -334,14 +327,17 @@ describe('what a build is marked with, and how it is found again', () => {
   })
 
   it('writes the label into the Dockerfile it builds and passes it to the build, for a planned image and a repo Dockerfile', async () => {
-    await write('package.json', JSON.stringify({ scripts: { test: 'node --test' } }))
-    await write('Dockerfile', 'FROM node:20-slim\nCOPY . .\nCMD ["node", "server.js"]\n')
+    await write('package.json', JSON.stringify({ scripts: { start: 'node server.js' } }))
     const ctx: GateContext = (() => {
       const headGraph = makeGraph()
       headGraph.addNode('route:svc:GET /', { id: 'route:svc:GET /', type: NodeType.RouteNode, name: '/', service: 'svc', method: 'GET', pathTemplate: '/' } as never)
       return { baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph, changedPaths: [] }
     })()
-    for (const provider of [sandboxTestsProvider, sandboxRoutesProvider]) {
+    for (const own of [false, true]) {
+      if (own) {
+        await write('package.json', '{}')
+        await write('Dockerfile', 'FROM node:20-slim\nCOPY . .\nCMD ["node", "server.js"]\n')
+      }
       const seen: Array<{ args: string[]; dockerfile: string }> = []
       const exec: Exec = async (_cmd, args) => {
         if (args[0] === 'build') seen.push({ args, dockerfile: await fs.readFile(args[args.indexOf('--file') + 1]!, 'utf8') })
@@ -351,7 +347,7 @@ describe('what a build is marked with, and how it is found again', () => {
         }
         return ok()
       }
-      await provider({ exec }).run(ctx)
+      await sandboxRoutesProvider({ exec }).run(ctx)
       expect(seen).toHaveLength(1)
       const label = seen[0]!.args[seen[0]!.args.indexOf('--label') + 1]!
       expect(label).toMatch(/^neat-sandbox=[0-9a-f]{12}$/)

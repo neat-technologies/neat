@@ -195,7 +195,7 @@ export const GateConditionSchema = z
     detail: z.string(),
     // Only on an `unknown` condition: why, from the closed set above.
     reason: GateUnknownReasonSchema.optional(),
-    // What a check that ran could not cover ({ note: 'none extracted, not applicable' },
+    // What a check that ran could not cover ({ note: 'NEAT found no app to run' },
     // { note: 'production edges exercised', covered: 37, total: 40 }). Shown beside the
     // status and never read by `passed` (no-regression-gate.md section 5).
     coverage: GateCoverageNoteSchema.optional(),
@@ -254,7 +254,7 @@ export const GateFindingSchema = z.object({
 export type GateFinding = z.infer<typeof GateFindingSchema>
 
 export const NoRegressionGateVerdictSchema = z.object({
-  // The four built-in conditions, always all present, then any provider conditions.
+  // The built-in conditions, `tests` left out when the caller asked for that (ADR-348), then any provider conditions.
   conditions: z.array(GateConditionSchema),
   // Targetable findings, parallel to the conditions. observed-break entries ride here but
   // never affect `passed`.
@@ -294,7 +294,10 @@ export type BlastRadiusCeiling = z.infer<typeof BlastRadiusCeilingSchema>
 // the tests condition `unknown`) and the blast-radius ceilings the repo set. Supplied by the
 // caller (the action's workflow job, a host's check run).
 export const GateInputSchema = z.object({
-  tests: z.enum(['pass', 'fail']).optional(),
+  // An outcome handed in, or 'none': the repository's tests are its CI's and aren't asked for, so the
+  // verdict has no `tests` condition (ADR-348). Absent, `tests` is unknown, as it always was: an older
+  // neat-action runs the newest engine and hands in nothing for a cancelled test job.
+  tests: z.enum(['pass', 'fail', 'none']).optional(),
   blastRadius: BlastRadiusCeilingSchema.optional(),
 })
 export type GateInput = z.infer<typeof GateInputSchema>
@@ -334,9 +337,9 @@ export const GateRunRecordSchema = z.object({
   sandbox: z.record(z.string(), z.unknown()).optional(),
   proofs: z.record(z.string(), z.unknown()).optional(),
   sessions: z.record(z.string(), z.unknown()).optional(),
-  // Where the tests condition's outcome came from: 'provider' when a `tests` gate
-  // provider ran the suite, 'attested' when the caller handed the outcome in
-  // (`neat gate --tests`). Absent when neither did, and the condition is unknown.
+  // Where the tests condition's outcome came from: 'attested' when the caller handed it in
+  // (`neat gate --tests`), 'provider' when a gate provider named `tests` gave it. Absent when
+  // neither did: `tests` is then unknown, or left out on request (ADR-348).
   testsSource: z.enum(['attested', 'provider']).optional(),
   // A local Recon run (rest-api.md, the Recon run routes): the id the daemon handed the run
   // in NEAT_RECON_RUN_ID, absent on a gate nobody started through POST /recon/runs.
@@ -368,3 +371,11 @@ export function blastRadiusWarns(verdict: { advisory?: readonly string[] }, c: {
 
 // What every surface says beside a blast radius that warns (ADR-325).
 export const BLAST_RADIUS_WARNS_TEXT = "Over NEAT's default limit, which only warns. Set your own limit to make it block."
+
+/** Whether a run read the code and ran nothing: no sandbox, and no test outcome from anyone (ADR-348). */
+export function codeOnly(run: Pick<GateRunRecord, 'sandbox' | 'testsSource'>): boolean {
+  return run.sandbox === undefined && run.testsSource === undefined
+}
+
+// What every surface says for such a run, so a pass never reads as a tested app (no-regression-gate.md section 3).
+export const CODE_ONLY_TEXT = 'Only the code was checked. No app was run.'

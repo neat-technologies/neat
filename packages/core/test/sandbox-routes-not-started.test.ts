@@ -106,16 +106,12 @@ describe('routes when the app cannot start and only handlers that serve every me
   })
 
   it.each<[string, Side, Side, string]>([
-    ['the change breaks the build', BUILD, {}, "base's app starts"],
-    ['the change makes the app exit', { exits: 1 }, {}, "base's app starts"],
-    ['head never answers and base does', { silent: true }, {}, "base's app starts"],
     ['base fails at another build command', BUILD, { build: { command: 'npm install' } }, "can't say it stops in the same way"],
     ['the build command exits with another code', BUILD, { build: { command: 'npm run build', code: 2 } }, "can't say it stops in the same way"],
     ['base builds and then exits', BUILD, { exits: 1 }, "can't say it stops in the same way"],
     ["base's app exits with the same code after running out of memory", { exits: 1 }, { exits: 1, oom: true }, "can't say it stops in the same way"],
     ['base exits with another code', { exits: 1 }, { exits: 2 }, "can't say it stops in the same way"],
     ['base exits and head never answers', { silent: true }, { exits: 1 }, "can't say it stops in the same way"],
-    ["base's build fails once, as from a short network fault, and then starts", BUILD, { build: { command: 'npm run build', times: 1 } }, "base's app starts"],
     ["base's build fails once and its app then exits", BUILD, { build: { command: 'npm run build', times: 1 }, exits: 1 }, "can't say it stops in the same way"],
   ])('stays unknown when %s', async (_name, head, base, why) => {
     const { result, evidence, built } = await run({ head, base })
@@ -123,6 +119,35 @@ describe('routes when the app cannot start and only handlers that serve every me
     expect(result.detail).toContain(why)
     expect(evidence.outcome).not.toBe('starts-on-neither')
     expect(built).toContain('base')
+  })
+
+  // ADR-348: what worked before and doesn't now is a break, whatever routes the app has.
+  it.each<[string, Side, Side, string[]]>([
+    ['the change breaks the build', BUILD, {}, ['head', 'base', 'head']],
+    ['the change makes the app exit', { exits: 1 }, {}, ['head', 'base', 'head']],
+    ['head never answers and base does', { silent: true }, {}, ['head', 'base', 'head']],
+    ["base's build fails once, as from a short network fault, and then starts", BUILD, { build: { command: 'npm run build', times: 1 } }, ['head', 'base', 'base', 'head']],
+  ])('fails, after a second try, when %s', async (_name, head, base, order) => {
+    const { result, evidence, built } = await run({ head, base })
+    expect(result.status).toBe('fail')
+    expect(result.detail).toContain('the app starts without this change and not with it, twice')
+    expect(evidence.outcome).toBe('start-broken')
+    expect(built).toEqual(order)
+    // The same with a route somebody declared, where base builds once.
+    const declared = await run({ head, base }, { routes: [['GET', '/a']] })
+    expect(declared.result.status).toBe(base.build ? 'unknown' : 'fail')
+  })
+
+  it("is quarantined when head's build fails once and base's app starts", async () => {
+    const { result } = await run({ head: { build: { command: 'npm run build', times: 1 } }, base: {} })
+    expect(result).toMatchObject({ status: 'unknown', reason: 'quarantined' })
+  })
+
+  it('stays unknown when base starts and there is no time for the second try, and says so', async () => {
+    const { result, built } = await run({ head: BUILD, base: {} }, { deadline: Date.now() + 23_000, onBaseBuild: () => new Promise((r) => setTimeout(r, 3_100)) })
+    expect(result).toMatchObject({ status: 'unknown', reason: 'build-failed' })
+    expect(result.detail).toContain('no time left')
+    expect(built).toEqual(['head', 'base'])
   })
 
   it.each<[string, Side]>([
@@ -145,10 +170,11 @@ describe('routes when the app cannot start and only handlers that serve every me
     ['head declares a GET', [...EVERY, ['GET', '/a']], EVERY],
     ['base declared a GET that head no longer has', EVERY, [...EVERY, ['GET', '/a']]],
     ['a declared GET is skipped as destructive', [...EVERY, ['GET', '/logout']], EVERY],
-  ])('never starts base when %s', async (_name, routes, onBase) => {
+  ])('blocks and blames nobody when both fail alike and %s', async (_name, routes, onBase) => {
     const { result, built } = await run({ head: BUILD, base: BUILD }, { routes, onBase })
     expect(result).toMatchObject({ status: 'unknown', reason: 'build-failed' })
-    expect(built).toEqual(['head'])
+    expect(result.detail).toContain("base's app doesn't start either")
+    expect(built).toEqual(['head', 'base'])
   })
 
   it('stays unknown without starting base when the run has no time for it, and says so', async () => {

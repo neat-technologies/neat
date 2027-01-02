@@ -1,8 +1,8 @@
 import { emptyPass, type GateContext, type GateProviderResult } from '../gate-providers.js'
 import { stoppedAlike, withSandboxedApp, type AppNotStarted, type AppOptions, type BootFailure } from './app.js'
 
-// `routes` when head's app can't start and nobody declared a route the check could call: base's app is
-// started too, so a change isn't blocked for something base does as well (sandbox-qa.md section 5, neat#2594).
+// `routes` when head's app can't start: base's app is started too, so a start that only the change breaks is
+// told from one that fails without it as well (sandbox-qa.md section 5, neat#2594, ADR-348).
 
 /** What the check knows of one side's routes. */
 interface Known {
@@ -17,16 +17,16 @@ export function onlyEveryMethod(sides: readonly Known[]): boolean {
 }
 
 /** Whether base's app stopped as head's did, or why the comparison doesn't excuse the change. */
-export type BaseStart = { alike: true; notes: string[]; tookMs: number } | { alike: false; why: string; notes: string[]; baseFailure?: BootFailure }
+export type BaseStart = { alike: true; notes: string[]; tookMs: number } | { alike: false; why: string; notes: string[]; baseFailure?: BootFailure; started?: true }
 
 /**
  * Start base's app after head's didn't start. Null when head's failure can't be compared. A build that failed as
- * head's did is made once more: a quiet build doesn't say that a step only lost the network.
+ * head's did is made once more when it would excuse the change (`excuses`): a quiet build doesn't say that a step only lost the network.
  */
-export async function startBase(ctx: GateContext, head: AppNotStarted, options: AppOptions, stopAt: number, tookMs: number): Promise<BaseStart | null> {
+export async function startBase(ctx: GateContext, head: AppNotStarted, options: AppOptions, stopAt: number, tookMs: number, excuses = true): Promise<BaseStart | null> {
   if (head.vague) return null
   const first = await tryBase(ctx, head, options, stopAt, tookMs, "the run had no time left to see whether base's app starts")
-  if (!first.alike || head.failure !== 'build-failed') return first
+  if (!first.alike || !excuses || head.failure !== 'build-failed') return first
   const again = await tryBase(ctx, head, options, stopAt, first.tookMs, "base's build failed too, but the run had no time left to build it again and rule out a passing fault")
   return { ...again, notes: [...first.notes, ...again.notes] }
 }
@@ -36,7 +36,7 @@ async function tryBase(ctx: GateContext, head: AppNotStarted, options: AppOption
   if (stopAt - at < needMs * 1.1) return { alike: false, why: late, notes: [] }
   const base = await withSandboxedApp(ctx.baseDir, { ...options, stopAt }, async () => null)
   const { notes } = base
-  if (base.ok) return { alike: false, why: "base's app starts, so this change may be what stops it", notes }
+  if (base.ok) return { alike: false, why: "base's app starts, so this change may be what stops it", notes, started: true }
   // Stopped by the clock, base says nothing about the app.
   if (Date.now() >= stopAt) return { alike: false, why: late, notes }
   if (stoppedAlike(head, base)) return { alike: true, notes, tookMs: Date.now() - at }

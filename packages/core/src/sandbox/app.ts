@@ -25,7 +25,7 @@ import {
 } from './docker.js'
 import { holdResources, type SandboxResources } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
-import { monorepoGlobs } from './test-scope.js'
+import { monorepoGlobs } from './package-files.js'
 import { BuildContextError, copyBuildContext, envNote, leavesRepository } from './context.js'
 import { readAppConfig } from './qa-config.js'
 import { planImage, toolsLayerFailed, withBuildStep, type PlanOptions } from './runtime.js'
@@ -211,6 +211,10 @@ export interface AppOptions extends PlanOptions {
   beforeStart?: BeforeStart
   /** Base's checkout, whose `app.start` starts both sides. Absent when there is only the one checkout. */
   configDir?: string
+  /** Start it as the package itself does, whatever `app.start` says (own-start.ts). */
+  packageStart?: true
+  /** Up means still running this long after its start, with no answer asked for: an app NEAT knows no route of. */
+  staysUpMs?: number
   /** When the build and the wait for an answer are cut short (epoch ms). The caller checks whether they were. */
   stopAt?: number
 }
@@ -374,7 +378,7 @@ export async function withSandboxedApp<T>(
   const limits = sized ? { ...options.limits, memoryMb: await appMemoryMb(exec, options.besideMb) } : options.limits
   const qa = await readAppConfig(dir, options.configDir)
   if (!qa.ok) return fail('bad-qa-config', qa.reason)
-  const appConfig = qa.app
+  const appConfig = options.packageStart ? { ...qa.app, start: undefined } : qa.app
 
   const planned = await planImage(dir, options)
   const repoDockerfile = path.join(dir, 'Dockerfile')
@@ -555,6 +559,14 @@ export async function withSandboxedApp<T>(
           if (neatFolder && (await exitedOverNeatFiles(exec, appName, neatFolder))) return refusal('sandbox-failed', `the app stopped because a file NEAT added to its image was missing (${startedBy})`)
           const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
           return refusal('app-exited', `the app ${exited} before it answered (${startedBy}, in ${imageBy})`)
+        }
+        if (options.staysUpMs !== undefined) {
+          if (Date.now() - started >= options.staysUpMs) {
+            ready = true
+            break
+          }
+          await sleep(Math.min(READY_POLL_MS, options.staysUpMs))
+          continue
         }
         const probe = await drive([{ method: 'GET', path: readyPath }], Math.min(20_000, Math.max(1, withinMs - (Date.now() - started))))
         if (probe && probe[0] && probe[0].status !== null) {

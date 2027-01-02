@@ -2,13 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { GateContext } from '../src/gate-providers.js'
-import { makeGraph } from '../src/graph.js'
 import { bootFailureReason, withSandboxedApp } from '../src/sandbox/app.js'
-import { DEFAULT_LIMITS, exitedOverForcedUser, testRunSize, testWorkers, type Exec, type ExecResult } from '../src/sandbox/docker.js'
-import { planImage, planTests } from '../src/sandbox/runtime.js'
-import { readWorkspaces } from '../src/sandbox/test-scope.js'
-import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
+import { DEFAULT_LIMITS, exitedOverForcedUser, type Exec, type ExecResult } from '../src/sandbox/docker.js'
+import { planImage } from '../src/sandbox/runtime.js'
 
 // What the sandbox gives a repo that its CI does (neat#2457): the decisions, with Docker stood in
 // for. sandbox-matches-ci-e2e.test.ts runs the same causes in real Docker.
@@ -19,7 +15,6 @@ const write = async (rel: string, body: unknown): Promise<void> => {
   await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true })
   await fs.writeFile(path.join(dir, rel), typeof body === 'string' ? body : JSON.stringify(body))
 }
-const ctx = (changedPaths: string[] = []): GateContext => ({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths })
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-matches-ci-'))
 })
@@ -58,7 +53,7 @@ describe('the Node version', () => {
 
 describe('the planned image', () => {
   it('installs git and the build tools before anything of the repo enters', async () => {
-    await write('package.json', { scripts: { test: 'x' } })
+    await write('package.json', { scripts: { start: 'x' } })
     const node = await planImage(dir)
     await fs.rm(path.join(dir, 'package.json'))
     await write('requirements.txt', 'flask')
@@ -74,9 +69,9 @@ describe('the planned image', () => {
   })
 
   it('takes the package manager from packageManager with no lockfile, and fetches corepack where Node ships none', async () => {
-    await write('package.json', { packageManager: 'pnpm@10.28.0', scripts: { test: 'x' } })
+    await write('package.json', { packageManager: 'pnpm@10.28.0', scripts: { start: 'x' } })
     const p = await planImage(dir)
-    expect(p).toMatchObject({ ok: true, plan: { testCommand: ['pnpm', 'test'] } })
+    expect(p).toMatchObject({ ok: true, plan: { startCommand: ['pnpm', 'start'] } })
     const text = p.ok ? p.plan.dockerfile : ''
     expect(text).toContain('RUN pnpm install --no-frozen-lockfile\n')
     expect(text.indexOf('corepack@')).toBeGreaterThan(0)
@@ -86,12 +81,12 @@ describe('the planned image', () => {
     expect(older.ok && older.plan.dockerfile).not.toContain('corepack@')
     // The lockfile still decides when there is one.
     await write('package-lock.json', '{}')
-    expect(await planImage(dir)).toMatchObject({ ok: true, plan: { testCommand: ['npm', 'test'] } })
+    expect(await planImage(dir)).toMatchObject({ ok: true, plan: { startCommand: ['npm', 'start'] } })
   })
 
   it('pins the pnpm major that reads the lockfile and engines.pnpm allows, unless packageManager names one', async () => {
     const pnpm = async (lockfile: string, pkg: object) => {
-      await write('package.json', { scripts: { test: 'x' }, ...pkg })
+      await write('package.json', { scripts: { start: 'x' }, ...pkg })
       await write('pnpm-lock.yaml', lockfile)
       const p = await planImage(dir)
       return p.ok ? (/corepack prepare pnpm@(\S+)/.exec(p.plan.dockerfile)?.[1] ?? null) : p.reason
@@ -104,7 +99,7 @@ describe('the planned image', () => {
   })
 
   it('makes the copy a git repository after the checkout enters and before the install', async () => {
-    await write('package.json', { scripts: { test: 'x' } })
+    await write('package.json', { scripts: { start: 'x' } })
     const p = await planImage(dir)
     const lines = p.ok ? p.plan.dockerfile.split('\n') : []
     const at = (start: string) => lines.findIndex((l) => l.startsWith(start))
@@ -113,101 +108,16 @@ describe('the planned image', () => {
   })
 
   it("is NEAT's side when its own tools layer doesn't build, and the repo's for any other step", async () => {
-    await write('package.json', { scripts: { test: 'x' } })
+    await write('package.json', { scripts: { start: 'x' } })
     const failing = (step: string): Exec => async (_c, args) => (args[0] === 'build' ? ok({ code: 1, stderr: `ERROR: failed to solve: process "/bin/sh -c ${step}" did not complete successfully: exit code: 100` }) : ok())
     const p = await planImage(dir)
     const tools = /^RUN (apt-get .*)$/m.exec(p.ok ? p.plan.dockerfile : '')![1]!
-    expect(await sandboxTestsProvider({ exec: failing(tools) }).run(ctx())).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
-    expect(await sandboxTestsProvider({ exec: failing('npm install') }).run(ctx())).toMatchObject({ status: 'unknown', reason: 'build-failed' })
-  })
-})
-
-describe('a workspace root with no test script', () => {
-  beforeEach(async () => {
-    await write('package.json', { private: true, workspaces: ['packages/*', '!packages/old'] })
-    await write('packages/lib/package.json', { name: 'lib', scripts: { build: 'b' } })
-    await write('packages/api/package.json', { name: 'api', scripts: { test: 't' }, dependencies: { lib: '*' } })
-    await write('packages/web/package.json', { name: 'web', scripts: { test: 't' } })
-    await write('packages/old/package.json', { name: 'old', scripts: { test: 't' } })
-  })
-
-  it("runs every workspace's own tests, after a build of what they depend on", async () => {
-    const p = await planTests(dir)
-    expect(p).toMatchObject({ ok: true, plan: { testRunner: 'npm-test', testWorkspaces: ['api', 'web'] } })
-    expect(p.ok && p.plan.testCommand[2]).toBe('status=0\nnpm run build -w lib || exit 1\necho \'neat: tests of workspace api\'; echo \'neat: tests of workspace api\' >&2\nnpm run test -w api || status=1\necho \'neat: tests of workspace web\'; echo \'neat: tests of workspace web\' >&2\nnpm run test -w web || status=1\nexit $status')
-    expect((await readWorkspaces(dir))!.map((w) => w.name)).not.toContain('old')
-  })
-
-  it('names them in a full run, and narrows them under blast-radius', async () => {
-    const ran: string[] = []
-    const exec: Exec = async (_c, args) => {
-      if (args[0] === 'run') ran.push(args[args.length - 1]!)
-      return ok()
+    const reason = async (step: string) => {
+      const r = await withSandboxedApp(dir, { exec: failing(step), limits: DEFAULT_LIMITS }, async () => 'up')
+      return r.ok ? 'up' : bootFailureReason(r.failure)
     }
-    const full = await sandboxTestsProvider({ exec }).run(ctx())
-    expect(full.detail).toMatch(/the root has no test script, so each workspace's own ran: api, web$/)
-    const narrowed = await sandboxTestsProvider({ exec, scope: 'blast-radius' }).run(ctx(['packages/web/index.js']))
-    expect(narrowed.status).toBe('pass')
-    expect(narrowed.detail).not.toContain('the root has no test script')
-    expect(ran[1]).toBe('status=0\necho \'neat: tests of workspace web\'; echo \'neat: tests of workspace web\' >&2\nnpm run test -w web || status=1\nexit $status')
-  })
-
-  it('still has no test command when no workspace has tests either', async () => {
-    for (const w of ['api', 'web']) await write(`packages/${w}/package.json`, { name: w })
-    expect(await planTests(dir)).toEqual({ ok: false, reason: 'neither package.json nor any workspace has a test script', noTests: true })
-  })
-})
-
-describe("the test run's memory", () => {
-  const machine = (mb: number, cpus: number): Exec => async () => ok({ stdout: `${mb * 1024 * 1024} ${cpus}\n` })
-  it('is most of the machine, and never less than the default', async () => {
-    expect(await testRunSize(machine(8192, 8))).toEqual({ memoryMb: 6144, cpus: 8 })
-    expect(await testRunSize(machine(32768, 16))).toEqual({ memoryMb: 24576, cpus: 16 })
-    expect(await testRunSize(machine(3000, 2))).toEqual({ memoryMb: 2048, cpus: 2 })
-    expect(await testRunSize(async () => ok({ code: 1 }))).toEqual({ memoryMb: 2048, cpus: 2 })
-  })
-  it('caps the workers by memory and by CPUs', () => {
-    expect(testWorkers({ memoryMb: 6144, cpus: 8 })).toBe(6)
-    expect(testWorkers({ memoryMb: 24576, cpus: 16 })).toBe(16)
-    expect(testWorkers({ memoryMb: 512, cpus: 1 })).toBe(1)
-  })
-
-  const killed = (oom: boolean[], codes: number[] = []) => {
-    const runs: string[][] = []
-    const exec: Exec = async (_c, args) => {
-      if (args[0] === 'info') return ok({ stdout: `${8192 * 1024 * 1024} 8` })
-      if (args[0] === 'run') {
-        runs.push(args)
-        const i = runs.length - 1
-        return ok({ code: codes[i] ?? (oom[i] ? 137 : 0) })
-      }
-      if (args[0] === 'inspect') return ok({ stdout: String(oom[runs.length - 1] ?? false) })
-      return ok()
-    }
-    return { exec, runs }
-  }
-  it('runs once more with half the workers after a kill, and takes that answer', async () => {
-    await write('package.json', { scripts: { test: 'x' } })
-    const d = killed([true, false])
-    const r = await sandboxTestsProvider({ exec: d.exec }).run(ctx())
-    expect(r.status).toBe('pass')
-    expect(r.detail).toContain('ran out of memory on 6 CPUs, so they ran again on 3')
-    expect(d.runs[0]).toEqual(expect.arrayContaining(['--memory', '6144m', '--cpuset-cpus', '0-5', 'PYTEST_XDIST_AUTO_NUM_WORKERS=6']))
-    expect(d.runs[1]).toEqual(expect.arrayContaining(['--cpuset-cpus', '0-2', 'PYTEST_XDIST_AUTO_NUM_WORKERS=3']))
-    // Vitest's maximum would raise a repo that asks for one worker, so it is never set.
-    for (const args of d.runs) expect(args.join(' ')).not.toContain('VITEST_MAX')
-  })
-  it("is NEAT's side when the second run is killed too, and never a third run", async () => {
-    await write('package.json', { scripts: { test: 'x' } })
-    const d = killed([true, true])
-    expect(await sandboxTestsProvider({ exec: d.exec }).run(ctx())).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
-    expect(d.runs).toHaveLength(2)
-  })
-  it("runs on every CPU when Docker won't pin them, and never reads the refusal as failed tests", async () => {
-    await write('package.json', { scripts: { test: 'x' } })
-    const d = killed([false, false], [125, 0])
-    expect((await sandboxTestsProvider({ exec: d.exec }).run(ctx())).status).toBe('pass')
-    expect(d.runs[1]).not.toContain('--cpuset-cpus')
+    expect(await reason(tools)).toBe('sandbox-unavailable')
+    expect(await reason('npm install')).toBe('build-failed')
   })
 })
 
