@@ -8649,10 +8649,11 @@ So it would have let through the change it exists for. It also forgot a route a 
 2. **A run gets a short list, not the graph:** each used route's service, method, template, call count and last use. Nothing about hosts, requests, errors or people.
 3. **Only the environment the project names as production counts.** With an unnamed or a staging environment alone, there is no comparison.
 4. **No production data is no result.** The run says it wasn't compared with production. When NEAT can't read the data, the run says that was NEAT's problem, and nothing is blocked.
-5. **A used write the code no longer declares counts as removed without being called,** since NEAT never calls it to find out.
+5. **A used write the code no longer declares counts as removed without being called,** since NEAT never calls it to find out. The ruling makes no exception for writes. The sentence says NEAT found it in the code and didn't call it.
 6. **The list goes in the way an agent's findings do:** fetched as the run starts, with the run's own credential, into a file the code under test can't read.
 7. **Off until it is switched on,** on each side.
 8. **A health check, an uptime monitor and NEAT's own requests are not use.** Ingest keeps the newest real use on the route's edge, apart from its newest request. NEAT's Node preload removes the user agent, so it leaves one boolean saying the request was a check.
+9. **What production uses is never posted on a public repository.** There GitHub gets only that the change removes or breaks a route the app needs, and the full answer is behind sign-in. A private repository gets the full sentences. When NEAT can't tell which it is, it's public. This is the careful default, and can be loosened later.
 
 ### Consequences
 
