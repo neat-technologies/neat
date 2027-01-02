@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { mountBearerAuth } from '../src/auth.js'
 
-// #693 — mountBearerAuth's preHandler used to exempt a path via
+// #693 — mountBearerAuth's hook used to exempt a path via
 // `path === suffix || path.endsWith(suffix)` against DEFAULT_UNAUTH_SUFFIXES
 // (`/health`, `/healthz`, `/readyz`, `/api/config`). That means any future
 // protected route that merely *ends* with one of those strings — say
