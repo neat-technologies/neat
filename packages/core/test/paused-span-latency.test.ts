@@ -9,6 +9,7 @@ import { mkdtempSync } from 'node:fs'
 
 // #2737: a span open while Vercel paused the instance counts the paused time as its duration (measured: a database
 // timeout recorded at up to 354 s). otel-node marks it with neat.paused_ms, and its duration stays out of latency.
+// A span over the 60 s stream ceiling (ADR-208) was already kept out; the mark matters for a shorter pause, as here.
 
 let seq = 0
 const T0 = BigInt(Date.parse('2027-01-02T10:00:00.000Z')) * 1_000_000n
@@ -45,7 +46,7 @@ function edge(graph: MultiDirectedGraph<GraphNode, GraphEdge>): GraphEdge {
 describe('a span open while the instance was paused (#2737)', () => {
   it('adds no latency, but its call and its error still count', async () => {
     const { graph, ctx } = newCtx()
-    await ingest(ctx, call(354_200, 354_000, true))
+    await ingest(ctx, call(45_200, 45_000, true))
     const e = edge(graph)
     expect(e.signal?.latencyMs).toBeUndefined()
     expect(e.signal?.spanCount).toBe(1)
@@ -55,14 +56,14 @@ describe('a span open while the instance was paused (#2737)', () => {
   it('keeps the latency it had and adds the next unpaused call', async () => {
     const { graph, ctx } = newCtx()
     await ingest(ctx, call(120))
-    await ingest(ctx, call(354_200, 354_000))
+    await ingest(ctx, call(45_200, 45_000))
     expect(edge(graph).signal?.latencyMs?.p95).toBeLessThan(1000)
     await ingest(ctx, call(140))
     expect(edge(graph).signal?.spanCount).toBe(3)
     expect(edge(graph).signal?.latencyMs?.p95).toBeLessThan(1000)
   })
 
-  it('records the duration of a span with no pause, however long', async () => {
+  it('records the full duration of a slow call with no pause (30 s)', async () => {
     const { graph, ctx } = newCtx()
     await ingest(ctx, call(30_000))
     expect(edge(graph).signal?.latencyMs?.p95).toBeGreaterThan(20_000)

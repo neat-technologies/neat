@@ -220,7 +220,7 @@ A span still open when the instance is paused keeps counting: the SDK times span
 
 - **How a pause is recognised.** From the first span on, an unref'd timer ticks every second. No timer runs while the instance is paused, so a gap between ticks longer than 5 seconds, in which the process spent at most a tenth of the gap on CPU, is a pause. A busy event loop delays the tick too, but burns CPU the whole time, and a span that lasted through it really did last that long. A span ending just after the instance resumes, before the timer has run again, counts the gap as still open.
 - **What the span carries.** A span whose time overlaps a pause gets `neat.paused_ms`, the paused time inside it in whole milliseconds. Nothing else on the span changes.
-- **What ingest does with it.** A span with `neat.paused_ms` above 0 adds no duration to the latency feed (the edge keeps its prior latency, as for a streaming span). Its call, its error and everything else on it still count.
+- **What ingest does with it.** A span with `neat.paused_ms` above 0 adds no duration to the latency feed (the edge keeps its prior latency, as for a streaming span). Its call, its error and everything else on it still count. A span longer than the stream ceiling (60 s, ADR-208) was already kept out of latency; the mark is what keeps out a shorter one, such as a call open across a 45-second pause. A slow call with no pause keeps its full duration.
 - **Everywhere, not only Vercel.** The timer is cheap and runs wherever NEAT's own SDK traces, so a laptop that sleeps with a request open gets the same mark.
 
 This is `NeatPausedTimeProcessor` in packages/otel-node/src/paused-time.ts.
