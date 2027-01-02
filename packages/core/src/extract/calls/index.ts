@@ -36,8 +36,9 @@ import { foldColumns, foldSdkWrites } from '../../columns.js'
 import { goSqlEndpointsFromFile } from './go.js'
 import { gormEndpointsFromFile } from './gorm.js'
 import { efcoreEndpointsFromFile } from './efcore.js'
+import { rawSqlJsCrossFileEndpoints, rawSqlJsEndpointsFromFile } from './raw-sql-js.js'
+import { loadTsPathConfig } from '../imports.js'
 import { recordProviderHosts } from './provider-hosts.js'
-import { mysqlJsEndpointsFromFile } from './mysql-js.js'
 import { pythonDbapiEndpointsFromFile } from './dbapi-python.js'
 import { jpaEndpoints } from './jpa.js'
 import { markTableReach } from '../table-reach.js'
@@ -71,6 +72,7 @@ async function addExternalEndpointEdges(
   graph: NeatGraph,
   services: DiscoveredService[],
   sites: Map<string, Set<number>>,
+  scanPath?: string,
 ): Promise<CallExtractResult> {
   let nodesAdded = 0
   let edgesAdded = 0
@@ -112,15 +114,15 @@ async function addExternalEndpointEdges(
       } catch (err) {
         recordExtractionError('go SQL call extraction', file.path, err)
       }
-      // JS/TS raw-SQL data axis (#1432). `mysql`/`mysql2` `.query`/`.execute` with a
+      // JS/TS raw-SQL data axis (#1432, #2684). A plain SQL client handed a
       // literal (or literal-headed, variable-resolved) statement → `sql-table` nodes +
       // touched columns, the JS sibling of the Go database/sql reader above. Runs on
       // the comment-masked copy like the other JS recognizers; wrapped because
       // tree-sitter is a native module — a per-file failure must not abort the phase.
       try {
-        endpoints.push(...mysqlJsEndpointsFromFile(maskedFile, service.dir))
+        endpoints.push(...rawSqlJsEndpointsFromFile(maskedFile, service.dir))
       } catch (err) {
-        recordExtractionError('mysql/mysql2 SQL call extraction', file.path, err)
+        recordExtractionError('raw SQL call extraction', file.path, err)
       }
       // Go/GORM data axis (ADR-180). Model structs → `sql-table` nodes + literal
       // columns. Parsed via tree-sitter-go from the raw file (not the JS-comment-
@@ -207,6 +209,12 @@ async function addExternalEndpointEdges(
     // whole-program shape as the mongoose pass below, applied to the client.
     endpoints.push(...(await firestoreCrossFileEndpoints(maskedFiles, service.dir)))
     endpoints.push(...(await mongooseCrossFileEndpoints(maskedFiles, service.dir)))
+    // SQL run through a client another file of the service makes (#2684).
+    try {
+      endpoints.push(...(await rawSqlJsCrossFileEndpoints(maskedFiles, service.dir, await loadTsPathConfig(service.dir, scanPath))))
+    } catch (err) {
+      recordExtractionError('raw SQL call extraction', service.dir, err)
+    }
     // Cross-file SQLAlchemy model→table query attribution (ADR-149 analog): a
     // query file gets the table edge for a model imported from another file.
     endpoints.push(...pythonOrmCrossFileEndpoints(maskedFiles, service.dir))
@@ -224,6 +232,8 @@ async function addExternalEndpointEdges(
     if (endpoints.length === 0) continue
 
     const seenEdges = new Set<string>()
+    // The first endpoint for a file and table keeps the edge, so one that only confirms comes last.
+    endpoints.sort((a, b) => Number(a.evidence.confirmsOnly ?? false) - Number(b.evidence.confirmsOnly ?? false))
     for (const ep of endpoints) {
       declared(graph, 'node', ep.infraId)
       if (!graph.hasNode(ep.infraId)) {
@@ -340,7 +350,7 @@ export async function addCallEdges(
 ): Promise<CallExtractResult> {
   const http = await addHttpCallEdges(graph, services)
   const sites = new Map<string, Set<number>>()
-  const ext = await addExternalEndpointEdges(graph, services, sites)
+  const ext = await addExternalEndpointEdges(graph, services, sites, scanPath)
   await markTableReach(graph, services, scanPath, sites)
   // Cross-service contract matching (ADR-119). Runs after the RouteNodes are in
   // the graph (addRoutes, a prior phase) so client call sites can be matched

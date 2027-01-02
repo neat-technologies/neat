@@ -7,7 +7,7 @@ import { snippet, toPosix, type ExternalEndpoint, type SourceFile } from './shar
 
 // Python raw-SQL data-axis recognizer for the DB-API drivers (#1432) — the Python
 // sibling of the Go `database/sql` reader (calls/go.ts, ADR-184) and the JS
-// `mysql`/`mysql2` reader (calls/mysql-js.ts). A service that talks to its database
+// `mysql`/`mysql2` reader (calls/raw-sql-js.ts). A service that talks to its database
 // through a plain DB-API cursor with SQL in strings gets no table grain today: the
 // Python ORM readers cover SQLAlchemy and the Django ORM, but a bare
 // `cursor.execute(sql, params)` lands nothing. This reads the table (and the touched

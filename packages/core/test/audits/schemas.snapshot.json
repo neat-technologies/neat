@@ -287,6 +287,9 @@
                                   "_array": "_string"
                                 }
                               },
+                              "confirmsOnly": {
+                                "_optional": "_boolean"
+                              },
                               "file": "_string",
                               "hostSource": {
                                 "_optional": {
@@ -322,6 +325,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsReachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "reachedFrom": {
                                 "_optional": {
@@ -711,6 +719,9 @@
                                   "_array": "_string"
                                 }
                               },
+                              "confirmsOnly": {
+                                "_optional": "_boolean"
+                              },
                               "file": "_string",
                               "hostSource": {
                                 "_optional": {
@@ -746,6 +757,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsReachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "reachedFrom": {
                                 "_optional": {
@@ -1176,6 +1192,9 @@
                                   "_array": "_string"
                                 }
                               },
+                              "confirmsOnly": {
+                                "_optional": "_boolean"
+                              },
                               "file": "_string",
                               "hostSource": {
                                 "_optional": {
@@ -1211,6 +1230,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsReachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "reachedFrom": {
                                 "_optional": {
@@ -1661,6 +1685,9 @@
                                 "_array": "_string"
                               }
                             },
+                            "confirmsOnly": {
+                              "_optional": "_boolean"
+                            },
                             "file": "_string",
                             "hostSource": {
                               "_optional": {
@@ -1696,6 +1723,11 @@
                             },
                             "pathTemplate": {
                               "_optional": "_string"
+                            },
+                            "perhapsReachedFrom": {
+                              "_optional": {
+                                "_array": "_string"
+                              }
                             },
                             "reachedFrom": {
                               "_optional": {
@@ -2253,6 +2285,9 @@
                                   "_array": "_string"
                                 }
                               },
+                              "confirmsOnly": {
+                                "_optional": "_boolean"
+                              },
                               "file": "_string",
                               "hostSource": {
                                 "_optional": {
@@ -2288,6 +2323,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "perhapsReachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "reachedFrom": {
                                 "_optional": {
@@ -3077,6 +3117,9 @@
                             "_array": "_string"
                           }
                         },
+                        "confirmsOnly": {
+                          "_optional": "_boolean"
+                        },
                         "file": "_string",
                         "hostSource": {
                           "_optional": {
@@ -3112,6 +3155,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsReachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "reachedFrom": {
                           "_optional": {
@@ -3501,6 +3549,9 @@
                             "_array": "_string"
                           }
                         },
+                        "confirmsOnly": {
+                          "_optional": "_boolean"
+                        },
                         "file": "_string",
                         "hostSource": {
                           "_optional": {
@@ -3536,6 +3587,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsReachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "reachedFrom": {
                           "_optional": {
@@ -3966,6 +4022,9 @@
                             "_array": "_string"
                           }
                         },
+                        "confirmsOnly": {
+                          "_optional": "_boolean"
+                        },
                         "file": "_string",
                         "hostSource": {
                           "_optional": {
@@ -4001,6 +4060,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsReachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "reachedFrom": {
                           "_optional": {
@@ -4451,6 +4515,9 @@
                           "_array": "_string"
                         }
                       },
+                      "confirmsOnly": {
+                        "_optional": "_boolean"
+                      },
                       "file": "_string",
                       "hostSource": {
                         "_optional": {
@@ -4486,6 +4553,11 @@
                       },
                       "pathTemplate": {
                         "_optional": "_string"
+                      },
+                      "perhapsReachedFrom": {
+                        "_optional": {
+                          "_array": "_string"
+                        }
                       },
                       "reachedFrom": {
                         "_optional": {
@@ -5043,6 +5115,9 @@
                             "_array": "_string"
                           }
                         },
+                        "confirmsOnly": {
+                          "_optional": "_boolean"
+                        },
                         "file": "_string",
                         "hostSource": {
                           "_optional": {
@@ -5078,6 +5153,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "perhapsReachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "reachedFrom": {
                           "_optional": {
@@ -5840,6 +5920,9 @@
                 "_array": "_string"
               }
             },
+            "confirmsOnly": {
+              "_optional": "_boolean"
+            },
             "file": "_string",
             "hostSource": {
               "_optional": {
@@ -5875,6 +5958,11 @@
             },
             "pathTemplate": {
               "_optional": "_string"
+            },
+            "perhapsReachedFrom": {
+              "_optional": {
+                "_array": "_string"
+              }
             },
             "reachedFrom": {
               "_optional": {
