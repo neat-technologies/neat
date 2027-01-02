@@ -12,7 +12,7 @@ import {
 } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
 import { redactAndClip } from '../../credential-scrub.js'
-import { noteSkippedFile } from '../errors.js'
+import { noteSkippedFile, recordExtractionErrorOnce } from '../errors.js'
 import { loadIgnoreChain, extendIgnoreChain, isIgnored, decide, type IgnoreChain } from '../gitignore.js'
 import {
   IGNORED_DIRS,
@@ -242,8 +242,9 @@ export async function loadSourceFiles(
         },
       })
       out.push(file)
-    } catch {
-      // unreadable, skip
+    } catch (err) {
+      // Unreadable this pass: counted as an error, and what it gave before stays (neat#2745).
+      recordExtractionErrorOnce('source read', p, err)
     }
   }
   return out
