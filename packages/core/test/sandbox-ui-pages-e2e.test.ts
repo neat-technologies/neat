@@ -78,7 +78,7 @@ describe.skipIf(!run)('declared Next.js pages in the ui check, in real Docker (n
     const r = await judge(PAGES, { ...PAGES, ...BROKEN }, ['apps/web/app/about/page.js', 'apps/web/app/(marketing)/pricing/page.js'])
     expect(r.ui, JSON.stringify(r.ui)).toMatchObject({ status: 'pass', coverage: { covered: 2, total: 8 } })
     expect(r.ui!.detail).toBe(
-      '8 pages found: 2 opened, 2 broke on head, opened on base (reported, not blocking): /about, /pricing, 1 needs a value for :id, 2 redirect to sign-in, 1 left out as a destructive GET',
+      '8 pages found: 2 opened, 2 broke on head, opened on base (reported, not blocking): /about, /pricing, 2 could not be checked: both versions refuse these pages (redirect to sign-in), 1 needs a value for :id, 1 left out as a destructive GET',
     )
     expect(r.routes, JSON.stringify(r.routes)).toMatchObject({ status: 'pass', detail: 'called 1 route in the sandbox, none errored; 8 pages left to the ui check' })
   }, 1_800_000)

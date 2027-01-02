@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { NodeType, type GraphNode, type UiSideResult } from '@neat.is/types'
+import { NodeType, gateCoverageEmptyText, type GraphNode, type UiSideResult } from '@neat.is/types'
 // @ts-expect-error: a plain .mjs file with no types, by design (recon-ui.md section 2)
 import * as driver from '../ui-driver/driver.mjs'
 import { evaluateGateProviders, type GateContext } from '../src/gate-providers.js'
@@ -119,9 +119,9 @@ describe('opening them', () => {
     expect(r).toMatchObject({ asked: [], out: { '/a': 'no-time' } })
   })
 
-  it('base opens what head opened or broke on, in the same order', () => {
+  it('base is asked for what head opened or broke on, in the same order, then for what refused head', () => {
     const pages = ['/a', '/b', '/c', '/d'].map((t) => page(t))
-    expect(pagesForBase(pages, new Map<string, PageOutcome>([['/a', 'opened'], ['/b', 'sign-in'], ['/c', 'broke'], ['/d', 'past-cap']])).map((p) => p.template)).toEqual(['/a', '/c'])
+    expect(pagesForBase(pages, new Map<string, PageOutcome>([['/a', 'opened'], ['/b', 'sign-in'], ['/c', 'broke'], ['/d', 'past-cap']])).map((p) => p.template)).toEqual(['/a', '/c', '/b'])
   })
 })
 
@@ -191,6 +191,46 @@ describe('what ui says', () => {
     const r = withDeclaredPages(none, pages, outcomes({ ...head, '/about': 'broke' }), outcomes({ '/': 'opened', '/about': 'opened', '/pricing': 'opened' }))
     expect(r.status).toBe('pass')
     expect(r.coverage).toEqual({ note: '5 pages found: 2 opened, 1 broke on head, opened on base (reported, not blocking): /about, 1 needs a value for :id, 1 redirects to sign-in', covered: 2, total: 5 })
+  })
+
+  const said = (h: Array<[string, PageOutcome]>, b: Array<[string, PageOutcome]> | null) => withDeclaredPages(none, h.map(([t]) => page(t)), new Map(h), b && new Map(b))
+
+  it('gives no tick when both versions refuse every page, and still does not block', () => {
+    const r = said([['/a', 'sign-in'], ['/b', 'client-error'], ['/c', 'redirect']], [['/a', 'sign-in'], ['/b', 'client-error'], ['/c', 'redirect']])
+    expect(r).toMatchObject({ status: 'pass', coverage: { empty: 'nothing-to-check', covered: 0, total: 3 } })
+    expect(r.judged).toBeUndefined()
+    expect(r.detail).toBe('3 pages found: 0 opened, 3 could not be checked: both versions refuse these pages (1 redirects to sign-in, 1 redirects to another page, 1 answered 4xx)')
+    expect(gateCoverageEmptyText('ui', r.coverage!.empty!)).toBe('no pages were opened')
+    expect(said([['/a', 'sign-in']], [['/a', 'sign-in']]).detail).toBe('1 page found: 0 opened, 1 could not be checked: both versions refuse this page (redirects to sign-in)')
+    // A page NEAT never asks for doesn't make it a tick.
+    expect(said([['/a', 'sign-in'], ['/x/:id', 'needs-value']], [['/a', 'sign-in']]).coverage?.empty).toBe('nothing-to-check')
+  })
+
+  it('stays a pass when a page opened, and names what could not be checked', () => {
+    const r = said([['/a', 'opened'], ['/b', 'client-error']], [['/a', 'opened'], ['/b', 'client-error']])
+    expect(r).toMatchObject({ status: 'pass', judged: true, coverage: { covered: 1, total: 2 } })
+    expect(r.coverage!.empty).toBeUndefined()
+    expect(r.detail).toBe('2 pages found: 1 opened, 1 could not be checked: both versions refuse this page (answered 4xx)')
+  })
+
+  it('names a page base opened and head refuses, without blocking, and never calls that unchecked', () => {
+    const r = said([['/a', 'client-error'], ['/b', 'sign-in']], [['/a', 'opened'], ['/b', 'opened']])
+    expect(r).toMatchObject({ status: 'pass', judged: true })
+    expect(r.detail).toBe('2 pages found: 0 opened, 2 refused on head, opened on base (reported, not blocking): /a, /b')
+  })
+
+  it("claims nothing about base when base gave no answer, or NEAT ran out of time", () => {
+    for (const b of [null, [['/a', 'unavailable']] as Array<[string, PageOutcome]>, [['/a', 'broke']] as Array<[string, PageOutcome]>]) {
+      const r = said([['/a', 'sign-in']], b)
+      expect(r.detail).toBe('1 page found: 0 opened, 1 redirects to sign-in')
+      expect(r.coverage!.empty).toBeUndefined()
+    }
+    expect(said([['/a', 'sign-in'], ['/b', 'no-time']], [['/a', 'sign-in']]).coverage!.empty).toBeUndefined()
+  })
+
+  it('leaves the judged pages\' own pass alone when every declared page is refused', () => {
+    const judged = { name: 'ui', status: 'pass' as const, judged: true as const, detail: 'ok', coverage: { note: 'pages visited', covered: 2, total: 2 } }
+    expect(withDeclaredPages(judged, [page('/a')], new Map([['/a', 'sign-in' as const]]), new Map([['/a', 'sign-in' as const]]))).toMatchObject({ status: 'pass', judged: true, coverage: { covered: 2, total: 3 } })
   })
 
   it('keeps what broke in a note the control plane takes, however many pages there are', () => {
@@ -265,7 +305,7 @@ describe('the shared run', () => {
       ['head', [{ engine: 'chromium' }], ['/', '/about'], true],
       ['base', [{ engine: 'chromium' }], ['/', '/about'], true],
     ])
-    expect(r.ui.condition).toMatchObject({ status: 'pass', coverage: { note: '4 pages found: 2 opened, 1 needs a value for :id, 1 redirects to sign-in', covered: 2, total: 4 } })
+    expect(r.ui.condition).toMatchObject({ status: 'pass', coverage: { note: '4 pages found: 2 opened, 1 could not be checked: both versions refuse this page (redirects to sign-in), 1 needs a value for :id', covered: 2, total: 4 } })
   })
 
   it('passes, with visual on block too, when a declared page breaks or the browser dies on them', async () => {
