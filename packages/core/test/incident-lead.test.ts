@@ -311,3 +311,25 @@ describe('GET /graph/incident-card skips a recovered connector incident (#1488)'
     expect(res.json().message).toContain('no ready replicas')
   })
 })
+
+// #2679: the "and N more" note never pushes out a fact about the cause, and a node's own incidents say when cut.
+describe('ask notes a cut list without losing the traffic source', () => {
+  it('with seven failing nodes, still names the traffic source, then the note', async () => {
+    const events = ledger()
+    for (const name of ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf']) events.push(ev(name, `service:${name}`, 28, 'boom'))
+    const res = await askGraph(astronomy(), 'what is failing right now and why?', { incidents: events })
+    const facts = res.sections[0]!.facts.map((f) => f.text)
+    expect(facts.some((f) => f.includes('service:load-generator — traffic source, not a culprit'))).toBe(true)
+    expect(facts.at(-1)).toMatch(/^\.\.\.and \d+ more \(6 of \d+ shown\)\. For another node's incidents, call get_incident_history/)
+  })
+
+  it("a node's own incidents, cut at four, say how many more and which call has them", async () => {
+    const events = ledger().filter((e) => e.affectedNode !== 'service:frontend')
+    for (let m = 20; m < 29; m++) events.push(ev('frontend', 'service:frontend', m, 'gRPC UNAVAILABLE'))
+    const res = await askGraph(astronomy(), 'why is frontend failing?', { incidents: events })
+    const own = res.sections.find((s) => s.heading.startsWith('Recent incidents'))!
+    expect(own.heading).toContain('9 recorded')
+    expect(own.facts).toHaveLength(5)
+    expect(own.facts.at(-1)!.text).toBe('...and 5 more (4 of 9 shown). For all of them, call get_incident_history with nodeId "service:frontend".')
+  })
+})

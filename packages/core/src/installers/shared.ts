@@ -269,6 +269,10 @@ export interface PlanOptions {
   service?: { name: string; repoPath: string }
 }
 
+// Whether tracking is in for one service, read from its files (sdk-install.md,
+// What counts as wired). `null` is can't tell; anything but wired says why.
+export type Wiring = { wired: true } | { wired: false | null; reason: string }
+
 export interface Installer {
   // Free-form module name. Used for the patch header and for diagnostics.
   name: string
@@ -279,6 +283,10 @@ export interface Installer {
   // Pure data; no fs writes. An empty plan (every edits array empty) means
   // the SDK is already installed and there is nothing to do.
   plan(serviceDir: string, opts?: PlanOptions): InstallPlan | Promise<InstallPlan>
+  // Whether the service is already wired, by the same readers `plan` uses, or
+  // undefined when it has nothing to wire (a library). Reads files only: no
+  // network, no process, no write.
+  wiring(serviceDir: string): Promise<Wiring | undefined>
   // Apply a previously-produced plan. Mutates files in place. On failure,
   // produces `<serviceDir>/neat-rollback.patch` per ADR-047 #7. Returns a
   // structured outcome so the CLI can surface coverage (ADR-069 §9).
