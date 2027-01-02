@@ -466,11 +466,15 @@ function buildRootCauseSection(
     if (result.traversalPath.length > 1) {
       facts.push({ text: `Traversal: ${result.traversalPath.join(' ← ')}` })
     }
-    if (result.fixRecommendation) {
-      facts.push({ text: `Recommended fix: ${result.fixRecommendation}` })
-    }
   }
-  return { heading: 'Root cause (navigation)', facts: facts.slice(0, MAX_FACTS_PER_SECTION) }
+  // The fix is what the agent acts on, so it is never the fact that gets cut: the rest give way to it, and a note
+  // after it says how many did and which call has them all.
+  const fix: AskFact[] = result?.fixRecommendation ? [{ text: `Recommended fix: ${result.fixRecommendation}` }] : []
+  const room = MAX_FACTS_PER_SECTION - fix.length
+  return {
+    heading: 'Root cause (navigation)',
+    facts: [...facts.slice(0, room), ...fix, ...moreFact(facts.length, Math.min(facts.length, room), `For the whole chain, call get_root_cause with errorNode "${node}".`)],
+  }
 }
 
 function buildDependenciesSection(graph: NeatGraph, node: string): AskSection | null {
@@ -575,6 +579,7 @@ function buildIncidentsSection(node: string, incidents: ErrorEvent[] | undefined
     // ErrorEvents are observation records — OBSERVED by definition.
     provenance: Provenance.OBSERVED,
   }))
+  facts.push(...moreFact(relevant.length, ordered.length, `For all of them, call get_incident_history with nodeId "${node}".`))
   return { heading: `Recent incidents (OBSERVED) — ${relevant.length} recorded`, facts }
 }
 
@@ -710,12 +715,14 @@ function buildGlobalIncidentsSection(graph: NeatGraph, incidents: ErrorEvent[] |
     text: `${r.node} — ${r.count} incident${r.count === 1 ? '' : 's'} (${r.windowCount} in the last ${mins} min, ${r.onset}), latest ${r.latest}: ${r.message}`,
     provenance: Provenance.OBSERVED,
   }))
-  facts.push(...moreFact(lead.ranked.length, facts.length, "For another node's incidents, call get_incident_history with its id."))
+  const shown = facts.length
   if (facts.length === 0) {
     facts.push({
       text: `None of the recorded incidents is on a node failing in its own right: every one is an error a traffic source received.`,
     })
   }
+  // A traffic source is named before any note: it keeps an agent from blaming the load generator, which a count
+  // of the rest never does. The note rides after, outside the limit.
   for (const t of lead.trafficSources) {
     if (facts.length >= MAX_FACTS_PER_SECTION + 1) break
     facts.push({
@@ -723,6 +730,7 @@ function buildGlobalIncidentsSection(graph: NeatGraph, incidents: ErrorEvent[] |
       provenance: Provenance.OBSERVED,
     })
   }
+  facts.push(...moreFact(lead.ranked.length, shown, "For another node's incidents, call get_incident_history with its id."))
   return {
     heading: `Incidents across the system — ${incidents.length} recorded`,
     facts,
