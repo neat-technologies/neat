@@ -134,8 +134,15 @@ export async function visitPage(page, entry, opts) {
   const onPageError = () => {
     threw = true
   }
+  // A page the app sends to sign-in may not be there when its address is read below: one that sends it straight back
+  // bounces between the two. So any trip there counts, not only where it ended.
+  let wentToSignIn = false
+  const onNavigated = (frame) => {
+    if (frame === page.mainFrame() && landedAt(opts.baseUrl, entry.path, frame.url()) === 'sign-in') wentToSignIn = true
+  }
   page.on('console', onConsole)
   page.on('pageerror', onPageError)
+  page.on('framenavigated', onNavigated)
   let status = null
   let navigated = false
   try {
@@ -148,7 +155,7 @@ export async function visitPage(page, entry, opts) {
   }
   const broke = !navigated || status === null || status >= 500 || threw
   let captured = false
-  const landed = opts.report && !broke ? landedAt(opts.baseUrl, entry.path, page.url()) : null
+  const landed = opts.report && !broke ? (wentToSignIn ? 'sign-in' : landedAt(opts.baseUrl, entry.path, page.url())) : null
   if (!broke && !opts.report) {
     try {
       await page.screenshot({ ...SCREENSHOT_OPTIONS, path: opts.shotPath })
@@ -159,6 +166,7 @@ export async function visitPage(page, entry, opts) {
   }
   page.off('console', onConsole)
   page.off('pageerror', onPageError)
+  page.off('framenavigated', onNavigated)
   return { page: entry.page, outcome: broke ? 'broke' : 'loaded', statusClass: statusClass(status), consoleErrors, captured, ...(landed ? { landed } : {}) }
 }
 

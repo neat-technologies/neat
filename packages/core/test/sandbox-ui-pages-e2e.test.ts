@@ -30,7 +30,9 @@ const PAGES: Record<string, string> = {
   'about/page.js': heading('about'),
   'orders/[id]/page.js': heading('order'),
   'account/page.js': "import { redirect } from 'next/navigation'\nexport const dynamic = 'force-dynamic'\nexport default function P() { redirect('/login') }\n",
-  'login/page.js': heading('sign in'),
+  // Goes to sign-in, which sends it straight back: at its own address when NEAT looks, and never let in.
+  'members/page.js': inBrowser("useEffect(() => { if (!sessionStorage.asked) { sessionStorage.asked = '1'; location.replace('/login?back=/members') } }, []);"),
+  'login/page.js': inBrowser("useEffect(() => { const back = new URLSearchParams(location.search).get('back'); if (back) location.replace(back) }, []);"),
   'logout/page.js': heading('bye'),
   'settings/page.js': inBrowser("const r = useRouter(); useEffect(() => { r.replace('/login') }, [r]);", "import { useRouter } from 'next/navigation'\n"),
   '(marketing)/pricing/page.js': heading('pricing'),
@@ -76,11 +78,11 @@ async function judge(base: Record<string, string>, head: Record<string, string>,
 describe.skipIf(!run)('declared Next.js pages in the ui check, in real Docker (neat#2452)', () => {
   it('opens the pages it can, names the ones it could not, and reports the broken ones without failing', async () => {
     const r = await judge(PAGES, { ...PAGES, ...BROKEN }, ['apps/web/app/about/page.js', 'apps/web/app/(marketing)/pricing/page.js'])
-    expect(r.ui, JSON.stringify(r.ui)).toMatchObject({ status: 'pass', coverage: { covered: 2, total: 8 } })
+    expect(r.ui, JSON.stringify(r.ui)).toMatchObject({ status: 'pass', coverage: { covered: 2, total: 9 } })
     expect(r.ui!.detail).toBe(
-      '8 pages found: 2 opened, 2 broke on head, opened on base (reported, not blocking): /about, /pricing, 1 needs a value for :id, 2 redirect to sign-in, 1 left out as a destructive GET',
+      '9 pages found: 2 opened, 2 broke on head, opened on base (reported, not blocking): /about, /pricing, 1 needs a value for :id, 3 redirect to sign-in, 1 left out as a destructive GET',
     )
-    expect(r.routes, JSON.stringify(r.routes)).toMatchObject({ status: 'pass', detail: 'called 1 route in the sandbox, none errored; 8 pages left to the ui check' })
+    expect(r.routes, JSON.stringify(r.routes)).toMatchObject({ status: 'pass', detail: 'called 1 route in the sandbox, none errored; 9 pages left to the ui check' })
   }, 1_800_000)
 
   it('says there is nothing to visit for an app with no pages', async () => {

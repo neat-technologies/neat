@@ -62,6 +62,34 @@ describe('visitPage', () => {
     expect(await driver.visitPage(fakePage({ status: 200, shotFails: true }), route, opts)).toMatchObject({ outcome: 'loaded', captured: false })
   })
 
+  it('counts a page that went to sign-in as sign-in, even when it is back at its own address', async () => {
+    const visit = async (trips: string[], frame?: object) => {
+      let at = ''
+      const main = { url: () => at }
+      const navigated: Handler[] = []
+      const page = Object.assign(fakePage({ status: 200 }), {
+        url: () => at,
+        mainFrame: () => main,
+        on: (ev: string, h: Handler) => void (ev === 'framenavigated' && navigated.push(h)),
+        waitForLoadState: async () => {
+          for (const to of trips) {
+            at = `http://app:3000${to}`
+            for (const h of navigated) h(frame ?? main)
+          }
+        },
+      })
+      return (await driver.visitPage(page, route, { ...opts, report: true })).landed
+    }
+    expect(await visit(['/shop/1', '/sign-in?redirect_url=/shop/1', '/shop/1'])).toBe('sign-in')
+    expect(await visit(['/shop/1', '/sign-in'])).toBe('sign-in')
+    // A page that stayed, or only passed through another page of the app, is where it ended.
+    expect(await visit(['/shop/1'])).toBeUndefined()
+    expect(await visit(['/shop/1', '/welcome', '/shop/1'])).toBeUndefined()
+    expect(await visit(['/shop/1', '/welcome'])).toBe('redirect')
+    // A frame inside the page is not the page.
+    expect(await visit(['/shop/1'], { url: () => 'http://app:3000/sign-in' })).toBeUndefined()
+  })
+
   it('never puts a URL, a path or an error message in the result', async () => {
     const r = await driver.visitPage(fakePage({ throwsOnGoto: true, pageError: true }), route, opts)
     const text = JSON.stringify(r)
