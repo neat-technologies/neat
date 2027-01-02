@@ -5,6 +5,7 @@ governs:
   - "packages/types/src/divergence.ts"
   - "packages/core/src/divergences.ts"
   - "packages/core/src/config-drift.ts"
+  - "packages/core/src/declared-use.ts"
   - "packages/core/src/api.ts"
   - "packages/core/src/cli.ts"
   - "packages/core/src/cli-client.ts"
@@ -179,6 +180,39 @@ On main, the three cases listed below are all applied (`packages/core/src/diverg
 
 All three are **signal-preserving, not signal-hiding**: there is no static edge that *should* exist (or the comparison belongs at a grain this pass does not yet cover), so suppressing the finding removes a false positive without hiding a real gap. Adding a future OBSERVED-only node type — or wiring symbol-grain divergence — is the moment to revisit these exclusions; the allowlist stays deliberate.
 
+### 5d-1. What the code can't tell is not a divergence (#2670)
+
+**When a warning goes away.** A `missing-extracted` or `missing-observed` finding goes away only when NEAT can show that the running service's own code explains it. When it can't tell, it keeps the finding, or reports one that says it can't tell.
+
+Every rule above compares a declared fact with an observed one. An address read from the environment, or held inside a provider's SDK, is not a declared fact: the code says the service uses the database or the provider, and not where it is. Production then supplies the address. While there is one such address, it completes what the code said and contradicts nothing, so no divergence is reported. From the second on, the code can't explain them all. The OBSERVED edge stays in the graph, where every other query reads it.
+
+What a service uses is read from its own manifest (`ServiceNode.dependencies`, production dependencies only), and from the manifests of the workspace packages it depends on.
+
+- **A database.** `missing-extracted` on a `DatabaseNode` is not reported when the service has a client for that engine and the code gives no address for that engine. Which package is a client of which engine is data: `dataClients` and the driver `pairs` in `compat.json`. A Prisma schema, Drizzle config or Knex config that names the engine counts the same way.
+- **More than one.** The code explains one database of an engine, not two. Once a service has reached a second address of that engine in the same environment, `missing-extracted` is reported on every one of them, with `cannotTell: true` and a reason that lists the addresses and says that NEAT can't tell which one the code means. A read replica and a pooled address of the same database look like a second one, and the reason says so. No reader words such a finding as missing from the code.
+  - Each environment the address was reached in is checked. One that is alone in staging and the second in production is reported, for production.
+  - An address reached before and quiet now (STALE) counts: a service that moved to the wrong database has one of each.
+  - Two addresses a provider gives the same customer, such as its direct and its pooled one (`tenantHosts` in `compat.json`), are one. Evidence that names no environment counts in every one.
+  - The same holds for a provider's customer addresses, when the code names none.
+- **A provider.** `missing-extracted` on a `FrontierNode` is not reported when the service depends on an SDK that owns that host. Which SDK owns which hosts is data: `providerHosts` and `dataClientCalls` in `compat.json`, matched on whole host labels.
+- **A provider that gives each customer an address of its own** (`abcdefgh.supabase.co`, `acme.eu.auth0.com`). The code may say which one. When any code in the project names such an address of the provider, production calling another one is reported, from whichever service it calls: one part of the system says where the provider is, and another part went elsewhere. It is silent when the code names no address of that provider and production calls one, and when production calls one the code names. Which domains give each customer an address, and which hosts an SDK derives from it, is data: `tenantHosts` in `compat.json`.
+  - Extraction records the addresses on the file that names them (`FileNode.providerHosts`). Only a whole string literal counts, or a URL's literal start. A test file, a link in a page, and the fallback beside an environment variable (`process.env.URL ?? 'https://…'`) don't count: the last says the address comes from the environment.
+  - Only the host is kept, never the rest of a connection string.
+  - A client the code builds on such an address and the host production called are one provider under two nodes, so `missing-observed` isn't reported on the first once the same service called the second.
+- **A stand-in host is not an address.** When a schema or config names an engine but its url is an unresolved environment variable, extraction keys the database on a stand-in such as `postgresql-prisma`. No rule reads that as an address the code gave: `host-mismatch` never compares it with a real host, and `missing-observed` isn't reported on it once production reaches a database of that engine from the same service. Before that, `missing-observed` stands.
+
+**What is still reported:**
+
+- a database whose engine the service has no client for;
+- a host no SDK of the service owns, known provider or not (the withdrawn #981 stands: an undeclared peer is the finding);
+- a database at a different address from the one the code gives for that engine;
+- a provider's customer address other than the ones the code names;
+- a client that is only a development dependency, which production isn't expected to use.
+
+**The limit.** A client in the manifest counts as one the service uses, its own or through a workspace package it depends on, even where no running code loads it. And when the address isn't in the code, a service pointed at the wrong database of the right engine looks the same as one pointed at the right one. NEAT can't tell them apart from the code, so it doesn't claim to. The same holds where the host doesn't say which customer is called: Neon's HTTP driver calls `api.<region>.aws.neon.tech` for every project in a region, so two projects in one region look the same and two regions don't.
+
+**When such a call fails.** An outage is not a disagreement between the code and production (recon-oracles.md), so an undeclared address adds no finding to the edge locus of §5g, which still needs both provenances. The failure is in the incident store, where `investigate` and the incident card read it. An incident with no `missing-extracted` to ride is read by the incident locus of §5g, as it already is for a call made from a named function.
+
 ### 5e. Dead-code / flag-gated datastore probes are dampened, not surfaced (ADR-213)
 
 A hardcoded fault-injection or flag-gated datastore declaration — the otel-demo cart's `new ValkeyCartStore(..., "badhost:1234")` beside its real env-configured `valkey-cart` — is dead code that never connects. Its EXTRACTED `CONNECTS_TO` has no OBSERVED twin, so without this rule it fires a **confident `missing-observed`**: NEAT claims "cart declares a connection production never makes," which is by design, not a declared-vs-observed gap. On a code/config RCA that false positive steers the agent wrong, and the otel-demo / ITBench SRE scenarios lean on exactly this flag-gated fault-probe shape.
@@ -244,7 +278,7 @@ A fault can sit in one configuration value that has to agree with another on a d
 The edge-triple detectors read a present twin as fused, so a declared dependency that **was** observed and **went quiet** falls through: a STALE twin keeps its OBSERVED-format id, so `missing-observed` does not fire (the twin exists) and `observed-failing` ignores it (not live OBSERVED). "Declared, was running, stopped" is a real divergence. This does not grow a new type — `missing-observed` gains a **STALE-at-onset locus** beside its edge and column loci.
 
 - **The finding.** A declared edge (EXTRACTED) with a STALE twin, and no live one from the same environment, is reported as `missing-observed` carrying both the declared `extracted` edge and the `stale` twin. The `stale` twin is what tells a reader "went quiet" (its `lastObserved` is when the edge last served) from "never ran" (the plain edge locus, no `stale`). Confidence is the EXTRACTED edge's graded confidence, as on the never-observed locus, and it is not dampened; FrontierNode / ServerActionNode targets are excluded, as there.
-- **Each environment on its own (#2701).** A call that is live in one environment says nothing about another. When production's call went quiet and staging's didn't, the finding is reported, with production's as the `stale` twin, and its reason names the environments that went quiet and those still calling. Traffic that names no environment is compared only with traffic that names none: which environment it came from can't be told, so a live call in a named one doesn't settle it.
+- **Each environment on its own (#2701).** A call that is live in one environment says nothing about another. When production's call went quiet and staging's didn't, the finding is reported, with production's as the `stale` twin, and its reason names the environments that went quiet and those still calling. A quiet call that names no environment is settled by a live call in a named one only when that one took over from it (#2731): its `firstObserved` is no more than an hour before the quiet one's `lastObserved`, the hour being for a rollout. That is a project starting to label its traffic, which makes every earlier call go quiet at once. Where the named environment was already calling for longer than that, as when staging is labelled and production isn't, its call says nothing about the quiet one, which is reported. Live nowhere, it is reported. The other way round nothing is settled: a live call that names no environment doesn't say which one it came from, so a quiet one in a named environment stays reported. **What stays unknown.** An edge recorded before `firstObserved` was kept doesn't say when its environment started calling, so a live one of those settles the quiet call, and an unlabelled production that stops beside it isn't reported. Nor is one that stops within an hour of another environment's first labelled call, or before it: that reads the same as a label being switched on.
 - **Windowless, day-scale.** This surface has no incident window, so "went quiet" is the daemon's own STALE marking (ADR-033's staleness sweep). A severed path, a blocked network/DNS/policy change, or a dependency that stopped all surface here as a declared edge that quietly lost its traffic.
 
 **The silent-cause candidate (`incidentLead`, ADR-264's lead).** The lead ranks only nodes that *emit* incidents, so a cause that emits nothing at itself — blocked traffic, a dependency that went down — is absent from the candidate set and the card leads with a downstream victim. `incidentLead` gains a candidate source: a declared node that emits no incident of its own but on which the failing victims depend through declared `CALLS`/`CONNECTS_TO` topology, and whose runtime signal went quiet **at onset**. An `IncidentLeadRow` for such a node carries `silent: true` and `dependents` (how many ranked victims declare a path to it), with `count`/`windowCount` 0.

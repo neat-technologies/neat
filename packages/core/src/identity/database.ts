@@ -16,6 +16,23 @@ export function databaseIdentity(engine: string | undefined, host: string): { id
   return { id: databaseId(canonical, host), engine: canonical }
 }
 
+// A schema or config can name an engine while its url is an environment variable
+// nothing in the code sets. The database still needs a node, so it is keyed on a
+// stand-in host. Built and recognised here so nothing downstream reads it as an
+// address the code gave (divergence-query.md §5d-1, #2670).
+const STAND_IN_SOURCES = ['prisma', 'drizzle', 'knex'] as const
+export type StandInSource = (typeof STAND_IN_SOURCES)[number]
+
+export function standInHost(engine: string, source: StandInSource): string {
+  return `${engine}-${source}`
+}
+
+/** The engine a stand-in host names, or undefined when `host` is not one. */
+export function standInEngine(host: string): string | undefined {
+  const source = STAND_IN_SOURCES.find((s) => host.endsWith(`-${s}`))
+  return source ? canonicalEngine(host.slice(0, -source.length - 1)) : undefined
+}
+
 // An in-process / embedded DatabaseNode (SQLite, an in-memory store): service-
 // scoped, with no engine in the id (ADR-118).
 export function localDatabaseIdentity(service: string, name: string): { id: string } {
