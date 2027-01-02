@@ -29,6 +29,11 @@ export interface ObservedConnector {
    * `lastWarning`. Optional; a connector that reads all or nothing never sets it.
    */
   pollWarning?(): string | undefined
+  /**
+   * Why the last successful poll counted nothing when nothing is wrong ("no statement ran since the last read"), for
+   * a manual poll's answer (#2637). Never a warning: it doesn't change the connector's state.
+   */
+  pollNote?(): string | undefined
 }
 
 /**

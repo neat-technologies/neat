@@ -26,6 +26,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import semver from 'semver'
 import { withIndexCheck } from './index-check.js'
+import { findHookFiles, startsGeneratedSdk } from './hook-files.js'
 import { readPackageVersion } from '../package-version.js'
 import { prismaTracingWarning } from './prisma-tracing.js'
 import { installedPrismaClientVersion } from '../extract/databases/prisma-schema.js'
@@ -40,6 +41,7 @@ import type {
   PlanOptions,
   StartPathEdit,
   StartPathPlan,
+  Wiring,
 } from './shared.js'
 import {
   ASTRO_MIDDLEWARE_JS,
@@ -1640,6 +1642,7 @@ async function planNextHook(
   const traced = await tracedPackagesToKeepExternal(serviceDir, existingDeps, keptOutOfBundles)
   const externals = [NEXT_HOOK_PACKAGE, ...traced.names]
   const warnings: string[] = customServerNotes(serviceDir, pkg)
+  warnings.push(...traced.problems)
   warnings.push(...traced.unread.map(
     (name) =>
       `${serviceDir}: the workspace package ${name} isn't installed, so NEAT couldn't check whether it uses a database driver or client Next would bundle, whose calls would then go unseen. Install, then re-run \`neat init --apply\`.`,
@@ -2593,11 +2596,56 @@ export function injectInstrumentationHook(raw: string): string | null {
   return null
 }
 
+// What the start path says: starts that carry the preload, ones the planner
+// would still put it on, and ones it can't place.
+function startWiring(serviceDir: string, startPath: StartPathPlan, declared: boolean): Wiring {
+  const at = (r: { file: string; where: string }): string => `${path.relative(serviceDir, r.file) || r.file} ${r.where}`
+  // An edit to a start that carries the preload already only names the service.
+  const missing = startPath.edits.find((e) => e.after.includes(ATTACH_PACKAGE_NAME) && !e.before.includes(ATTACH_PACKAGE_NAME))
+  if (missing) return { wired: false, reason: `${at(missing)} doesn't load ${ATTACH_PACKAGE_NAME}` }
+  const unplaced = startPath.unplaced[0]
+  if (unplaced) return { wired: null, reason: `${at(unplaced)}: ${unplaced.reason}` }
+  if (!declared) return { wired: null, reason: `a start loads ${ATTACH_PACKAGE_NAME}, which package.json doesn't declare` }
+  return { wired: true }
+}
+
+async function wiring(serviceDir: string): Promise<Wiring | undefined> {
+  const pkg = await readPackageJson(serviceDir)
+  if (!pkg) return { wired: null, reason: "package.json can't be read" }
+  for (const file of await findHookFiles(serviceDir, { ownPackage: true })) {
+    if (startsGeneratedSdk((await readFileMaybe(path.join(serviceDir, file))) ?? '')) return { wired: true }
+  }
+
+  const declared = ATTACH_PACKAGE_NAME in allDeps(pkg)
+  const manifestPath = path.join(serviceDir, 'package.json')
+  const framework = await findFrameworkDispatch(serviceDir, pkg, manifestPath, undefined)
+  const nextConfig = hasNextDependency(pkg) ? await findNextConfig(serviceDir) : null
+  if (nextConfig) {
+    const { startPath } = await planNextHook(serviceDir, pkg, manifestPath, nextConfig, undefined)
+    const plan = startPath ?? { edits: [], carried: [], unplaced: [] }
+    // With the hook in place, an edit left is next.config's list of externals.
+    return startWiring(serviceDir, plan.carried.length > 0 ? { ...plan, edits: [] } : plan, declared)
+  }
+
+  const entry = framework ? undefined : await resolveEntry(serviceDir, pkg)
+  if (entry && (await detectRuntimeKind(serviceDir, pkg)) !== 'node') return undefined
+  const startPath = await planNodeStartPath(serviceDir, pkg as PackageShape, serviceNodeName(pkg, serviceDir))
+  if (startPath.carried.length + startPath.edits.length === 0) {
+    if (declared) return { wired: null, reason: `package.json declares ${ATTACH_PACKAGE_NAME}, and no start command loads it` }
+    // A package with no start at all, or no entry to run, is a library.
+    if ((!entry && !framework) || startPath.unplaced.every((u) => u.where === 'scripts')) return undefined
+  } else if (!entry && !framework && startPath.carried.length === 0) {
+    return { wired: null, reason: 'NEAT found no entry file for its start command' }
+  }
+  return startWiring(serviceDir, startPath, declared)
+}
+
 // #2420: the plan checks that npm serves the @neat.is/otel-node it writes.
 export const javascriptInstaller: Installer = withIndexCheck({
   name: 'javascript',
   detect,
   plan,
+  wiring,
   apply,
 })
 

@@ -33,6 +33,7 @@ export type {
   PlanUnplaced,
   PackageIndex,
   UnservedPackage,
+  Wiring,
 } from './shared.js'
 export { checkNeatPackages, checkServed, fetchIndexListing, setIndexLookup, unservedReason } from './index-check.js'
 export type { IndexAnswer, IndexListing, IndexLookup } from './index-check.js'

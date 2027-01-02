@@ -63,8 +63,10 @@ export const EdgeEvidenceSchema = z.object({
   // interpolation sat in a load-bearing position and was not statically
   // resolvable — so the resolved target rests on shape, not literal evidence.
   // `reason` names why. Present only on a `reconstructed-approximate` CALLS
-  // candidate the route matcher graded below the precision floor; absent on a
-  // fully-resolved match and on every other edge.
+  // candidate the route matcher graded below the precision floor. Also on an
+  // OBSERVED edge whose call site named only a build chunk, where `file` is the
+  // source file of the route the request was serving, with `reason`
+  // 'build-chunk' (neat#2674). Absent on every other edge.
   approximate: z.boolean().optional(),
   reason: z.string().optional(),
   // A first-party import of a package (ADR-274, dependency-inventory.md §4).
@@ -77,6 +79,11 @@ export const EdgeEvidenceSchema = z.object({
   specifier: z.string().optional(),
   importSites: z.array(z.object({ specifier: z.string(), line: z.number(), bindings: z.array(z.string()) })).optional(),
   bindings: z.array(z.string()).optional(),
+  // The services whose running code reaches the place that names a SQL table
+  // (static-extraction.md, "Which services reach a table"), as service node ids. Present
+  // only on a `file ──CALLS──▶ sql-table` edge a service's entry files lead to; absent
+  // when none does or when it can't be told.
+  reachedFrom: z.array(z.string()).optional(),
   // What an agent session did to a file (ADR-287, agent-sessions.md): the
   // per-action breakdown on a `session ──TOUCHED──▶ file` edge, which of read /
   // edited / wrote, each with how many tool calls carried it. Present only on a
