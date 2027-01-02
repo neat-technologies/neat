@@ -164,11 +164,18 @@ describe('a table declared in a package the service imports', () => {
     it('at what the start command runs, through another script and back from the build', async () => {
       expect(onOrders(await graphOf(shop({ scripts: { start: 'npm run serve', serve: 'NODE_ENV=production node --enable-source-maps dist/server.js' } })))).toEqual([])
     })
+    it('not at a script beside what the start command runs, nor at a function there that nothing calls', async () => {
+      const serve = shop({ scripts: { start: 'npm run serve', serve: 'node dist/server.js' } })
+      expect(onOrders(await graphOf({ ...idle, ...serve, 'apps/shop/fix-orders.ts': script }))).toEqual(BOTH)
+      expect(onOrders(await graphOf({ 'apps/shop/server.ts': "import { orders } from '@acme/db'\nfunction unused() {\n  return orders\n}\nexport const handler = () => 1\n" }))).toEqual(BOTH)
+    })
     it('at the files Next.js loads by their place', async () => {
       const next = shop({ scripts: { start: 'next start' }, dependencies: { next: '16.0.0' } })
       expect(onOrders(await graphOf({ ...idle, ...next, 'apps/shop/app/orders/page.tsx': 'import { orders } from "@acme/db"\nexport default function Page() {\n  return <p>{String(orders)}</p>\n}\n' }))).toEqual([])
       const page = { 'apps/shop/app/orders/page.tsx': 'export default function Page() {\n  return <p>none</p>\n}\n' }
       expect(onOrders(await graphOf({ ...idle, ...next, ...page, 'apps/shop/lib/unused.ts': script }))).toEqual(BOTH)
+      // No route of its own, and no import names it.
+      expect(onOrders(await graphOf({ ...idle, ...next, ...page, 'apps/shop/middleware.ts': script }))).toEqual([])
     })
     it('at every file but one-off code when nothing says where it starts', async () => {
       expect(onOrders(await graphOf(shop({})))).toEqual([])
