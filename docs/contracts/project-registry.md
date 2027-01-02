@@ -74,7 +74,7 @@ On main, against a project with a per-project daemon, `neat pause` stops that da
 
 ## Removal
 
-`neat uninstall <name>` removes the entry. **Does not** delete `neat-out/`, `policy.json`, or user files. Reverses SDK-install patch via `neat-rollback.patch` if user opts in.
+`neat uninstall <name>` removes the entry. **Does not** delete `neat-out/`, `policy.json`, or user files, and does not undo what `neat init --apply` wrote (#2714 lists it).
 
 On main, `neat uninstall` also stops the project's daemon and clears its discovery file (packages/core/src/cli.ts:1553).
 

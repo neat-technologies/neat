@@ -1,5 +1,6 @@
 import { columnsFromSqlStatement, tableFromSqlStatement } from '../../otel.js'
 import type { ObservedSignal } from '../types.js'
+import { callsSinceLastRead, type StatementReadContext } from '../pg-stat-statements.js'
 import { NEON_SQL_TABLE_TARGET_KIND, type NeonStatementRow } from './types.js'
 
 export interface NeonStatementBaseline {
@@ -21,10 +22,15 @@ export function diffNeonStatementsToSignals(
   rows: NeonStatementRow[],
   previous: Map<string, NeonStatementBaseline>,
   observedAtIso: string,
+  // How this read relates to the last one (pg-stat-statements.ts). Without it, a read with no earlier baselines is
+  // the first, as before.
+  ctx: StatementReadContext = { first: previous.size === 0, reset: false, sinceKnown: false },
 ): ObservedSignal[] {
   const signals: ObservedSignal[] = []
   const seen = new Set<string>()
   if (!Array.isArray(rows)) return signals
+  // A stale read (older than the last) counts nothing and leaves the baselines as they are (#2722 review).
+  if (ctx.stale) return signals
 
   for (const row of rows) {
     if (
@@ -41,7 +47,8 @@ export function diffNeonStatementsToSignals(
     seen.add(row.queryid)
     const prior = previous.get(row.queryid)
     previous.set(row.queryid, { calls })
-    if (!prior || calls <= prior.calls) continue
+    const delta = callsSinceLastRead(calls, prior, row.stats_since, ctx)
+    if (delta <= 0) continue
 
     const table = tableFromSqlStatement(row.query)
     if (!table || readsSystemCatalog(row.query, table)) continue
@@ -52,7 +59,7 @@ export function diffNeonStatementsToSignals(
     signals.push({
       targetKind: NEON_SQL_TABLE_TARGET_KIND,
       targetName: table,
-      callCount: calls - prior.calls,
+      callCount: delta,
       errorCount: 0,
       lastObservedIso: observedAtIso,
       ...(columns.length > 0 ? { columns } : {}),
