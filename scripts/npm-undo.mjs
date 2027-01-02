@@ -8,7 +8,8 @@
 // Inputs come from the environment, never from a shell line: UNDO_BAD, UNDO_GOOD,
 // UNDO_CONFIRM_BAD, UNDO_DRY_RUN, UNDO_DEPRECATE, UNDO_MESSAGE. `plan` also reads
 // the `npm-undo` environment through GITHUB_TOKEN, because GitHub creates a missing
-// environment with no protection the moment a job names it.
+// environment with no protection the moment a job names it. `apply` sends with the
+// environment's own token (NPM_UNDO_TOKEN, handed over as NODE_AUTH_TOKEN).
 import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -20,28 +21,52 @@ export const NEVER_MOVED = ['@neat.is/instrumentation-registry']
 export const UNDO_ENVIRONMENT = 'npm-undo'
 const VERSION = /^\d+\.\d+\.\d+$/
 const MESSAGE_MAX = 200
+const SHOWN_MAX = 80
 
-/** What is wrong with the inputs, or nothing. */
-export function inputProblems({ bad, good, confirmBad, dryRun, ref, message }) {
+/**
+ * An input as it may be printed: one line, no control characters, and cut short. A newline in an
+ * input would otherwise start a line of its own, which the runner reads as a workflow command.
+ */
+export function shownInput(value) {
+  const text = String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?')
+  return text.length > SHOWN_MAX ? `${text.slice(0, SHOWN_MAX)}...` : text
+}
+
+/** What is wrong with the inputs, or nothing. `mode` is `plan` or `apply`. */
+export function inputProblems({ bad, good, confirmBad, dryRun, ref, message }, mode = 'plan') {
   const out = []
-  if (!VERSION.test(bad ?? '')) out.push(`bad must be a plain version like 0.14.6, not "${bad ?? ''}"`)
-  if (!VERSION.test(good ?? '')) out.push(`good must be a plain version like 0.14.5, not "${good ?? ''}"`)
+  if (!VERSION.test(bad ?? '')) out.push(`bad must be a plain version like 0.14.6, not "${shownInput(bad)}"`)
+  if (!VERSION.test(good ?? '')) out.push(`good must be a plain version like 0.14.5, not "${shownInput(good)}"`)
   if (bad && bad === good) out.push('bad and good are the same version')
   if (!dryRun && confirmBad !== bad) out.push('a real run needs the bad version typed again in confirm_bad')
-  if (ref !== 'refs/heads/main') out.push(`run it from main, not ${ref ?? 'an unknown ref'}`)
-  if (message !== undefined && message !== '' && (message.length > MESSAGE_MAX || /[\r\n]/.test(message))) {
-    out.push(`message must be one line of at most ${MESSAGE_MAX} characters`)
+  // The send checks the dry run itself, whatever started it.
+  if (mode === 'apply' && dryRun) out.push('this is a dry run, so nothing is sent')
+  if (ref !== 'refs/heads/main') out.push(`run it from main, not ${shownInput(ref ?? 'an unknown ref')}`)
+  if (message !== undefined && message !== '' && (message.length > MESSAGE_MAX || /[\u0000-\u001f\u007f\u2028\u2029]/.test(message))) {
+    out.push(`message must be one line of at most ${MESSAGE_MAX} characters, with no control characters`)
   }
   return out
 }
 
-/** What is wrong with the `npm-undo` environment as GitHub describes it (null when it doesn't exist), or nothing. */
-export function environmentProblems(environment) {
-  if (!environment) return [`the environment ${UNDO_ENVIRONMENT} doesn't exist; create it with one required reviewer first (docs/runbook-publish.md)`]
+/**
+ * What is wrong with the `npm-undo` environment as GitHub describes it, or nothing. `environment` is
+ * null when it doesn't exist; `branchPolicies` is the list of its deployment branch rules.
+ */
+export function environmentProblems(environment, branchPolicies = []) {
+  if (!environment) return [`the environment ${UNDO_ENVIRONMENT} doesn't exist; create it first (docs/runbook-publish.md)`]
+  const out = []
   const rules = Array.isArray(environment.protection_rules) ? environment.protection_rules : []
   const reviewers = rules.filter((r) => r?.type === 'required_reviewers').flatMap((r) => (Array.isArray(r.reviewers) ? r.reviewers : []))
-  if (reviewers.length === 0) return [`the environment ${UNDO_ENVIRONMENT} has no required reviewer; add Deniz or Kurt (docs/runbook-publish.md)`]
-  return []
+  if (reviewers.length === 0) out.push(`the environment ${UNDO_ENVIRONMENT} has no required reviewer; add Deniz or Kurt (docs/runbook-publish.md)`)
+  const policy = environment.deployment_branch_policy
+  const onlyMain =
+    policy?.custom_branch_policies === true &&
+    policy.protected_branches !== true &&
+    branchPolicies.length === 1 &&
+    branchPolicies[0]?.name === 'main' &&
+    (branchPolicies[0]?.type ?? 'branch') === 'branch'
+  if (!onlyMain) out.push(`the environment ${UNDO_ENVIRONMENT} must accept runs from main only; set its deployment branches to the one rule main (docs/runbook-publish.md)`)
+  return out
 }
 
 /**
@@ -61,7 +86,7 @@ export function registryCheck(state, { bad, good }) {
     if (!versions.includes(bad)) problems.push(`${pkg}: ${bad} isn't on npm`)
     if (!versions.includes(good)) problems.push(`${pkg}: ${good} isn't on npm`)
     if (s.latest === bad) toMove.push(pkg)
-    else if (s.latest !== good) problems.push(`${pkg}: latest is ${s.latest}, neither ${bad} nor ${good}; look before undoing`)
+    else if (s.latest !== good) problems.push(`${pkg}: latest is ${shownInput(s.latest)}, neither ${bad} nor ${good}; look before undoing`)
   }
   return { problems, toMove }
 }
@@ -72,6 +97,34 @@ export function undoCommands({ bad, good, deprecate, message }, toMove) {
   const moves = toMove.map((pkg) => ['dist-tag', 'add', `${pkg}@${good}`, 'latest'])
   const deprecations = deprecate ? UNDO_ORDER.map((pkg) => ['deprecate', `${pkg}@${bad}`, text]) : []
   return [...moves, ...deprecations]
+}
+
+/**
+ * Sends `commands` one at a time through `send`, stopping at the first failure. Says what was done
+ * either way; on a failure, which packages moved and that running it again finishes the job.
+ */
+export function sendAll(commands, send) {
+  const done = []
+  for (const c of commands) {
+    try {
+      send(c)
+    } catch (err) {
+      const moved = done.filter((d) => d[0] === 'dist-tag').map((d) => d[2].replace(/@[^@]+$/, ''))
+      const deprecated = done.filter((d) => d[0] === 'deprecate').map((d) => d[1].replace(/@[^@]+$/, ''))
+      const failed = `${c[0]} ${c[0] === 'dist-tag' ? c[2] : c[1]}`
+      return {
+        ok: false,
+        lines: [
+          `Stopped at: ${failed} (${shownInput(err instanceof Error ? err.message : String(err))}).`,
+          `latest moved back: ${moved.length > 0 ? moved.join(', ') : 'none'}.`,
+          `Deprecated: ${deprecated.length > 0 ? deprecated.join(', ') : 'none'}.`,
+          'Run it again with the same inputs to finish: packages already back on the good version are skipped, and deprecating again changes nothing.',
+        ],
+      }
+    }
+    done.push(c)
+  }
+  return { ok: true, lines: [] }
 }
 
 function inputsFromEnv(env = process.env) {
@@ -99,15 +152,23 @@ function npmState() {
   return state
 }
 
-async function readEnvironment(env = process.env) {
-  const url = `${env.GITHUB_API_URL ?? 'https://api.github.com'}/repos/${env.GITHUB_REPOSITORY}/environments/${UNDO_ENVIRONMENT}`
-  const res = await fetch(url, { headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json' } })
+async function github(path, env = process.env) {
+  const res = await fetch(`${env.GITHUB_API_URL ?? 'https://api.github.com'}/repos/${env.GITHUB_REPOSITORY}${path}`, {
+    headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json' },
+  })
   if (res.status === 404) return null
-  if (!res.ok) throw new Error(`reading the environment ${UNDO_ENVIRONMENT} answered ${res.status}`)
+  if (!res.ok) throw new Error(`GitHub answered ${res.status} for ${path}`)
   return res.json()
 }
 
-const shown = (args) => `npm ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`
+async function readEnvironment() {
+  const environment = await github(`/environments/${UNDO_ENVIRONMENT}`)
+  if (!environment || environment.deployment_branch_policy?.custom_branch_policies !== true) return { environment, policies: [] }
+  const listed = await github(`/environments/${UNDO_ENVIRONMENT}/deployment-branch-policies`)
+  return { environment, policies: Array.isArray(listed?.branch_policies) ? listed.branch_policies : [] }
+}
+
+const shown = (args) => `npm ${args.map((a) => shownInput(/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`
 
 function say(lines) {
   const text = lines.join('\n')
@@ -115,16 +176,25 @@ function say(lines) {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`)
 }
 
+// A workflow command's text, escaped the way the runner reads it back.
+const commandText = (s) => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
+
 function stop(problems) {
-  for (const p of problems) console.error(`::error::${p}`)
+  for (const p of problems) console.error(`::error::${commandText(p)}`)
   process.exit(1)
 }
 
 async function main(mode) {
   if (mode !== 'plan' && mode !== 'apply') stop(['usage: npm-undo.mjs plan|apply'])
   const inputs = inputsFromEnv()
-  const problems = inputProblems(inputs)
-  if (mode === 'plan') problems.push(...environmentProblems(await readEnvironment()))
+  const problems = inputProblems(inputs, mode)
+  if (mode === 'plan') {
+    const { environment, policies } = await readEnvironment()
+    problems.push(...environmentProblems(environment, policies))
+  }
+  if (mode === 'apply' && !process.env.NODE_AUTH_TOKEN) {
+    problems.push(`the environment ${UNDO_ENVIRONMENT} has no NPM_UNDO_TOKEN secret (docs/runbook-publish.md)`)
+  }
   if (problems.length > 0) stop(problems)
   const { problems: npmProblems, toMove } = registryCheck(npmState(), inputs)
   if (npmProblems.length > 0) stop(npmProblems)
@@ -139,9 +209,13 @@ async function main(mode) {
     ])
     return
   }
-  for (const c of commands) {
+  const sent = sendAll(commands, (c) => {
     console.log(shown(c))
     execFileSync('npm', c, { stdio: 'inherit' })
+  })
+  if (!sent.ok) {
+    say(['## npm undo stopped halfway', '', ...sent.lines])
+    stop([sent.lines[0]])
   }
   say(['## npm undo done', '', ...UNDO_ORDER.map((pkg) => `- ${pkg}: latest is ${npmState()[pkg]?.latest ?? 'unknown'}`)])
 }

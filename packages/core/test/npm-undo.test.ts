@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parse as parseYaml } from 'yaml'
 // @ts-expect-error: a plain .mjs script without types
-import { NEVER_MOVED, UNDO_ORDER, environmentProblems, inputProblems, registryCheck, undoCommands } from '../../../scripts/npm-undo.mjs'
+import { NEVER_MOVED, UNDO_ORDER, environmentProblems, inputProblems, registryCheck, sendAll, shownInput, undoCommands } from '../../../scripts/npm-undo.mjs'
 
 // publish-system.md, Undo through CI (#2699).
 const REPO_ROOT = join(__dirname, '..', '..', '..')
@@ -14,6 +14,11 @@ const allAt = (latest: string, versions = ['0.14.5', '0.14.6']) =>
 describe('npm undo inputs', () => {
   it('takes a dry run with two plain versions from main', () => {
     expect(inputProblems(ok)).toEqual([])
+  })
+
+  it('sends nothing on a dry run, whatever started the send', () => {
+    expect(inputProblems({ ...ok, dryRun: true }, 'apply')).toHaveLength(1)
+    expect(inputProblems({ ...ok, dryRun: false, confirmBad: '0.14.6' }, 'apply')).toEqual([])
   })
 
   it('needs the bad version typed again for a real run, and nothing else stands in for it', () => {
@@ -32,15 +37,55 @@ describe('npm undo inputs', () => {
 })
 
 describe('npm undo environment', () => {
-  it('refuses when the environment is missing or has no required reviewer', () => {
-    expect(environmentProblems(null)).toHaveLength(1)
-    expect(environmentProblems({ protection_rules: [] })).toHaveLength(1)
-    expect(environmentProblems({ protection_rules: [{ type: 'wait_timer', wait_timer: 5 }] })).toHaveLength(1)
-    expect(environmentProblems({ protection_rules: [{ type: 'required_reviewers', reviewers: [] }] })).toHaveLength(1)
+  const reviewer = { type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: { login: 'someone' } }] }
+  const mainOnly = { protected_branches: false, custom_branch_policies: true }
+  const main = [{ name: 'main', type: 'branch' }]
+
+  it('takes one required reviewer and runs from main only', () => {
+    expect(environmentProblems({ protection_rules: [reviewer], deployment_branch_policy: mainOnly }, main)).toEqual([])
   })
 
-  it('takes one required reviewer', () => {
-    expect(environmentProblems({ protection_rules: [{ type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: { login: 'someone' } }] }] })).toEqual([])
+  it('refuses when the environment is missing or has no required reviewer', () => {
+    expect(environmentProblems(null)).toHaveLength(1)
+    expect(environmentProblems({ protection_rules: [], deployment_branch_policy: mainOnly }, main)).toHaveLength(1)
+    expect(environmentProblems({ protection_rules: [{ type: 'wait_timer', wait_timer: 5 }], deployment_branch_policy: mainOnly }, main)).toHaveLength(1)
+    expect(environmentProblems({ protection_rules: [{ type: 'required_reviewers', reviewers: [] }], deployment_branch_policy: mainOnly }, main)).toHaveLength(1)
+  })
+
+  it('refuses unless runs are limited to main alone', () => {
+    const with_ = (policy: unknown, policies: unknown[] = main) => environmentProblems({ protection_rules: [reviewer], deployment_branch_policy: policy }, policies)
+    expect(with_(null)).toHaveLength(1)
+    expect(with_({ protected_branches: true, custom_branch_policies: false })).toHaveLength(1)
+    expect(with_(mainOnly, [])).toHaveLength(1)
+    expect(with_(mainOnly, [{ name: 'main', type: 'branch' }, { name: 'release/*', type: 'branch' }])).toHaveLength(1)
+    expect(with_(mainOnly, [{ name: 'main', type: 'tag' }])).toHaveLength(1)
+    expect(with_(mainOnly, [{ name: '*', type: 'branch' }])).toHaveLength(1)
+  })
+})
+
+describe('npm undo output', () => {
+  it('prints no input that could start a line of its own', () => {
+    const planted = '0.14.6\n::add-mask::x\r\n::set-env name=X::y'
+    expect(shownInput(planted)).not.toMatch(/[\r\n]/)
+    for (const p of inputProblems({ ...ok, bad: planted, good: planted, ref: `refs/heads/x\n::error::y` })) expect(p).not.toMatch(/[\r\n\u2028\u2029]/)
+    expect(shownInput('a'.repeat(500)).length).toBeLessThan(100)
+  })
+
+  it('refuses a message with a control character', () => {
+    expect(inputProblems({ ...ok, message: 'fine\u0007' })).toHaveLength(1)
+  })
+
+  it('says which packages moved when a send fails halfway, and that a rerun finishes', () => {
+    const commands = undoCommands({ ...ok, deprecate: true }, ['neat.is', '@neat.is/claude-skill', '@neat.is/mcp'])
+    let n = 0
+    const r = sendAll(commands, () => {
+      if (++n === 3) throw new Error('E403')
+    })
+    expect(r.ok).toBe(false)
+    expect(r.lines.join('\n')).toContain('latest moved back: neat.is, @neat.is/claude-skill.')
+    expect(r.lines.join('\n')).toContain('Stopped at: dist-tag @neat.is/mcp@0.14.5')
+    expect(r.lines.join('\n')).toContain('Run it again with the same inputs to finish')
+    expect(sendAll(commands, () => undefined)).toEqual({ ok: true, lines: [] })
   })
 })
 
@@ -99,6 +144,13 @@ describe('npm-undo.yml', () => {
     expect(undo.if).toBe('${{ inputs.dry_run == false }}')
     expect(undo.environment).toBe('npm-undo')
     expect(undo.steps.some((s) => s.run === 'node scripts/npm-undo.mjs apply')).toBe(true)
+  })
+
+  it("sends with the environment's own token, never the repository's NPM_TOKEN", () => {
+    const text = readFileSync(join(REPO_ROOT, '.github/workflows/npm-undo.yml'), 'utf8')
+    expect(text).toContain('NODE_AUTH_TOKEN: ${{ secrets.NPM_UNDO_TOKEN }}')
+    expect(text).not.toContain('secrets.NPM_TOKEN')
+    expect(yml.jobs.plan!.steps.some((s) => JSON.stringify(s).includes('secrets.'))).toBe(false)
   })
 
   it('passes every input through the environment, never into a shell line', () => {

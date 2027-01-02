@@ -41,8 +41,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Checks the inputs, the environment's reviewer and npm's state, and prints
-  # the commands. It names no environment: GitHub would create a missing one
+  # Checks the inputs, the environment's reviewer and its main-only rule, and
+  # npm's state, and prints the commands. It names no environment: GitHub would create a missing one
   # with no protection.
   plan:
     runs-on: ubuntu-latest
@@ -67,7 +67,7 @@ jobs:
         run: node scripts/npm-undo.mjs plan
 
   # The real run: waits for one approver in the npm-undo environment, checks
-  # npm again, then sends the commands.
+  # the dry run and npm again, then sends the commands.
   undo:
     needs: plan
     if: ${{ inputs.dry_run == false }}
@@ -90,5 +90,7 @@ jobs:
           UNDO_DRY_RUN: ${{ inputs.dry_run }}
           UNDO_DEPRECATE: ${{ inputs.deprecate }}
           UNDO_MESSAGE: ${{ inputs.message }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # The environment's own token, never the repository's NPM_TOKEN: a secret of
+          # the environment reaches only a job it has approved, on a branch it accepts.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_UNDO_TOKEN }}
         run: node scripts/npm-undo.mjs apply

@@ -278,23 +278,23 @@ gh release create vX.Y.Z -R neat-technologies/neat \
 
 For a release that doesn't install or import at all. It moves `latest` on npm back to the last good version and deprecates the broken one, so a fresh install gets the good code again. Fix forward with the next patch the same day: an undo puts people back on an older version, with whatever that version lacked.
 
-### One-time setup: the `npm-undo` environment
+### One-time setup: the `npm-undo` environment and its token
 
 The workflow refuses to run until this exists, because GitHub creates a missing environment with no protection. In the repository, as an admin:
 
 1. **Settings → Environments → New environment.** Name it exactly `npm-undo`. **Configure environment.**
 2. Tick **Required reviewers** and add the people who may approve an undo (Deniz, Kurt). One approval is enough. Leave **Prevent self-review** off, so the person on call at night can start and approve their own undo.
-3. Under **Deployment branches and tags**, choose **Selected branches and tags** and add the rule `main`.
+3. Under **Deployment branches and tags**, choose **Selected branches and tags**, **Add deployment branch or tag rule**, type `main` (Ref type: Branch), and add it. Add no other rule.
 4. **Save protection rules.**
-
-No secret goes in the environment: the job uses the repository's `NPM_TOKEN`.
+5. Make a token for it on npm, as in "Granular npm token" above but on its own: **Packages and scopes** read and write to `@neat.is` and to `neat.is`, an expiry you will renew, and a name such as `npm-undo`.
+6. Back in the environment, under **Environment secrets**, **Add environment secret**: name `NPM_UNDO_TOKEN`, value the token. It is never a repository secret: the environment hands it only to an approved job on `main`.
 
 ### Running it
 
 1. **Actions → npm undo → Run workflow**, on `main`. Fill `bad` (the broken version) and `good` (the version `latest` goes back to), and leave **dry_run** on. Run it. The `plan` job checks the inputs, the environment and npm, and lists the exact npm commands. It sends nothing.
 2. If the plan is right, run it again with **dry_run** off and `bad` typed a second time in **confirm_bad**. The `undo` job waits for an approver; once approved, it checks npm again, sends the commands and prints each package's `latest`.
 
-It refuses: a missing environment or one with no required reviewer, a run from a branch other than `main`, versions that aren't plain `x.y.z`, the same version twice, a version missing on npm, and a `latest` that is neither version. A package whose `latest` is already `good` is left as it is, so running it again after a partial run finishes the job. `@neat.is/instrumentation-registry` is never moved.
+It refuses: a missing environment, one with no required reviewer or one that accepts runs from anything but `main`, a run from a branch other than `main`, versions that aren't plain `x.y.z`, the same version twice, a version missing on npm, a `latest` that is neither version, and a send without `NPM_UNDO_TOKEN`. If it stops halfway, its summary says which packages moved back and which were deprecated. Run it again with the same inputs: packages already back on `good` are skipped, so the rerun finishes the job. `@neat.is/instrumentation-registry` is never moved.
 
 ### What it can't do
 
