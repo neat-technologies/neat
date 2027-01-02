@@ -159,13 +159,13 @@ function span(fromIso: string, toIso: string): string {
 }
 
 const WHY: Readonly<Record<ProductionWhy, string>> = {
-  'changes-data': 'because calling it changes data',
-  'deletes-data': 'because calling it can delete data',
-  'needs-sign-in': 'because it needs someone signed in',
-  page: 'because it is a page, which the ui check opens',
-  'no-record': 'because NEAT had no record to open',
-  'fails-already': "because it doesn't work without this change either",
-  'not-certain': "because the answer didn't settle it",
+  'changes-data': 'that would change data',
+  'deletes-data': 'that could delete data',
+  'needs-sign-in': 'behind a sign-in',
+  page: 'opened as pages by the ui check',
+  'no-record': 'with no record NEAT could open',
+  'fails-already': 'failing without this change too',
+  'not-certain': "whose answer didn't settle it",
 }
 
 /** Section 5's sentences. Exact names, never a call count. */
@@ -178,6 +178,9 @@ export function comparisonWords(c: ComparedWithProduction): string {
   const watched = short ? `${span(c.watchedSince!, c.readAt)}, which is as long as it has watched` : `${PRODUCTION_USE_DAYS} days`
   const left = c.items.filter((i) => i.result === 'not-checked')
   const whys = [...new Set(left.map((i) => i.why!))].map((w) => `${left.filter((i) => i.why === w).length} ${WHY[w]}`)
+  // Only 50 routes are named, so the rest are counted without their reason.
+  const unnamed = c.used - c.checked - left.length
+  if (unnamed > 0) whys.push(`${unnamed} more`)
   return [
     ...some(gone, (i) => `This change removes ${name(i)}. It was last used in production ${span(i.lastSeenAt!, c.readAt)} ago.`, c.removed),
     ...some(c.items.filter((i) => i.result === 'breaks'), (i) => `This change breaks ${name(i)}. It was last used in production ${span(i.lastSeenAt!, c.readAt)} ago.`, c.broken),

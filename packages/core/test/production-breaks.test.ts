@@ -161,7 +161,14 @@ describe('a route the change keeps', () => {
       'GET /delete-all': 'deletes-data',
     })
     expect(r.condition).toMatchObject({ status: 'pass', coverage: { empty: 'nothing-to-check' } })
-    expect(r.condition!.detail).toContain('NEAT checked 0 of the 6 routes used in production.')
+    for (const said of ['NEAT checked 0 of the 6 routes used in production. Not checked: ', '1 that would change data', '1 that could delete data', '1 behind a sign-in', '1 opened as pages by the ui check', '1 with no record NEAT could open', '1 failing without this change too']) expect(r.condition!.detail).toContain(said)
+  })
+
+  it('counts the unchecked routes past the 50 it names', async () => {
+    const routes: Routes = Array.from({ length: 53 }, (_, i) => ['POST', `/w${i}`])
+    const r = await run(list(routes.map(([m, t]) => use(m, t))), { routes, serves: {} }, { routes, serves: {} })
+    expect(r.evidence).toMatchObject({ used: 53, checked: 0, itemsLeftOut: 3 })
+    expect(r.condition!.detail).toContain('Not checked: 50 that would change data, 3 more.')
   })
 
   it('is not compared when the app did not start', async () => {
