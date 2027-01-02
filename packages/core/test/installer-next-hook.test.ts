@@ -465,6 +465,38 @@ export const onRequestError: Instrumentation.onRequestError = async (
     expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node'])
   })
 
+  for (const range of ['file:', 'link:', 'portal:']) {
+    it(`never reads a ${range} package whose real path is outside the repository (#2727 review)`, async () => {
+      const outside = await tree({ 'package.json': { name: '@me/tools', version: '1.0.0', dependencies: { postgres: '^3.4.7' } } })
+      const root = await tree({
+        'package-lock.json': '{}',
+        'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@me/tools': `${range}${outside}` } },
+        'next.config.mjs': 'export default {}\n',
+        'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+      })
+      await fs.mkdir(path.join(root, 'node_modules/@me'), { recursive: true })
+      await fs.symlink(outside, path.join(root, 'node_modules/@me/tools'))
+      const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+      expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node'])
+      expect(plan.dependencyEdits.map((d) => d.name)).not.toContain('postgres')
+    })
+
+    it(`still reads a ${range} package inside the repository (#2727 review)`, async () => {
+      const root = await tree({
+        'package-lock.json': '{}',
+        'package.json': { name: 'web', scripts: { build: 'next build' }, dependencies: { next: '15.5.4', '@mono/db': `${range}./workspace/db` } },
+        'next.config.mjs': 'export default {}\n',
+        'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+        'node_modules/postgres/package.json': { name: 'postgres', version: '3.4.7' },
+        'workspace/db/package.json': { name: '@mono/db', version: '1.0.0', dependencies: { postgres: '^3.4.7' } },
+      })
+      await fs.mkdir(path.join(root, 'node_modules/@mono'), { recursive: true })
+      await fs.symlink(path.join(root, 'workspace/db'), path.join(root, 'node_modules/@mono/db'))
+      const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+      expect(plan.startPath?.edits.find((e) => e.kind === 'next-config')?.packages).toEqual(['@neat.is/otel-node', 'postgres'])
+    })
+  }
+
   it('says so when an npm workspace package is not installed yet, rather than skipping it (#2727)', async () => {
     const root = await tree({
       'package.json': { name: 'mono', private: true, workspaces: ['apps/*', 'packages/*'] },
@@ -520,6 +552,24 @@ export const onRequestError: Instrumentation.onRequestError = async (
         'node_modules/postgres/package.json': { name: 'postgres', version: '3.4.7' },
       }))
       expect(r.deps).toEqual([])
+    })
+
+    it('says so when the app and a workspace package each have their own copy, as npm nests one (#2727)', async () => {
+      const r = await added(await base({
+        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { mongodb: '6.12.0' } },
+        'node_modules/@mono/db/node_modules/mongodb/package.json': { name: 'mongodb', version: '6.12.0' },
+        'node_modules/mongodb/package.json': { name: 'mongodb', version: '6.12.0' },
+      }))
+      expect(r.deps).toEqual([])
+      expect(r.warnings.join('\n')).toMatch(/mongodb is installed twice, once for the app and once under @mono\/db, so a webpack build bundles the copy under @mono\/db/)
+    })
+
+    it('says nothing when the app and the workspace package share one copy', async () => {
+      const r = await added(await base({
+        'node_modules/@mono/db/package.json': { name: '@mono/db', dependencies: { mongodb: '6.12.0' } },
+        'node_modules/mongodb/package.json': { name: 'mongodb', version: '6.12.0' },
+      }))
+      expect(r.warnings.join('\n')).not.toContain('installed twice')
     })
 
     it('adds nothing for two workspace packages on different majors, and says what to do', async () => {

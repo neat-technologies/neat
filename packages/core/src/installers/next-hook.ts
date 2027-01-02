@@ -477,26 +477,32 @@ export async function tracedPackagesToKeepExternal(
   // Each traced package only workspace packages declare, as each declares it. Webpack (Next 15, or
   // \`next build --webpack\`) keeps a package external only when it resolves from the app's own folder, which under
   // pnpm it doesn't, so the planner adds it to the app's dependencies too (measured: bundled until then).
-  const declared = new Map<string, Array<{ from: string; range: string; version?: string }>>()
+  const declared = new Map<string, Array<{ from: string; dir: string; range: string; version?: string }>>()
   // One level into the workspace packages the app depends on, read where the install put them.
   for (const [name, spec] of Object.entries(deps)) {
-    // A workspace package: its range says so (pnpm's `workspace:`, a `file:` or `link:` path), or it is linked into
-    // the repository, as npm and Yarn workspaces do for a plain range like "*" (#2727): its installed path is inside
-    // the repository and outside any node_modules. A package linked from elsewhere (`npm link`) is not one.
+    // A workspace package: a `workspace:` range, which can only name one of this repository's packages (pnpm may
+    // inject it as a copy under node_modules), or any other range whose installed real path is inside the repository
+    // and outside any node_modules (#2727). That covers a `file:`, `link:` or `portal:` path into the repository, and
+    // npm and Yarn workspaces, which link a plain range like "*". One whose real path is elsewhere (`npm link`, a
+    // `file:`, `link:` or `portal:` path outside the repository) is never read, and neither is a `file:` tarball, which
+    // the install unpacks into node_modules.
     const installed = await readInstalledManifest(serviceDir, name)
-    const linked = installed !== null && isInside(repo, installed.dir) && !path.relative(repo, installed.dir).split(path.sep).includes('node_modules')
-    // Not installed yet, with a plain range: still a workspace package when the repository's workspaces name it.
-    const unlinkedWorkspace = installed === null && workspaceNames.has(name)
-    if (!/^(?:workspace:|file:|link:|portal:)/.test(spec) && !linked && !unlinkedWorkspace) continue
-    if (!installed) unread.push(name)
-    const manifest = installed?.manifest
-    for (const [dep, range] of Object.entries({ ...(manifest?.peerDependencies ?? {}), ...(manifest?.dependencies ?? {}) })) {
+    if (installed) {
+      const fromRepo = isInside(repo, installed.dir) && !path.relative(repo, installed.dir).split(path.sep).includes('node_modules')
+      if (!spec.startsWith('workspace:') && !fromRepo) continue
+    } else {
+      // Not installed yet: said so, without reading anything, when the range or the repository's workspaces name it.
+      if (/^(?:workspace:|file:|link:|portal:)/.test(spec) || workspaceNames.has(name)) unread.push(name)
+      continue
+    }
+    const manifest = installed.manifest
+    for (const [dep, range] of Object.entries({ ...(manifest.peerDependencies ?? {}), ...(manifest.dependencies ?? {}) })) {
       used.add(dep)
-      usedIn.set(dep, (usedIn.get(dep) ?? new Set()).add(installed!.dir))
+      usedIn.set(dep, (usedIn.get(dep) ?? new Set()).add(installed.dir))
       if (dep in deps) continue
       // The version really installed under the workspace package, so the app gets the same one.
-      const version = /^(?:workspace:|catalog:)/.test(range) ? undefined : (await readInstalledManifest(installed!.dir, dep))?.manifest.version
-      declared.set(dep, [...(declared.get(dep) ?? []), { from: name, range, ...(version ? { version } : {}) }])
+      const version = /^(?:workspace:|catalog:)/.test(range) ? undefined : (await readInstalledManifest(installed.dir, dep))?.manifest.version
+      declared.set(dep, [...(declared.get(dep) ?? []), { from: name, dir: installed.dir, range, ...(version ? { version } : {}) }])
     }
   }
   const builtIn = await nextBuiltInExternals(serviceDir)
@@ -513,7 +519,20 @@ export async function tracedPackagesToKeepExternal(
   for (const n of tracedUsed) {
     const from = declared.get(n)
     if (!from) continue
-    if (await readInstalledManifest(serviceDir, n)) continue
+    const fromApp = await readInstalledManifest(serviceDir, n)
+    if (fromApp) {
+      // Resolving from the app isn't enough when a workspace package has its own copy: webpack bundles the copy the
+      // workspace package resolves, and its calls go unseen (measured: npm nested mongodb under the workspace package
+      // when it was added later, and the app's copy didn't help, 0 spans on webpack).
+      const twice: string[] = []
+      for (const f of from) {
+        const own = await readInstalledManifest(f.dir, n)
+        if (own && own.dir !== fromApp.dir) twice.push(f.from)
+      }
+      if (twice.length > 0)
+        problems.push(`${serviceDir}: ${n} is installed twice, once for the app and once under ${twice.join(' and ')}, so a webpack build bundles the copy under ${twice.join(' and ')} and its calls may go unseen. Make them share one copy (the same version in both, then \`npm dedupe\` or a fresh install), then build again.`)
+      continue
+    }
     const refs = from.filter((f) => /^(?:workspace:|catalog:)/.test(f.range))
     if (refs.length === from.length) {
       if (new Set(refs.map((f) => f.range)).size === 1) kept[n] = refs[0]!.range
