@@ -8490,7 +8490,7 @@ A repo tunes NEAT through up to six files today: `.neat/qa.json`, `.neat/recon.y
    - **What a run says about a broken file** names only the top-level part and the kind of problem (`neat.json: steps: invalid_type`), never a deeper key, since those can be the repo's own (`app.env`, `headers`), and never a value. A file over 4 MB is reported as broken and never parsed.
    - **Amended (2027-01-02, review of neat#2656):**
      - The gate never judges a pull request on `policy.json` when `neat.json` is broken. `proven-policies` is `unknown`, and blocks when the default branch had policies. The old file can hold older rules than `neat.json` did.
-     - An unknown top-level key is left out and named, and the rest of the file counts. Before, it broke the whole file, so one setting from a newer NEAT switched an older one's rules off. Keys inside a part stay strict, and a key that looks like `policies` still breaks the file.
+     - An unknown top-level key is left out and named, and the rest of the file counts. Before, it broke the whole file, so one setting from a newer NEAT switched an older one's rules off. Keys inside a part stay strict, and a key that looks like `policies`, by its name or by what it holds, still breaks the file. So does a top-level key written twice.
 6. **NEAT moves a repo over.**
    - Both are read for at least two releases: `neat.json` if present, otherwise the old files as today.
    - With both present, `neat.json` wins and every run names the old files as no longer read.
