@@ -1,0 +1,13 @@
+diff --git a/iOS/Base.lproj/Main.storyboard b/iOS/Base.lproj/Main.storyboard
+index 503f196..4176d13 100644
+--- a/iOS/Base.lproj/Main.storyboard
++++ b/iOS/Base.lproj/Main.storyboard
+@@ -366,7 +366,7 @@
+                         </connections>
+                     </collectionView>
+                     <toolbarItems>
+-                        <barButtonItem title="Settings" image="gear" catalog="system" id="N0L-yy-Bfq">
++                        <barButtonItem title="Preferences" image="gear" catalog="system" id="N0L-yy-Bfq">
+                             <connections>
+                                 <action selector="settings:" destination="6Bn-mF-MPS" id="hbg-Ot-ImT"/>
+                             </connections>
