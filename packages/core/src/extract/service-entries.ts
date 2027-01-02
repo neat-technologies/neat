@@ -1,5 +1,5 @@
 import { resolveJsImport } from './imports.js'
-import type { DiscoveredService } from './shared.js'
+import type { DiscoveredService, PackageJson } from './shared.js'
 
 // The files a JavaScript service starts from when it runs (static-extraction.md, "Which services
 // reach a table"). What they load is what production runs; a script nothing loads is not.
@@ -27,7 +27,7 @@ export async function serviceEntries(
   files: readonly string[],
   routeFiles: ReadonlySet<string>,
 ): Promise<ServiceEntries> {
-  const { scripts = {}, main, dependencies = {} } = service.pkg
+  const { scripts = {}, main, dependencies = {} } = service.pkg as PackageJson & { scripts?: Record<string, unknown>; main?: unknown }
   const own = new Set(files)
   const found = new Set<string>()
   const addFile = async (token: string): Promise<void> => {
@@ -44,12 +44,12 @@ export async function serviceEntries(
 
   const names = ['start']
   for (const name of names) {
-    const command = scripts[name] ?? ''
+    const command = typeof scripts[name] === 'string' ? scripts[name] : ''
     for (const m of command.matchAll(FILE_TOKEN)) await addFile(m[1]!)
     for (const m of command.matchAll(OTHER_SCRIPT)) if (m[1]! in scripts && !names.includes(m[1]!)) names.push(m[1]!)
   }
   if ('next' in dependencies) for (const file of files) if (NEXT_FILES.test(file)) found.add(file)
-  if (found.size === 0 && main) await addFile(main)
+  if (found.size === 0 && typeof main === 'string') await addFile(main)
   if (found.size === 0) for (const file of files) if (routeFiles.has(file) && !ONE_OFF.test(file)) found.add(file)
   return found.size > 0 ? { files: [...found], known: true } : { files: files.filter((f) => !ONE_OFF.test(f)), known: false }
 }

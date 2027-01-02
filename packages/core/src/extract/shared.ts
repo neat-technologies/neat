@@ -9,8 +9,6 @@ export interface PackageJson {
   dependencies?: Record<string, string>
   devDependencies?: Record<string, string>
   engines?: { node?: string }
-  scripts?: Record<string, string>
-  main?: string
 }
 
 export interface DiscoveredService {
