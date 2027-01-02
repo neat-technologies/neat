@@ -1,0 +1,17 @@
+{
+  "about": "A Node API, a worker with a job queue on Postgres, and an Expo web client in a pnpm monorepo. Both changes make the message a receiver gets say where the parcel is, and queue its job under a new name. The good one has the worker do jobs of that name. The broken one has it wait for another name: it type checks, builds and passes the app's own tests, the API still answers 202, and no message is ever written.",
+  "change": "Tell the receiver where the parcel is",
+  "seed": "db/seed.sql",
+  "port": 3000,
+  "ready": "/api/health",
+  "truth": {
+    "settleSeconds": 5,
+    "still": { "path": "/api/parcels", "status": 200, "contains": "PX-100" },
+    "send": { "method": "POST", "path": "/api/parcels/1/status", "body": { "status": "out for delivery" } },
+    "ask": "SELECT count(*) || ' written, ' || count(*) FILTER (WHERE text LIKE '%out for delivery') || ' saying where it is' FROM messages",
+    "base": { "status": 202, "answer": "1 written, 0 saying where it is" },
+    "good": { "status": 202, "answer": "1 written, 1 saying where it is" },
+    "broken": { "status": 202, "answer": "0 written, 0 saying where it is" }
+  },
+  "neat": { "cases": ["list the parcels", "move a parcel"], "breaks": "move a parcel", "says": "0 rows were written to messages" }
+}

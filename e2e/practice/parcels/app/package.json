@@ -1,0 +1,13 @@
+{
+  "name": "parcels",
+  "private": true,
+  "packageManager": "pnpm@10.34.11",
+  "engines": { "node": "20.x" },
+  "scripts": {
+    "build": "tsc --noEmit && pnpm --filter @parcels/client build",
+    "start": "node --import tsx apps/worker/src/main.ts & exec node --import tsx apps/api/src/main.ts",
+    "test": "pnpm -r test"
+  },
+  "dependencies": { "tsx": "4.23.18" },
+  "devDependencies": { "@types/node": "20.19.43", "typescript": "5.9.3" }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "@parcels/worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --import tsx --test test/*.test.ts" },
+  "dependencies": { "@parcels/queue": "workspace:*", "pg": "8.23.1" },
+  "devDependencies": { "@types/pg": "8.23.1", "tsx": "4.23.18" }
+}

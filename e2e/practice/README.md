@@ -7,7 +7,7 @@ npx turbo build
 mkdir -p /tmp/neat-packed
 npm pack --pack-destination /tmp/neat-packed -w packages/types -w packages/core -w packages/mcp -w packages/claude-skill \
   -w packages/neat.is -w packages/otel-node -w packages/instrumentation-registry
-PRACTICE_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/practice node e2e/practice/run.mjs --packages /tmp/neat-packed
+PRACTICE_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/practice node e2e/practice/run.mjs --packages /tmp/neat-packed --app parcels
 ```
 
 It needs Docker, `psql`, pnpm and a Postgres database named `practice`, which it empties. `--step truth`, `--step good` and `--step broken` run one part each. Exit 0 means every part asked for is PASS. Logs and NEAT's own answers stay in the printed directory.
@@ -29,9 +29,11 @@ Each app is a folder: `app/` is the repository NEAT is given, `good.patch` and `
 | App | Shape | Good change | Broken change | What NEAT must say |
 |---|---|---|---|---|
 | `toolshed` | Next.js and a database package in a pnpm monorepo, on Postgres | a new loan gets a due date | the same, written to a column the table doesn't have. It type checks, builds and passes the app's tests, and every new loan answers 500 | the case "lend a tool" fails with 500 and passes without the change |
-| a parcel tracker, not built yet | a Node API and a worker with a job queue, on Postgres, and an Expo web client | a status change also queues a message to the receiver | the API queues it under a name the worker doesn't handle. The API still answers 202 and its tests pass, and no message is ever written | the case fails with 0 rows written where the change promises 1, and every other case passes |
+| `parcels` | a Node API, a worker with a job queue on Postgres, and an Expo web client in a pnpm monorepo | the message a receiver gets says where the parcel is, through a job with a new name | the same, but the worker waits for the job under another name. It type checks, builds and passes the app's tests, the API still answers 202, and no message is ever written | the case "move a parcel" fails with no row written to `messages` and passes without the change |
 
 The two cover the two ways a change breaks an app: loudly, and without an error anywhere.
+
+In both, the broken change is a write. `--app parcels` runs the second; `scripts/publish.sh` runs each app in turn.
 
 ## What it doesn't cover
 

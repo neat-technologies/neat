@@ -1,0 +1,16 @@
+{
+  "name": "@parcels/client",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": { "build": "tsc --noEmit && expo export --platform web" },
+  "dependencies": {
+    "@expo/metro-runtime": "6.1.2",
+    "expo": "54.0.38",
+    "react": "19.1.4",
+    "react-dom": "19.1.4",
+    "react-native": "0.81.6",
+    "react-native-web": "0.21.4"
+  },
+  "devDependencies": { "@types/react": "19.1.17", "typescript": "5.9.3" }
+}
