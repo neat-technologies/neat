@@ -78,7 +78,7 @@ describe('the hosted verdict holds policies (#2188)', () => {
 
   it('adds a required proven-policies that is unknown with prover-unavailable when Lean cannot run', async () => {
     const run = createPrVerdictRunner({
-      cloneCommit: clones(APP_ONLY, { ...WITH_DB, 'policy.json': OWNED_ROUTES }),
+      cloneCommit: clones({ ...APP_ONLY, 'policy.json': OWNED_ROUTES }, { ...WITH_DB, 'policy.json': OWNED_ROUTES }),
       prove: noLean,
     })
     const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
@@ -90,13 +90,53 @@ describe('the hosted verdict holds policies (#2188)', () => {
     expect(out.gate.passed).toBe(false)
   })
 
-  it('reads the policy.json from the head, not the base', async () => {
+  it("holds the change to base's policies when the head deletes policy.json (#2715)", async () => {
     const run = createPrVerdictRunner({
       cloneCommit: clones({ ...APP_ONLY, 'policy.json': OWNED_ROUTES }, WITH_DB),
       prove: noLean,
     })
     const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
-    expect(out.gate.conditions.map((c) => c.name)).toEqual(BUILTINS)
+    expect(out.gate.conditions.map((c) => c.name)).toEqual([...BUILTINS, 'proven-policies'])
+    expect(out.gate.conditions.find((c) => c.name === 'proven-policies')!.detail).toContain('this change removes the policy route-owned')
+    expect(out.gate.passed).toBe(false)
+  })
+
+  it("doesn't let a project's first policies decide the verdict (#2715)", async () => {
+    const run = createPrVerdictRunner({
+      cloneCommit: clones(APP_ONLY, { ...WITH_DB, 'policy.json': OWNED_ROUTES }),
+      prove: noLean,
+    })
+    const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
+    const proof = out.gate.conditions.find((c) => c.name === 'proven-policies')!
+    expect(proof.status).toBe('unknown')
+    expect(out.gate.advisory).toContain('proven-policies')
+    expect(proof.detail).toContain("the project's first policies")
+  })
+
+  it("holds the change to the default branch's policies when the caller names its commit (#2715)", async () => {
+    const MAIN = 'c'.repeat(40)
+    const asked: string[] = []
+    const run = createPrVerdictRunner({
+      cloneCommit: async (_url, sha, dest) => {
+        asked.push(sha)
+        if (sha === 'd'.repeat(40)) throw new Error('not our ref')
+        await write(dest, sha === MAIN ? { ...APP_ONLY, 'policy.json': OWNED_ROUTES } : sha === BASE ? APP_ONLY : WITH_DB)
+      },
+      prove: noLean,
+    })
+    const proof = async (over: Partial<PrVerdictRequest>) => {
+      asked.length = 0
+      const { gate } = await run(request(over), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
+      return { condition: gate.conditions.find((c) => c.name === 'proven-policies'), blocks: !(gate.advisory ?? []).includes('proven-policies'), clones: asked.length }
+    }
+    expect(await proof({ defaultBranchSha: MAIN })).toMatchObject({ condition: { detail: expect.stringContaining("also held to the default branch's policy route-owned") }, blocks: true, clones: 3 })
+    // Not found, and not fetched: said, and not blocking.
+    for (const sha of [null, 'd'.repeat(40)]) {
+      expect(await proof({ defaultBranchSha: sha })).toMatchObject({ condition: { status: 'unknown', detail: expect.stringContaining("the default branch's policies can't be read") }, blocks: false })
+    }
+    // Base is the default branch's commit, or the caller says nothing: no third clone.
+    expect(await proof({ defaultBranchSha: BASE })).toEqual({ condition: undefined, blocks: true, clones: 2 })
+    expect(await proof({})).toEqual({ condition: undefined, blocks: true, clones: 2 })
   })
 
   it('holds the head’s stated conditions, read at the clone’s root and never above it', async () => {

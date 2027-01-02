@@ -17,6 +17,9 @@ export const PrVerdictBodySchema = z
     baseSha: z.string().regex(SHA, 'must be a full 40-character lowercase commit SHA'),
     headSha: z.string().regex(SHA, 'must be a full 40-character lowercase commit SHA'),
     cloneUrl: z.string().url(),
+    // The default branch's commit, sent when the PR goes into another branch, so its policies hold the PR too
+    // (neat#2715). Null: the PR goes into another branch and the caller couldn't find the default one.
+    defaultBranchSha: z.string().regex(SHA, 'must be a full 40-character lowercase commit SHA').nullable().optional(),
     // Repo-relative paths the PR changes. Optional; capped by the daemon.
     changedFiles: z.array(z.string()).optional(),
     tone: z.enum(['loud', 'professional']).optional(),

@@ -297,7 +297,7 @@ async function leftOutBehind(outDir: string, rel: string, targets: ReadonlyMap<s
   return undefined
 }
 
-export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string, opts: { full?: boolean; maxBytes?: number } = {}): Promise<MaterializeReport> {
+export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string, opts: { full?: boolean; maxBytes?: number; only?: readonly string[] } = {}): Promise<MaterializeReport> {
   const report: MaterializeReport = { linksLeftOut: [], leftOut: new Map() }
   const maxBytes = opts.maxBytes ?? FULL_COPY_MAX_BYTES
   let total = 0
@@ -323,8 +323,9 @@ export async function materializeRef(repoRoot: string, ref: string, subdir: stri
       if (!entry || filepath === '.') return true
       // Only descend into the scan root's own subtree.
       if (prefix && !(filepath + '/').startsWith(prefix) && !prefix.startsWith(filepath + '/')) return null
-      if ((await entry.type()) !== 'blob') return true
+      if ((await entry.type()) !== 'blob') return !opts.only || prefix.startsWith(filepath + '/') ? true : null
       if (prefix && !filepath.startsWith(prefix)) return null
+      if (opts.only && !opts.only.includes(filepath.slice(prefix.length))) return null
       const content = await entry.content()
       if (!content) return null
       const rel = filepath.slice(prefix.length)

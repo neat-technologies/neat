@@ -66,11 +66,6 @@ export function withholdUnnamedSkips(providers: readonly GateConditionProvider[]
   }))
 }
 
-/** Whether the run may take a relaxation from base's files (`NEAT_GATE_SUITE_FROM`, recon-worker.md rule 5): unset or `base`. */
-export function gateSuiteFromBase(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.NEAT_GATE_SUITE_FROM === undefined || env.NEAT_GATE_SUITE_FROM === 'base'
-}
-
 /** Parse the file's text. Any parser error or warning, including an explicit tag, is malformed. */
 export function parseReconSuite(text: string): ReconSuiteRead {
   let raw: unknown

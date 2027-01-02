@@ -7,7 +7,6 @@ import git from 'isomorphic-git'
 import type { ReconSuitePreset } from '@neat.is/types'
 import type { GateConditionProvider } from '../src/gate-providers.js'
 import {
-  gateSuiteFromBase,
   parseReconSuite,
   readReconSuite,
   resolveReconSuite,
@@ -18,6 +17,7 @@ import {
   RECON_SUITE_PATH,
   type ReconSuiteRead,
 } from '../src/sandbox/recon-suite.js'
+import { gateSuiteFromBase } from '../src/sandbox/suite-from.js'
 import { DESTRUCTIVE_GET_WORDS, isDestructiveGet } from '../src/sandbox/destructive-get.js'
 import { routePlan } from '../src/sandbox/routes-provider.js'
 import { makeGraph } from '../src/graph.js'

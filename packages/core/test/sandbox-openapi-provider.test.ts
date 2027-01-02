@@ -148,6 +148,23 @@ describe('which rules opt a spec in', () => {
 })
 
 describe('the sandbox openapi check', () => {
+  it("judges both sides by the default branch's copy of a spec neither has (neat#2715)", async () => {
+    const main = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-openapi-main-'))
+    try {
+      for (const d of [headDir, baseDir]) await fs.rename(path.join(d, 'openapi.yaml'), path.join(main, 'openapi.yaml'))
+      const judge = (brokenOn: string[]) => {
+        const { exec } = fakeDocker((m, p, side) => (p === '/pets/7' && brokenOn.includes(side) ? { status: 200, body: { id: 7 } } : healthy(m, p)))
+        return sandboxOpenApiProvider({ policies: [rule('api', 'block')], exec, lent: { dir: main, files: ['openapi.yaml'] } }).run(ctx())
+      }
+      expect((await judge([])).status).toBe('pass')
+      expect((await judge(['head'])).status).toBe('fail')
+      // Already broken on base, so the change didn't break it.
+      expect((await judge(['head', 'base'])).status).toBe('pass')
+    } finally {
+      await fs.rm(main, { recursive: true, force: true })
+    }
+  })
+
   it('calls each safe operation with a request built from the spec, and passes when each answer meets its spec', async () => {
     const docker = fakeDocker(healthy)
     const r = await sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: docker.exec }).run(ctx())

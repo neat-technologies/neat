@@ -4,6 +4,7 @@ import type { GateUnknownReason, Policy } from '@neat.is/types'
 import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderResult, type ProviderStatus } from '../gate-providers.js'
 import { normalizePathTemplate } from '../identity/route.js'
 import { loadOpenApiSpec, normalizeSpecPath, type OpenApiOperation, type OpenApiSpec } from '../openapi.js'
+import type { LentSpecs } from '../formal/policy-sides.js'
 import { resolveOnViolation } from '../policy.js'
 import { OPENAPI_CHECKS } from '../spec-divergences.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppResponse, type BootFailure } from './app.js'
@@ -36,6 +37,8 @@ export interface SandboxOpenApiOptions {
   methods?: readonly string[]
   // Destructive-GET words added to core's list (base's suite `flows.deny`).
   denyWords?: readonly string[]
+  // Specs neither checkout has, read from the default branch's (formal-proofs.md section 1).
+  lent?: LentSpecs
 }
 
 /** An `openapi` rule that opts its spec in to the sandbox check, with the policy it belongs to. */
@@ -147,13 +150,13 @@ const byTemplate = (a: { template: string; method: string }, b: { template: stri
  * `unreadable`: base is judged from head's copy of a spec it doesn't have (sandbox-qa.md
  * section 5), as the gate's proof holds base to it.
  */
-async function loadSpecs(root: string, files: readonly string[]): Promise<{ specs: Map<string, OpenApiSpec>; unreadable: string[]; absent: string[]; skippedParts: number }> {
+async function loadSpecs(root: string, files: readonly string[], lent?: LentSpecs): Promise<{ specs: Map<string, OpenApiSpec>; unreadable: string[]; absent: string[]; skippedParts: number }> {
   const specs = new Map<string, OpenApiSpec>()
   const unreadable: string[] = []
   const absent: string[] = []
   let skippedParts = 0
   for (const file of files) {
-    const loaded = await loadOpenApiSpec(root, file, { shapes: true })
+    const loaded = await loadOpenApiSpec(lent?.files.includes(file) ? lent.dir : root, file, { shapes: true })
     if (loaded.spec) specs.set(file, loaded.spec)
     else if (await isAbsent(path.resolve(root, file))) absent.push(file)
     else unreadable.push(file)
@@ -212,7 +215,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
           ...(extra.note ? { coverage: { note: extra.note, covered: evidence.called, total: evidence.operations } } : {}),
         })
 
-        const head = await loadSpecs(ctx.headDir, files)
+        const head = await loadSpecs(ctx.headDir, files, options.lent)
         base.specErrors = head.skippedParts
         const missingOnHead = [...head.unreadable, ...head.absent].sort()
         if (missingOnHead.length > 0) {

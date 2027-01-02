@@ -582,6 +582,25 @@ describe('recon worker (recon-worker.md)', () => {
       expect(ReconDispatchSchema.parse({ ...dispatch(), suiteFrom: 'something-new' }).suiteFrom).toBe('something-new')
     })
 
+    it("fetches the default branch before its own commits when base may be another one, and never ends the run over it (neat#2715)", async () => {
+      const TIP = 'd'.repeat(40)
+      const run = async (over: Record<string, unknown>, headFetch = 0) => {
+        const seen: Array<{ cmd: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = []
+        const inner = gitAndGate({ stdout: JSON.stringify(record()) }, seen)
+        const exec: ExecFn = async (cmd, args, opts) => {
+          const r = await inner(cmd, args, opts)
+          if (args.includes('FETCH_HEAD') && args[0] === 'rev-parse') return { ...r, stdout: `${TIP}\n` }
+          return args.includes('fetch') && args.at(-1) === 'HEAD' ? { ...r, code: headFetch } : r
+        }
+        expect(await runReconWorker(dispatch(over as never), 't', { ...base, fetch: fakeCp().doFetch, exec })).toBe(0)
+        return { refs: seen.filter((s) => s.args.includes('fetch')).map((s) => s.args.at(-1)), given: seen.find((s) => s.args.includes('gate'))!.env!.NEAT_GATE_DEFAULT_BRANCH }
+      }
+      expect(await run({})).toEqual({ refs: [BASE], given: undefined })
+      expect(await run({ suiteFrom: 'none' })).toEqual({ refs: ['HEAD', BASE], given: TIP })
+      expect(await run({ baseCommit: undefined })).toEqual({ refs: ['HEAD', HEAD], given: TIP })
+      expect(await run({ suiteFrom: 'none' }, 128)).toEqual({ refs: ['HEAD', BASE], given: 'unread' })
+    })
+
     it('sends a progress callback on each change of stage, with counts only when both are sound', async () => {
       const cp = fakeCp()
       const lines = [
