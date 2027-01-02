@@ -30,13 +30,19 @@ export function countOtherEnvEdges(graph: NeatGraph, env: string, scope?: Readon
 
 const isUnlabelled = (e: GraphEdge): boolean => isRuntimeEdgeIn(e, ENV_UNKNOWN) && !isObservedStructure(e)
 
-/** `env`'s graph with the links that name no environment kept in: what an answer may have left out. */
+const wider = new WeakMap<NeatGraph, { mutation: number; env: string; view: NeatGraph }>()
+
+/** `env`'s graph with the links that name no environment kept in: what an answer may have left out. The last one is kept, as `envView`'s are. */
 export function withUnlabelled(graph: NeatGraph, env: string): NeatGraph {
+  const mutation = mutationCount(graph)
+  const hit = wider.get(graph)
+  if (hit && hit.mutation === mutation && hit.env === env) return hit.view
   const view = graph.copy() as NeatGraph
   const outside = outsideEnv(graph, env)
   graph.forEachEdge((key, attrs) => {
     if (outside(attrs as GraphEdge) && !isUnlabelled(attrs as GraphEdge)) view.dropEdge(key)
   })
+  wider.set(graph, { mutation, env, view })
   return view
 }
 
