@@ -334,7 +334,7 @@ async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions,
 
 /**
  * Open a side's declared pages, after its judged ones and in a browser run of their own (recon-ui.md
- * section 3). Head works the list out; base opens what head opened or broke on.
+ * section 3). Head works the list out; base is asked for what head opened, broke on or was refused.
  */
 async function openDeclared(app: BootedApp, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, judged: readonly PlannedPage[], head?: SideRun): Promise<SideRun['declared']> {
   const platform = pagePlatform(plan.platforms)

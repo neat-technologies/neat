@@ -1,5 +1,5 @@
 import { NodeType, UI_PAGE_CAP, isPageRoute, type GateCoverageNote, type RouteNode, type ServiceNode, type UiPlatform } from '@neat.is/types'
-import type { GateProviderResult } from '../gate-providers.js'
+import { emptyPass, type GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { templateMatchesPath } from '../ingest/route.js'
 import type { AppRequest, AppResponse } from './app.js'
@@ -193,9 +193,15 @@ export async function openPages(
   return out
 }
 
-/** What base is asked to open: the pages head opened or broke on, in head's order. */
+/** The outcomes that turn NEAT away: the page may be fine, and NEAT never saw it. */
+const REFUSED: readonly PageOutcome[] = ['sign-in', 'redirect', 'client-error']
+const refused = (o: PageOutcome | undefined): boolean => o !== undefined && REFUSED.includes(o)
+/** The outcomes of a page NEAT never asks for, or that isn't one: nothing to compare on either side. */
+const NEVER_A_PAGE: readonly PageOutcome[] = ['needs-value', 'denied', 'not-html']
+
+/** What base is asked for: the pages head opened, broke on, in head's order, then the ones it was refused, so they never take an opened page's place. */
 export function pagesForBase(pages: readonly DeclaredPage[], head: ReadonlyMap<string, PageOutcome>): DeclaredPage[] {
-  return pages.filter((p) => head.get(p.template) === 'opened' || head.get(p.template) === 'broke')
+  return [...pages.filter((p) => head.get(p.template) === 'opened' || head.get(p.template) === 'broke'), ...pages.filter((p) => refused(head.get(p.template)))]
 }
 
 /** How many declared pages may be opened beside the judged ones. */
@@ -213,7 +219,10 @@ const NAMES_SHOWN = 5
 const count = (n: number, one: string, many = one): string => `${n} ${n === 1 ? one : many}`
 
 function sentence(pages: readonly DeclaredPage[], head: ReadonlyMap<string, PageOutcome>, base: ReadonlyMap<string, PageOutcome> | null, max: number): { text: string; opened: number } {
-  const of = (o: PageOutcome): DeclaredPage[] => pages.filter((p) => (head.get(p.template) ?? 'unavailable') === o)
+  const turnedAway = pages.filter((p) => refused(head.get(p.template)))
+  const bothRefuse = turnedAway.filter((p) => refused(base?.get(p.template)))
+  const nowRefused = turnedAway.filter((p) => base?.get(p.template) === 'opened')
+  const of = (o: PageOutcome): DeclaredPage[] => pages.filter((p) => (head.get(p.template) ?? 'unavailable') === o && !bothRefuse.includes(p) && !nowRefused.includes(p))
   const broke = of('broke')
   const regressed = broke.filter((p) => base?.get(p.template) === 'opened')
   const both = broke.filter((p) => base?.get(p.template) === 'broke')
@@ -238,12 +247,16 @@ function sentence(pages: readonly DeclaredPage[], head: ReadonlyMap<string, Page
     ['no-time', 'out of time', 'out of time'],
     ['unavailable', "couldn't be tried", "couldn't be tried"],
   ]
-  const why = reasons.map(([o, one, many]) => ({ n: of(o).length, text: count(of(o).length, one, many) })).filter((r) => r.n > 0)
+  const kinds = reasons.map(([o, one, many]) => ({ n: bothRefuse.filter((p) => head.get(p.template) === o).length, one, many })).filter((k) => k.n > 0)
+  const unchecked =
+    bothRefuse.length === 0 ? [] : [{ n: bothRefuse.length, text: `${bothRefuse.length} could not be checked: both versions refuse ${bothRefuse.length === 1 ? 'this page' : 'these pages'} (${kinds.map((k) => (kinds.length === 1 ? (k.n === 1 ? k.one : k.many) : count(k.n, k.one, k.many))).join(', ')})` }]
+  const why = [...unchecked, ...reasons.map(([o, one, many]) => ({ n: of(o).length, text: count(of(o).length, one, many) })).filter((r) => r.n > 0)]
   // Fit the note: fewer names first, then the last reasons folded into one count. What broke always stays.
   for (let names = NAMES_SHOWN; names >= 0; names--) {
     const broken = [
       ...named(regressed, 'broke on head, opened on base (reported, not blocking)', names),
       ...named(alone, 'broke on head, not opened on base (reported, not blocking)', names),
+      ...named(nowRefused, 'refused on head, opened on base (reported, not blocking)', names),
       ...named(both, 'broke on base and head', Math.min(names, 1)),
     ]
     const kept = names === 0 ? why.length : 0
@@ -279,6 +292,12 @@ export function withDeclaredPages(
     total: judged + pages.length,
   }
   const detail = judged === 0 && ui.status === 'pass' ? full : `${ui.detail}; ${full}`
-  // A pass on an app with pages is never `empty`: they were asked for (no-regression-gate.md section 5).
+  // Every page either turned NEAT away on both sides or is one it never asks for: nothing was checked, so no tick.
+  const bothRefused = pages.filter((p) => refused(head.get(p.template)) && refused(base?.get(p.template)))
+  const nothingSeen = bothRefused.length > 0 && pages.every((p) => bothRefused.includes(p) || NEVER_A_PAGE.includes(head.get(p.template) ?? 'unavailable'))
+  if (judged === 0 && ui.status === 'pass' && nothingSeen) {
+    return emptyPass(ui.name, detail, { ...coverage, empty: 'nothing-to-check' }, { ...(ui.required === undefined ? {} : { required: ui.required }), ...(ui.evidence === undefined ? {} : { evidence: ui.evidence }) })
+  }
+  // Any other pass on an app with pages is never `empty`: they were asked for (no-regression-gate.md section 5).
   return ui.status === 'pass' ? { ...ui, detail, coverage, judged: true } : { ...ui, detail, coverage }
 }
