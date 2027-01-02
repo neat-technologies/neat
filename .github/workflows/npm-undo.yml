@@ -1,0 +1,96 @@
+# Undo a broken release on npm: move `latest` back and deprecate the broken
+# version (publish-system.md, Undo through CI; docs/runbook-publish.md; #2699).
+# Started by hand only. A dry run is the default and changes nothing.
+name: npm undo
+
+on:
+  workflow_dispatch:
+    inputs:
+      bad:
+        description: 'The broken version, e.g. 0.14.6'
+        required: true
+        type: string
+      good:
+        description: 'The version latest goes back to, e.g. 0.14.5'
+        required: true
+        type: string
+      dry_run:
+        description: 'Only check and print the commands (turn off for a real run)'
+        required: true
+        type: boolean
+        default: true
+      confirm_bad:
+        description: 'For a real run, type the broken version again'
+        required: false
+        type: string
+        default: ''
+      deprecate:
+        description: 'Deprecate the broken version too'
+        required: true
+        type: boolean
+        default: true
+      message:
+        description: 'Deprecation text (one line; a default names the good version)'
+        required: false
+        type: string
+        default: ''
+
+# One undo at a time.
+concurrency:
+  group: npm-undo
+  cancel-in-progress: false
+
+jobs:
+  # Checks the inputs, the environment's reviewer and its main-only rule, and
+  # npm's state, and prints the commands. It names no environment: GitHub would create a missing one
+  # with no protection.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Check and plan
+        env:
+          UNDO_BAD: ${{ inputs.bad }}
+          UNDO_GOOD: ${{ inputs.good }}
+          UNDO_CONFIRM_BAD: ${{ inputs.confirm_bad }}
+          UNDO_DRY_RUN: ${{ inputs.dry_run }}
+          UNDO_DEPRECATE: ${{ inputs.deprecate }}
+          UNDO_MESSAGE: ${{ inputs.message }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/npm-undo.mjs plan
+
+  # The real run: waits for one approver in the npm-undo environment, checks
+  # the dry run and npm again, then sends the commands.
+  undo:
+    needs: plan
+    if: ${{ inputs.dry_run == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-undo
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Move latest back and deprecate
+        env:
+          UNDO_BAD: ${{ inputs.bad }}
+          UNDO_GOOD: ${{ inputs.good }}
+          UNDO_CONFIRM_BAD: ${{ inputs.confirm_bad }}
+          UNDO_DRY_RUN: ${{ inputs.dry_run }}
+          UNDO_DEPRECATE: ${{ inputs.deprecate }}
+          UNDO_MESSAGE: ${{ inputs.message }}
+          # The environment's own token, never the repository's NPM_TOKEN: a secret of
+          # the environment reaches only a job it has approved, on a branch it accepts.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_UNDO_TOKEN }}
+        run: node scripts/npm-undo.mjs apply

@@ -73,6 +73,12 @@ export interface AskOptions {
 const DEFAULT_MAX_NODES = 3
 const MAX_FACTS_PER_SECTION = 6
 
+// A section that shows fewer than it has says so in its last fact, with the call that returns all of them, so a short
+// list never reads as the whole answer (#2679).
+function moreFact(total: number, shown: number, fullList: string): AskFact[] {
+  return total > shown ? [{ text: `...and ${total - shown} more (${shown} of ${total} shown). ${fullList}` }] : []
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Intent — a fixed English keyword vocabulary, checked in priority order. The
 // words are question shapes ("why", "depends", "weird"), never provider /
@@ -460,11 +466,15 @@ function buildRootCauseSection(
     if (result.traversalPath.length > 1) {
       facts.push({ text: `Traversal: ${result.traversalPath.join(' ← ')}` })
     }
-    if (result.fixRecommendation) {
-      facts.push({ text: `Recommended fix: ${result.fixRecommendation}` })
-    }
   }
-  return { heading: 'Root cause (navigation)', facts: facts.slice(0, MAX_FACTS_PER_SECTION) }
+  // The fix is what the agent acts on, so it is never the fact that gets cut: the rest give way to it, and a note
+  // after it says how many did and which call has them all.
+  const fix: AskFact[] = result?.fixRecommendation ? [{ text: `Recommended fix: ${result.fixRecommendation}` }] : []
+  const room = MAX_FACTS_PER_SECTION - fix.length
+  return {
+    heading: 'Root cause (navigation)',
+    facts: [...facts.slice(0, room), ...fix, ...moreFact(facts.length, Math.min(facts.length, room), `For the whole chain, call get_root_cause with errorNode "${node}".`)],
+  }
 }
 
 function buildDependenciesSection(graph: NeatGraph, node: string): AskSection | null {
@@ -478,6 +488,7 @@ function buildDependenciesSection(graph: NeatGraph, node: string): AskSection | 
       // edges, so the tag is on the fact, not asserted for the whole section.
       provenance: d.provenance,
     }))
+  facts.push(...moreFact(result.dependencies.length, facts.length, `For the full list, call \`query\` with op "dependencies", nodeId "${node}" and depth 2.`))
   return { heading: 'Dependencies', facts }
 }
 
@@ -500,6 +511,7 @@ function buildObservedSection(graph: NeatGraph, node: string): AskSection | null
       confidence: confidenceForEdge(e),
     })
   }
+  facts.push(...moreFact(result.dependencies.length, Math.min(result.dependencies.length, MAX_FACTS_PER_SECTION), `For the full list, call \`query\` with op "observed" and nodeId "${node}".`))
   if (facts.length === 0) {
     if (result.observed && result.inboundObservedCount > 0) {
       // Pure receiver: seen by OTel, but calls nothing downstream.
@@ -524,6 +536,7 @@ function buildBlastSection(graph: NeatGraph, node: string): AskSection | null {
       provenance: n.edgeProvenance,
       confidence: n.confidence,
     }))
+  facts.push(...moreFact(result.affectedNodes.length, facts.length, `For the full list, call \`query\` with op "dependents" and nodeId "${node}".`))
   return {
     heading: `Blast radius — ${result.totalAffected} dependent${result.totalAffected === 1 ? '' : 's'}`,
     facts,
@@ -545,11 +558,14 @@ function buildDatabaseCallersSection(graph: NeatGraph, node: string): AskSection
   return {
     heading: `Services calling ${node} — ${callers.length}`,
     facts: callers.length > 0
-      ? callers.slice(0, MAX_FACTS_PER_SECTION).map((item) => ({
-          text: `${item.nodeId} (distance ${item.distance})`,
-          provenance: item.edgeProvenance,
-          confidence: item.confidence,
-        }))
+      ? [
+          ...callers.slice(0, MAX_FACTS_PER_SECTION).map((item) => ({
+            text: `${item.nodeId} (distance ${item.distance})`,
+            provenance: item.edgeProvenance,
+            confidence: item.confidence,
+          })),
+          ...moreFact(callers.length, Math.min(callers.length, MAX_FACTS_PER_SECTION), `For every dependent, call \`query\` with op "dependents" and nodeId "${node}".`),
+        ]
       : [{ text: `No inbound service callers found for ${node}.` }],
   }
 }
@@ -563,6 +579,7 @@ function buildIncidentsSection(node: string, incidents: ErrorEvent[] | undefined
     // ErrorEvents are observation records — OBSERVED by definition.
     provenance: Provenance.OBSERVED,
   }))
+  facts.push(...moreFact(relevant.length, ordered.length, `For all of them, call get_incident_history with nodeId "${node}".`))
   return { heading: `Recent incidents (OBSERVED) — ${relevant.length} recorded`, facts }
 }
 
@@ -629,6 +646,7 @@ function buildDivergenceSection(
     // A divergence is composite by construction (EXTRACTED vs OBSERVED), so it
     // carries no single provenance — the fact leaves it unset.
   }))
+  facts.push(...moreFact(result.divergences.length, facts.length, `For the full list, call \`query\` with op "divergences" and node "${node}".`))
   return {
     heading: `Divergences (EXTRACTED vs OBSERVED) — ${result.totalAffected}`,
     facts,
@@ -671,6 +689,7 @@ function buildGlobalDivergenceSection(
     confidence: d.confidence,
     // Composite by construction (EXTRACTED vs OBSERVED), so no single provenance.
   }))
+  facts.push(...moreFact(visible.length, facts.length, 'For the full list, call `query` with op "divergences".'))
   if (pending && facts.length < MAX_FACTS_PER_SECTION) facts.push({ text: pending })
   return {
     heading: `Divergences (EXTRACTED vs OBSERVED) — ${visible.length}`,
@@ -696,11 +715,14 @@ function buildGlobalIncidentsSection(graph: NeatGraph, incidents: ErrorEvent[] |
     text: `${r.node} — ${r.count} incident${r.count === 1 ? '' : 's'} (${r.windowCount} in the last ${mins} min, ${r.onset}), latest ${r.latest}: ${r.message}`,
     provenance: Provenance.OBSERVED,
   }))
+  const shown = facts.length
   if (facts.length === 0) {
     facts.push({
       text: `None of the recorded incidents is on a node failing in its own right: every one is an error a traffic source received.`,
     })
   }
+  // A traffic source is named before any note: it keeps an agent from blaming the load generator, which a count
+  // of the rest never does. The note rides after, outside the limit.
   for (const t of lead.trafficSources) {
     if (facts.length >= MAX_FACTS_PER_SECTION + 1) break
     facts.push({
@@ -708,6 +730,7 @@ function buildGlobalIncidentsSection(graph: NeatGraph, incidents: ErrorEvent[] |
       provenance: Provenance.OBSERVED,
     })
   }
+  facts.push(...moreFact(lead.ranked.length, shown, "For another node's incidents, call get_incident_history with its id."))
   return {
     heading: `Incidents across the system — ${incidents.length} recorded`,
     facts,
@@ -762,7 +785,7 @@ function buildOverviewSections(
     .slice(0, MAX_FACTS_PER_SECTION)
   if (depCounts.length > 0) {
     sections.push({
-      heading: 'Busiest services (by direct dependencies)',
+      heading: `Busiest services (by direct dependencies), top ${depCounts.length}`,
       facts: depCounts.map((r) => ({
         text: `${r.s} — ${r.n} direct dependenc${r.n === 1 ? 'y' : 'ies'}`,
       })),
@@ -781,10 +804,13 @@ function buildOverviewSections(
       .slice(0, MAX_FACTS_PER_SECTION)
     sections.push({
       heading: `Nodes with incidents — ${incidents.length} recorded`,
-      facts: top.map(([k, n]) => ({
-        text: `${k} — ${n} incident${n === 1 ? '' : 's'}`,
-        provenance: Provenance.OBSERVED,
-      })),
+      facts: [
+        ...top.map(([k, n]) => ({
+          text: `${k} — ${n} incident${n === 1 ? '' : 's'}`,
+          provenance: Provenance.OBSERVED,
+        })),
+        ...moreFact(incCount.size, top.length, "For a node's incidents, call get_incident_history with its id."),
+      ],
     })
   }
 

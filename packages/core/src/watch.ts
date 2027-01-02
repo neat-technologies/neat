@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { daemonLocalToken } from './local-token.js'
 import { projectIdentityAtRoot } from './project-resolve.js'
 import path from 'node:path'
 import chokidar, { type FSWatcher } from 'chokidar'
@@ -167,6 +168,8 @@ export function classifyChange(relPath: string, specFiles?: ReadonlySet<string>)
   // policy-source state, not the graph, but the phases that already read the file
   // (configs records a YAML file's existence) still run, below, with openapi added.
   if (posix === 'policy.json') return new Set(['policies'])
+  // neat.json holds the policies when it's there (ADR-333), and the Recon settings, which no extractor reads.
+  if (posix === 'neat.json') return new Set(['policies'])
 
   if (
     base === 'package.json' ||
@@ -353,7 +356,7 @@ async function runPhases(
     }
   }
   if (phases.has('calls')) {
-    const r = await addCallEdges(graph, services)
+    const r = await addCallEdges(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
   }
@@ -671,7 +674,7 @@ export async function startWatch(
     searchIndex,
   })
 
-  const api = await buildApi({ projects: registry })
+  const api = await buildApi({ projects: registry, localToken: daemonLocalToken(readAuthEnv()) })
   const restAddress = await api.listen({ port, host })
   console.log(`neat-core listening on http://${host}:${port}`)
   console.log(`  scan path:     ${opts.scanPath} (watching for changes)`)
@@ -695,7 +698,13 @@ export async function startWatch(
     onPolicyTrigger: onPolicySpan,
   })
   const onErrorSpanSync = makeErrorSpanWriter(opts.errorsPath, graph, opts.scanPath, projectName)
-  const otelHttp = await buildOtelReceiver({ onSpan, onErrorSpanSync })
+  // The ingest token, on the daemon's terms (ADR-073 §4). With no token set there is no check, as before.
+  const ingestAuth = {
+    authToken: auth.otelToken,
+    previousAuthToken: auth.otelTokenPrevious,
+    trustProxy: auth.trustProxy,
+  }
+  const otelHttp = await buildOtelReceiver({ onSpan, onErrorSpanSync, ...ingestAuth })
   // A held OTLP port steps to the next free one rather than crashing the watch
   // process (daemon.md §Binding). The real bound port is what daemon.json
   // records below, so the instrumented app's otel-init resolves the right one.
@@ -752,7 +761,7 @@ export async function startWatch(
       project: projectName,
       onPolicyTrigger: onPolicySpan,
     })
-    const r = await startOtelGrpcReceiver({ onSpan: onSpanGrpc, host, port: grpcPort })
+    const r = await startOtelGrpcReceiver({ onSpan: onSpanGrpc, host, port: grpcPort, ...ingestAuth })
     console.log(`neat-core OTLP/gRPC receiver on ${r.address}`)
     grpcReceiver = r
   }
@@ -911,8 +920,9 @@ export async function startWatch(
     await api.close()
     await otelHttp.close()
     if (grpcReceiver) await grpcReceiver.stop()
-    // Incidents still held for retry can't outlive the process: log them as lost (#1678).
-    incidentRetry.shutdown()
+    // Incidents still held for retry can't outlive the process: try them once more, then log
+    // what is left as lost (#1678, #2677).
+    await incidentRetry.shutdown()
     // Reconcile the self-description on shutdown (project-daemon §2) so a
     // stopped watch never leaves a `running` record pointing an app at a
     // receiver nothing is listening on.

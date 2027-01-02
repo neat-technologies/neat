@@ -55,7 +55,9 @@ const SECRET_KEY_RE =
 // between the first `:` after the authority's userinfo and the `@` is the secret;
 // the scheme/host/path around it are safe context worth keeping. Global so every
 // occurrence in a value is masked.
-const CREDENTIAL_URL_RE = /(:\/\/(?<=[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\s:/@]+:)([^\s/@]+)(@)/g
+// The password runs to the last `@` before the word ends or the next `://`: a password
+// may hold a raw `@` or `/`.
+const CREDENTIAL_URL_RE = /(:\/\/(?<=[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\s:/@]*:)((?:[^\s"'<>:]|:(?!\/\/))*)(@)/g
 
 /** Does this env var / flag name mark its value as a secret? */
 export function isSecretKey(name: string): boolean {
@@ -78,7 +80,10 @@ const PRIVATE_KEY_TAIL_RE = /^(?<!^[A-Za-z0-9+/=]{32,}\r?\n)(?:^[A-Za-z0-9+/=]{3
 // Any URL userinfo: `scheme://user:pass@` keeps the user and masks the password;
 // `scheme://:pass@` (Redis) and `scheme://<key>@` (a Sentry-style DSN, where the
 // userinfo IS the credential) are masked whole.
-const URL_USERINFO_RE = /(:\/\/(?<=[a-zA-Z][a-zA-Z0-9+.-]*:\/\/))([^\s/@]*)@/g
+// A userinfo with a `:` runs to the last `@` in the word, since its password may hold a
+// raw `@` or `/`. One with no `:` stops at the first `/`, so a path like `/@scope/pkg`
+// is left alone.
+const URL_USERINFO_RE = /(:\/\/(?<=[a-zA-Z][a-zA-Z0-9+.-]*:\/\/))((?:[^\s:/@"'<>]*:(?:[^\s"'<>:]|:(?!\/\/))*)|[^\s/"'<>]*)@/g
 // A secret-named key followed by a value: `Password=x;` (ADO.NET), `password=x`
 // (libpq / a query string), `DB_PASSWORD=x` (an env dump in a log), `"token": "x"`
 // (JSON), `api_key: x` (YAML). The key stems are word-bounded so a log line like

@@ -1,4 +1,5 @@
 import { storeRuntimeIncident } from '../incident-retry.js'
+import { withoutBuildOutputCodeAttrs } from '../build-output.js'
 import type {
   ErrorEvent,
   ServiceNode,
@@ -22,6 +23,9 @@ import {
 import {
   type CallSite,
   callSiteFromSpan,
+  callSiteIsBuildOutput,
+  isBuildOutputPath,
+  routeFallbackCallSite,
   landObservedSymbol,
   reconcileObservedRelPath,
   relPathForRuntimeFile,
@@ -282,7 +286,8 @@ export function stacktraceCallSite(
   const frame = deepestApplicationFrame(span.exception?.stacktrace)
   if (!frame) return null
   const relPath = relPathForRuntimeFile(frame.file, serviceNode, scanPath)
-  if (!relPath) return null
+  // A frame in a build chunk names no source file (neat#2674).
+  if (!relPath || isBuildOutputPath(relPath)) return null
   return { relPath, line: frame.line, ...(frame.fn ? { fn: frame.fn } : {}) }
 }
 
@@ -330,6 +335,15 @@ export function incidentLocus(
     const landed = landIncidentCallSite(span, callSite, true, graph)
     if (landed) return landed
   } else {
+    // The failure surfaced in a build chunk: the route's source file, when the trace names one (neat#2674); else the
+    // stack trace, whose frames may name the real source file.
+    if (graph && callSiteIsBuildOutput(span, serviceNode, scanPath)) {
+      const route = routeFallbackCallSite(graph, span)
+      if (route) {
+        const landed = landIncidentCallSite(span, route, false, graph)
+        if (landed) return landed
+      }
+    }
     const recovered = stacktraceCallSite(span, serviceNode, scanPath)
     if (recovered) {
       const landed = landIncidentCallSite(span, recovered, false, graph)
@@ -407,7 +421,8 @@ function spanIncident(
   httpStatus?: number,
 ): ErrorEvent {
   const locus = incidentLocus(span, graph, scanPath)
-  const attrs = withRecoveredCodeAttrs(sanitizeAttributes(span.attributes), locus)
+  // A chunk's call site is never kept as the place to look (neat#2674).
+  const attrs = withRecoveredCodeAttrs(withoutBuildOutputCodeAttrs(sanitizeAttributes(span.attributes)), locus)
   return {
     id: `${span.traceId}:${span.spanId}`,
     timestamp: ts,

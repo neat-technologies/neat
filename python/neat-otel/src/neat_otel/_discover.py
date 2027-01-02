@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from typing import Iterable, MutableMapping, Optional
 from urllib.parse import quote
@@ -161,6 +162,29 @@ def _cli_settings(argv: Iterable[str]) -> dict:
     return out
 
 
+def platform_environment(env: MutableMapping[str, str]) -> Optional[str]:
+    """The environment the hosting platform reports, only when the app is proven
+    to run there (sdk-install.md, The environment from the platform, #2657).
+
+    Both platforms' CLIs load these variables on a laptop, so each needs a
+    variable only a running deployment has. None when there is no platform, no
+    proof or no name: never production by default."""
+
+    def is_set(key: str) -> bool:
+        return bool((env.get(key) or "").strip())
+
+    name: Optional[str] = None
+    if is_set("VERCEL_DEPLOYMENT_ID") and is_set("VERCEL_REGION"):
+        name = env.get("VERCEL_TARGET_ENV") if is_set("VERCEL_TARGET_ENV") else env.get("VERCEL_ENV")
+    elif is_set("RAILWAY_DEPLOYMENT_ID") or is_set("RAILWAY_REPLICA_ID"):
+        name = env.get("RAILWAY_ENVIRONMENT_NAME")
+    name = (name or "").strip()
+    return name or None
+
+
+_ENV_LABEL = re.compile(r"(?:^|,)\s*deployment\.environment(?:\.name)?\s*=")
+
+
 def apply_neat_env(
     env: Optional[MutableMapping[str, str]] = None,
     cwd: Optional[str] = None,
@@ -196,6 +220,14 @@ def apply_neat_env(
             name = service_name_from_map(cwd)
             if name:
                 env[_K_SERVICE_NAME] = name
+        # The platform's environment, when it is proven to run there (#2657). A
+        # label the customer set, in the environment or on the command line, wins.
+        attrs = given.get(_K_RESOURCE_ATTRIBUTES) or ""
+        if not _ENV_LABEL.search(attrs):
+            platform = platform_environment(env)
+            if platform:
+                pair = "deployment.environment.name=" + quote(platform, safe="")
+                env[_K_RESOURCE_ATTRIBUTES] = (attrs.rstrip().rstrip(",") + "," + pair) if attrs.strip() else pair
 
         if given.get(_K_TRACES_ENDPOINT) or given.get(_K_ENDPOINT):
             return

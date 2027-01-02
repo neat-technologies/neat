@@ -184,7 +184,7 @@ On main, no refresh job exists in `.github/workflows/` or `scripts/`; the packag
 
 ## ADR-081 — `/neat extend` agent skill for long-tail instrumentation
 
-**Status:** Accepted. Lands in v0.5.0. The standalone CLI fallback and the `NEAT_LLM_API_KEY` path are superseded by ADR-086.
+**Status:** Accepted. Amended 2026-12-30: the operative tools apply only what the instrumentation registry lists (package, version and registration from the registry), install that one package with install scripts off, and refuse a registry miss; a miss is no longer applied through NEAT's tools (`extend-skill.md`). Lands in v0.5.0. The standalone CLI fallback and the `NEAT_LLM_API_KEY` path are superseded by ADR-086.
 **Contract:** `docs/contracts/extend-skill.md`.
 
 ### Context
@@ -335,7 +335,7 @@ NEAT's engineering attention concentrates on the OTel substrate. Specifically:
 
 ## ADR-086 — Agent-driven extension: NEAT exposes surgical tools, the agent reasons
 
-**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. §1 (NEAT holds no LLM key) is superseded by ADR-332. The dashboard named in §5 was removed with the local web UI (ADR-289).
+**Status:** Accepted. Amended 2026-12-30: the operative tools apply only what the instrumentation registry lists (package, version and registration from the registry), install that one package with install scripts off, and refuse a registry miss; a miss is no longer applied through NEAT's tools (`extend-skill.md`). Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. §1 (NEAT holds no LLM key) is superseded by ADR-332. The dashboard named in §5 was removed with the local web UI (ADR-289).
 **Contracts:** `docs/contracts/extend-skill.md`, `docs/contracts/llm-policy.md`, `docs/contracts/package-split.md`.
 
 ### Context
@@ -8488,6 +8488,9 @@ A repo tunes NEAT through up to six files today: `.neat/qa.json`, `.neat/recon.y
    - Because it's said on every run, it isn't a quiet fallback.
    - **Amended (orchestrator, 2026-12-30, for Deniz; neat#2648):** a pull request that turns the default branch's valid `neat.json` into a broken one reads `unknown` (a required `neat-json` condition, which no `warn` can lower), with a plain line saying the file can't be read and which part, until it's fixed or the stored backup exists. Without this, one merge would switch every setting off, since later runs fall back to the old files or NEAT's defaults. A repository adding its first `neat.json`, broken, keeps the rule above: the notice, and no block.
    - **What a run says about a broken file** names only the top-level part and the kind of problem (`neat.json: steps: invalid_type`), never a deeper key, since those can be the repo's own (`app.env`, `headers`), and never a value. A file over 4 MB is reported as broken and never parsed.
+   - **Amended (2027-01-02, review of neat#2656):**
+     - The gate never judges a pull request on `policy.json` when `neat.json` is broken. `proven-policies` is `unknown`, and blocks when the default branch had policies. The old file can hold older rules than `neat.json` did.
+     - An unknown top-level key is left out and named, and the rest of the file counts. Before, it broke the whole file, so one setting from a newer NEAT switched an older one's rules off. Keys inside a part stay strict, and a key that looks like `policies`, by its name or by what it holds, still breaks the file. So does a top-level key written twice.
 6. **NEAT moves a repo over.**
    - Both are read for at least two releases: `neat.json` if present, otherwise the old files as today.
    - With both present, `neat.json` wins and every run names the old files as no longer read.
@@ -8543,3 +8546,74 @@ Measured on Next 16.5.3 (Turbopack, App Router, strict TypeScript), `next build`
 - Middleware and edge routes stay untraced; the Node SDK doesn't run in the edge runtime.
 - Vercel is not claimed until measured on a real deployment, since a function can freeze before the batch exporter flushes.
 - `next.config` joins the files the installer may edit.
+
+## ADR-346: No release unless NEAT judges a practice app right
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-30: no release unless it passes a good change and catches a deliberately broken one, on practice apps from 2 January 2027, as an automatic gate and not a manual step; security fixes may go first, with the checks right after. Refs #2662.
+
+### Contracts
+
+`publish-system.md`, "Practice gate".
+
+### Context
+
+Nothing checked NEAT's judgement before npm had the packages. `docker-tests.yml` runs the sandbox's tests from source and holds no release, `e2e/release` installs the packed build and never runs the sandbox, and `publish.yml`'s smoke test runs after the publish. An npm version can't be replaced.
+
+Measured on GitHub's runners, with NEAT packed from the branch and the practice app `toolshed` (Next.js and Postgres in a pnpm monorepo):
+
+- The good change answers 201 and writes its row. The broken one, which writes a column the table doesn't have, type checks, builds, passes the app's tests, and answers 500 with no row. Both were settled by running the app and asking Postgres, without NEAT.
+- NEAT passed the good change and failed the broken one on the right case, twice ([run 53200224276](https://github.com/NEAT-Technologies/neat/actions/runs/53200224276), [run 53202700577](https://github.com/NEAT-Technologies/neat/actions/runs/53202700577)). The second took 7m14s from its first job to its last.
+- With the app's `cases` taken out of `neat.json`, NEAT passed the broken change ([run 53201934786](https://github.com/NEAT-Technologies/neat/actions/runs/53201934786)). Only `cases` gets a database.
+- In that same run, a copy of the publish jobs with an echo where they publish: after a red gate the publish job was skipped, and with the gate skipped for security the publish, image and Release jobs all ran. `publish.yml` itself has not run with this wiring.
+
+### Decision
+
+1. **`publish.yml` runs the gate on the commit it is releasing,** and its `publish` job needs it. It looks up no earlier run.
+2. **Only PASS lets a release out.** NEAT being wrong is FAIL. No verdict, or a required check that is `unknown`, is NOT PROVEN. The broken change has to be caught by the right check, for the right reason, with nothing else failing.
+3. **What a change does is settled without NEAT,** on every run.
+4. **A security release goes first only by one fixed line in its annotated tag,** `Skip-practice-gate: security release`. A tag is public at once, so there is no room for a reason. The gate runs right after.
+5. **`scripts/publish.sh` holds to the same gate.** `@nightly` doesn't yet.
+6. **The gate doesn't require NEAT to catch the break in a repository with no cases until NEAT can.** The README says so. Once it can, the gate asks for that too.
+
+### Consequences
+
+- A release waits for the gate, and a registry or runner failure during it holds the release until it's run again.
+- A green gate says NEAT judged this app right, with its cases declared. It doesn't say so for every app.
+- The sandbox installs a fixed `@neat.is/otel-node` from npm, so the candidate's own copy isn't tested inside the app here.
+- A second app, a Node API with a queue and an Expo web client, covers a break that raises no error.
+
+## ADR-347: The app that routes and ui start gets the seeded database, and a pass says first what nothing tested
+
+### Status
+
+Accepted. Given to the build by the orchestrator, for Deniz, on 2027-01-01, with no separate switch. Amends ADR-313's section 10 rule that the seeded database is for `cases` only. Refs #2671, #2662.
+
+### Contracts
+
+`sandbox-qa.md` sections 5 and 10, `no-regression-gate.md` section 5, `recon-suite.md`.
+
+### Context
+
+The practice app of ADR-346 with its cases taken out passes a change that breaks every new loan ([run 53201934786](https://github.com/NEAT-Technologies/neat/actions/runs/53201934786)). `routes` and `ui` started the app with no database, so the page that reads it broke on base and head alike and said nothing about the change. The write was never called, and the result didn't say so.
+
+Measured in real Docker on an Express and Postgres app with no cases ([run 53207579443](https://github.com/NEAT-Technologies/neat/actions/runs/53207579443)):
+
+| Change | Result |
+|---|---|
+| an honest one | `routes` passes and the page opens |
+| a page reads a column the table doesn't have | `routes` fails |
+| a write names a column the table doesn't have | `routes` passes, and names the write as not tested |
+
+### Decision
+
+1. **`routes` and `ui` start their app beside the run's seeded Postgres** when base asks for one (`testData.database: seeded`). Each side gets its own, and a second start gets a fresh one. Asking for the database is the switch. A database that can't be given is `unknown`, never an app without one.
+2. **NEAT makes up no request body.** A write is tested only by a request the repository declares. One it refuses with a 4xx when called with no body wasn't tested.
+3. **A pass says first what nothing tested.** It travels as `coverage.untested`, and every surface says it ahead of the pass.
+
+### Consequences
+
+- A repository that already asks for a seeded database gets this with the release that carries it.
+- A change that writes to a missing column still passes when no case sends that write. It now says so in its first line. Catching it from the code is open in #2671, and how often that would be wrong on real apps isn't measured.
+- NEAT runs no migration for these two checks, and doesn't use a compose file's own Postgres in them.
