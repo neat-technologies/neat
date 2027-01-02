@@ -125,6 +125,12 @@ describe('a table declared in a package the service imports', () => {
     const id = observedEdgeId('service:shop', ORDERS, 'CALLS', 'production')
     graph.addEdgeWithKey(id, 'service:shop', ORDERS, { ...old, id, env: 'production', provenance: 'OBSERVED' } as GraphEdge)
     expect(onOrders(graph)).toEqual([])
+    // One that was already calling for longer than a rollout says nothing about them.
+    const since = (ms: number) => graph.setEdgeAttribute(id, 'firstObserved', new Date(Date.parse(old.lastObserved!) - ms).toISOString())
+    since(61 * 60_000)
+    expect(onOrders(graph)).toEqual(['missing-observed file:@acme/db:src/orders.ts'])
+    since(60 * 60_000)
+    expect(onOrders(graph)).toEqual([])
     graph.setEdgeAttribute(id, 'provenance', 'STALE')
     expect(onOrders(graph)).toEqual(['missing-observed file:@acme/db:src/orders.ts'])
   })

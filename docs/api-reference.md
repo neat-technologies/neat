@@ -244,9 +244,9 @@ Embedding-based semantic search over node names + descriptions. Per ADR-025, use
 
 ### `GET /incidents` ✅
 
-Most recent error events from OTel exception spans.
+Most recent error events from OTel exception spans, newest first. `total` counts every one that matched, and `omitted` is present when older ones were left out.
 
-**Query:** `limit` (optional, default 50, max 200).
+**Query:** `limit` (optional, default 50, max 200), `since` (optional, ISO8601).
 
 **Response:**
 ```ts

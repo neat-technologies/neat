@@ -14,14 +14,16 @@
 // capture daemon and NEAT_DEFAULT_PROJECT pinned to the capture project, runs
 // the initialize handshake, and drives four tools against known capture nodes:
 //
-//   get_observed_dependencies — the load-bearing one: the same file-first
+// The three graph reads go through `query` with their op, the listed tool that answers them.
+//
+//   query op observed — the load-bearing one: the same file-first
 //     OBSERVED facts assertions.ts checks over REST, now surfaced through the
 //     tool an agent calls (file-grained edges, OBSERVED provenance footer).
-//   get_dependencies          — returns the service's non-empty STATIC
+//   query op dependencies — returns the service's non-empty STATIC
 //     dependency set. OBSERVED-only targets belong to the tool above.
 //   get_root_cause            — round-trips to the LIVE core (never the
 //     "can't reach neat-core" error the dead-port unit smoke asserts).
-//   get_divergences           — round-trips and returns a real divergence
+//   query op divergences — round-trips and returns a real divergence
 //     verdict from the fused graph.
 //
 // OBSERVED edges land async, so a discovery phase polls the graph (same budget
@@ -150,7 +152,8 @@ async function assertObservedDeps(client: Client, facts: CaptureFacts): Promise<
   const deadline = Date.now() + TIMEOUT_MS
   let last = ''
   while (Date.now() < deadline) {
-    const { isError, text } = await callTool(client, 'get_observed_dependencies', {
+    const { isError, text } = await callTool(client, 'query', {
+      op: 'observed',
       nodeId: SERVICE_ID,
     })
     last = text
@@ -182,7 +185,8 @@ async function assertObservedDeps(client: Client, facts: CaptureFacts): Promise<
 // the OBSERVED-only targets discovered above: those are intentionally exposed
 // by get_observed_dependencies instead.
 async function assertDependencies(client: Client): Promise<void> {
-  const { isError, text } = await callTool(client, 'get_dependencies', {
+  const { isError, text } = await callTool(client, 'query', {
+    op: 'dependencies',
     nodeId: SERVICE_ID,
     depth: 3,
   })
@@ -218,7 +222,7 @@ async function assertRootCause(client: Client): Promise<void> {
 // fused graph (either "Found N divergences…" or the clean "No divergences
 // found…"), never the unreachable-core error.
 async function assertDivergences(client: Client): Promise<void> {
-  const { text } = await callTool(client, 'get_divergences', {})
+  const { text } = await callTool(client, 'query', { op: 'divergences' })
   if (text.includes('Error talking to neat-core')) {
     fail(`get_divergences could not reach the live core:\n${text}`)
   }
@@ -264,12 +268,8 @@ async function main(): Promise<void> {
     // Handshake sanity — the four tools we drive must be on the surface.
     const { tools } = await client.listTools()
     const names = new Set(tools.map((t) => t.name))
-    for (const need of [
-      'get_dependencies',
-      'get_observed_dependencies',
-      'get_root_cause',
-      'get_divergences',
-    ]) {
+    // Three of the four reads are `query` ops (mcp-tools.md, the one query tool).
+    for (const need of ['query', 'get_root_cause']) {
       if (!names.has(need)) {
         fail(`MCP server did not register ${need} (surface: ${[...names].sort().join(', ')})`)
       }

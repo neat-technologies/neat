@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs'
+import { withoutBuildOutputFiles, withoutBuildOutputLocus } from './build-output.js'
 import path from 'node:path'
 import type {
   ErrorEvent,
@@ -65,6 +66,8 @@ import {
 } from './ingest/span.js'
 import {
   callSiteFromSpan,
+  callSiteIsBuildOutput,
+  routeFallbackCallSite,
   ensureObservedFileNode,
   reconcileObservedRelPath,
 } from './ingest/call-site.js'
@@ -395,7 +398,11 @@ export async function handleSpan(ctx: IngestContext, span: ParsedSpan): Promise<
   // they only land when an edge actually does — and never for the inbound
   // (SERVER) parent-fallback side, which carries no call site.
   const sourceServiceNode = ctx.graph.getNodeAttributes(sourceId) as ServiceNode
-  const callSite = callSiteFromSpan(span, sourceServiceNode, ctx.scanPath)
+  // A call site in a build chunk names no source file: the route's source file stands in, marked approximate, when
+  // the trace names a route the graph has; otherwise the call stays at service level (neat#2674).
+  const callSite =
+    callSiteFromSpan(span, sourceServiceNode, ctx.scanPath) ??
+    (callSiteIsBuildOutput(span, sourceServiceNode, ctx.scanPath) ? routeFallbackCallSite(ctx.graph, span) : null)
 
   // Stash this span in the parent-span cache so any later child whose address
   // resolution misses can still resolve the cross-service edge via parentSpanId.
@@ -410,10 +417,11 @@ export async function handleSpan(ctx: IngestContext, span: ParsedSpan): Promise<
   // the edge's origin node is (reconcileObservedRelPath), so evidence.file names
   // the fused EXTRACTED path the edge lands on rather than the raw deployed
   // absolute path — otherwise the edge node and its own evidence disagree.
-  const callSiteEvidence: { file: string; line?: number } | undefined = callSite
+  const callSiteEvidence: { file: string; line?: number; approximate?: true; reason?: string } | undefined = callSite
     ? {
         file: reconcileObservedRelPath(ctx.graph, span.service, callSite.relPath),
         ...(callSite.line !== undefined ? { line: callSite.line } : {}),
+        ...(callSite.approximate ? { approximate: true as const, reason: 'build-chunk' } : {}),
       }
     : undefined
 
@@ -831,7 +839,7 @@ export async function readErrorEvents(
   const events = raw
     .split('\n')
     .filter((line) => line.length > 0)
-    .map((line) => scrubIncidentEvent(JSON.parse(line) as ErrorEvent))
+    .map((line) => withoutBuildOutputLocus(scrubIncidentEvent(JSON.parse(line) as ErrorEvent)))
   const deduped = dedupeIncidents(events)
   const cap =
     opts?.limit !== undefined && opts.limit > 0
@@ -859,7 +867,7 @@ export async function readErrorEventById(errorsPath: string, id: string): Promis
     const line = lines[i]
     if (!line) continue
     const event = JSON.parse(line) as ErrorEvent
-    if (event.id === id) return scrubIncidentEvent(event)
+    if (event.id === id) return withoutBuildOutputLocus(scrubIncidentEvent(event))
   }
   return undefined
 }
@@ -1035,6 +1043,9 @@ export function mergeSnapshot(
   snapshot: PersistedGraph,
 ): MergeSnapshotResult {
   invalidateSourceBaseline(graph)
+  // A snapshot from an older client can still carry build chunks as file nodes (neat#2674).
+  const cleaned = withoutBuildOutputFiles((snapshot as { graph?: unknown }).graph)
+  if (cleaned.dropped > 0) snapshot = { ...snapshot, graph: cleaned.graph } as PersistedGraph
   const { validNodes, validEdges } = validSnapshotEntries(snapshot)
 
   let nodesAdded = 0

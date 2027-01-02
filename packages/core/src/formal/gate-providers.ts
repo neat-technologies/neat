@@ -1,12 +1,13 @@
 import fsSync, { promises as fs } from 'node:fs'
+import { brokenNeatJson, neatJsonHoldsPolicies, PoliciesUnreadableError } from '../policy-text.js'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { Policy, PolicyViolation } from '@neat.is/types'
-import { emptyPass, providerStatus, type GateConditionProvider, type GateProviderBody } from '../gate-providers.js'
+import { emptyPass, providerStatus, withNote, type GateConditionProvider, type GateProviderBody, type GateProviderResult } from '../gate-providers.js'
 import { leavesRepository, notReadText } from '../copy-links.js'
 import type { NeatGraph } from '../graph.js'
 import { normalizeSpecPath } from '../openapi.js'
-import { evaluateAllPolicies, loadPolicySources, loadPolicySpecs, type PolicySources } from '../policy.js'
+import { evaluateAllPolicies, loadPolicyFile, loadPolicySources, loadPolicySpecs, type PolicySources } from '../policy.js'
 import type { GateSpecs, SandboxHolds } from './openapi-encode.js'
 import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedConditions, type ProofResult, type ProveOptions, type StatedCondition } from './proofs.js'
 
@@ -41,8 +42,10 @@ export interface HeadConditions {
 }
 
 export interface FormalProviderOptions {
-  /** The head checkout. `proven-policies` is registered only when it has a policy.json. */
+  /** The head checkout. `proven-policies` is registered when it has policies, or a broken neat.json. */
   headDir: string
+  /** The base checkout, read only to tell whether it had policies when head's can't be read. Unset counts as it did. */
+  baseDir?: string
   /**
    * Where the head's stated conditions are. Undefined means the `.neat/conditions.json` at
    * the root of the git working tree holding `headDir` (or `headDir` itself outside git);
@@ -121,32 +124,63 @@ export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHo
     section: 'proofs',
     async run(ctx) {
       if (await leavesRepository(ctx.headDir, path.join(ctx.headDir, 'policy.json'))) return { name: 'proven-policies', status: 'unknown', reason: 'sandbox-unavailable', detail: notReadText('policy.json') }
+      // A broken neat.json is the repo's to fix. The policy.json beside it is not judged instead: it can hold older rules
+      // than neat.json did, and a pass on those would say the wrong thing (#2656).
+      const broken = await brokenNeatJson(ctx.headDir)
+      if (broken !== undefined) return policiesNotRead(broken)
       const sources = await loadPolicySources(path.join(ctx.headDir, 'policy.json'))
-      const policies = sources.policies
-      const specs = policies.some((p) => p.rule.type === 'openapi') ? await readGateSpecs(ctx.baseDir, sources) : undefined
-      const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies, sandbox, ...(specs ? { specs } : {}) }, prove)
-      // Proven over nothing: no policy encoded and none held heuristically, so the proof checked
-      // nothing (an empty policy.json, or rules held by another check). Flagged, never a plain pass.
-      if (r.status === 'proven' && r.encoded.length === 0 && r.heuristic.length === 0) {
-        return emptyPass('proven-policies', r.claim, { note: 'policies proven', covered: 0, total: 0, empty: 'nothing-to-check' }, { evidence: r })
-      }
-      const condition = toCondition(r)
-      if (r.heuristic.length === 0) return { name: 'proven-policies', ...condition }
-      const hold = holdHeuristically(ctx.baseGraph, ctx.headGraph, policies)
-      const evidence = { ...r, heuristicHold: hold }
-      if (hold.newViolations.length === 0) {
-        return { name: 'proven-policies', ...condition, detail: `${condition.detail}; held heuristically, not proven: ${hold.policies.join(', ')}`, evidence }
-      }
-      // A new violation fails the condition whatever the proof said; it is the evaluator's
-      // finding, not Lean's, and the detail says so.
-      const byPolicy = [...new Set(hold.newViolations.map((v) => v.policyId))]
-      return {
-        name: 'proven-policies',
-        status: 'fail',
-        detail: `held heuristically, not proven: ${hold.newViolations.length} new violation(s) of ${byPolicy.join(', ')}`,
-        evidence,
-      }
+      // Which of neat.json and policy.json the policies came from, when both are in play (ADR-333).
+      const result = await proveSources(ctx, sources)
+      return sources.notice ? withNote(result, sources.notice) : result
     },
+  }
+
+  async function proveSources(ctx: Parameters<GateConditionProvider['run']>[0], sources: PolicySources): Promise<GateProviderResult> {
+    const policies = sources.policies
+    const specs = policies.some((p) => p.rule.type === 'openapi') ? await readGateSpecs(ctx.baseDir, sources) : undefined
+    const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies, sandbox, ...(specs ? { specs } : {}) }, prove)
+    // Proven over nothing: no policy encoded and none held heuristically, so the proof checked
+    // nothing (an empty policy.json, or rules held by another check). Flagged, never a plain pass.
+    if (r.status === 'proven' && r.encoded.length === 0 && r.heuristic.length === 0) {
+      return emptyPass('proven-policies', r.claim, { note: 'policies proven', covered: 0, total: 0, empty: 'nothing-to-check' }, { evidence: r })
+    }
+    const condition = toCondition(r)
+    if (r.heuristic.length === 0) return { name: 'proven-policies', ...condition }
+    const hold = holdHeuristically(ctx.baseGraph, ctx.headGraph, policies)
+    const evidence = { ...r, heuristicHold: hold }
+    if (hold.newViolations.length === 0) {
+      return { name: 'proven-policies', ...condition, detail: `${condition.detail}; held heuristically, not proven: ${hold.policies.join(', ')}`, evidence }
+    }
+    // A new violation fails the condition whatever the proof said; it is the evaluator's
+    // finding, not Lean's, and the detail says so.
+    const byPolicy = [...new Set(hold.newViolations.map((v) => v.policyId))]
+    return {
+      name: 'proven-policies',
+      status: 'fail',
+      detail: `held heuristically, not proven: ${hold.newViolations.length} new violation(s) of ${byPolicy.join(', ')}`,
+      evidence,
+    }
+  }
+}
+
+/** The policy check's answer when neat.json is broken: unknown, in words that can't be taken for a pass. */
+function policiesNotRead(why: string): GateProviderResult {
+  return { name: 'proven-policies', status: 'unknown', reason: 'no-runtime-plan', detail: `neat.json can't be read (${why}), so NEAT can't tell which policies are the project's. No policy was checked, so this is not a pass; fix neat.json` }
+}
+
+/**
+ * Whether the policies at `baseDir` are ones head has to be held to. A policy.json that is there but can't be parsed
+ * counts, and so does a base nobody named; a base whose own neat.json is as unreadable doesn't, since the pull request
+ * didn't lose anything there.
+ */
+async function baseHadPolicies(baseDir: string | undefined): Promise<boolean> {
+  if (baseDir === undefined) return true
+  const policyFile = path.join(baseDir, 'policy.json')
+  if (await leavesRepository(baseDir, policyFile)) return true
+  try {
+    return (await loadPolicyFile(policyFile)).length > 0
+  } catch (err) {
+    return !(err instanceof PoliciesUnreadableError)
   }
 }
 
@@ -293,7 +327,7 @@ export function statedConditionsProvider(
 
 /**
  * The proof providers for one gate run, registered conditionally: `proven-policies` only
- * when the head has a policy.json, `stated-conditions` only when head has a
+ * when the head has policies, or a broken neat.json, `stated-conditions` only when head has a
  * `.neat/conditions.json` or `conditionsFile` is given. A registered proof provider is
  * always required, so an unproven claim (Lean unavailable, a timeout, a claim outside the
  * encodable fragment) fails closed.
@@ -302,7 +336,12 @@ export async function formalGateProviders(opts: FormalProviderOptions): Promise<
   const providers: GateConditionProvider[] = []
   // One that leads outside is not read, and never taken for a repo with no policy.
   const policyFile = path.join(opts.headDir, 'policy.json')
-  if ((await isFile(policyFile)) || (await leavesRepository(opts.headDir, policyFile))) providers.push(policyProofProvider(opts.prove, opts.sandbox))
+  // Policies in neat.json are proven the same way (ADR-333). A broken neat.json keeps the check in the run, which then
+  // answers unknown; that blocks when base had policies, and a broken first neat.json alone doesn't (decision 5).
+  const broken = (await brokenNeatJson(opts.headDir)) !== undefined
+  if (broken || (await isFile(policyFile)) || (await neatJsonHoldsPolicies(opts.headDir)) || (await leavesRepository(opts.headDir, policyFile))) {
+    providers.push({ ...policyProofProvider(opts.prove, opts.sandbox), required: !broken || (await baseHadPolicies(opts.baseDir)) })
+  }
   const head = opts.headConditions === undefined ? await defaultHeadConditions(opts.headDir) : opts.headConditions
   if (head || opts.conditionsFile) {
     providers.push(
