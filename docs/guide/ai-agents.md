@@ -85,7 +85,7 @@ NEAT instruments the common runtimes out of the box (see [installer scope](../in
 |------|--------------|
 | `neat_list_uninstrumented` | List libraries in the project that need instrumentation beyond the bundled set. In a monorepo, each library names its service. |
 | `neat_lookup_instrumentation` | Look up the registry entry for a library, the canonical package, version, and registration snippet. |
-| `neat_describe_project_instrumentation` | Report the current OTel state: which hook files exist, whether `.env.neat` is present, which deps are installed, per service in a monorepo. |
+| `neat_describe_project_instrumentation` | Report the current OTel state: whether tracking is in for each service, which hook files exist, whether `.env.neat` is present, which deps are installed, per service in a monorepo. |
 | `neat_dry_run_extension` | Preview an install (the exact file diff, deps to add, install command) without changing anything. |
 | `neat_apply_extension` | Install the instrumentation package and splice its registration into the existing OTel hook file. Idempotent. |
 | `neat_rollback_extension` | Undo the last `apply` for a library. |
