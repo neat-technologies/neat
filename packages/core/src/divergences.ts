@@ -60,6 +60,7 @@ import {
 import { confidenceForEdge, nodeScope, serviceConnectsToEdges } from './traverse.js'
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
 import { detectConfigMismatches } from './config-drift.js'
+import { settlesQuietCall } from './runtime-env.js'
 import { computeSpecDivergences, type SpecCoverage } from './spec-divergences.js'
 
 export interface DivergenceQueryOpts {
@@ -176,14 +177,12 @@ function bucketEdges(
   return buckets
 }
 
-// The calls that went quiet with no live one from the same environment, the latest first. One that is
-// live in staging says nothing about production, but any live one settles a quiet one that names no
-// environment: that is what a project's earlier calls look like once it labels its traffic
-// (divergence-query.md §5j).
+// The calls that went quiet with no live one that settles them, the latest first. One that is live in
+// staging says nothing about production (divergence-query.md §5j).
 function quietCalls(calls: readonly GraphEdge[]): GraphEdge[] {
-  const live = new Set(calls.filter((e) => e.provenance === Provenance.OBSERVED).map((e) => e.env))
+  const live = calls.filter((e) => e.provenance === Provenance.OBSERVED)
   return calls
-    .filter((e) => e.provenance === Provenance.STALE && !live.has(e.env) && (e.env !== undefined || live.size === 0))
+    .filter((e) => e.provenance === Provenance.STALE && !live.some((l) => settlesQuietCall(e, l)))
     .sort((a, b) => (b.lastObserved ?? '').localeCompare(a.lastObserved ?? '') || (a.env ?? '').localeCompare(b.env ?? ''))
 }
 

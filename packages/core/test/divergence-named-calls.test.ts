@@ -157,6 +157,42 @@ describe('a call production makes from a named function', () => {
     }
   })
 
+  // Staging is labelled and production isn't: the live label was there all along, so it didn't take over.
+  it('is reported when it names no environment and a labelled one was already calling', async () => {
+    await fs.appendFile(path.join(shop, 'lib/work.js'), "\nconst { pgTable, serial } = require('drizzle-orm/pg-core')\nexports.orders = pgTable('orders', { id: serial('id') })\n")
+    const graph = await run()
+    await replay(graph, 1, 'staging')
+    await replay(graph, 10)
+    const last = await replay(graph, 11, 'staging')
+    await markStaleEdges(graph, { now: last + 60_000 })
+    const edges = graph.mapEdges((_id, e) => e).filter((e) => e.target === ORDERS && e.provenance !== 'EXTRACTED')
+    expect(edges.map((e) => `${e.provenance} ${e.env ?? 'no name'}`).sort()).toEqual(['OBSERVED staging', 'STALE no name'])
+    const found = computeDivergences(graph).divergences.filter((d) => d.target === ORDERS && d.type === 'missing-observed')
+    expect(found).toHaveLength(1)
+    expect(found[0]!.reason).toContain('in traffic that names no environment')
+    expect(found[0]!.reason).toContain('Still seen in staging.')
+
+    // Without `firstObserved`, when staging started isn't known, and its call settles it.
+    const staging = edges.find((e) => e.env === 'staging')!
+    graph.updateEdgeAttributes(staging.id, (e) => ({ ...e, firstObserved: undefined }))
+    expect(about(graph, ORDERS)).toEqual([])
+  })
+
+  it.each([
+    ['as the other ended', 0, []],
+    ['during an hour of rollout', -60, []],
+    ['before that', -61, [`missing-observed ${FILE}`]],
+  ])('is settled by a labelled call only when that one took over: it started %s', async (_what, minutes, expected) => {
+    await fs.appendFile(path.join(shop, 'lib/work.js'), "\nconst { pgTable, serial } = require('drizzle-orm/pg-core')\nexports.orders = pgTable('orders', { id: serial('id') })\n")
+    const graph = await run()
+    await markStaleEdges(graph, { now: (await replay(graph, 10, 'production')) + 60_000 })
+    const edges = graph.mapEdges((_id, e) => e).filter((e) => e.target === ORDERS)
+    const quiet = edges.find((e) => e.provenance === 'STALE')!
+    const firstObserved = new Date(Date.parse(quiet.lastObserved!) + minutes * 60_000).toISOString()
+    graph.updateEdgeAttributes(edges.find((e) => e.env === 'production')!.id, (e) => ({ ...e, firstObserved }))
+    expect(about(graph, ORDERS)).toEqual(expected)
+  })
+
   it('is reported when it names no environment and is live nowhere', async () => {
     await fs.appendFile(path.join(shop, 'lib/work.js'), "\nconst { pgTable, serial } = require('drizzle-orm/pg-core')\nexports.orders = pgTable('orders', { id: serial('id') })\n")
     const graph = await run()
