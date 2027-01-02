@@ -49,18 +49,18 @@ A hosted Recon run never had the project's production evidence, so "compared wit
 
 With `--production`, `recon-observed-breaks` answers from the list and from what `routes` heard, in place of its comparison of run graphs ([`recon-oracles.md`](./recon-oracles.md) section 3), so one removal has one answer. It needs no traffic of its own. `routes` never decides a removal.
 
-**Matching.** An entry is a route base's code declares when the service, the method and the template agree, the template through `normalizePathTemplate`. A handler for every method covers each of them, and a page covers a GET. When production's service name is none of the code's, the method and template decide, and only when one service declares them. An entry base doesn't declare is counted in `notMatched`, never named and never judged.
+**Matching.** An entry is a route base's code declares when the service, the method and the template agree, the template through `normalizePathTemplate`. A handler for every method covers each of them, and a page covers a GET. A HEAD counts as a GET. When production's service name is none of the code's, the method and template decide, and only when one service declares them. An entry base doesn't declare is counted in `notMatched`, never named and never judged.
 
 | For a route production used | Result |
 |---|---|
 | head's code doesn't declare it, and its app doesn't serve it: a 404, a 405, or for a page the answer it gives any unknown address ([`sandbox-qa.md`](./sandbox-qa.md) section 5 decides) | `removed`: a break |
-| head's code doesn't declare it, and NEAT doesn't call it (a write, a destructive GET) | `removed`: a break, from the code alone |
+| head's code doesn't declare it, nothing head declares could answer there (a catch-all, a parameter), and NEAT doesn't call it (a write, a destructive GET) | `removed`: a break, from the code alone |
 | head's code doesn't declare it, and its app answers anything else | a move. Judged by its answer, like any route |
 | it errors on head, twice, and didn't on base | `breaks`: a break. `routes` fails on it too, and this says production uses it |
 | it answers | `works` |
 | it was not called, or its answer says nothing | `not-checked`, with a `why` |
 
-- **The `why`s are closed:** `changes-data` (a write), `deletes-data` (a destructive GET), `needs-sign-in` (401 or 403), `page` (the `ui` check opens it), `no-record` (a 404 where NEAT had to make up an id), `fails-already` (it errors on base too), `not-certain` (it errored once, or base couldn't be asked), `no-time`.
+- **The `why`s are closed:** `changes-data` (a write), `deletes-data` (a destructive GET), `needs-sign-in` (401 or 403), `page` (the `ui` check opens it), `no-record` (a 404 where NEAT had to make up an id), `fails-already` (it errors on base too), `not-certain` (it errored once, base couldn't be asked, or nothing NEAT heard settles it).
 - **A break is `fail`.** An owner or admin can let it through as they can any failed check, and a repository can set the check to `warn` ([`recon-suite.md`](./recon-suite.md)).
 - **A removed route nobody used is never a break.** It is an item with `used: false`, and the sentence gives the time NEAT really watched: 30 days, or less when `watchedSince` is later.
 - **A used removal fails even when the change removes every route,** and when head's app then no longer starts.
