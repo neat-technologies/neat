@@ -110,6 +110,10 @@ describe('a driver a Next app reaches only through a workspace package (neat#269
       expect(await sentences(await workspace({ pnpm: false, db: { postgres: '^3.4.7' }, builtIns: BUILT_IN, config: other }))).toEqual([POSTGRES])
     })
 
+    it("is silent about a driver on Next's own list, which it keeps external itself", async () => {
+      expect(await sentences(await workspace({ pnpm: false, db: { pg: '^8.13.1', mongodb: '6.12.0' }, builtIns: BUILT_IN }))).toEqual([])
+    })
+
     it("is silent without Next's own list, since it can't tell a built-in driver from another", async () => {
       expect(await sentences(await workspace({ pnpm: false, db: { postgres: '^3.4.7' } }))).toEqual([])
     })
