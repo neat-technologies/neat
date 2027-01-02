@@ -291,7 +291,7 @@ export function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.S
     const statement = node.type === 'call_expression' ? statementOf(node, root, client, imported) : null
     const table = statement !== null ? tableFromSqlStatement(statement.text) : null
     if (statement !== null && table) {
-      const { names, whole } = namesInSqlStatement(statement.text)
+      const { names, perhaps, whole } = namesInSqlStatement(statement.text)
       const line = node.startPosition.row + 1
       out.push({
         infraId: infraId('sql-table', table),
@@ -306,6 +306,7 @@ export function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.S
           // A query names the columns it uses, which isn't the table's schema, so they stay on the edge (#2684, #2716).
           confirmsOnly: true,
           ...(names.length > 0 ? { namedColumns: names } : {}),
+          ...(perhaps.length > 0 ? { perhapsColumns: perhaps } : {}),
           ...(whole && statement.whole ? {} : { columnsUnread: true as const }),
         },
       })

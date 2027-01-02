@@ -699,11 +699,13 @@ function detectColumnDrift(graph: NeatGraph, node: InfraNode): Divergence[] {
     } else if (observed && !declared && !statements?.named.has(col.name)) {
       let unsure = statements?.perhaps.has(col.name)
         ? `and a statement in the code names it, and NEAT can't tell where the service starts, so it can't tell whether that code is what runs.`
-        : !anyDeclared && statements?.unread
-          ? `and the code uses this table in a way that doesn't say which columns it reads or writes, so NEAT can't tell whether it uses this one.`
-          : undefined
+        : statements?.words.has(col.name)
+          ? `and a statement in the code has the word "${col.name}", and NEAT can't tell whether it means this column or is part of the SQL.`
+          : !anyDeclared && statements?.unread
+            ? `and the code uses this table in a way that doesn't say which columns it reads or writes, so NEAT can't tell whether it uses this one.`
+            : undefined
       const use = unnamedColumn(graph, node.id, col)
-      if (use.is === 'settled' && !statements?.perhaps.has(col.name)) continue
+      if (use.is === 'settled') continue
       unsure ??=
         use.is === 'undated'
           ? `and NEAT didn't keep when, so it can't tell whether production still uses it. It can once production uses it again.`

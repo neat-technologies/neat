@@ -145,27 +145,45 @@ export function columnsFromSqlStatement(sql: string): string[] {
   return []
 }
 
-// Words a bare column can't be. One missing here only adds a name no column has.
+// SQL's own words, which are also names some columns have. Standing bare, one may be either.
 const SQL_WORDS = new Set(
   (
     'select from where and or not null is in like ilike between insert into values update set delete returning order by group having ' +
     'limit offset as on do distinct all any some exists case when then else end asc desc union intersect except with for true false default using only cast'
   ).split(' '),
 )
+// Those a database still takes as a bare column name.
+const BARE_SQL_WORDS = new Set('offset end any some do only returning cast by set values exists insert update delete between'.split(' '))
+// More of them, which can also name a table.
+const MORE_SQL_WORDS = new Set(
+  (
+    'interval nulls first last row rows fetch next prior conflict nothing duplicate ignore date time timestamp timestamptz datetime zone at escape similar to collate ' +
+    'current_timestamp current_date current_time current_user current_role current_schema current_catalog localtime localtimestamp session_user system_user user sysdate ' +
+    'join left right inner outer cross full natural lateral over window partition range groups preceding following unbounded current filter within ordinality rollup cube sets ' +
+    'div mod regexp rlike xor binary array unknown overlaps separator recursive materialized tablesample force use key share locked skip nowait straight_join sql_calc_found_rows high_priority low_priority'
+  ).split(' '),
+)
+// `TIMESTAMPDIFF(MINUTE, a, b)`: a unit stands where a column could.
+const UNITS = new Set('microsecond second minute hour day week month quarter year'.split(' '))
 const SQL_TOKEN = /'[^']*(?:'|$)|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"[^"]*(?:"|$)|\$\d+|[A-Za-z_][\w$]*|\d[\w.]*|\?+|::|\S/g
+// What a bare column can follow. It can't stand before a string, and after anything else the word is SQL's.
+const BEFORE_COLUMN = /^(?:[(,=<>+\-*/%|~^&]|select|distinct|all|where|having|and|or|not|on|by|set|when|then|else|case|between|returning|like|ilike|in|div|mod|regexp|rlike|xor|binary)$/i
 const COMPARISON = /^(?:[=<>+\-/|%]|like|ilike|in|limit|offset|between|values)$/
 
 /**
  * Every column a statement in the code names, wherever it stands, and whether that is all it can use. `whole` is
  * false when it reads or writes every column, or a placeholder stands where a column or a piece of SQL can. Broader
  * than `columnsFromSqlStatement`, which says what a statement touches for sure: this one says what the code mentions.
+ * `perhaps` holds the bare words that may be SQL's own. Only a quoted one, or one after its table, is surely a name.
  */
-export function namesInSqlStatement(sql: string): { names: string[]; whole: boolean } {
+export function namesInSqlStatement(sql: string): { names: string[]; perhaps: string[]; whole: boolean } {
   const tokens = (normalizeSqlQuotes(sql).match(SQL_TOKEN) ?? []).filter((t) => !t.startsWith('--') && !t.startsWith('/*'))
-  const names = new Set(columnsFromSqlStatement(sql))
+  const names = new Set<string>()
+  const perhaps = new Set<string>()
   // A quoted word is always a name.
   const word = (t: string | undefined): string => (t !== undefined && SQL_WORDS.has(t.toLowerCase()) ? t.toLowerCase() : '')
-  const isName = (t: string | undefined): boolean => t !== undefined && /^["A-Za-z_]/.test(t) && !word(t)
+  const more = (t: string | undefined): boolean => t !== undefined && MORE_SQL_WORDS.has(t.toLowerCase())
+  const isName = (t: string | undefined): boolean => t !== undefined && /^["A-Za-z_]/.test(t) && !word(t) && !more(t)
   let whole = !sql.includes('$$')
   let table = false
   // What opened each bracket: the token before it, and whether it lists an INSERT's columns.
@@ -182,10 +200,13 @@ export function namesInSqlStatement(sql: string): { names: string[]; whole: bool
       const at = open[open.length - 1]
       const value = COMPARISON.test((prev ?? '').toLowerCase()) || (word(prev) === 'and' && tokens[i - 3]?.toLowerCase() === 'between') || (at !== undefined && !at.columns && (prev === '(' || prev === ','))
       if (!value || t.length > 1 && t.startsWith('?')) whole = false
-    } else if (word(t)) {
+    } else if (prev === '.' && /^["A-Za-z_]/.test(t) && !table) {
+      if (next !== '.' && next !== '(') names.add(t.replace(/"/g, '').toLowerCase())
+    } else if (word(t) || (more(t) && !(table && !/^lateral$/i.test(t)))) {
+      if (next !== '.' && next !== '(' && prev !== '::' && (more(t) || BARE_SQL_WORDS.has(t.toLowerCase()))) perhaps.add(t.toLowerCase())
       const w = word(t)
       if (w === 'from' || w === 'into' || (w === 'update' && (prev === undefined || prev === ')' || prev === ';'))) table = true
-    } else if (isName(t)) {
+    } else if (isName(t) || more(t)) {
       if (next === '.') return
       if (table) {
         table = false
@@ -194,8 +215,14 @@ export function namesInSqlStatement(sql: string): { names: string[]; whole: bool
         return
       }
       const alias = word(prev) === 'as' || prev === ')' || isName(prev)
-      if (!alias && prev !== '::' && next !== '(') names.add(t.replace(/"/g, '').toLowerCase())
+      if (alias || prev === '::' || next === '(') return
+      const name = t.replace(/"/g, '').toLowerCase()
+      const at = open[open.length - 1]
+      const unit = UNITS.has(name) && prev === '(' && next === ',' && at?.columns !== true
+      const asName = t.startsWith('"') || (BEFORE_COLUMN.test(prev ?? '') && !/^'/.test(next ?? '') && !unit && !(prev === '(' && word(next) === 'from'))
+      ;(asName ? names : perhaps).add(name)
     }
   })
-  return { names: [...names].sort(), whole }
+  for (const c of columnsFromSqlStatement(sql)) if (!names.has(c) && !perhaps.has(c)) (SQL_WORDS.has(c) || MORE_SQL_WORDS.has(c) ? perhaps : names).add(c)
+  return { names: [...names].sort(), perhaps: [...perhaps].filter((w) => !names.has(w)).sort(), whole }
 }

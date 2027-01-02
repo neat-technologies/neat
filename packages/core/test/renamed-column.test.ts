@@ -131,6 +131,17 @@ describe('a column renamed in the code', () => {
     expect(await found()).toMatchObject([{ column: 'old_total', cannotTell: false }])
   })
 
+  it('is settled the same way when its name is also a word of SQL', async () => {
+    await push('id, date')
+    await request('id, date', -DAY)
+    expect(await found()).toMatchObject([{ column: 'date', cannotTell: true, reason: expect.stringContaining('has the word "date"') }])
+    await push('id, due_on')
+    await request('id, date', HOUR)
+    expect(await found()).toMatchObject([{ column: 'date', cannotTell: false }])
+    await request('id, due_on', 26 * HOUR)
+    expect(await found()).toEqual([])
+  })
+
   it('stays reported when the code never named it, however quiet production is', async () => {
     await push('id')
     await request('id, old_total', -DAY)

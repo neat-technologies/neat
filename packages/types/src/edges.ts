@@ -65,6 +65,8 @@ export const EdgeEvidenceSchema = z.object({
   // The columns the file's SQL statements name on this table, lowercased and sorted (#2716). They settle a
   // column production touched and are never reported as unseen, so they aren't the table's `columns`.
   namedColumns: z.array(z.string()).optional(),
+  // Bare words in them that may name a column or be SQL's own (`date`, `interval`). They settle nothing.
+  perhapsColumns: z.array(z.string()).optional(),
   // One of those statements reads every column, or can't be read in full.
   columnsUnread: z.literal(true).optional(),
   // Reconstruction fidelity of a client↔route match (ADR-219). `approximate` is

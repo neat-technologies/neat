@@ -74,22 +74,29 @@ export function mergeDeclaredColumns(
   mergeColumnsAt(graph, tableNodeId, columns, Provenance.EXTRACTED, confidence)
 }
 
+/** What the code names of a table's columns: surely, and as a bare word that may be SQL's own. */
+export interface TableNames {
+  names: ReadonlySet<string>
+  words: ReadonlySet<string>
+}
+
 /**
- * After a code read: date the columns production touched that the code named `before` and doesn't `now`, and
+ * After a code read: date the columns production touched that the code named, or may have, `before` and doesn't `now`, and
  * clear the date of one it names again (divergence-query.md section 5c-1, #2743).
  */
 export function dateUnnamedColumns(
   graph: NeatGraph,
-  before: ReadonlyMap<string, ReadonlySet<string>>,
-  now: ReadonlyMap<string, ReadonlySet<string>>,
+  before: ReadonlyMap<string, TableNames>,
+  now: ReadonlyMap<string, TableNames>,
   at: string,
 ): void {
-  for (const [id, names] of now) {
+  for (const [id, { names, words }] of now) {
+    const was = before.get(id)
     const node = graph.getNodeAttributes(id) as InfraNode
     let changed = false
     const columns = (node.columns ?? []).map((c) => {
       const named = names.has(c.name)
-      if (named ? c.unnamedSince === undefined : c.unnamedSince !== undefined || !before.get(id)?.has(c.name)) return c
+      if (named ? c.unnamedSince === undefined : c.unnamedSince !== undefined || !(was?.names.has(c.name) || (was?.words.has(c.name) && !words.has(c.name)))) return c
       changed = true
       const { unnamedSince: _was, ...rest } = c
       return named ? rest : { ...rest, unnamedSince: at }

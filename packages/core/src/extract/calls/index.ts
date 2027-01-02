@@ -48,15 +48,17 @@ import { declared } from '../declare.js'
 
 // One edge stands for every statement of a file on a table, so it holds the columns all of them name (#2716).
 const siteKey = (ep: ExternalEndpoint): string => `${ep.evidence.file}\0${ep.infraId}`
-function statementColumns(endpoints: readonly ExternalEndpoint[]): Map<string, Pick<EdgeEvidence, 'namedColumns' | 'columnsUnread'>> {
-  const out = new Map<string, Pick<EdgeEvidence, 'namedColumns' | 'columnsUnread'>>()
+function statementColumns(endpoints: readonly ExternalEndpoint[]): Map<string, Pick<EdgeEvidence, 'namedColumns' | 'perhapsColumns' | 'columnsUnread'>> {
+  const out = new Map<string, Pick<EdgeEvidence, 'namedColumns' | 'perhapsColumns' | 'columnsUnread'>>()
   for (const ep of endpoints) {
-    const { namedColumns, columnsUnread } = ep.evidence
-    if (!namedColumns && !columnsUnread) continue
+    const { namedColumns, perhapsColumns, columnsUnread } = ep.evidence
+    if (!namedColumns && !perhapsColumns && !columnsUnread) continue
     const before = out.get(siteKey(ep))
     const names = new Set([...(before?.namedColumns ?? []), ...(namedColumns ?? [])])
+    const perhaps = [...new Set([...(before?.perhapsColumns ?? []), ...(perhapsColumns ?? [])])].filter((c) => !names.has(c)).sort()
     out.set(siteKey(ep), {
       ...(names.size > 0 ? { namedColumns: [...names].sort() } : {}),
+      ...(perhaps.length > 0 ? { perhapsColumns: perhaps } : {}),
       ...(columnsUnread || before?.columnsUnread ? { columnsUnread: true as const } : {}),
     })
   }
