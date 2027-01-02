@@ -440,6 +440,9 @@
                             "_literal": true
                           }
                         },
+                        "ranBy": {
+                          "_optional": "_string"
+                        },
                         "routeUnverified": {
                           "_optional": "_boolean"
                         },
@@ -853,6 +856,9 @@
                           "_optional": {
                             "_literal": true
                           }
+                        },
+                        "ranBy": {
+                          "_optional": "_string"
                         },
                         "routeUnverified": {
                           "_optional": "_boolean"
@@ -1303,6 +1309,9 @@
                           "_optional": {
                             "_literal": true
                           }
+                        },
+                        "ranBy": {
+                          "_optional": "_string"
                         },
                         "routeUnverified": {
                           "_optional": "_boolean"
@@ -1778,6 +1787,9 @@
                         "_optional": {
                           "_literal": true
                         }
+                      },
+                      "ranBy": {
+                        "_optional": "_string"
                       },
                       "routeUnverified": {
                         "_optional": "_boolean"
@@ -2360,6 +2372,9 @@
                           "_optional": {
                             "_literal": true
                           }
+                        },
+                        "ranBy": {
+                          "_optional": "_string"
                         },
                         "routeUnverified": {
                           "_optional": "_boolean"
@@ -3175,6 +3190,9 @@
                       "_literal": true
                     }
                   },
+                  "ranBy": {
+                    "_optional": "_string"
+                  },
                   "routeUnverified": {
                     "_optional": "_boolean"
                   },
@@ -3588,6 +3606,9 @@
                     "_optional": {
                       "_literal": true
                     }
+                  },
+                  "ranBy": {
+                    "_optional": "_string"
                   },
                   "routeUnverified": {
                     "_optional": "_boolean"
@@ -4038,6 +4059,9 @@
                     "_optional": {
                       "_literal": true
                     }
+                  },
+                  "ranBy": {
+                    "_optional": "_string"
                   },
                   "routeUnverified": {
                     "_optional": "_boolean"
@@ -4513,6 +4537,9 @@
                   "_optional": {
                     "_literal": true
                   }
+                },
+                "ranBy": {
+                  "_optional": "_string"
                 },
                 "routeUnverified": {
                   "_optional": "_boolean"
@@ -5095,6 +5122,9 @@
                     "_optional": {
                       "_literal": true
                     }
+                  },
+                  "ranBy": {
+                    "_optional": "_string"
                   },
                   "routeUnverified": {
                     "_optional": "_boolean"
@@ -5882,6 +5912,9 @@
         "_optional": {
           "_literal": true
         }
+      },
+      "ranBy": {
+        "_optional": "_string"
       },
       "routeUnverified": {
         "_optional": "_boolean"

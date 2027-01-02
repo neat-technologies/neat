@@ -270,7 +270,9 @@ function stepsUp(graph: NeatGraph, nodeId: string, run: string | undefined, admi
       const atRuntime = e.provenance === Provenance.OBSERVED || e.provenance === Provenance.STALE
       next = e.ranBy ?? (atRuntime && isSharedCode(graph, e.source) ? resolveOwningService(graph, e.source)?.id : undefined)
     }
-    byRun.set(next, [...(byRun.get(next) ?? []), id])
+    const group = byRun.get(next)
+    if (group) group.push(id)
+    else byRun.set(next, [id])
   }
   // Best-provenance edge per source and run. A source keeps the place its first
   // edge has, and its best edge comes first.
