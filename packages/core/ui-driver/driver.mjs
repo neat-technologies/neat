@@ -23,6 +23,7 @@
 //   { mode: 'replay', baseUrl, engine, device?, stepTimeoutMs, flows: [{ name, path, inputs, steps, anchors }] }
 //   Output: { replays: [{ name, result }] }, each result passed / step-missing / anchor-failed / not-run.
 
+import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 export const VIEWPORT = { width: 1280, height: 720 }
@@ -162,6 +163,23 @@ export async function visitPage(page, entry, opts) {
   return { page: entry.page, outcome: broke ? 'broke' : 'loaded', statusClass: statusClass(status), consoleErrors, captured, ...(landed ? { landed } : {}) }
 }
 
+/** An address nobody declared, beside `path`. Random per run, so no app can know it. */
+const NOWHERE = `neat-nowhere-${randomBytes(6).toString('hex')}`
+const nowhereBeside = (path) => `${path.split(/[?#]/)[0].split('/').slice(0, -1).join('/')}/${NOWHERE}`
+
+/** What the open page shows, with its own address taken out of it; null when it shows no text or can't be read. Never leaves the driver. */
+async function shownText(page, path) {
+  let text = ''
+  try {
+    text = await page.evaluate(() => document.body?.innerText ?? '')
+  } catch {
+    return null
+  }
+  const own = path.split(/[?#]/)[0]
+  const said = (own.length > 1 ? text.split(own).join('') : text).replace(/\s+/g, ' ').trim()
+  return said === '' ? null : said
+}
+
 /**
  * Visit every planned page on one engine, in plan order, on one fresh browser context.
  * `browser` is Playwright's Browser or a fake with newContext().
@@ -169,6 +187,8 @@ export async function visitPage(page, entry, opts) {
 export async function visitAll(browser, plan, run, outDir, join) {
   const context = await browser.newContext(contextOptions(run.deviceDescriptor))
   const results = []
+  // What the app shows for an address that doesn't exist, by folder: asked once each, and only beside a page that opened.
+  const nowhere = new Map()
   const until = plan.report ? Date.now() + plan.report.budgetMs : Infinity
   try {
     if (plan.report) await guardRequests(context, plan.report.deny)
@@ -188,6 +208,18 @@ export async function visitAll(browser, plan, run, outDir, join) {
         shotPath: join(outDir, shot),
         report: plan.report !== undefined,
       })
+      // A page that shows what an address nobody declared shows wasn't there, whatever its status (neat#2771).
+      if (plan.report && result.outcome === 'loaded' && result.statusClass === '2xx' && !result.landed) {
+        const shown = await shownText(page, plan.pages[i].path)
+        const beside = nowhereBeside(plan.pages[i].path)
+        if (shown !== null && !nowhere.has(beside)) {
+          const other = await context.newPage()
+          const there = await visitPage(other, { page: result.page, path: beside }, { ...plan, report: true })
+          nowhere.set(beside, there.outcome === 'loaded' && !there.landed ? await shownText(other, beside) : null)
+          await other.close().catch(() => {})
+        }
+        if (shown !== null && shown === nowhere.get(beside)) result.landed = 'not-found'
+      }
       // Each captured result names its own screenshot, so pairing never depends on position.
       results.push(result.captured ? { ...result, shot } : result)
     }

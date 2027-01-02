@@ -139,6 +139,40 @@ describe('visitAll and visitWindows', () => {
     expect(shots).toEqual(['/out/web-chromium-000.png', '/out/web-chromium-001.png'])
   })
 
+  it('says a page shows what an undeclared address shows, comparing and never reading words', async () => {
+    const asked: string[] = []
+    const visit = async (shows: (p: string) => string | Error, paths: string[], more: { status?: (p: string) => number; report?: object | null } = {}) => {
+      asked.length = 0
+      const newPage = async () => {
+        let at = ''
+        return Object.assign(fakePage({}), {
+          url: () => `http://app:3000${at}`,
+          close: async () => {},
+          goto: async (url: string) => { at = new URL(url).pathname; asked.push(at); return { status: () => more.status?.(at) ?? 200 } },
+          evaluate: async () => { const t = shows(at); if (t instanceof Error) throw t; return t },
+        })
+      }
+      const browser = { newContext: async () => ({ route: async () => {}, newPage, close: async () => {} }) }
+      const plan = { platform: 'web', baseUrl: 'http://app:3000', loadTimeoutMs: 1, idleTimeoutMs: 1, pages: paths.map((p) => ({ page: { kind: 'route', template: p }, path: p })), ...(more.report === null ? {} : { report: { budgetMs: 60_000, deny: [] } }) }
+      const run = await driver.visitAll(browser, plan, { engine: 'chromium' }, '/out', path.posix.join)
+      return run.pages.map((p: { landed?: string }) => p.landed)
+    }
+    const shop = (p: string) => (p === '/' ? 'home' : p === '/search' ? 'Search. 404? Not found: no page matches.' : 'Nothing   lives here')
+    // The made-up address answers a real 404, and the page a 200: what they show is what counts.
+    expect(await visit(shop, ['/', '/gone', '/search'], { status: (p) => (p.includes('neat-nowhere') ? 404 : 200) })).toEqual([undefined, 'not-found', undefined])
+    expect(asked.filter((p) => p.includes('neat-nowhere'))).toHaveLength(1)
+    // Each folder has its own, and a page that names its own address still matches.
+    expect(await visit((p) => `${p} is not here`, ['/a/x', '/b/x'])).toEqual(['not-found', 'not-found'])
+    expect(asked.filter((p) => p.includes('neat-nowhere')).map((p) => p.split('/')[1])).toEqual(['a', 'b'])
+    // Nothing to compare: no text, text that can't be read, or a made-up address that breaks or asks for sign-in.
+    expect(await visit(() => '', ['/a'])).toEqual([undefined])
+    expect(await visit(() => new Error('gone'), ['/a'])).toEqual([undefined])
+    expect(await visit(() => 'same', ['/a'], { status: (p) => (p.includes('neat-nowhere') ? 500 : 200) })).toEqual([undefined])
+    // A judged page is not asked about.
+    expect(await visit(() => 'same', ['/a'], { report: null })).toEqual([undefined])
+    expect(asked).toEqual(['/a'])
+  })
+
   it('uses the device descriptor for mobile-web and names the device', async () => {
     let contextOpts: Record<string, unknown> = {}
     const browser = { async newContext(o: Record<string, unknown>) { contextOpts = o; return { newPage: async () => fakePage({}), close: async () => {} } } }
