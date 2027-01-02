@@ -16,7 +16,7 @@
  * docs/contracts/sdk-install.md.
  */
 
-import { promises as fs } from 'node:fs'
+import { existsSync, readFileSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 
@@ -35,6 +35,10 @@ export interface PackageManagerCommand {
   // #2373: the lockfile that picked the manager (absolute), when one did. It
   // no longer matches package.json until the install runs.
   lockfile?: string
+  // Set on top of the inherited environment for this run only.
+  env?: Record<string, string>
+  // Stop the run, and everything it started, after this long.
+  timeoutMs?: number
 }
 
 // Lockfile basename → package manager + the install args we run for it.
@@ -184,11 +188,66 @@ export interface PackageManagerInvocation {
   // Surfaces the underlying failure cause without dumping the entire
   // install log into the summary.
   stderr: string
+  // The run passed its deadline and was stopped.
+  timedOut?: boolean
 }
 
 // Run the install command and resolve with the outcome. Stdout is dropped
 // (`<pm> install --silent`-style flags already keep it short); stderr is
 // captured so a failure can be relayed up to the orchestrator's summary.
+/**
+ * Add one package, at the exact version given, with the project's own manager and run
+ * no install scripts, neither the package's nor any other's. Run in `dir`, the directory
+ * whose package.json declares it, so a workspace member gets it rather than the root;
+ * at a workspace root itself, pnpm and Yarn 1 need to be told that the root is meant.
+ * Each manager is also told through its environment, so a version that reads the
+ * setting there rather than from a flag still runs none.
+ */
+export function addWithoutScripts(cmd: PackageManagerCommand, spec: string, dir: string = cmd.cwd): PackageManagerCommand {
+  const env = { npm_config_ignore_scripts: 'true', YARN_ENABLE_SCRIPTS: 'false', YARN_IGNORE_SCRIPTS: 'true' }
+  const base = { pm: cmd.pm, cwd: dir, env, ...(cmd.lockfile ? { lockfile: cmd.lockfile } : {}) }
+  switch (cmd.pm) {
+    case 'npm':
+      return { ...base, args: ['install', '--no-audit', '--no-fund', '--ignore-scripts', '--save-exact', spec] }
+    case 'pnpm': {
+      const root = existsSync(path.join(dir, 'pnpm-workspace.yaml')) ? ['-w'] : []
+      return { ...base, args: ['add', ...root, '--ignore-scripts', '--save-exact', spec] }
+    }
+    case 'bun':
+      return { ...base, args: ['add', '--ignore-scripts', '--exact', spec] }
+    case 'yarn': {
+      // Yarn 2 and later refuse `--ignore-scripts` on `add`; they read YARN_ENABLE_SCRIPTS.
+      if (existsSync(path.join(cmd.cwd, '.yarnrc.yml'))) return { ...base, args: ['add', '--exact', spec] }
+      const root = declaresWorkspaces(dir) ? ['-W'] : []
+      return { ...base, args: ['add', ...root, '--ignore-scripts', '--exact', spec] }
+    }
+  }
+}
+
+function declaresWorkspaces(dir: string): boolean {
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) as { workspaces?: unknown }
+    return pkg.workspaces !== undefined
+  } catch {
+    return false
+  }
+}
+
+// Stop a process and every process it started: its whole group on POSIX, its tree on Windows.
+function stopTree(pid: number | undefined): void {
+  if (pid === undefined) return
+  try {
+    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
+    else process.kill(-pid, 'SIGKILL')
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // already gone
+    }
+  }
+}
+
 export async function runPackageManagerInstall(
   cmd: PackageManagerCommand,
 ): Promise<PackageManagerInvocation> {
@@ -196,7 +255,7 @@ export async function runPackageManagerInstall(
     const child = spawn(cmd.pm, cmd.args, {
       cwd: cmd.cwd,
       // Inherit PATH + HOME so the user's installed managers resolve.
-      env: process.env,
+      env: cmd.env ? { ...process.env, ...cmd.env } : process.env,
       // No shell, so the parent stays in control of cleanup if the orchestrator
       // exits before install finishes. Windows is the exception: npm, pnpm, yarn
       // and bun install there as `.cmd` shims, which Node only starts through a
@@ -205,12 +264,23 @@ export async function runPackageManagerInstall(
       // input, so the shell has nothing to interpret.
       shell: process.platform === 'win32',
       stdio: ['ignore', 'ignore', 'pipe'],
+      // Its own process group, so a deadline can stop everything it started.
+      detached: cmd.timeoutMs !== undefined && process.platform !== 'win32',
     })
     let stderr = ''
+    let timedOut = false
+    const timer =
+      cmd.timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true
+            stopTree(child.pid)
+          }, cmd.timeoutMs)
     child.stderr?.on('data', (chunk: Buffer) => {
       stderr += chunk.toString('utf8')
     })
     child.on('error', (err) => {
+      if (timer) clearTimeout(timer)
       resolve({
         pm: cmd.pm,
         cwd: cmd.cwd,
@@ -220,12 +290,14 @@ export async function runPackageManagerInstall(
       })
     })
     child.on('close', (code) => {
+      if (timer) clearTimeout(timer)
       resolve({
         pm: cmd.pm,
         cwd: cmd.cwd,
         args: cmd.args,
-        exitCode: code ?? 1,
+        exitCode: timedOut ? 124 : (code ?? 1),
         stderr: stderr.trim(),
+        ...(timedOut ? { timedOut: true } : {}),
       })
     })
   })
