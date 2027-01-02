@@ -67,6 +67,10 @@ export function landedAt(baseUrl, wanted, url) {
   const from = new URL(wanted, baseUrl)
   const home = to.origin === from.origin
   if (home && bare(to.pathname) === bare(from.pathname)) return null
+  // A sign-in page that moves on within itself, `/login` to `/login/password`, is still the page that was asked for.
+  // Only when the last part of its path is the word: `/auth/settings` sent to `/auth/settings/login` was not let in.
+  const last = bare(from.pathname).split('/').pop()
+  if (home && last && SIGN_IN.exec(last)?.[0] === last && to.pathname.startsWith(`${bare(from.pathname)}/`)) return null
   return SIGN_IN.test(home ? to.pathname : to.hostname + to.pathname) ? 'sign-in' : 'redirect'
 }
 
@@ -134,8 +138,15 @@ export async function visitPage(page, entry, opts) {
   const onPageError = () => {
     threw = true
   }
+  // A page the app sends to sign-in may not be there when its address is read below: one that sends it straight back
+  // bounces between the two. So any trip there counts, not only where it ended.
+  let wentToSignIn = false
+  const onNavigated = (frame) => {
+    if (frame === page.mainFrame() && landedAt(opts.baseUrl, entry.path, frame.url()) === 'sign-in') wentToSignIn = true
+  }
   page.on('console', onConsole)
   page.on('pageerror', onPageError)
+  page.on('framenavigated', onNavigated)
   let status = null
   let navigated = false
   try {
@@ -148,7 +159,8 @@ export async function visitPage(page, entry, opts) {
   }
   const broke = !navigated || status === null || status >= 500 || threw
   let captured = false
-  const landed = opts.report && !broke ? landedAt(opts.baseUrl, entry.path, page.url()) : null
+  // A judged page says it too: it still loaded and is still compared, but nobody was let in.
+  const landed = broke ? null : wentToSignIn ? 'sign-in' : opts.report ? landedAt(opts.baseUrl, entry.path, page.url()) : null
   if (!broke && !opts.report) {
     try {
       await page.screenshot({ ...SCREENSHOT_OPTIONS, path: opts.shotPath })
@@ -159,6 +171,7 @@ export async function visitPage(page, entry, opts) {
   }
   page.off('console', onConsole)
   page.off('pageerror', onPageError)
+  page.off('framenavigated', onNavigated)
   return { page: entry.page, outcome: broke ? 'broke' : 'loaded', statusClass: statusClass(status), consoleErrors, captured, ...(landed ? { landed } : {}) }
 }
 
