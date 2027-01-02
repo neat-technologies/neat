@@ -32,7 +32,7 @@ type Used = Map<string, Set<Declaration>>
 const SOURCE_RE = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)['"]([^'"\n]+)['"]/g
 
 /** `sites` holds every line of a file that names a table, by edge; the edge itself keeps one. */
-export async function addTableReach(
+export async function markTableReach(
   graph: NeatGraph,
   services: DiscoveredService[],
   scanPath: string | undefined,
