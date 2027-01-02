@@ -165,11 +165,11 @@
     { "engine": "oracle", "use": "ignore", "reason": "Semantic conventions qualify Oracle's db.namespace with `|` without fixing which part is the database, and no captured span shows it; ignored until a real capture settles it, so the node is named by its engine (#2379)." }
   ],
   "sqlClients": {
-    "_comment": "Node packages handed SQL as text: the methods that take a statement, whether the client is also a template tag, and whether its statements only confirm what production shows (static-extraction.md, #1432, #2684). List only clients whose spans carry the statement, or every table read from the code would look unused in production.",
+    "_comment": "Node packages handed SQL as text: the methods that take a statement, whether the client is also a template tag, and the methods that give a callback a handle to run SQL on or return one (static-extraction.md, #1432, #2684). List only clients whose spans carry the statement, or every table read from the code would look unused in production.",
     "mysql": { "methods": ["query", "execute"] },
-    "mysql2": { "methods": ["query", "execute"] },
-    "pg": { "methods": ["query"], "confirmsOnly": true },
-    "postgres": { "methods": ["unsafe"], "tag": true, "confirmsOnly": true }
+    "mysql2": { "methods": ["query", "execute"], "checkouts": ["getConnection"] },
+    "pg": { "methods": ["query"], "checkouts": ["connect"] },
+    "postgres": { "methods": ["unsafe"], "tag": true, "callbacks": ["begin", "savepoint"], "checkouts": ["reserve"] }
   },
   "dataClients": {
     "_comment": "Client packages that talk to a data store, and the store's engine (null for an ORM or query builder over another client). Read by serviceCoverage (#2645).",

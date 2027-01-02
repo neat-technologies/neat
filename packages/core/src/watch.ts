@@ -36,8 +36,10 @@ import {
   makeSpanHandler,
   promoteFrontierNodes,
   startStalenessLoop,
+  dateUnnamedColumns,
 } from './ingest.js'
 import { reconcileFrontierSurfaces } from './hang-sensor.js'
+import { columnNames } from './table-use.js'
 import { sessionSaltPath, trimSessionLedger } from './ingest/session-sequence.js'
 import { startPolicyTriggers, type PolicyTriggersHandle } from './policy-triggers.js'
 import { buildOtelReceiver, listenSteppingOtlp } from './otel.js'
@@ -802,8 +804,10 @@ export async function startWatch(
       let retired = 0
       let result: Awaited<ReturnType<typeof runExtractPhases>>
       try {
+        const named = columnNames(graph)
         for (const p of paths) retired += retireEdgesByFile(graph, p)
         result = await runExtractPhases(graph, opts.scanPath, phases, projectName)
+        dateUnnamedColumns(graph, named, columnNames(graph), new Date().toISOString())
       } finally {
         drops.stop()
       }

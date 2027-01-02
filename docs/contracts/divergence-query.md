@@ -151,7 +151,28 @@ A SQL table is named in one file and read from another: a query module holds the
 
 So the two are one access when the service's running code reaches the place that names the table, in its own files as in a package's (section 5c-2). A table that only a script or a seed file of the service names is not explained by it, and both findings stay.
 
-**A statement confirms; it doesn't accuse (#2684).** A `sql-table` edge read from SQL text on a client marked `confirmsOnly` in `compat.json` carries `evidence.confirmsOnly`. Such an edge answers "does the code use this table", so it settles a `missing-extracted` when the running code reaches it. It isn't reported as `missing-observed` while no service that reaches it has been seen calling the table: a code base names many more statements than one day's traffic runs, and each would outrank the findings that matter. Once one has, and that traffic goes STALE, it is reported as any declared edge is.
+**A statement confirms; it doesn't accuse (#2684).** A `sql-table` edge read from SQL text handed to a Node client carries `evidence.confirmsOnly`. Such an edge answers "does the code use this table", so it settles a `missing-extracted` when the running code reaches it. It isn't reported as `missing-observed` while no service that reaches it has been seen calling the table: a code base names many more statements than one day's traffic runs, and each would outrank the findings that matter. Once one has, and that traffic goes STALE, it is reported as any declared edge is.
+
+**Its columns confirm too (#2716).** A query names the columns it uses, which isn't the table's schema, so a column only statements name is never `missing-observed`. The edge keeps them as `evidence.namedColumns`, and they answer one question: does the code use this column. So for a column production touched and no schema declares:
+
+- **A statement that names it settles it**, when the code of a service seen calling the table reaches that statement. A script's statement doesn't.
+- **No statement names it: `missing-extracted`.** An old deployment may still use it, or another program. NEAT speaks only for the statements it can follow, and the finding says so.
+- **NEAT can't tell, and says so** (`cannotTell: true`, with the reason), when one of those statements reads every column (`SELECT *`, an `INSERT` with no column list), when one can't be read in full (`evidence.columnsUnread`: part of the text is put together as it runs), when code uses the table in a way that names no columns to NEAT (a query builder), or when the only statement naming it is in code NEAT can't tell is what runs (`evidence.perhapsReachedFrom`).
+- **A word of SQL is a name only when it's written as one.** `date`, `interval` and `first` are columns in some tables and part of the language everywhere. Quoted, or with its table or alias in front (`o.date`), such a word names the column and settles it. Standing bare it does neither: the edge keeps it as `evidence.perhapsColumns`, and the finding says NEAT can't tell, with or without a schema. The same goes for any bare word that doesn't stand where a column can, so a word missing from the list isn't read as a name.
+
+Where a schema does declare the table's columns, a column it lacks is reported as before unless a statement names it. An unread statement doesn't soften that finding, since the schema still says what the table has.
+
+With no schema and no statement known to run, the table says nothing about columns; when NEAT can't tell whether any of that code runs, the finding on the table says it once (section 5c-1a).
+
+**A column the code stopped naming (#2743).** An observed column keeps when production last used it (`lastObserved`), and when a code read stopped naming it (`unnamedSince`). Renaming a column in the code isn't a finding once production has moved on too. A deploy comes after its commit, so one of these holds for a column nothing names any more:
+
+- **Settled**, when every service seen calling the table has gone on calling it for a day past both dates, and none of that traffic used the column. A day, so a daily job is seen.
+- **NEAT can't tell yet** (`cannotTell: true`), when production hasn't used the column since the code stopped naming it, and that day of traffic isn't there yet. Silence from a service isn't evidence, so a service that's down, or that seldom reads the table, settles nothing however long it takes. The finding names the services it's waiting for.
+- **`missing-extracted`**, when production used it after the code stopped naming it. The finding says since when.
+
+A name the code only had as a bare word of SQL (`SELECT date`) counts as named here: once the word is gone and production has stopped too, nothing is left to report. A warning that comes back whenever the column is really used is better than one that never goes away.
+
+Production going quiet settles nothing by itself: a column NEAT never saw the code name stays reported. A column recorded before these dates existed has no `lastObserved`, so NEAT says it can't tell until production uses it again. If a settled column is used again, it's reported again.
 
 **The limit.** A file whose query never runs isn't reported while another part of the same service reads the same table.
 

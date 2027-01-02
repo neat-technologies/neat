@@ -63,7 +63,7 @@ import { detectConfigMismatches } from './config-drift.js'
 import { declaredUse, isStandInHost, type DeclaredUse, type Unaddressed } from './declared-use.js'
 import { edgeEnv, settlesQuietCall } from './runtime-env.js'
 import { computeSpecDivergences, type SpecCoverage } from './spec-divergences.js'
-import { tableUse } from './table-use.js'
+import { statementColumns, tableUse, unnamedColumn } from './table-use.js'
 
 export interface DivergenceQueryOpts {
   // Filter the result to a subset of divergence types. Undefined keeps all of
@@ -646,6 +646,11 @@ const RECOMMENDATION_COLUMN_MISSING_OBSERVED =
 const RECOMMENDATION_COLUMN_MISSING_EXTRACTED =
   'The schema or migration is likely behind the code: production writes a column the declared schema does not carry. Check for a field rename that updated the query but not the model.'
 
+const day = (iso: string | undefined): string => (iso ?? '').slice(0, 10)
+
+const RECOMMENDATION_COLUMN_UNNAMED =
+  'Check what still uses this column before you change or drop it: an older deployment, another program on the same database, or SQL put together as it runs.'
+
 // Column-drift (ADR-157 §4) — the same missing-observed / missing-extracted
 // semantics, computed over the declared and observed column sets on one
 // `sql-table` node instead of across an edge triple. A declared-only column is
@@ -661,7 +666,10 @@ const RECOMMENDATION_COLUMN_MISSING_EXTRACTED =
 // detectors' business, not column drift: the observed half stands alone as the
 // "which columns does production touch" view, and a schema NEAT has parsed but never
 // seen driven should not read as all-columns-missing.
-function detectColumnDrift(node: InfraNode): Divergence[] {
+//
+// SQL statements in the code are the other thing that can name a column (§5c-1, #2716). They settle a column
+// production touched and are never themselves reported, so a table with no schema has only the observed half.
+function detectColumnDrift(graph: NeatGraph, node: InfraNode): Divergence[] {
   const columns = node.columns
   if (!columns || columns.length === 0) return []
 
@@ -669,7 +677,9 @@ function detectColumnDrift(node: InfraNode): Divergence[] {
   // picture to diverge against.
   const anyDeclared = columns.some(columnIsDeclared)
   const anyObserved = columns.some(columnIsObserved)
-  if (!anyDeclared || !anyObserved) return []
+  if (!anyObserved) return []
+  const statements = statementColumns(graph, node.id)
+  if (!anyDeclared && !statements) return []
 
   const out: Divergence[] = []
   for (const col of columns) {
@@ -686,7 +696,23 @@ function detectColumnDrift(node: InfraNode): Divergence[] {
         reason: `Schema declares column ${node.name}.${col.name} but no production statement has touched it.`,
         recommendation: RECOMMENDATION_COLUMN_MISSING_OBSERVED,
       })
-    } else if (observed && !declared) {
+    } else if (observed && !declared && !statements?.named.has(col.name)) {
+      let unsure = statements?.perhaps.has(col.name)
+        ? `and a statement in the code names it, and NEAT can't tell where the service starts, so it can't tell whether that code is what runs.`
+        : statements?.words.has(col.name)
+          ? `and a statement in the code has the word "${col.name}", and NEAT can't tell whether it means this column or is part of the SQL.`
+          : !anyDeclared && statements?.unread
+            ? `and the code uses this table in a way that doesn't say which columns it reads or writes, so NEAT can't tell whether it uses this one.`
+            : undefined
+      const use = unnamedColumn(graph, node.id, col)
+      if (use.is === 'settled') continue
+      unsure ??=
+        use.is === 'undated'
+          ? `and NEAT didn't keep when, so it can't tell whether production still uses it. It can once production uses it again.`
+          : use.is === 'waiting'
+            ? `but not since the code stopped naming it on ${day(col.unnamedSince)}. NEAT can't tell yet whether production has stopped: it needs a day of traffic on this table from every service that used it${use.on.length > 0 ? `, and is waiting for ${use.on.join(', ')}` : ''}.`
+            : undefined
+      const still = use.is === 'still-used' ? ` The code stopped naming it on ${day(col.unnamedSince)}, and production used it after that.` : ''
       out.push({
         type: 'missing-extracted',
         source: node.id,
@@ -694,8 +720,13 @@ function detectColumnDrift(node: InfraNode): Divergence[] {
         table: node.id,
         column: col.name,
         confidence: clampConfidence(col.confidence),
-        reason: `Production touched column ${node.name}.${col.name} but the schema does not declare it.`,
-        recommendation: RECOMMENDATION_COLUMN_MISSING_EXTRACTED,
+        ...(unsure ? { cannotTell: true as const } : {}),
+        reason: unsure
+          ? `Production touched column ${node.name}.${col.name}, ${unsure}`
+          : anyDeclared
+            ? `Production touched column ${node.name}.${col.name} but the schema does not declare it.${still}`
+            : `Production touched column ${node.name}.${col.name}, and no SQL statement NEAT can follow from the running code names it.${still}`,
+        recommendation: anyDeclared && !unsure ? RECOMMENDATION_COLUMN_MISSING_EXTRACTED : RECOMMENDATION_COLUMN_UNNAMED,
       })
     }
   }
@@ -1582,7 +1613,7 @@ export function computeDivergences(
     }
     // Column drift (ADR-157 §4) rides on `sql-table` InfraNodes.
     if (n.type === NodeType.InfraNode && n.kind === 'sql-table') {
-      for (const d of detectColumnDrift(n)) all.push(d)
+      for (const d of detectColumnDrift(graph, n)) all.push(d)
     }
     // Flag grain (ADR-242) rides on flag-store InfraNodes.
     if (n.type === NodeType.InfraNode && n.kind === FLAG_STORE_KIND) {

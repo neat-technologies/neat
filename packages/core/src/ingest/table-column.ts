@@ -38,6 +38,7 @@ export function mergeColumnsAt(
   columns: readonly string[] | undefined,
   provenance: ProvenanceValue,
   confidence: number,
+  observedAt?: string,
 ): void {
   if (!columns || columns.length === 0 || !graph.hasNode(tableNodeId)) return
   const node = graph.getNodeAttributes(tableNodeId) as InfraNode
@@ -46,18 +47,19 @@ export function mergeColumnsAt(
   }
   graph.replaceNodeAttributes(tableNodeId, {
     ...node,
-    columns: foldColumns(node.columns, columns, provenance, confidence),
+    columns: foldColumns(node.columns, columns, provenance, confidence, observedAt),
   })
 }
 
 // Merge the columns a production statement touched onto a table InfraNode as
-// OBSERVED (ADR-157 §1-2). OTel ingest and the connector mint path both call in.
+// OBSERVED (ADR-157 §1-2), with when it did (#2743). OTel ingest and the connector mint path both call in.
 export function mergeObservedColumns(
   graph: NeatGraph,
   tableNodeId: string,
   columns: readonly string[] | undefined,
+  observedAt: string,
 ): void {
-  mergeColumnsAt(graph, tableNodeId, columns, Provenance.OBSERVED, OBSERVED_COLUMN_CONFIDENCE)
+  mergeColumnsAt(graph, tableNodeId, columns, Provenance.OBSERVED, OBSERVED_COLUMN_CONFIDENCE, observedAt)
 }
 
 // Merge the columns a schema/ORM declares onto a table InfraNode as EXTRACTED
@@ -70,4 +72,35 @@ export function mergeDeclaredColumns(
   confidence: number,
 ): void {
   mergeColumnsAt(graph, tableNodeId, columns, Provenance.EXTRACTED, confidence)
+}
+
+/** What the code names of a table's columns: surely, and as a bare word that may be SQL's own. */
+export interface TableNames {
+  names: ReadonlySet<string>
+  words: ReadonlySet<string>
+}
+
+/**
+ * After a code read: date the columns production touched that the code named, or may have, `before` and doesn't `now`, and
+ * clear the date of one it names again (divergence-query.md section 5c-1, #2743).
+ */
+export function dateUnnamedColumns(
+  graph: NeatGraph,
+  before: ReadonlyMap<string, TableNames>,
+  now: ReadonlyMap<string, TableNames>,
+  at: string,
+): void {
+  for (const [id, { names, words }] of now) {
+    const was = before.get(id)
+    const node = graph.getNodeAttributes(id) as InfraNode
+    let changed = false
+    const columns = (node.columns ?? []).map((c) => {
+      const named = names.has(c.name)
+      if (named ? c.unnamedSince === undefined : c.unnamedSince !== undefined || !(was?.names.has(c.name) || (was?.words.has(c.name) && !words.has(c.name)))) return c
+      changed = true
+      const { unnamedSince: _was, ...rest } = c
+      return named ? rest : { ...rest, unnamedSince: at }
+    })
+    if (changed) graph.replaceNodeAttributes(id, { ...node, columns })
+  }
 }

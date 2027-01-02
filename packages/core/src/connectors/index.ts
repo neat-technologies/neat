@@ -309,7 +309,7 @@ export async function runConnectorPoll(
       mergeObservedInfraSpec(graph, resolved.targetNodeId, signal.infraSpec)
       // A spec read can carry the object's columns too (a HubSpot object type's
       // properties); a no-op for a kind that holds none.
-      mergeObservedColumns(graph, resolved.targetNodeId, signal.columns)
+      mergeObservedColumns(graph, resolved.targetNodeId, signal.columns, signal.lastObservedIso)
       continue
     }
 
@@ -373,7 +373,7 @@ export async function runConnectorPoll(
     // node as OBSERVED column attributes, through the same ingest primitive OTel
     // ingest uses. A no-op for a non-table target or a signal with no columns, so
     // a route / REST-path signal grows nothing.
-    mergeObservedColumns(graph, resolved.targetNodeId, signal.columns)
+    mergeObservedColumns(graph, resolved.targetNodeId, signal.columns, signal.lastObservedIso)
 
     // Same shape ingest.ts's handleSpan uses for every span: auto-create a
     // minimal ServiceNode the first time this service is seen so the edge

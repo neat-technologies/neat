@@ -102,7 +102,7 @@ export function resetParentSpanCache(): void {
   resetCallPairs()
 }
 export { heldChildrenOf, heldChildStats, resetCallPairs, sweepHeldChildren } from './ingest/call-pair.js'
-export { mergeDeclaredColumns, mergeObservedColumns } from './ingest/table-column.js'
+export { dateUnnamedColumns, mergeDeclaredColumns, mergeObservedColumns } from './ingest/table-column.js'
 export { collapseNestedDbSpan, dbStatementKey, resetDbSpanPairs } from './ingest/db-span-pair.js'
 export { markNeatWrite, type NeatWriteRecordLike } from './ingest/connector-write.js'
 export {
@@ -1086,12 +1086,18 @@ function restateStaticNode(prior: GraphNode, incoming: GraphNode): GraphNode & {
   if (Array.isArray(p.columns) || Array.isArray(i.columns)) {
     const out = new Map<string, ColumnAttr>()
     for (const c of (p.columns as ColumnAttr[] | undefined) ?? []) {
-      if (c.provenances.includes(Provenance.OBSERVED)) out.set(c.name, { name: c.name, provenances: [Provenance.OBSERVED], confidence: c.confidence })
+      if (c.provenances.includes(Provenance.OBSERVED)) out.set(c.name, {
+        name: c.name,
+        provenances: [Provenance.OBSERVED],
+        confidence: c.confidence,
+        ...(c.lastObserved ? { lastObserved: c.lastObserved } : {}),
+        ...(c.unnamedSince ? { unnamedSince: c.unnamedSince } : {}),
+      })
     }
     for (const c of (i.columns as ColumnAttr[] | undefined) ?? []) {
       const seen = out.get(c.name)
       out.set(c.name, seen
-        ? { ...c, provenances: [...new Set([...c.provenances, ...seen.provenances])].sort(), confidence: Math.max(c.confidence, seen.confidence) }
+        ? { ...seen, ...c, provenances: [...new Set([...c.provenances, ...seen.provenances])].sort(), confidence: Math.max(c.confidence, seen.confidence) }
         : c)
     }
     if (out.size > 0) next.columns = [...out.values()]

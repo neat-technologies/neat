@@ -60,8 +60,15 @@ export const EdgeEvidenceSchema = z.object({
   hostSource: z.enum(['literal', 'config']).optional(),
   // The edge was read from SQL text that confirms a table production is seen calling and
   // is not itself reported as unseen (divergence-query.md section 5c-1). Present only on
-  // a `sql-table` edge from a client marked so in compat.json.
+  // a `sql-table` edge read from a statement handed to a Node client.
   confirmsOnly: z.boolean().optional(),
+  // The columns the file's SQL statements name on this table, lowercased and sorted (#2716). They settle a
+  // column production touched and are never reported as unseen, so they aren't the table's `columns`.
+  namedColumns: z.array(z.string()).optional(),
+  // Bare words in them that may name a column or be SQL's own (`date`, `interval`). They settle nothing.
+  perhapsColumns: z.array(z.string()).optional(),
+  // One of those statements reads every column, or can't be read in full.
+  columnsUnread: z.literal(true).optional(),
   // Reconstruction fidelity of a client↔route match (ADR-219). `approximate` is
   // true when the client URL could not be fully reconstructed from source — an
   // interpolation sat in a load-bearing position and was not statically

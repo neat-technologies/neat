@@ -6,6 +6,7 @@ import { resetGraph, getGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { parseOtlpRequest, type OtlpTracesRequest } from '../src/otel.js'
 import { handleSpan, type IngestContext } from '../src/ingest.js'
+import { computeDivergences } from '../src/divergences.js'
 import { rawSqlJsEndpointsFromFile } from '../src/extract/calls/raw-sql-js.js'
 import { pythonDbapiEndpointsFromFile } from '../src/extract/calls/dbapi-python.js'
 import type { ColumnAttr, GraphEdge, InfraNode } from '@neat.is/types'
@@ -31,7 +32,6 @@ const MYSQL = "const mysql = require('mysql')\nconst conn = mysql.createConnecti
 const jsEps = (body: string, file = '/svc/db.js') =>
   rawSqlJsEndpointsFromFile({ path: file, content: MYSQL + body }, SVC)
 const jsTable = (body: string, name: string) => jsEps(body).find((e) => e.name === name)
-const jsColumns = (body: string, name: string) => jsTable(body, name)?.columns ?? []
 
 describe('rawSqlJsEndpointsFromFile — statement shapes (#1432 ruling a)', () => {
   it('reads an inline string-literal SELECT into its table', () => {
@@ -48,14 +48,14 @@ describe('rawSqlJsEndpointsFromFile — statement shapes (#1432 ruling a)', () =
     expect(jsTable(body, 'office')).toBeTruthy()
   })
 
-  it('reads columns from a fully-literal INSERT resolved through a variable', () => {
+  it('reads a fully-literal INSERT resolved through a variable', () => {
     const body = 'const sql = "INSERT INTO office (name, city) VALUES (?, ?)"\nconn.query(sql, cb)'
-    expect(jsColumns(body, 'office').sort()).toEqual(['city', 'name'])
+    expect(jsTable(body, 'office')).toBeTruthy()
   })
 
   it('extends the head across a leading run of literals, stopping at the runtime piece', () => {
     const body = 'const sql = "INSERT INTO office (name)" + " VALUES " + vals\nconn.query(sql)'
-    expect(jsColumns(body, 'office')).toEqual(['name'])
+    expect(jsTable(body, 'office')).toBeTruthy()
   })
 
   it('reads the literal head of a template string', () => {
@@ -223,16 +223,14 @@ describe('raw-SQL JS/Python data axis end-to-end + observed fusion (#1432)', () 
     }
   }
 
-  it('reads the office table from ts-ticket-office (mysql), columns from the INSERT, one deduped CALLS edge', async () => {
+  it('reads the office table from ts-ticket-office (mysql), no columns, one deduped CALLS edge', async () => {
     const graph = getGraph()
     const result = await extractFromDirectory(graph, FIXTURE_JS)
     expect(result.extractionErrors).toBe(0)
     expect(graph.hasNode(tbl('office'))).toBe(true)
     expect((graph.getNodeAttributes(tbl('office')) as InfraNode).kind).toBe('sql-table')
-    // The INSERT site carries office's column list; the SELECT/UPDATE/DELETE sites fold in no columns.
-    expect(columnNames('office')).toEqual(
-      ['address', 'city', 'name', 'province', 'region', 'windownum', 'worktime'].sort(),
-    )
+    // The INSERT names office's columns; a query isn't the table's schema (#2684).
+    expect(columnNames('office')).toEqual([])
     // Five claimable sites collapse to one file→office CALLS edge, pinned to bin/db.js.
     const calls = extractedCallsInto(tbl('office'))
     expect(calls.length).toBe(1)
@@ -263,6 +261,19 @@ describe('raw-SQL JS/Python data axis end-to-end + observed fusion (#1432)', () 
     const calls = extractedCallsInto(tbl('voucher'))
     expect(calls.length).toBe(1)
     expect(calls[0]!.evidence.file).toContain('server.py')
+  })
+
+  it('reports the office table only once production ran it and stopped', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, FIXTURE_JS)
+    const about = () => computeDivergences(graph).divergences.filter((d) => d.target === tbl('office')).map((d) => d.type)
+    expect(about()).toEqual([])
+    const [span] = parseOtlpRequest(otlp('ts-ticket-office', { 'db.system': 'mysql', 'db.name': 'office', 'db.statement': 'SELECT * FROM office' }, 3))
+    await handleSpan(ctxFor(), span!)
+    const observed = observedEdgeId(serviceId('ts-ticket-office'), tbl('office'), EdgeType.CALLS)
+    expect(graph.hasEdge(observed)).toBe(true)
+    graph.setEdgeAttribute(observed, 'provenance', 'STALE')
+    expect(about()).toEqual(['missing-observed'])
   })
 
   it('an observed db span recovers office from db.statement and fuses onto the extracted node', async () => {

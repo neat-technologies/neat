@@ -1,4 +1,4 @@
-import type { GraphEdge, InfraNode } from '@neat.is/types'
+import type { EdgeEvidence, GraphEdge, InfraNode } from '@neat.is/types'
 import {
   EdgeType,
   NodeType,
@@ -41,8 +41,29 @@ import { loadTsPathConfig } from '../imports.js'
 import { recordProviderHosts } from './provider-hosts.js'
 import { pythonDbapiEndpointsFromFile } from './dbapi-python.js'
 import { jpaEndpoints } from './jpa.js'
+import { Modules } from '../modules.js'
 import { markTableReach } from '../table-reach.js'
+import { sqlHandleReader } from './sql-handles.js'
 import { declared } from '../declare.js'
+
+// One edge stands for every statement of a file on a table, so it holds the columns all of them name (#2716).
+const siteKey = (ep: ExternalEndpoint): string => `${ep.evidence.file}\0${ep.infraId}`
+function statementColumns(endpoints: readonly ExternalEndpoint[]): Map<string, Pick<EdgeEvidence, 'namedColumns' | 'perhapsColumns' | 'columnsUnread'>> {
+  const out = new Map<string, Pick<EdgeEvidence, 'namedColumns' | 'perhapsColumns' | 'columnsUnread'>>()
+  for (const ep of endpoints) {
+    const { namedColumns, perhapsColumns, columnsUnread } = ep.evidence
+    if (!namedColumns && !perhapsColumns && !columnsUnread) continue
+    const before = out.get(siteKey(ep))
+    const names = new Set([...(before?.namedColumns ?? []), ...(namedColumns ?? [])])
+    const perhaps = [...new Set([...(before?.perhapsColumns ?? []), ...(perhapsColumns ?? [])])].filter((c) => !names.has(c)).sort()
+    out.set(siteKey(ep), {
+      ...(names.size > 0 ? { namedColumns: [...names].sort() } : {}),
+      ...(perhaps.length > 0 ? { perhapsColumns: perhaps } : {}),
+      ...(columnsUnread || before?.columnsUnread ? { columnsUnread: true as const } : {}),
+    })
+  }
+  return out
+}
 
 export interface CallExtractResult {
   nodesAdded: number
@@ -72,10 +93,12 @@ async function addExternalEndpointEdges(
   graph: NeatGraph,
   services: DiscoveredService[],
   sites: Map<string, Set<number>>,
+  modules: () => Promise<Modules>,
   scanPath?: string,
 ): Promise<CallExtractResult> {
   let nodesAdded = 0
   let edgesAdded = 0
+  const sqlHandleEndpoints = sqlHandleReader(modules)
 
   for (const service of services) {
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
@@ -212,6 +235,7 @@ async function addExternalEndpointEdges(
     // SQL run through a client another file of the service makes (#2684).
     try {
       endpoints.push(...(await rawSqlJsCrossFileEndpoints(maskedFiles, service.dir, await loadTsPathConfig(service.dir, scanPath))))
+      endpoints.push(...(await sqlHandleEndpoints(service, maskedFiles)))
     } catch (err) {
       recordExtractionError('raw SQL call extraction', service.dir, err)
     }
@@ -234,6 +258,7 @@ async function addExternalEndpointEdges(
     const seenEdges = new Set<string>()
     // The first endpoint for a file and table keeps the edge, so one that only confirms comes last.
     endpoints.sort((a, b) => Number(a.evidence.confirmsOnly ?? false) - Number(b.evidence.confirmsOnly ?? false))
+    const named = statementColumns(endpoints)
     for (const ep of endpoints) {
       declared(graph, 'node', ep.infraId)
       if (!graph.hasNode(ep.infraId)) {
@@ -333,7 +358,7 @@ async function addExternalEndpointEdges(
           type: edgeType,
           provenance: Provenance.EXTRACTED,
           confidence,
-          evidence: ep.evidence,
+          evidence: { ...ep.evidence, ...named.get(siteKey(ep)) },
         }
         graph.addEdgeWithKey(edgeId, edge.source, edge.target, edge)
         edgesAdded++
@@ -350,8 +375,10 @@ export async function addCallEdges(
 ): Promise<CallExtractResult> {
   const http = await addHttpCallEdges(graph, services)
   const sites = new Map<string, Set<number>>()
-  const ext = await addExternalEndpointEdges(graph, services, sites, scanPath)
-  await markTableReach(graph, services, scanPath, sites)
+  let loaded: Promise<Modules> | undefined
+  const modules = (): Promise<Modules> => (loaded ??= Modules.load(services, scanPath))
+  const ext = await addExternalEndpointEdges(graph, services, sites, modules, scanPath)
+  await markTableReach(graph, services, modules, sites)
   // Cross-service contract matching (ADR-119). Runs after the RouteNodes are in
   // the graph (addRoutes, a prior phase) so client call sites can be matched
   // against the full route table, minting route-grained CALLS edges.

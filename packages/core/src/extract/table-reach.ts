@@ -1,30 +1,14 @@
-import path from 'node:path'
-import Parser from 'tree-sitter'
 import { EdgeType, NodeType, Provenance, fileId, parseFileId, type GraphEdge, type GraphNode } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { recordExtractionError } from './errors.js'
-import { loadTsPathConfig, resolveAcrossPackages, resolveJsImport, type TsPathConfig } from './imports.js'
-import { moduleNames, type Declaration, type ModuleNames } from './module-names.js'
+import type { Declaration } from './module-names.js'
+import type { ModuleFile, Modules } from './modules.js'
 import { serviceEntries } from './service-entries.js'
-import { isTestOrFixturePath, type DiscoveredService } from './shared.js'
-import { loadSourceFiles, toPosix } from './calls/shared.js'
-import { GRAMMAR_BY_EXT, parseSource } from './symbols.js'
-import { buildWorkspaceIndex } from './workspace-imports.js'
+import type { DiscoveredService } from './shared.js'
 
 // Which services' running code reaches the place that names a SQL table (static-extraction.md, "Which
 // services reach a table", #2691). It starts at the files a service starts from and follows the names
 // they use, through the modules that re-export them, to the declaration that names the table, then
 // writes those services on the table's edge. It adds no edge, so no other query sees a new path.
-
-interface ModuleFile {
-  service: DiscoveredService
-  rel: string
-  tsPaths: TsPathConfig | null
-  path: string
-  content: string
-  names?: ModuleNames
-  targets: Map<string, string | null>
-}
 
 type Used = Map<string, Set<Declaration>>
 
@@ -35,7 +19,7 @@ const SOURCE_RE = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)['"]([^'"\n]+)[
 export async function markTableReach(
   graph: NeatGraph,
   services: DiscoveredService[],
-  scanPath: string | undefined,
+  load: () => Promise<Modules>,
   sites: ReadonlyMap<string, ReadonlySet<number>>,
 ): Promise<void> {
   const tables: Array<{ key: string; file: string; lines: number[] }> = []
@@ -48,49 +32,21 @@ export async function markTableReach(
   })
   if (tables.length === 0) return
 
-  const files = new Map<string, ModuleFile>()
-  for (const service of services) {
-    const tsPaths = await loadTsPathConfig(service.dir, scanPath)
-    for (const f of await loadSourceFiles(service.dir, service.excludeDirs)) {
-      const rel = toPosix(path.relative(service.dir, f.path))
-      if (!(path.extname(f.path) in GRAMMAR_BY_EXT) || isTestOrFixturePath(rel)) continue
-      files.set(fileId(service.pkg.name, rel), { service, rel, tsPaths, path: f.path, content: f.content, targets: new Map() })
-    }
-  }
-
-  const workspace = scanPath ? await buildWorkspaceIndex(services, scanPath) : null
-  const resolve = async (file: ModuleFile, specifier: string): Promise<string | null> => {
-    const known = file.targets.get(specifier)
-    if (known !== undefined) return known
-    const own = await resolveJsImport(specifier, path.dirname(file.path), file.service.dir, file.tsPaths)
-    const across = own || !workspace ? null : await resolveAcrossPackages(specifier, file.service, file.tsPaths, workspace)
-    const id = own ? fileId(file.service.pkg.name, own) : across ? fileId(across.service, across.rel) : null
-    const target = id !== null && files.has(id) ? id : null
-    file.targets.set(specifier, target)
-    return target
-  }
+  const modules = await load()
+  const files = modules.files
 
   // Backwards from the files that name a table: only what can lead to one is parsed.
   const importers = new Map<string, string[]>()
   for (const [id, file] of files) {
     for (const specifier of new Set([...file.content.matchAll(SOURCE_RE)].map((m) => m[1]!))) {
-      const target = await resolve(file, specifier)
+      const target = await modules.resolve(file, specifier)
       if (target) importers.set(target, [...(importers.get(target) ?? []), id])
     }
   }
   const relevant = new Set(tables.map((t) => t.file).filter((f) => files.has(f)))
   for (const id of relevant) for (const importer of importers.get(id) ?? []) relevant.add(importer)
 
-  const parser = new Parser()
-  for (const id of relevant) {
-    const file = files.get(id)!
-    try {
-      parser.setLanguage(GRAMMAR_BY_EXT[path.extname(file.path)]!)
-      file.names = moduleNames(parseSource(parser, file.content).rootNode)
-    } catch (err) {
-      recordExtractionError('table reach', file.path, err)
-    }
-  }
+  for (const id of relevant) modules.names(files.get(id)!)
 
   const routeFiles = new Map<string, Set<string>>()
   graph.forEachNode((_id, attrs) => {
@@ -103,7 +59,7 @@ export async function markTableReach(
   for (const service of services) {
     const own = [...files].filter(([, f]) => f.service === service)
     if (!own.some(([id]) => relevant.has(id))) continue
-    const entries = await serviceEntries(service, scanPath, own.map(([, f]) => f.rel), routeFiles.get(service.pkg.name) ?? new Set())
+    const entries = await serviceEntries(service, modules.scanPath, own.map(([, f]) => f.rel), routeFiles.get(service.pkg.name) ?? new Set())
     const used = usedDeclarations(entries.files.map((rel) => fileId(service.pkg.name, rel)), entries.known, files)
     const into = entries.known ? reached : perhaps
     for (const t of tables) {
