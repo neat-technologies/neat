@@ -258,6 +258,19 @@ describe('service data coverage (#2645)', () => {
     expect(web(g).data?.declared[0]).toMatchObject({ engine: 'postgresql', via: 'postgres' })
   })
 
+  it.each(['psycopg', 'psycopg2', 'psycopg2-binary', 'asyncpg'])('a Python service on %s names its database, unseen then seen', (driver) => {
+    const g = plain()
+    withDep(g, driver, '1.0.0')
+    // The registry lists Node packages, so why it wasn't reached isn't known.
+    expect(web(g).data).toEqual({
+      declared: [{ id: `client:${driver}`, name: driver, engine: 'postgresql', via: driver, why: 'unknown' }],
+      observed: [],
+      state: 'unseen',
+    })
+    call(g, 'py', 'database:postgresql:db.example.com', { type: NodeType.DatabaseNode, name: 'db.example.com', engine: 'postgresql' }, EdgeType.CONNECTS_TO)
+    expect(web(g).data).toMatchObject({ state: 'seen', observed: ['database:postgresql:db.example.com'] })
+  })
+
   it('a service first seen a minute ago gets no why yet: not seen yet is not missing', () => {
     const g = graph()
     served(g)
