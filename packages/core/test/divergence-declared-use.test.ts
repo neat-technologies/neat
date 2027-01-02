@@ -3,12 +3,13 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { MultiDirectedGraph } from 'graphology'
-import type { GraphEdge, GraphNode } from '@neat.is/types'
+import { observedEdgeId, type GraphEdge, type GraphNode } from '@neat.is/types'
 import { extractFromDirectory } from '../src/extract.js'
 import { handleSpan, readErrorEvents } from '../src/ingest.js'
 import { parseOtlpRequest } from '../src/otel.js'
 import type { NeatGraph } from '../src/graph.js'
 import { computeDivergences } from '../src/divergences.js'
+import { composeNodeCard } from '../src/goodybag.js'
 import { clientEngineOf, compatPairs, isSameTenantHost, packageOwnsHost } from '../src/compat.js'
 
 // #2670 on real instrumentation output. fixtures/otel-node-signin is a request to a
@@ -134,6 +135,39 @@ describe('a database or provider the code uses without giving its address (#2670
     expect(databases()).toEqual([])
     envs('production', 'production')
     expect(databases()).toEqual(['database:postgresql:10.9.9.9', DB])
+  })
+
+  it('asks each environment a database was reached in, and puts it on the card', async () => {
+    const AWS = 'database:postgresql:10.9.9.9'
+    const { graph } = await run(alsoAt('10.9.9.9'))
+    // Staging uses the first database only. Production uses both.
+    const copies: GraphEdge[] = []
+    graph.forEachEdge((id, e) => {
+      if (e.provenance === 'EXTRACTED') return
+      graph.setEdgeAttribute(id, 'env', 'production')
+      if (e.target === DB) copies.push({ ...e, env: 'staging' })
+    })
+    expect(copies.length).toBeGreaterThan(0)
+    const inStaging = copies.map((e) => observedEdgeId(e.source, e.target, e.type, 'staging'))
+    copies.forEach((e, i) => graph.addEdgeWithKey(inStaging[i]!, e.source, e.target, { ...e, id: inStaging[i]! }))
+
+    const onCard = () => (composeNodeCard(graph, 'service:shop', [], []).divergence ?? []).filter((d) => d.summary.includes('database:'))
+    expect(onCard().map((d) => d.summary).sort()).toEqual([`service:shop → ${AWS}`, `service:shop → ${DB}`])
+    for (const d of onCard()) {
+      expect(d).toMatchObject({ type: 'missing-extracted', cannotTell: true })
+      expect(d.reason).toContain("can't tell which one the code means")
+      expect(d.reason).toContain('reached 2 in production: ')
+    }
+    // Each environment with one database of its own: the code explains both, and the card says nothing.
+    for (const id of graph.filterEdges((_id, e) => e.target === DB && e.env === 'production')) graph.dropEdge(id)
+    expect(onCard()).toEqual([])
+  })
+
+  it('leaves the two fields off a mismatch the card is sure of', async () => {
+    await manifest({ dependencies: {} })
+    const { graph } = await run()
+    const sure = (composeNodeCard(graph, 'service:shop', [], []).divergence ?? []).filter((d) => d.summary.includes(DB))
+    expect(sure).toEqual([{ type: 'missing-extracted', summary: `service:shop → ${DB}` }])
   })
 
   it("takes a provider's pooled and direct address of one database as one", async () => {

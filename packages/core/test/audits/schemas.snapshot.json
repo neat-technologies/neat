@@ -7560,6 +7560,14 @@
         "_optional": {
           "_array": {
             "_object": {
+              "cannotTell": {
+                "_optional": {
+                  "_literal": true
+                }
+              },
+              "reason": {
+                "_optional": "_string"
+              },
               "summary": "_string",
               "type": "_string"
             }

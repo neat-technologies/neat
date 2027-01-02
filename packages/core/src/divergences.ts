@@ -97,6 +97,8 @@ interface EdgeBucket {
   observed?: GraphEdge
   inferred?: GraphEdge
   stale?: GraphEdge
+  /** Every call production made here, live or quiet, from each of its environments. */
+  runtime: GraphEdge[]
 }
 
 function bucketKey(source: string, target: string, type: string): string {
@@ -137,12 +139,13 @@ function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
     const source = bucketSourceFor(graph, e)
     const key = bucketKey(source, e.target, e.type)
     const cur =
-      buckets.get(key) ?? { source, target: e.target, type: e.type }
+      buckets.get(key) ?? { source, target: e.target, type: e.type, runtime: [] }
     switch (provenance) {
       case Provenance.EXTRACTED:
         cur.extracted = e
         break
       case Provenance.OBSERVED:
+        cur.runtime.push(e)
         cur.observed = e
         break
       case Provenance.INFERRED:
@@ -272,8 +275,8 @@ function reasonForMissingExtracted(source: string, target: string, type: string)
 }
 
 // Production reached more than one of something the code uses without saying where it is (§5d-1).
-function reasonForCannotTell(service: string, host: string, { what, others }: Unaddressed): string {
-  return `${service} uses a ${what}, its code doesn't say where that is, and production reached ${others.length + 1}: ${[host, ...others].join(', ')}. NEAT can't tell which one the code means. A replica or a pooled address of the same one looks like a second one.`
+function reasonForCannotTell(service: string, host: string, { what, others }: Unaddressed, env?: string): string {
+  return `${service} uses a ${what}, its code doesn't say where that is, and production reached ${others.length + 1}${env ? ` in ${env}` : ''}: ${[host, ...others].join(', ')}. NEAT can't tell which one the code means. A replica or a pooled address of the same one looks like a second one.`
 }
 
 const RECOMMENDATION_CANNOT_TELL =
@@ -410,10 +413,14 @@ function detectMissingDivergences(
     }
   }
 
-  const unaddressed = bucket.observed && !bucket.extracted ? use.withoutAddress(bucket.source, bucket.target, edgeEnv(bucket.observed)) : null
-  const cannotTell = unaddressed !== null && unaddressed.others.length > 0
+  // One address can be alone in staging and the second in production, so each environment is asked.
+  const asked = bucket.extracted ? [] : bucket.runtime.map((seen) => ({ seen, unaddressed: use.withoutAddress(bucket.source, bucket.target, edgeEnv(seen)) }))
+  const uncertain = asked.find((a) => (a.unaddressed?.others.length ?? 0) > 0)
+  const unaddressed = (uncertain ?? asked[0])?.unaddressed ?? null
+  const cannotTell = uncertain !== undefined
+  const observed = uncertain?.seen ?? bucket.observed
   if (
-    bucket.observed &&
+    observed &&
     !bucket.extracted &&
     !nodeIsWebsocketChannel(graph, bucket.target) &&
     !nodeIsPlatformWorkflow(graph, bucket.source) &&
@@ -433,10 +440,10 @@ function detectMissingDivergences(
       source: bucket.source,
       target: bucket.target,
       edgeType: bucket.type,
-      observed: bucket.observed,
-      confidence: gradedConfidence(bucket.observed),
-      ...(cannotTell
-        ? { cannotTell: true as const, reason: reasonForCannotTell(bucket.source, addressOf(graph, bucket.target), unaddressed), recommendation: RECOMMENDATION_CANNOT_TELL }
+      observed,
+      confidence: gradedConfidence(observed),
+      ...(cannotTell && unaddressed
+        ? { cannotTell: true as const, reason: reasonForCannotTell(bucket.source, addressOf(graph, bucket.target), unaddressed, observed.env), recommendation: RECOMMENDATION_CANNOT_TELL }
         : { reason: reasonForMissingExtracted(bucket.source, bucket.target, bucket.type), recommendation: RECOMMENDATION_MISSING_EXTRACTED }),
     })
   }
