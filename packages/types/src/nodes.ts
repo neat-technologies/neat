@@ -387,6 +387,9 @@ export const FileNodeSchema = z.object({
   // The services that ran this file when it belongs to another one: a workspace package's file run by an app that
   // imports it (#2647). Runtime evidence from the file is credited to these services, not to the package.
   runtimeServices: z.array(z.string()).max(64).optional(),
+  // The ids this file's runtime history had before snapshot v14, when an app that ran it kept that history on a file
+  // of its own. An incident recorded on one of them is read as this file's (persistence.md, v13 to v14).
+  movedFrom: z.array(z.string()).max(256).optional(),
   // The hosting platform this file is the entry point for (`'cloudflare'`
   // today) — set on a Worker/Pages-Function's entry file only, mirroring
   // ServiceNode's own `platform` field. See `platformName` below.

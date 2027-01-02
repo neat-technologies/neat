@@ -17,6 +17,7 @@ import {
   symbolId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
+import { packageRoot, workspaceFile, type WorkspacePackage } from '../identity/workspace-file.js'
 import type { ParsedSpan } from '../otel.js'
 import {
   codeFilepathOf,
@@ -313,48 +314,29 @@ export function reconcileObservedRelPath(
   return best ?? relPath
 }
 
-// The static file of ANOTHER service a runtime path names (#2647). The path is made relative to the serving
-// service, so a file outside its folder keeps its absolute form (\`Users/me/repo/packages/b/src/x.ts\`, or
-// \`app/packages/b/src/x.ts\` in an image rooted at /app). A service whose repoPath appears in it as whole segments
-// owns it if it has a static file at the tail. The longest repoPath wins (packages/b/sub over packages/b); a tie,
-// or no static file, matches nothing, and today's behaviour stands: never a guess.
+// The static file of ANOTHER service a runtime path names (#2647), by the one rule in identity/workspace-file.ts.
 export function foreignServiceFile(
   graph: NeatGraph,
   servingServiceId: string,
   relPath: string,
 ): { service: string; path: string; fileNodeId: string } | undefined {
-  const p = `/${toPosix(relPath).replace(/^\/+/, '')}`
-  // Where the repo root sits in the serving service's own paths, when ingest has learned it.
-  const serving = graph.hasNode(servingServiceId) ? (graph.getNodeAttributes(servingServiceId) as ServiceNode) : undefined
-  const known = serving?.deployedRepoRoot
-  let best: { service: string; path: string; fileNodeId: string; rootLen: number } | undefined
-  let tie = false
-  graph.forEachNode((id, attrs) => {
-    const a = attrs as ServiceNode & { type?: string }
+  const others: WorkspacePackage[] = []
+  graph.forEachNode((id, a) => {
     if (a.type !== NodeType.ServiceNode || id === servingServiceId) return
-    const root = toPosix(a.repoPath ?? '').replace(/^\/+|\/+$/g, '')
-    if (!root || root === '.') return
-    const idx = p.lastIndexOf(`/${root}/`)
-    if (idx === -1) return
-    const tail = p.slice(idx + root.length + 2)
-    if (!tail) return
-    // A published package is never a workspace file, whatever its folder is called.
-    if (p.slice(0, idx + 1).includes('/node_modules/') || tail.includes('node_modules/')) return
-    // Anchor on the serving service's deployed repo root when known; without it, a one-segment root (`utils`, `app`)
-    // is too easy to find by accident, so it is refused.
-    if (known !== undefined ? p.slice(0, idx) !== known : !root.includes('/')) return
-    const fid = fileId(a.name, tail)
-    if (!graph.hasNode(fid)) return
-    const f = graph.getNodeAttributes(fid) as FileNode
-    if (f.discoveredVia === 'otel') return
-    if (!best || root.length > best.rootLen) {
-      best = { service: a.name, path: tail, fileNodeId: fid, rootLen: root.length }
-      tie = false
-    } else if (root.length === best.rootLen) tie = true
+    const repoPath = packageRoot(a.repoPath)
+    if (repoPath) others.push({ name: a.name, repoPath })
   })
-  if (!best || tie) return undefined
-  const { rootLen: _r, ...hit } = best
-  return hit
+  const serving = graph.hasNode(servingServiceId) ? (graph.getNodeAttributes(servingServiceId) as ServiceNode) : undefined
+  const isStaticFile = (id: string): boolean => graph.hasNode(id) && (graph.getNodeAttributes(id) as FileNode).discoveredVia !== 'otel'
+  return workspaceFile(relPath, others, isStaticFile, serving?.deployedRepoRoot)
+}
+
+/** The path an observed call site lands on, relative to the service that owns the file: the edge's own evidence. */
+export function observedFilePath(graph: NeatGraph, service: string, serviceNodeId: string, relPath: string): string {
+  const own = reconcileObservedRelPath(graph, service, relPath)
+  const id = fileId(service, own)
+  if (graph.hasNode(id) && (graph.getNodeAttributes(id) as FileNode).discoveredVia !== 'otel') return own
+  return foreignServiceFile(graph, serviceNodeId, relPath)?.path ?? own
 }
 
 // Ensure the FileNode for an observed call site and the owning service's

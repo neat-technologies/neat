@@ -6742,6 +6742,11 @@
             "language": {
               "_optional": "_string"
             },
+            "movedFrom": {
+              "_optional": {
+                "_array": "_string"
+              }
+            },
             "observedVia": {
               "_optional": {
                 "_array": {

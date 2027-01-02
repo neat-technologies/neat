@@ -54,6 +54,7 @@ import {
 } from './daemon.js'
 import { startOtelGrpcReceiver } from './otel-grpc.js'
 import { loadGraphFromDisk, startPersistLoop } from './persist.js'
+import { followMovedFiles } from './workspace-file-migration.js'
 import { buildSearchIndex, searchProviderFromEnv, type SearchIndex } from './search.js'
 import { DEFAULT_PROJECT } from './graph.js'
 import { Projects, pathsForProject } from './projects.js'
@@ -524,6 +525,7 @@ export async function startWatch(
   const projectName = opts.project ?? DEFAULT_PROJECT
 
   await loadGraphFromDisk(graph, opts.outPath)
+  followMovedFiles(graph, opts.errorsPath)
 
   // Wire graph mutations into the event bus (ADR-051) before extract begins
   // so the initial pass also produces node/edge events. Detached on stop().

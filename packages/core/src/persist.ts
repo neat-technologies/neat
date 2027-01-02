@@ -22,8 +22,9 @@ import { scrubEdgeText } from './credential-scrub.js'
 import type { NeatGraph } from './graph.js'
 import { mutationCount } from './ref-registry.js'
 import { cpuHold } from './cpu-hold.js'
+import { moveSharedFileHistory } from './workspace-file-migration.js'
 
-export const SCHEMA_VERSION = 13
+export const SCHEMA_VERSION = 14
 
 export interface PersistedGraph {
   schemaVersion: number
@@ -702,6 +703,16 @@ function migrateV12ToV13(payload: PersistedGraph): PersistedGraph {
   return { ...payload, schemaVersion: 13 }
 }
 
+// v13 → v14: an OBSERVED edge out of another workspace package's file names the
+// service that ran it, in its id too (`OBSERVED~<service>`, #2647). A v13 NEAT reads
+// such an id as a declared edge, so the version moves and it refuses the file. The
+// history a v13 snapshot kept under the machine's path moves onto the package's file
+// (workspace-file-migration.ts). Idempotent.
+function migrateV13ToV14(payload: PersistedGraph): PersistedGraph {
+  moveSharedFileHistory(payload.graph)
+  return { ...payload, schemaVersion: 14 }
+}
+
 export function migrateSnapshot(input: PersistedGraph): PersistedGraph {
   return migrateAndScrub(input).payload
 }
@@ -743,6 +754,9 @@ function migrateAndScrub(input: PersistedGraph): { payload: PersistedGraph; scru
   }
   if (payload.schemaVersion === 12) {
     payload = migrateV12ToV13(payload)
+  }
+  if (payload.schemaVersion === 13) {
+    payload = migrateV13ToV14(payload)
   }
   if (payload.schemaVersion !== SCHEMA_VERSION) {
     throw new Error(

@@ -66,8 +66,9 @@ import {
 import {
   callSiteFromSpan,
   ensureObservedFileNode,
-  reconcileObservedRelPath,
+  observedFilePath,
 } from './ingest/call-site.js'
+import { onMovedFile } from './workspace-file-migration.js'
 import { edgeErrorDetailFromSpan, mergeObservedVia, stitchTrace } from './ingest/edges.js'
 import {
   cacheSpanService,
@@ -407,12 +408,12 @@ export async function handleSpan(ctx: IngestContext, span: ParsedSpan): Promise<
   // Evidence for the OBSERVED edge — populated from the span's code.* semconv
   // when the call site resolved (file-awareness.md §4 + §6). Never fabricated:
   // absent call site → undefined evidence. The path is reconciled the same way
-  // the edge's origin node is (reconcileObservedRelPath), so evidence.file names
+  // the edge's origin node is (observedFilePath), so evidence.file names
   // the fused EXTRACTED path the edge lands on rather than the raw deployed
   // absolute path — otherwise the edge node and its own evidence disagree.
   const callSiteEvidence: { file: string; line?: number } | undefined = callSite
     ? {
-        file: reconcileObservedRelPath(ctx.graph, span.service, callSite.relPath),
+        file: observedFilePath(ctx.graph, sourceServiceNode.name, sourceId, callSite.relPath),
         ...(callSite.line !== undefined ? { line: callSite.line } : {}),
       }
     : undefined
@@ -831,7 +832,7 @@ export async function readErrorEvents(
   const events = raw
     .split('\n')
     .filter((line) => line.length > 0)
-    .map((line) => scrubIncidentEvent(JSON.parse(line) as ErrorEvent))
+    .map((line) => onMovedFile(errorsPath, scrubIncidentEvent(JSON.parse(line) as ErrorEvent)))
   const deduped = dedupeIncidents(events)
   const cap =
     opts?.limit !== undefined && opts.limit > 0
@@ -859,7 +860,7 @@ export async function readErrorEventById(errorsPath: string, id: string): Promis
     const line = lines[i]
     if (!line) continue
     const event = JSON.parse(line) as ErrorEvent
-    if (event.id === id) return scrubIncidentEvent(event)
+    if (event.id === id) return onMovedFile(errorsPath, scrubIncidentEvent(event))
   }
   return undefined
 }

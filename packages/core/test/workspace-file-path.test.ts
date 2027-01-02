@@ -79,6 +79,8 @@ describe('a span from another workspace package lands on its file (#2647)', () =
     expect(dbEdgeSources(g)).toEqual(['file:b:src/x.ts'])
     expect((g.getNodeAttributes('file:b:src/x.ts') as FileNode).runtimeServices).toEqual(['service:a'])
     expect(absoluteFileNodes(g)).toEqual([])
+    // The edge's evidence names the same file as its source, in the package's own folder.
+    expect(g.mapEdges((_id, e) => e).find((e) => e.type === EdgeType.CONNECTS_TO)?.evidence).toEqual({ file: 'src/x.ts', line: 3 })
     // The app gets a `ran` link to the file, never ownership: the package's own CONTAINS is the only one without it.
     const links = g.edges('service:a', 'file:b:src/x.ts').map((id) => g.getEdgeAttributes(id) as GraphEdge)
     expect(links).toMatchObject([{ type: EdgeType.CONTAINS, provenance: 'OBSERVED', ran: true }])

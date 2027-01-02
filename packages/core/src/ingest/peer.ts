@@ -7,7 +7,7 @@ import { plainHost } from '../identity/host.js'
 import type { ParsedSpan } from '../otel.js'
 import { knownDatastoreEngine } from '../extract/infra/shared.js'
 import type { SpanIngest } from './context.js'
-import { ensureObservedFileNode, reconcileObservedRelPath } from './call-site.js'
+import { ensureObservedFileNode, observedFilePath } from './call-site.js'
 import { ensureDatabaseNode } from './database.js'
 import { upsertObservedEdge } from './edges.js'
 import { ensureGrpcMethodNode } from './serving.js'
@@ -316,7 +316,7 @@ function mintFromParent(
     const source = parent.callSite ? ensureObservedFileNode(graph, parent.service, parentId, parent.callSite) : parentId
     const evidence: { file: string; line?: number } | undefined = parent.callSite
       ? {
-          file: reconcileObservedRelPath(graph, parent.service, parent.callSite.relPath),
+          file: observedFilePath(graph, parent.service, parentId, parent.callSite.relPath),
           ...(parent.callSite.line !== undefined ? { line: parent.callSite.line } : {}),
         }
       : undefined
