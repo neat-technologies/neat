@@ -40,7 +40,9 @@ import { rawSqlJsCrossFileEndpoints, rawSqlJsEndpointsFromFile } from './raw-sql
 import { loadTsPathConfig } from '../imports.js'
 import { pythonDbapiEndpointsFromFile } from './dbapi-python.js'
 import { jpaEndpoints } from './jpa.js'
+import { Modules } from '../modules.js'
 import { addTableReach } from '../table-reach.js'
+import { sqlHandleReader } from './sql-handles.js'
 import { declared } from '../declare.js'
 
 export interface CallExtractResult {
@@ -71,10 +73,12 @@ async function addExternalEndpointEdges(
   graph: NeatGraph,
   services: DiscoveredService[],
   sites: Map<string, Set<number>>,
+  modules: () => Promise<Modules>,
   scanPath?: string,
 ): Promise<CallExtractResult> {
   let nodesAdded = 0
   let edgesAdded = 0
+  const sqlHandleEndpoints = sqlHandleReader(modules)
 
   for (const service of services) {
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
@@ -206,6 +210,7 @@ async function addExternalEndpointEdges(
     // SQL run through a client another file of the service makes (#2684).
     try {
       endpoints.push(...(await rawSqlJsCrossFileEndpoints(maskedFiles, service.dir, await loadTsPathConfig(service.dir, scanPath))))
+      endpoints.push(...(await sqlHandleEndpoints(service, maskedFiles)))
     } catch (err) {
       recordExtractionError('raw SQL call extraction', service.dir, err)
     }
@@ -344,8 +349,10 @@ export async function addCallEdges(
 ): Promise<CallExtractResult> {
   const http = await addHttpCallEdges(graph, services)
   const sites = new Map<string, Set<number>>()
-  const ext = await addExternalEndpointEdges(graph, services, sites, scanPath)
-  await addTableReach(graph, services, scanPath, sites)
+  let loaded: Promise<Modules> | undefined
+  const modules = (): Promise<Modules> => (loaded ??= Modules.load(services, scanPath))
+  const ext = await addExternalEndpointEdges(graph, services, sites, modules, scanPath)
+  await addTableReach(graph, services, modules, sites)
   // Cross-service contract matching (ADR-119). Runs after the RouteNodes are in
   // the graph (addRoutes, a prior phase) so client call sites can be matched
   // against the full route table, minting route-grained CALLS edges.
