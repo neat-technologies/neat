@@ -30,7 +30,7 @@ A hosted Recon run never had the project's production evidence, so "compared wit
 
 - **Which routes.** Every `RouteNode`, pages included, with an OBSERVED or STALE CONTAINS edge in the production environment last observed in the 30 days before the read. STALE counts: a route used two days ago is in use. INFERRED, FRONTIER and EXTRACTED never count.
 - **Which environment.** Only the one the project names as production: `NEAT_PRODUCTION_ENV`, else `productionEnv`, else an environment called `production`. An only environment that is unnamed or called something else is never taken for production. This is stricter than `resolveEnvironment`, which falls back to it.
-- **What an entry holds.** `{ service, method, pathTemplate, page?, calls, lastSeenAt }`. `calls` orders the list and is never shown or reported.
+- **What an entry holds.** `{ service, method, pathTemplate, page?, seenOnly?, calls, lastSeenAt }`. `seenOnly` marks a route no code of the project declares, so its service name comes from the traces alone. `calls` orders the list and is never shown or reported.
 - **What it never holds.** A host, a concrete path, a query, a header, a body, an error's text, a setting, a person's data, or an edge or node id.
 - **With it.** `environment`, `readAt`, `watchedSince` (the earliest `firstObserved` of any runtime edge in that environment) and `lastSeenAt` (the newest use of any route in it).
 - **At most 2,000 routes,** the most called first. `leftOut` counts the rest.
@@ -49,7 +49,7 @@ A hosted Recon run never had the project's production evidence, so "compared wit
 
 With `--production`, `recon-observed-breaks` answers from the list and from what `routes` heard, in place of its comparison of run graphs ([`recon-oracles.md`](./recon-oracles.md) section 3), so one removal has one answer. It needs no traffic of its own. `routes` never decides a removal.
 
-**Matching.** An entry is a route base's code declares when the service, the method and the template agree, the template through `normalizePathTemplate`. A handler for every method covers each of them, and a page covers a GET. A HEAD counts as a GET. When production's service name is none of the code's, the method and template decide, and only when one service declares them. An entry base doesn't declare is counted in `notMatched`, never named and never judged.
+**Matching.** An entry is a route base's code declares when the service, the method and the template agree, the template through `normalizePathTemplate`. A handler for every method covers each of them, and a page covers a GET. A HEAD counts as a GET. When an entry is `seenOnly` and its service name is none of the code's, the method and template decide, and only when one service declares them. Any other entry belongs to the service it names, which may be in another of the project's repositories: that one's `/health` is never taken for this one's. An entry base doesn't declare is counted in `notMatched`, never named and never judged.
 
 | For a route production used | Result |
 |---|---|
