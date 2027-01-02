@@ -2412,7 +2412,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       // A ledger that can't be read leaves the proof column out; the evaluation still stands.
       latest = null
     }
-    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest, sources.origins)
+    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest, sources.origins, sources.notice)
   })
 
   // Soft guardrail read path (ADR-108 / policies-soft-guardrail.md). Returns
