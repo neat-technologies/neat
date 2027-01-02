@@ -338,32 +338,22 @@ async function waitForServer(port, child, timeoutMs = 60000) {
   throw new Error('next start did not answer in time')
 }
 
-// For each driver: whether the built server code loads it from outside (require/import of the package name, or
-// Turbopack's hashed link of it) rather than carrying a bundled copy, and where it resolves from the app's folder.
+// For each driver: whether it resolves from the app's own folder (a node_modules/<name> in apps/web or above), the
+// condition webpack keeps a package external on, and where. A text search of the built chunks for the package name
+// was tried first and misread both ways (Turbopack's ESM externals, strings inside bundled copies), so it is not used.
 async function placementOf(web) {
-  const files = []
-  const walk = async (dir) => {
-    for (const e of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
-      const p = path.join(dir, e.name)
-      if (e.isDirectory()) await walk(p)
-      else if (/\.(?:js|mjs|cjs)$/.test(e.name)) files.push(p)
-    }
-  }
-  await walk(path.join(web, '.next', 'server'))
-  const texts = await Promise.all(files.map((f) => fs.readFile(f, 'utf8').catch(() => '')))
-  const all = texts.join('\n')
-  const req = createRequire(path.join(web, 'package.json'))
   const out = {}
   for (const d of DRIVERS) {
-    const esc = d.name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
-    const external = new RegExp(`(?:require|import)\\(\\s*["']${esc}(?:-[0-9a-f]{16})?(?:/[^"']*)?["']`).test(all)
-    let resolvesFromApp = null
-    try {
-      resolvesFromApp = path.relative(path.dirname(web), req.resolve(path.join(d.name, 'package.json')))
-    } catch {
-      resolvesFromApp = null
+    let at = null
+    for (let dir = web; ; dir = path.dirname(dir)) {
+      const candidate = path.join(dir, 'node_modules', d.name, 'package.json')
+      if (await fs.stat(candidate).then(() => true, () => false)) {
+        at = path.relative(path.dirname(path.dirname(web)), candidate)
+        break
+      }
+      if (path.dirname(dir) === dir) break
     }
-    out[d.name] = { external, resolvesFromApp }
+    out[d.name] = { resolvesFromApp: at }
   }
   log(`placement: ${JSON.stringify(out)}`)
   return out
@@ -509,7 +499,6 @@ function cellsOf(results) {
         requests: m ? m.requests : REQUESTS,
         dbSpans: m ? m.dbSpans : 0,
         builtInExternal: !!d.builtInExternal,
-        external: m ? m.external : undefined,
         resolvesFromApp: m ? m.resolvesFromApp : undefined,
         error: m?.firstError ?? (m ? undefined : r.error ?? 'not run'),
       })
@@ -546,11 +535,11 @@ function problemsOf(cells) {
 }
 
 function table(cells) {
-  const rows = ['| driver | pm | bundler | scenario | replies ok | db spans | driver kept external | note |', '|---|---|---|---|---|---|---|---|']
+  const rows = ['| driver | pm | bundler | scenario | replies ok | db spans | driver resolves from apps/web | note |', '|---|---|---|---|---|---|---|---|']
   for (const c of cells) {
     const replies = c.ran ? `${c.repliesOk}/${c.requests}` : 'not run'
     const spans = c.ran ? String(c.dbSpans) : '-'
-    const ext = c.external === undefined ? '-' : c.external ? 'yes' : 'no (bundled)'
+    const ext = c.resolvesFromApp === undefined ? '-' : c.resolvesFromApp ? 'yes' : 'no'
     const note = !c.instrumented
       ? 'no instrumentation for the websocket Pool'
       : (knownGap(c) ?? (c.ran && c.bundler === 'webpack' && c.scenario !== 'no-init' && c.dbSpans === 0 ? 'FAIL' : ''))
