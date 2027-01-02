@@ -162,12 +162,43 @@ export async function visitPage(page, entry, opts) {
   return { page: entry.page, outcome: broke ? 'broke' : 'loaded', statusClass: statusClass(status), consoleErrors, captured, ...(landed ? { landed } : {}) }
 }
 
+/** How long a page, its context or the browser gets to close. Playwright puts no limit on it, and a page that keeps navigating can hold it open for good (neat#2760). */
+const CLOSE_TIMEOUT_MS = 5_000
+
+/** Close it, or leave it behind after the limit. Says whether it closed; never throws. */
+export async function closeWithin(target, ms = CLOSE_TIMEOUT_MS) {
+  let timer
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), ms)
+  })
+  const closed = Promise.resolve()
+    .then(() => target.close())
+    .then(() => true, () => true)
+  return Promise.race([closed, late]).finally(() => clearTimeout(timer))
+}
+
+/** Watch where a page's main frame goes. `looping()` is true once it has left the first address and come back twice. */
+function watchLoop(page) {
+  let first = null
+  let last = null
+  let returns = 0
+  page.on('framenavigated', (frame) => {
+    if (frame !== page.mainFrame()) return
+    const at = frame.url().split(/[?#]/)[0]
+    if (first === null) first = at
+    else if (at === first && last !== first) returns++
+    last = at
+  })
+  return { looping: () => returns >= 2 }
+}
+
 /**
  * Visit every planned page on one engine, in plan order, on one fresh browser context.
  * `browser` is Playwright's Browser or a fake with newContext().
  */
 export async function visitAll(browser, plan, run, outDir, join) {
-  const context = await browser.newContext(contextOptions(run.deviceDescriptor))
+  const closeMs = plan.closeTimeoutMs ?? CLOSE_TIMEOUT_MS
+  let context = await browser.newContext(contextOptions(run.deviceDescriptor))
   const results = []
   const until = plan.report ? Date.now() + plan.report.budgetMs : Infinity
   try {
@@ -177,9 +208,15 @@ export async function visitAll(browser, plan, run, outDir, join) {
       if (Date.now() >= until) break
       // A page of its own per declared page, so one that redirects late can't move the next.
       if (plan.report && i > 0) {
-        await page.close().catch(() => {})
+        // One that won't close is left behind with its context, so it can't hold up the next.
+        if (!(await closeWithin(page, closeMs))) {
+          await closeWithin(context, closeMs)
+          context = await browser.newContext(contextOptions(run.deviceDescriptor))
+          await guardRequests(context, plan.report.deny)
+        }
         page = await context.newPage()
       }
+      const loop = plan.report ? watchLoop(page) : null
       const shot = shotName(plan.platform, run.engine, i)
       const result = await visitPage(page, plan.pages[i], {
         baseUrl: plan.baseUrl,
@@ -188,11 +225,12 @@ export async function visitAll(browser, plan, run, outDir, join) {
         shotPath: join(outDir, shot),
         report: plan.report !== undefined,
       })
+      if (loop?.looping() && result.outcome === 'loaded' && result.landed !== 'sign-in') result.landed = 'loop'
       // Each captured result names its own screenshot, so pairing never depends on position.
       results.push(result.captured ? { ...result, shot } : result)
     }
   } finally {
-    await context.close()
+    await closeWithin(context, closeMs)
   }
   return { platform: plan.platform, engine: run.engine, ...(run.device ? { device: run.device } : {}), pages: results }
 }
@@ -416,7 +454,7 @@ export async function replayAll(browser, plan, deviceDescriptor) {
       }
       replays.push({ name: flow.name, result })
     } finally {
-      await context.close()
+      await closeWithin(context)
     }
   }
   return { replays }
@@ -435,7 +473,7 @@ async function main() {
     try {
       out = await replayAll(browser, plan, plan.device ? pw.devices[plan.device] : undefined)
     } finally {
-      await browser.close()
+      await closeWithin(browser)
     }
   } else if (plan.mode === 'compare') {
     out = await compareAll(plan, (f) => fs.readFile(f), ratioFromComparator((await loadComparator())('image/png')))
@@ -454,7 +492,7 @@ async function main() {
     try {
       out = { runs: [await visitWindows(await collectWindows(app, plan.loadTimeoutMs), plan, outDir, path.join)] }
     } finally {
-      await app.close()
+      await closeWithin(app)
     }
   } else {
     const pw = await import('playwright')
@@ -467,13 +505,15 @@ async function main() {
         const deviceDescriptor = e.device ? pw.devices[e.device] : undefined
         runs.push(await visitAll(browser, plan, { ...e, deviceDescriptor }, outDir, path.join))
       } finally {
-        await browser.close()
+        await closeWithin(browser)
       }
     }
     guard?.close()
     out = { runs }
   }
-  process.stdout.write(JSON.stringify(out) + '\n')
+  await new Promise((resolve) => process.stdout.write(JSON.stringify(out) + '\n', resolve))
+  // A browser left behind would keep this process, and so the container, running.
+  process.exit(0)
 }
 
 // Run only as `node driver.mjs ...`, never on import (tests import the functions above).
