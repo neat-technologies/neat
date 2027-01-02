@@ -274,6 +274,35 @@ gh release create vX.Y.Z -R neat-technologies/neat \
   --notes-file <(tail -n +2 docs/releases/vX.Y.Z.md) --verify-tag --latest
 ```
 
+## Undoing a broken release
+
+For a release that doesn't install or import at all. It moves `latest` on npm back to the last good version and deprecates the broken one, so a fresh install gets the good code again. Fix forward with the next patch the same day: an undo puts people back on an older version, with whatever that version lacked.
+
+### One-time setup: the `npm-undo` environment
+
+The workflow refuses to run until this exists, because GitHub creates a missing environment with no protection. In the repository, as an admin:
+
+1. **Settings → Environments → New environment.** Name it exactly `npm-undo`. **Configure environment.**
+2. Tick **Required reviewers** and add the people who may approve an undo (Deniz, Kurt). One approval is enough. Leave **Prevent self-review** off, so the person on call at night can start and approve their own undo.
+3. Under **Deployment branches and tags**, choose **Selected branches and tags** and add the rule `main`.
+4. **Save protection rules.**
+
+No secret goes in the environment: the job uses the repository's `NPM_TOKEN`.
+
+### Running it
+
+1. **Actions → npm undo → Run workflow**, on `main`. Fill `bad` (the broken version) and `good` (the version `latest` goes back to), and leave **dry_run** on. Run it. The `plan` job checks the inputs, the environment and npm, and lists the exact npm commands. It sends nothing.
+2. If the plan is right, run it again with **dry_run** off and `bad` typed a second time in **confirm_bad**. The `undo` job waits for an approver; once approved, it checks npm again, sends the commands and prints each package's `latest`.
+
+It refuses: a missing environment or one with no required reviewer, a run from a branch other than `main`, versions that aren't plain `x.y.z`, the same version twice, a version missing on npm, and a `latest` that is neither version. A package whose `latest` is already `good` is left as it is, so running it again after a partial run finishes the job. `@neat.is/instrumentation-registry` is never moved.
+
+### What it can't do
+
+- **Installs already made keep the broken version.** Whoever installed it keeps it until they install again. Deprecation only makes npm print a warning on that install.
+- **The container image.** `ghcr.io/neat-technologies/neat:latest` still points at the broken build. Point it back by hand, with write access to the package: `docker buildx imagetools create -t ghcr.io/neat-technologies/neat:latest ghcr.io/neat-technologies/neat:v<good>` (images are tagged with the release tag, `v` included). Hosted tenants roll back by image tag through the infra script.
+- **The GitHub Release.** It still shows the broken version as the latest release. Mark the good one as latest (`gh release edit v<good> -R neat-technologies/neat --latest`) and add a line at the top of the broken one's notes saying not to use it.
+- **The version number.** It stays used forever (npm immutability); the fix ships as the next patch.
+
 ## When this runbook is wrong
 
 - npm changes their token UI or 2FA flow, update the "One-time setup" section.
