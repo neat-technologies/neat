@@ -41,6 +41,7 @@ import {
   NodeType,
   parseDatabaseId,
   parseEdgeId,
+  fileId,
   parseFileId,
   parseSymbolId,
   Provenance,
@@ -124,7 +125,22 @@ function bucketSourceFor(graph: NeatGraph, edge: GraphEdge): string {
   return serviceId(parsed.service)
 }
 
-function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
+// A call production makes from a named function starts at that function's SymbolNode, while the
+// declared side starts at a file or a service. Compared as it is, it has no declared twin to meet, so
+// the function's file stands in for it (divergence-query.md §5d, #2701). Only what production was seen
+// doing, and never to another function: that call stays inside the process.
+function callSourceFor(graph: NeatGraph, edge: GraphEdge): string {
+  const fn = parseSymbolId(edge.source)
+  const seen = edge.provenance === Provenance.OBSERVED || edge.provenance === Provenance.STALE
+  if (!fn || !seen || nodeIsSymbol(graph, edge.target) || isCrmStep(graph, edge.source)) return bucketSourceFor(graph, edge)
+  const file = fileId(fn.service, fn.relPath)
+  return graph.hasNode(file) ? bucketSourceFor(graph, { ...edge, source: file }) : edge.source
+}
+
+function bucketEdges(
+  graph: NeatGraph,
+  sourceFor: (graph: NeatGraph, edge: GraphEdge) => string = bucketSourceFor,
+): Map<string, EdgeBucket> {
   const buckets = new Map<string, EdgeBucket>()
   graph.forEachEdge((id, attrs) => {
     const e = attrs as GraphEdge
@@ -132,7 +148,7 @@ function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
     // parseEdgeId can fall through to EXTRACTED for unknown shapes — fall
     // back to the edge's own provenance when the id doesn't parse cleanly.
     const provenance = parsed?.provenance ?? e.provenance
-    const source = bucketSourceFor(graph, e)
+    const source = sourceFor(graph, e)
     const key = bucketKey(source, e.target, e.type)
     const cur =
       buckets.get(key) ?? { source, target: e.target, type: e.type }
@@ -141,7 +157,8 @@ function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
         cur.extracted = e
         break
       case Provenance.OBSERVED:
-        cur.observed = e
+        // Several calls can share a bucket. One that is live speaks for those that went quiet.
+        if (cur.observed?.provenance !== Provenance.OBSERVED || e.provenance === Provenance.OBSERVED) cur.observed = e
         break
       case Provenance.INFERRED:
         cur.inferred = e
@@ -322,7 +339,8 @@ function detectMissingDivergences(
   if (bucket.type === EdgeType.CONTAINS) return out
 
   // Symbol-grained buckets (heritage, symbol→symbol CALLS) are out of scope for
-  // the file/service-grain divergence surface — see nodeIsSymbol.
+  // the file/service-grain divergence surface — see nodeIsSymbol. A call production makes
+  // from a function to anything else is in its file's bucket already (callSourceFor).
   // One symbol source is compared: a workflow step's call to the CRM object it reads or
   // writes, which n8n executions observe (ADR-304), so its OBSERVED twin can exist.
   const crmStepCall = isCrmStep(graph, bucket.source) && !nodeIsSymbol(graph, bucket.target)
@@ -1473,9 +1491,12 @@ export function computeDivergences(
   // Pass 1 — bucket every edge and emit missing-observed / missing-extracted,
   // plus observed-failing (ADR-220) for a declared+observed edge whose observed
   // calls predominantly fail.
+  for (const bucket of bucketEdges(graph, callSourceFor).values()) {
+    for (const d of detectMissingDivergences(graph, bucket)) all.push(d)
+  }
+  // By its own source: two functions of a file can call one thing, and only one of them fail.
   const buckets = bucketEdges(graph)
   for (const bucket of buckets.values()) {
-    for (const d of detectMissingDivergences(graph, bucket)) all.push(d)
     for (const d of detectObservedFailingEdge(graph, bucket)) all.push(d)
   }
 
