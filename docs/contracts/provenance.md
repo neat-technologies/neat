@@ -57,9 +57,14 @@ observedEdgeId('service:a', 'service:b', 'CALLS', 'staging')
 
 parseEdgeId('CALLS:INFERRED@production:service:a->service:b')
 // { type: 'CALLS', provenance: 'INFERRED', source: 'service:a', target: 'service:b', env: 'production' }
+
+// An OBSERVED edge out of another package's file names the service that ran it
+// (#2647), percent-encoded after `~`.
+observedEdgeId('file:b:src/x.ts', 'database:pg', 'CONNECTS_TO', 'staging', 'service:a')
+// 'CONNECTS_TO:OBSERVED@staging~service%3Aa:file:b:src/x.ts->database:pg'
 ```
 
-An OBSERVED or INFERRED edge is one per `(type, source, target, env)`: the same call site seen in production and in staging is two edges, and their counters never merge (ADR-280 §2). The environment is the normalised value ([env-dimension.md](./env-dimension.md) §2). `parseEdgeId` returns `null` for an `@` segment that is not a normalised environment, and for `@unknown`, so each edge has one spelling. EXTRACTED and FRONTIER ids have no environment, and `parseEdgeId` reports theirs as `unknown`.
+An OBSERVED or INFERRED edge is one per `(type, source, target, env)`, and for a file of another workspace package also one per service that ran it ([file-awareness.md](./file-awareness.md) §4): the same call site seen in production and in staging is two edges, and their counters never merge (ADR-280 §2). The environment is the normalised value ([env-dimension.md](./env-dimension.md) §2). `parseEdgeId` returns `null` for an `@` segment that is not a normalised environment, and for `@unknown`, so each edge has one spelling. EXTRACTED and FRONTIER ids have no environment, and `parseEdgeId` reports theirs as `unknown`.
 
 Hand-rolled template literals like `` `${type}:OBSERVED:${source}->${target}` `` are a contract violation. The wire format lives in exactly one file (`packages/types/src/identity.ts`).
 

@@ -7,7 +7,7 @@ import { plainHost } from '../identity/host.js'
 import type { ParsedSpan } from '../otel.js'
 import { knownDatastoreEngine } from '../extract/infra/shared.js'
 import type { SpanIngest } from './context.js'
-import { ensureObservedFileNode, reconcileObservedRelPath } from './call-site.js'
+import { ensureObservedFileNode, observedFilePath } from './call-site.js'
 import { ensureDatabaseNode } from './database.js'
 import { upsertObservedEdge } from './edges.js'
 import { ensureGrpcMethodNode } from './serving.js'
@@ -165,7 +165,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
       datastoreId,
       ts,
       isError,
-      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: sourceId },
     )
     resolvedViaAddress = true
   }
@@ -198,7 +198,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
       grpcMethodNodeId,
       ts,
       isError,
-      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: sourceId },
     )
     resolvedViaAddress = true
   }
@@ -219,7 +219,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
           targetId,
           ts,
           isError,
-          { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, ...(calleeName ? { pairCounted: true } : {}) },
+          { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: sourceId, ...(calleeName ? { pairCounted: true } : {}) },
         )?.edge.id
       // A ServiceNode callee is one side of a pair, counted once whichever side or resent span comes.
       if (calleeName && span.traceId && span.spanId) countOnce(ctx.graph, pairKey(span.traceId, span.spanId, calleeName), nowMs, { ts, isError, errorDetail }, mint)
@@ -235,7 +235,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
           routeId,
           ts,
           isError,
-          { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+          { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: sourceId },
         )
       }
       resolvedViaAddress = true
@@ -250,7 +250,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
         frontierNodeId,
         ts,
         isError,
-        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: sourceId },
       )
       // A call to a data provider's database API path (#2645): it reached the database, not auth or storage.
       if (up && isDataApiCall(host, requestPathFromAttrs(span.attributes))) ctx.graph.setEdgeAttribute(up.edge.id, 'dataApi', true)
@@ -316,7 +316,7 @@ function mintFromParent(
     const source = parent.callSite ? ensureObservedFileNode(graph, parent.service, parentId, parent.callSite) : parentId
     const evidence: { file: string; line?: number } | undefined = parent.callSite
       ? {
-          file: reconcileObservedRelPath(graph, parent.service, parent.callSite.relPath),
+          file: observedFilePath(graph, parent.service, parentId, parent.callSite.relPath),
           ...(parent.callSite.line !== undefined ? { line: parent.callSite.line } : {}),
         }
       : undefined
@@ -325,6 +325,7 @@ function mintFromParent(
       ...(child.durationMs !== undefined ? { durationMs: child.durationMs } : {}),
       ...(errorDetail ? { errorDetail } : {}),
       ...(child.env !== undefined ? { env: child.env } : {}),
+      service: parentId,
       pairCounted: true,
     })?.edge.id
   })

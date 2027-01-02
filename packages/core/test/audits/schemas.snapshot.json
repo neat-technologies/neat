@@ -445,6 +445,14 @@
                             "STALE"
                           ]
                         },
+                        "ran": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
+                        "ranBy": {
+                          "_optional": "_string"
+                        },
                         "routeUnverified": {
                           "_optional": "_boolean"
                         },
@@ -863,6 +871,14 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "ran": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
+                        "ranBy": {
+                          "_optional": "_string"
                         },
                         "routeUnverified": {
                           "_optional": "_boolean"
@@ -1318,6 +1334,14 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "ran": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
+                        "ranBy": {
+                          "_optional": "_string"
                         },
                         "routeUnverified": {
                           "_optional": "_boolean"
@@ -1798,6 +1822,14 @@
                           "OBSERVED",
                           "STALE"
                         ]
+                      },
+                      "ran": {
+                        "_optional": {
+                          "_literal": true
+                        }
+                      },
+                      "ranBy": {
+                        "_optional": "_string"
                       },
                       "routeUnverified": {
                         "_optional": "_boolean"
@@ -2385,6 +2417,14 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "ran": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
+                        "ranBy": {
+                          "_optional": "_string"
                         },
                         "routeUnverified": {
                           "_optional": "_boolean"
@@ -3205,6 +3245,14 @@
                       "STALE"
                     ]
                   },
+                  "ran": {
+                    "_optional": {
+                      "_literal": true
+                    }
+                  },
+                  "ranBy": {
+                    "_optional": "_string"
+                  },
                   "routeUnverified": {
                     "_optional": "_boolean"
                   },
@@ -3623,6 +3671,14 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "ran": {
+                    "_optional": {
+                      "_literal": true
+                    }
+                  },
+                  "ranBy": {
+                    "_optional": "_string"
                   },
                   "routeUnverified": {
                     "_optional": "_boolean"
@@ -4078,6 +4134,14 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "ran": {
+                    "_optional": {
+                      "_literal": true
+                    }
+                  },
+                  "ranBy": {
+                    "_optional": "_string"
                   },
                   "routeUnverified": {
                     "_optional": "_boolean"
@@ -4558,6 +4622,14 @@
                     "OBSERVED",
                     "STALE"
                   ]
+                },
+                "ran": {
+                  "_optional": {
+                    "_literal": true
+                  }
+                },
+                "ranBy": {
+                  "_optional": "_string"
                 },
                 "routeUnverified": {
                   "_optional": "_boolean"
@@ -5145,6 +5217,14 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "ran": {
+                    "_optional": {
+                      "_literal": true
+                    }
+                  },
+                  "ranBy": {
+                    "_optional": "_string"
                   },
                   "routeUnverified": {
                     "_optional": "_boolean"
@@ -5938,6 +6018,14 @@
           "STALE"
         ]
       },
+      "ran": {
+        "_optional": {
+          "_literal": true
+        }
+      },
+      "ranBy": {
+        "_optional": "_string"
+      },
       "routeUnverified": {
         "_optional": "_boolean"
       },
@@ -6110,6 +6198,13 @@
                 "_enum": [
                   "complete",
                   "partial"
+                ]
+              }
+            },
+            "deployedRepoRoot": {
+              "_optional": {
+                "_string": [
+                  "max"
                 ]
               }
             },
@@ -6647,6 +6742,11 @@
             "language": {
               "_optional": "_string"
             },
+            "movedFrom": {
+              "_optional": {
+                "_array": "_string"
+              }
+            },
             "observedVia": {
               "_optional": {
                 "_array": {
@@ -6672,6 +6772,11 @@
             },
             "platformName": {
               "_optional": "_string"
+            },
+            "runtimeServices": {
+              "_optional": {
+                "_array": "_string"
+              }
             },
             "service": "_string",
             "source": {

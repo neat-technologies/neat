@@ -43,7 +43,7 @@ import {
   parseSymbolId,
   serviceId,
 } from '@neat.is/types'
-import { nodeScope, type NeatGraph } from './graph.js'
+import { edgesInScope, isRunOf, isSharedCode, nodeScope, type NeatGraph } from './graph.js'
 import { stagedTouching } from './staged.js'
 import { trafficSourceOf } from './traffic-source.js'
 import { dependencyNamedInLog, firstErrorLine, type DependencyCandidate, type LogErrorLine, type NamedDependency } from './process-log.js'
@@ -149,7 +149,7 @@ export function resolveOwningService(
   if (attrs.type === NodeType.FileNode || attrs.type === NodeType.SymbolNode || attrs.type === NodeType.RouteNode) {
     for (const edgeId of graph.inboundEdges(nodeId)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-      if (e.type !== EdgeType.CONTAINS) continue
+      if (e.type !== EdgeType.CONTAINS || e.ran) continue
       const owner = graph.getNodeAttributes(e.source) as GraphNode
       if (owner.type === NodeType.ServiceNode) {
         return { id: e.source, svc: owner as ServiceNode }
@@ -215,6 +215,75 @@ function bestEdgeByTarget(graph: NeatGraph, edgeIds: string[]): Map<string, Grap
   return best
 }
 
+function isCode(graph: NeatGraph, nodeId: string): boolean {
+  const type = graph.getNodeAttribute(nodeId, 'type')
+  return type === NodeType.FileNode || type === NodeType.SymbolNode
+}
+
+// One hop of a walk. `run` is the service whose run of the code the walk is in
+// (file-awareness.md §4), or undefined when it isn't narrowed to one: a file
+// several services run is a different place for each of them. `key` is what a walk
+// marks as visited, so a file is entered once per run.
+interface Step {
+  nodeId: string
+  edge: GraphEdge
+  run: string | undefined
+  key: string
+}
+function stepTo(graph: NeatGraph, nodeId: string, edge: GraphEdge, run: string | undefined): Step {
+  const kept = run !== undefined && isCode(graph, nodeId) ? run : undefined
+  return { nodeId, edge, run: kept, key: kept === undefined ? nodeId : `${nodeId}\n${kept}` }
+}
+
+// Outbound: from a service into its own runs of its code, and on through the code
+// that run reaches. Best-provenance edge per target, as bestEdgeByTarget.
+function stepsDown(graph: NeatGraph, nodeId: string, run: string | undefined, admit?: (e: GraphEdge) => boolean): Step[] {
+  let ids = graph.outboundEdges(nodeId)
+  if (admit) ids = ids.filter((id) => admit(graph.getEdgeAttributes(id) as GraphEdge))
+  const inCode = isCode(graph, nodeId)
+  if (run !== undefined && inCode) ids = ids.filter((id) => isRunOf(graph, run, graph.getEdgeAttributes(id) as GraphEdge))
+  const entering = (): string | undefined =>
+    graph.getNodeAttribute(nodeId, 'type') === NodeType.ServiceNode ? nodeId : ownerViaContains(graph, nodeId)
+  return [...bestEdgeByTarget(graph, ids)].map(([target, edge]) =>
+    stepTo(graph, target, edge, isCode(graph, target) ? (inCode ? run : entering()) : undefined),
+  )
+}
+
+// Inbound: a runtime edge out of shared code leads back only to the service whose
+// run made it, or to the owner when it names none. What the code declares leads to
+// every service that runs it. The owner's own CONTAINS is always followed.
+function stepsUp(graph: NeatGraph, nodeId: string, run: string | undefined, admit?: (e: GraphEdge) => boolean): Step[] {
+  let ids = graph.inboundEdges(nodeId)
+  if (admit) ids = ids.filter((id) => admit(graph.getEdgeAttributes(id) as GraphEdge))
+  const inCode = isCode(graph, nodeId)
+  const byRun = new Map<string | undefined, string[]>()
+  for (const id of ids) {
+    const e = graph.getEdgeAttributes(id) as GraphEdge
+    let next = run
+    if (!isCode(graph, e.source)) {
+      if (e.ran && run !== undefined && run !== e.source) continue
+      next = undefined
+    } else if (inCode) {
+      if (run !== undefined && !isRunOf(graph, run, e)) continue
+      next = run ?? e.ranBy
+    } else {
+      const atRuntime = e.provenance === Provenance.OBSERVED || e.provenance === Provenance.STALE
+      next = e.ranBy ?? (atRuntime && isSharedCode(graph, e.source) ? resolveOwningService(graph, e.source)?.id : undefined)
+    }
+    const group = byRun.get(next)
+    if (group) group.push(id)
+    else byRun.set(next, [id])
+  }
+  // Best-provenance edge per source and run. A source keeps the place its first
+  // edge has, and its best edge comes first.
+  const bySource = new Map<string, Step[]>()
+  for (const id of ids) bySource.set((graph.getEdgeAttributes(id) as GraphEdge).source, [])
+  for (const [next, group] of byRun) {
+    for (const [source, edge] of bestEdgeBySource(graph, group)) bySource.get(source)!.push(stepTo(graph, source, edge, next))
+  }
+  return [...bySource.values()].flatMap((steps) => steps.sort((a, b) => rankOf(b.edge.provenance) - rankOf(a.edge.provenance)))
+}
+
 // Per-edge confidence is provenance × volume × recency × cleanliness.
 //   * provenance gives a ceiling: OBSERVED 1.0, INFERRED 0.7, EXTRACTED 0.5,
 //     STALE 0.3.
@@ -268,7 +337,7 @@ function cleanlinessWeight(spanCount: number | undefined, errorCount: number | u
 export function serviceConnectsToEdges(graph: NeatGraph, svcId: string): string[] {
   const out: string[] = []
   const take = (nodeId: string): void => {
-    for (const id of graph.outboundEdges(nodeId)) {
+    for (const id of edgesInScope(graph, svcId, nodeId, 'out')) {
       if ((graph.getEdgeAttributes(id) as GraphEdge).type === EdgeType.CONNECTS_TO) out.push(id)
     }
   }
@@ -349,26 +418,25 @@ function longestIncomingWalk(graph: NeatGraph, start: string, maxDepth: number):
   let best: Walk = { path: [start], edges: [] }
   const visited = new Set<string>([start])
 
-  function step(node: string, path: string[], edges: GraphEdge[]): void {
+  function step(node: string, run: string | undefined, path: string[], edges: GraphEdge[]): void {
     if (path.length > best.path.length) {
       best = { path: [...path], edges: [...edges] }
     }
     if (path.length - 1 >= maxDepth) return
 
-    const incoming = bestEdgeBySource(graph, graph.inboundEdges(node))
-    for (const [srcId, edge] of incoming) {
+    for (const { nodeId: srcId, edge, run: next } of stepsUp(graph, node, run)) {
       if (visited.has(srcId)) continue
       visited.add(srcId)
       path.push(srcId)
       edges.push(edge)
-      step(srcId, path, edges)
+      step(srcId, next, path, edges)
       path.pop()
       edges.pop()
       visited.delete(srcId)
     }
   }
 
-  step(start, [start], [])
+  step(start, undefined, [start], [])
   return best
 }
 
@@ -774,11 +842,13 @@ interface DependencyHop {
 
 function failingEdgeTo(graph: NeatGraph, ev: ErrorEvent, dep: string): GraphEdge | null {
   if (!graph.hasNode(dep) || isFrontierNode(graph, dep)) return null
-  const sources = new Set([ev.affectedNode, ...nodeScope(graph, serviceId(ev.service))])
+  const svc = serviceId(ev.service)
+  const sources = new Set([ev.affectedNode, ...nodeScope(graph, svc)])
   let best: GraphEdge | null = null
   for (const id of graph.inboundEdges(dep)) {
     const e = graph.getEdgeAttributes(id) as GraphEdge
     if (!sources.has(e.source) || e.provenance !== Provenance.OBSERVED) continue
+    if (graph.hasNode(svc) && !isRunOf(graph, svc, e)) continue
     if ((e.signal?.errorCount ?? 0) <= 0) continue
     if (!best || (e.signal?.errorCount ?? 0) > (best.signal?.errorCount ?? 0)) best = e
   }
@@ -925,7 +995,7 @@ function isFailingCallEdge(e: GraphEdge): boolean {
 function failingCallStart(
   graph: NeatGraph,
   originId: string,
-): { serviceId: string; sources: string[] } | null {
+): { serviceId: string; sources: string[]; wholeFile?: boolean } | null {
   if (!graph.hasNode(originId)) return null
   const attrs = graph.getNodeAttributes(originId) as GraphNode
   if (attrs.type === NodeType.ServiceNode) {
@@ -940,9 +1010,9 @@ function failingCallStart(
       if (e.type !== EdgeType.CONTAINS) continue
       if ((graph.getNodeAttributes(e.target) as GraphNode).type === NodeType.SymbolNode) sources.push(e.target)
     }
-    return { serviceId: owner.id, sources }
+    return { serviceId: owner.id, sources, wholeFile: true }
   }
-  if (attrs.type === NodeType.SymbolNode) return { serviceId: owner.id, sources: [originId] }
+  if (attrs.type === NodeType.SymbolNode) return { serviceId: owner.id, sources: [originId], wholeFile: true }
   if (attrs.type === NodeType.RouteNode) {
     const route = attrs as RouteNode
     const handler = route.path ? fileId(route.service, route.path) : undefined
@@ -997,10 +1067,12 @@ function dominantFailingCall(
   graph: NeatGraph,
   sources: string[],
   visited: Set<string>,
+  // The service whose runs count, or null to read a file as a whole.
+  service: string | null,
 ): { nextService: string; edge: GraphEdge } | null {
   let best: { nextService: string; edge: GraphEdge } | null = null
   for (const src of sources) {
-    for (const edgeId of graph.outboundEdges(src)) {
+    for (const edgeId of service ? edgesInScope(graph, service, src, 'out') : graph.outboundEdges(src)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (!isFailingCallEdge(e)) continue
       if (isFrontierNode(graph, e.target)) continue
@@ -1023,7 +1095,8 @@ function followFailingCallChain(
   graph: NeatGraph,
   originServiceId: string,
   maxDepth: number,
-  firstSources?: string[],
+  // An origin inside the service (a file, a symbol, a route's handler) starts from its own call sources.
+  first?: { sources: string[]; service: string | null },
 ): { path: string[]; edges: GraphEdge[]; culprit: string } | null {
   const path = [originServiceId]
   const edges: GraphEdge[] = []
@@ -1031,8 +1104,8 @@ function followFailingCallChain(
   let current = originServiceId
 
   for (let depth = 0; depth < maxDepth; depth++) {
-    const sources = depth === 0 && firstSources ? firstSources : callSourcesForService(graph, current)
-    const hop = dominantFailingCall(graph, sources, visited)
+    const from = depth === 0 && first ? first : { sources: callSourcesForService(graph, current), service: current }
+    const hop = dominantFailingCall(graph, from.sources, visited, from.service)
     if (!hop) break
     path.push(hop.nextService)
     edges.push(hop.edge)
@@ -1077,7 +1150,7 @@ function dominantStaleCall(
 ): { nextService: string; edge: GraphEdge } | null {
   const bestByCallee = new Map<string, GraphEdge>()
   for (const src of callSourcesForService(graph, serviceId)) {
-    for (const edgeId of graph.outboundEdges(src)) {
+    for (const edgeId of edgesInScope(graph, serviceId, src, 'out')) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.type !== EdgeType.CALLS) continue
       if (isFrontierNode(graph, e.target) || isFrontierEdge(e)) continue
@@ -1144,7 +1217,7 @@ function crossServiceRootCause(
   // that throws in process is never blamed on a sibling file's failing call.
   const start = failingCallStart(graph, originId)
   if (!start) return null
-  const chain = followFailingCallChain(graph, start.serviceId, ROOT_CAUSE_MAX_DEPTH, start.sources)
+  const chain = followFailingCallChain(graph, start.serviceId, ROOT_CAUSE_MAX_DEPTH, { sources: start.sources, service: start.wholeFile ? null : start.serviceId })
   if (!chain) return null
 
   const culprit = chain.culprit
@@ -1221,6 +1294,7 @@ export function getBlastRadius(
   // its shortest-distance path; later frames at greater distance are dropped.
   interface Frame {
     nodeId: string
+    run?: string
     distance: number
     path: string[]
     pathEdges: GraphEdge[]
@@ -1232,7 +1306,8 @@ export function getBlastRadius(
 
   while (queue.length > 0) {
     const frame = queue.shift()!
-    if (frame.distance > 0 && frame.pathEdges.length > 0) {
+    // A file reached for a second service keeps its first, nearest entry.
+    if (frame.distance > 0 && frame.pathEdges.length > 0 && !seen.has(frame.nodeId)) {
       const lastEdge = frame.pathEdges[frame.pathEdges.length - 1]!
       // Blast radius KEEPS CONTAINS: walked inbound, `file ◀─CONTAINS─ service`
       // means the service owns an affected file, so the service is genuinely in
@@ -1254,14 +1329,15 @@ export function getBlastRadius(
     // The served node breaks with its owner, and the walk goes on from it to its
     // callers (ADR-263).
     const next = [
-      ...bestEdgeBySource(graph, graph.inboundEdges(frame.nodeId)),
-      ...servedSurface(graph, frame.nodeId),
+      ...stepsUp(graph, frame.nodeId, frame.run),
+      ...[...servedSurface(graph, frame.nodeId)].map(([id, edge]) => stepTo(graph, id, edge, undefined)),
     ]
-    for (const [srcId, edge] of next) {
-      if (enqueued.has(srcId)) continue
-      enqueued.add(srcId)
+    for (const { nodeId: srcId, edge, run, key } of next) {
+      if (enqueued.has(key) || srcId === nodeId) continue
+      enqueued.add(key)
       queue.push({
         nodeId: srcId,
+        ...(run !== undefined ? { run } : {}),
         distance: frame.distance + 1,
         path: [...frame.path, srcId],
         pathEdges: [...frame.pathEdges, edge],
@@ -1317,13 +1393,17 @@ export function getTransitiveDependencies(
 
   interface Frame {
     nodeId: string
+    run?: string
     distance: number
     edge: GraphEdge | null
+    // Already reached on another service's run: walked on from, not reported again.
+    again?: boolean
   }
 
   const seen = new Map<string, TransitiveDependency>()
   const queue: Frame[] = [{ nodeId, distance: 0, edge: null }]
   const enqueued = new Set<string>([nodeId])
+  const reached = new Set<string>([nodeId])
 
   while (queue.length > 0) {
     const frame = queue.shift()!
@@ -1331,7 +1411,7 @@ export function getTransitiveDependencies(
     // never REPORT a CONTAINS edge as a dependency: a service doesn't depend on
     // its own files (file-awareness §36 refinement, ADR-140). The real target
     // reached via a genuine dependency edge downstream still surfaces.
-    if (frame.distance > 0 && frame.edge && frame.edge.type !== EdgeType.CONTAINS) {
+    if (frame.distance > 0 && frame.edge && !frame.again && frame.edge.type !== EdgeType.CONTAINS) {
       seen.set(frame.nodeId, {
         nodeId: frame.nodeId,
         distance: frame.distance,
@@ -1341,16 +1421,17 @@ export function getTransitiveDependencies(
     }
     if (frame.distance >= depth) continue
 
-    const outgoing = bestEdgeByTarget(graph, graph.outboundEdges(frame.nodeId))
-    for (const [tgtId, edge] of outgoing) {
-      if (enqueued.has(tgtId)) continue
-      enqueued.add(tgtId)
+    for (const { nodeId: tgtId, edge, run, key } of stepsDown(graph, frame.nodeId, frame.run)) {
+      if (enqueued.has(key) || tgtId === nodeId) continue
+      enqueued.add(key)
+      const to = { nodeId: tgtId, edge, ...(run !== undefined ? { run } : {}), ...(reached.has(tgtId) ? { again: true } : {}) }
+      reached.add(tgtId)
       // Stepping into an owned file costs no depth (#1971): a service and its files
       // are one grouping (file-awareness §2), so `depth` counts dependency hops and
       // a database two calls away is at distance 2 whether or not files sit between.
       // The frame goes to the front so the walk stays in distance order.
-      if (edge.type === EdgeType.CONTAINS) queue.unshift({ nodeId: tgtId, distance: frame.distance, edge })
-      else queue.push({ nodeId: tgtId, distance: frame.distance + 1, edge })
+      if (edge.type === EdgeType.CONTAINS) queue.unshift({ ...to, distance: frame.distance })
+      else queue.push({ ...to, distance: frame.distance + 1 })
     }
   }
 
@@ -1424,7 +1505,7 @@ export function getObservedDependencies(
   const seenEdge = new Set<string>()
   let hasExtractedOutbound = false
   for (const src of scope) {
-    for (const edgeId of graph.outboundEdges(src)) {
+    for (const edgeId of edgesInScope(graph, nodeId, src, 'out')) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       // CONTAINS is structural ownership, never a runtime dependency. An edge into
       // the dependency layer (a file importing a package, ADR-274) isn't one of the
@@ -1453,7 +1534,7 @@ export function getObservedDependencies(
   let inboundVolume = 0
   let inboundLastObserved: string | undefined
   for (const tgt of scope) {
-    for (const edgeId of graph.inboundEdges(tgt)) {
+    for (const edgeId of edgesInScope(graph, nodeId, tgt, 'in')) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.type === EdgeType.CONTAINS) continue
       if (e.provenance === Provenance.OBSERVED && edgeEnv(e) === env) {
@@ -1567,7 +1648,7 @@ export function nodeContext(
 
   for (const n of scope) {
     if (!graph.hasNode(n)) continue
-    for (const edgeId of graph.inboundEdges(n)) {
+    for (const edgeId of edgesInScope(graph, nodeId, n, 'in')) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.type === EdgeType.CONTAINS) continue
       // A FRONTIER edge is a staged surface, not settled signal (ADR-226): it
@@ -1587,7 +1668,7 @@ export function nodeContext(
         if (Number.isFinite(t)) latestInboundMs = Math.max(latestInboundMs ?? 0, t)
       }
     }
-    for (const edgeId of graph.outboundEdges(n)) {
+    for (const edgeId of edgesInScope(graph, nodeId, n, 'out')) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.type === EdgeType.CONTAINS) {
         // What the node itself served, read off its own server spans (ADR-264).
@@ -1803,7 +1884,7 @@ function hasFailingOutbound(
 ): boolean {
   for (const n of nodeScope(graph, nodeId)) {
     if (!graph.hasNode(n)) continue
-    for (const edgeId of graph.outboundEdges(n)) {
+    for (const edgeId of edgesInScope(graph, nodeId, n, 'out')) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.type === EdgeType.CONTAINS) continue
       if ((e.signal?.errorCount ?? 0) > 0) return true
@@ -1885,7 +1966,7 @@ function logDependencyCandidates(graph: NeatGraph, seedNode: string): Dependency
   const out = new Map<string, DependencyCandidate>()
   for (const n of scope) {
     if (!graph.hasNode(n)) continue
-    for (const edgeId of graph.outboundEdges(n)) {
+    for (const edgeId of edgesInScope(graph, seedNode, n, 'out')) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (!isLogDepEdgeType(e.type) || isFrontierEdge(e)) continue
       if (scope.has(e.target) || out.has(e.target) || isFrontierNode(graph, e.target)) continue
@@ -1958,6 +2039,7 @@ function findPath(
 
   interface Frame {
     nodeId: string
+    run?: string
     depth: number
     nodes: string[]
     edges: GraphEdge[]
@@ -1968,17 +2050,15 @@ function findPath(
   while (queue.length > 0) {
     const frame = queue.shift()!
     if (frame.depth >= maxDepth) continue
-    let ids = direction === 'up' ? graph.inboundEdges(frame.nodeId) : graph.outboundEdges(frame.nodeId)
-    if (admit) ids = ids.filter((id) => admit(graph.getEdgeAttributes(id) as GraphEdge))
-    const best =
-      direction === 'up' ? bestEdgeBySource(graph, ids) : bestEdgeByTarget(graph, ids)
-    const neighbours = [...best.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-    for (const [nid, edge] of neighbours) {
+    const steps = (direction === 'up' ? stepsUp : stepsDown)(graph, frame.nodeId, frame.run, admit)
+    steps.sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+    for (const { nodeId: nid, edge, run, key } of steps) {
       if (nid === to) return { nodes: [...frame.nodes, nid], edges: [...frame.edges, edge] }
-      if (enqueued.has(nid)) continue
-      enqueued.add(nid)
+      if (enqueued.has(key) || nid === from) continue
+      enqueued.add(key)
       queue.push({
         nodeId: nid,
+        ...(run !== undefined ? { run } : {}),
         depth: frame.depth + 1,
         nodes: [...frame.nodes, nid],
         edges: [...frame.edges, edge],
@@ -2022,7 +2102,7 @@ export function expandNode(
   const scope = nodeScope(graph, nodeId)
   const inScope = new Set(scope)
   const edgeIds = scope.flatMap((n) =>
-    direction === 'up' ? graph.inboundEdges(n) : graph.outboundEdges(n),
+    edgesInScope(graph, nodeId, n, direction === 'up' ? 'in' : 'out'),
   )
   const best =
     direction === 'up' ? bestEdgeBySource(graph, edgeIds) : bestEdgeByTarget(graph, edgeIds)
@@ -2185,7 +2265,7 @@ function ownerViaContains(graph: NeatGraph, id: string): string | undefined {
   if (!graph.hasNode(id)) return undefined
   for (const eid of graph.inboundEdges(id)) {
     const e = graph.getEdgeAttributes(eid) as GraphEdge
-    if (e.type === EdgeType.CONTAINS) return e.source
+    if (e.type === EdgeType.CONTAINS && !e.ran) return e.source
   }
   return undefined
 }
@@ -2285,7 +2365,7 @@ function declaredOutboundCallees(
   const byTarget = new Map<string, { target: string; route?: string }>()
   for (const n of nodeScope(graph, nodeId)) {
     if (!graph.hasNode(n)) continue
-    for (const edgeId of graph.outboundEdges(n)) {
+    for (const edgeId of edgesInScope(graph, nodeId, n, 'out')) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (!isDepEdgeType(e.type)) continue
       if (e.provenance !== Provenance.EXTRACTED) continue
@@ -2340,7 +2420,7 @@ function observedOutboundNextServices(graph: NeatGraph, nodeId: string): string[
   const targets = new Set<string>()
   for (const n of nodeScope(graph, nodeId)) {
     if (!graph.hasNode(n)) continue
-    for (const edgeId of graph.outboundEdges(n)) {
+    for (const edgeId of edgesInScope(graph, nodeId, n, 'out')) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (!isDepEdgeType(e.type)) continue
       if (e.provenance !== Provenance.OBSERVED) continue

@@ -128,6 +128,10 @@ export const ServiceNodeSchema = z.object({
   // growth (ADR-031), absent on a non-k8s or healthy service.
   observedDeployContext: ObservedDeployContextSchema.optional(),
   repoPath: z.string().optional(),
+  // Where the repo root sits in the paths this service's spans report (`/app` when its own files arrive as
+  // `/app/<repoPath>/...`), learned at ingest from a span of its own file. Lets ingest tell a file of another
+  // workspace package the service ran from a same-named folder elsewhere on the machine (#2647).
+  deployedRepoRoot: z.string().max(1024).optional(),
   owner: z.string().optional(),
   dependencies: z.record(z.string(), z.string()).optional(),
   // How completely the service's resolved dependencies are known (ADR-274,
@@ -380,6 +384,12 @@ export const FileNodeSchema = z.object({
   // this original `src/...ts` (file-awareness.md §4 / `code.original_filepath`).
   // Absent when the call site was already source-grained.
   originalPath: z.string().optional(),
+  // The services that ran this file when it belongs to another one: a workspace package's file run by an app that
+  // imports it (#2647). Runtime evidence from the file is credited to these services, not to the package.
+  runtimeServices: z.array(z.string()).max(64).optional(),
+  // The ids this file's runtime history had before snapshot v14, when an app that ran it kept that history on a file
+  // of its own. An incident recorded on one of them is read as this file's (persistence.md, v13 to v14).
+  movedFrom: z.array(z.string()).max(256).optional(),
   // The hosting platform this file is the entry point for (`'cloudflare'`
   // today) — set on a Worker/Pages-Function's entry file only, mirroring
   // ServiceNode's own `platform` field. See `platformName` below.

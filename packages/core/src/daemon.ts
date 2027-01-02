@@ -40,6 +40,7 @@ import type { FastifyInstance } from 'fastify'
 import { DEFAULT_PROJECT, getGraph, resetGraph, type NeatGraph } from './graph.js'
 import { extractFromDirectory } from './extract.js'
 import { loadGraphFromDisk, saveGraphToDisk, startPersistLoop } from './persist.js'
+import { followMovedFiles } from './workspace-file-migration.js'
 import { Projects, pathsForProject, type ProjectPaths } from './projects.js'
 import { buildApi } from './api.js'
 import { resolveDaemonBindingLine } from './daemon-binding.js'
@@ -741,6 +742,7 @@ async function bootstrapProject(
   // A daemon is starting on this graph file, so a marker left by the last one no longer holds (final-save.ts).
   if (finalSaveMarkerEnabled()) await clearFinalSaveMarker(outPath).catch(() => {})
   await loadGraphFromDisk(graph, outPath, { agentSessions: sessionRecordingEnabled() })
+  followMovedFiles(graph, paths.errorsPath)
   // #475 — wire graph mutations into the event bus (ADR-051) before extract
   // begins so the initial pass also produces node/edge events, mirroring
   // startWatch. Without this the daemon's SSE stream carries heartbeats and

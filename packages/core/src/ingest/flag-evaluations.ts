@@ -44,6 +44,8 @@ export function recordFlagEvaluation(
   callSiteEvidence: { file: string; line?: number } | undefined,
   // The span's environment (ADR-280): the evaluation edge is that environment's evidence.
   env?: string,
+  // The service that evaluated it.
+  service?: string,
 ): boolean {
   if (!ev.variant) return false
   const storeId = flagStoreFor(graph, ev.provider)
@@ -52,7 +54,7 @@ export function recordFlagEvaluation(
   const flags = foldObservedVariant(node.flags, ev.key, ev.variant, ev.reason, ts)
   if (!flags) return false
   graph.mergeNodeAttributes(storeId, { flags })
-  upsertObservedEdge(graph, EdgeType.CONNECTS_TO, source(), storeId, ts, false, { evidence: callSiteEvidence, env })
+  upsertObservedEdge(graph, EdgeType.CONNECTS_TO, source(), storeId, ts, false, { evidence: callSiteEvidence, env, ...(service ? { service } : {}) })
   return true
 }
 
@@ -61,6 +63,6 @@ export function recordSpanFlagEvaluations(s: SpanIngest): void {
   const { ctx, span, ts, callSiteEvidence, observedSource } = s
   // for the flag grain, beside the store's own sync reader.
   for (const ev of span.flagEvaluations ?? []) {
-    recordFlagEvaluation(ctx.graph, observedSource, ev, ts, callSiteEvidence, s.env)
+    recordFlagEvaluation(ctx.graph, observedSource, ev, ts, callSiteEvidence, s.env, s.sourceId)
   }
 }

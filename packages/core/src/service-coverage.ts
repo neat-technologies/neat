@@ -76,7 +76,9 @@ export function serviceCoverage(
     tallies.set(svc, t)
   }
   for (const e of productionSet(graph, env)) {
-    const from = ownerOf(graph, e.source, owners)
+    // A workspace package's file an app ran credits the app that ran it, not the package (#2647): the package
+    // is no running service unless a process of its own reports.
+    const from = e.ranBy ?? ownerOf(graph, e.source, owners)
     const to = ownerOf(graph, e.target, owners)
     if (from) credit(from, e, true)
     // An edge inside one service (a served route) is its own evidence, already credited.

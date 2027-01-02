@@ -677,7 +677,9 @@ export function unlinkedWorkspaceImports(graph: NeatGraph, changedFiles: readonl
     // Services this one's files reach through an EXTRACTED import or call.
     const reached = new Set<string>()
     for (const e of graph.outboundEdges(sid)) {
-      if ((graph.getEdgeAttributes(e) as { type?: string }).type !== EdgeType.CONTAINS) continue
+      const contains = graph.getEdgeAttributes(e) as { type?: string; ran?: boolean }
+      // A file the service only ran (another package's, #2647) isn't its own code: its imports aren't this service's.
+      if (contains.type !== EdgeType.CONTAINS || contains.ran) continue
       const file = graph.target(e)
       // The file and its own symbols only: a file's other outbound neighbours are what it
       // imports or calls, whose edges are not this service's.

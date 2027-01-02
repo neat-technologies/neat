@@ -16,7 +16,7 @@ import {
   type EdgeTypeValue,
 } from '@neat.is/types'
 import { recordLatency, latencyPercentiles } from '../latency-digest.js'
-import type { NeatGraph } from '../graph.js'
+import { ranWithoutOwning, type NeatGraph } from '../graph.js'
 import type { ParsedSpan } from '../otel.js'
 import { httpResponseStatus } from './span.js'
 import { redactAndClip } from '../credential-scrub.js'
@@ -28,8 +28,8 @@ import { redactAndClip } from '../credential-scrub.js'
 // Edge id helpers live in @neat.is/types/identity.ts (ADR-029). The local
 // signatures below preserve the (type, source, target) argument order ingest.ts
 // has used historically while delegating to the canonical wire-format helpers.
-export function makeObservedEdgeId(type: EdgeTypeValue, source: string, target: string, env?: string): string {
-  return observedEdgeId(source, target, type, env)
+export function makeObservedEdgeId(type: EdgeTypeValue, source: string, target: string, env?: string, ranBy?: string): string {
+  return observedEdgeId(source, target, type, env, ranBy)
 }
 
 export function makeInferredEdgeId(type: EdgeTypeValue, source: string, target: string, env?: string): string {
@@ -185,6 +185,9 @@ export interface ObservedEdgeOptions {
   // includes it, so each environment's evidence is its own edge. Omitted (a
   // connector signal, which names no environment) means `unknown`.
   env?: string
+  // The service whose process made this observation. Recorded as `ranBy`, and in
+  // the edge id, only when it ran a file another package owns (#2647).
+  service?: string
   // Which plane is observing (#1979): `otel` for span ingest, the default so the
   // OTel callers pass nothing, or `connector:<provider>` from a connector poll.
   via?: ObservedVia
@@ -249,7 +252,7 @@ export function upsertObservedEdge(
   target: string,
   ts: string,
   isError = false,
-  { evidence, durationMs, errorDetail, env, via = 'otel', pairCounted = false }: ObservedEdgeOptions = {},
+  { evidence, durationMs, errorDetail, env, service, via = 'otel', pairCounted = false }: ObservedEdgeOptions = {},
 ): UpsertResult | null {
   if (!graph.hasNode(source) || !graph.hasNode(target)) return null
 
@@ -264,7 +267,8 @@ export function upsertObservedEdge(
   const grain: 'file' | 'service' =
     source.startsWith('file:') || source.startsWith('symbol:') ? 'file' : 'service'
 
-  const id = makeObservedEdgeId(type, source, target, env)
+  const ranBy = service !== undefined && grain === 'file' && ranWithoutOwning(graph, service, source) ? service : undefined
+  const id = makeObservedEdgeId(type, source, target, env, ranBy)
   if (graph.hasEdge(id)) {
     const existing = graph.getEdgeAttributes(id) as GraphEdge
     const newSpanCount = (existing.signal?.spanCount ?? existing.callCount ?? 0) + 1
@@ -342,6 +346,7 @@ export function upsertObservedEdge(
     observedVia: [via],
     grain,
     ...envField(env),
+    ...(ranBy !== undefined ? { ranBy } : {}),
     // Call-site evidence from span code.* semconv (file-awareness.md §4 + §6).
     // Only set when code.filepath was present on the span — never fabricated.
     ...(evidence ? { evidence } : {}),

@@ -476,8 +476,12 @@ function runtimeSegment(prov: 'OBSERVED' | 'INFERRED', env: string | undefined):
   return e === ENV_UNKNOWN ? prov : `${prov}@${e}`
 }
 
-export function observedEdgeId(source: string, target: string, type: string, env?: string): string {
-  return `${type}:${runtimeSegment('OBSERVED', env)}:${source}${EDGE_ARROW}${target}`
+// `ranBy` is the service that ran the source file when another package owns it
+// (#2647): one edge per running service, so their counts and errors never mix.
+// Percent-encoded, so it adds no `:` to the segment.
+export function observedEdgeId(source: string, target: string, type: string, env?: string, ranBy?: string): string {
+  const ran = ranBy ? `~${encodeURIComponent(ranBy)}` : ''
+  return `${type}:${runtimeSegment('OBSERVED', env)}${ran}:${source}${EDGE_ARROW}${target}`
 }
 
 export function inferredEdgeId(source: string, target: string, type: string, env?: string): string {
@@ -492,6 +496,14 @@ export function inferredEdgeId(source: string, target: string, type: string, env
 // (Rule 3, edge level); it graduates to OBSERVED (promotion) or is culled.
 export function frontierEdgeId(source: string, target: string, type: string): string {
   return `${type}:FRONTIER:${source}${EDGE_ARROW}${target}`
+}
+
+function decoded(s: string): string | null {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return null
+  }
 }
 
 // Parse an edge id into its parts. Returns null if the input is not a
@@ -509,6 +521,8 @@ export function parseEdgeId(id: string): {
   // The environment an OBSERVED or INFERRED id names (ADR-280); `unknown` for
   // the env-less form and for every other provenance.
   env: string
+  // The service that ran the source file, when the id names one (#2647).
+  ranBy?: string
 } | null {
   const arrowIdx = id.lastIndexOf(EDGE_ARROW)
   if (arrowIdx === -1) return null
@@ -523,6 +537,8 @@ export function parseEdgeId(id: string): {
   //   `${type}:FRONTIER:${source}`    → FRONTIER (ADR-226, a staged surface)
   //   `${type}:OBSERVED@${env}:${source}` / `${type}:INFERRED@${env}:${source}`
   //                                   → runtime evidence in a named environment (ADR-280)
+  //   `${type}:OBSERVED[@${env}]~${ranBy}:${source}`
+  //                                   → a run of another package's file (#2647)
   const firstColon = left.indexOf(':')
   if (firstColon === -1) return null
   const type = left.slice(0, firstColon)
@@ -532,13 +548,18 @@ export function parseEdgeId(id: string): {
     if (rest.startsWith(`${prov}:`)) {
       return { type, provenance: prov, source: rest.slice(prov.length + 1), target, env: ENV_UNKNOWN }
     }
-    if (prov !== 'FRONTIER' && rest.startsWith(`${prov}@`)) {
-      const colon = rest.indexOf(':', prov.length + 1)
-      if (colon === -1) return null
-      const env = rest.slice(prov.length + 1, colon)
-      if (normalizeEnv(env) !== env || env === ENV_UNKNOWN) return null
-      return { type, provenance: prov, source: rest.slice(colon + 1), target, env }
-    }
+    if (prov === 'FRONTIER' || (!rest.startsWith(`${prov}@`) && !(prov === 'OBSERVED' && rest.startsWith(`${prov}~`)))) continue
+    const colon = rest.indexOf(':')
+    if (colon === -1) return null
+    const segment = rest.slice(prov.length, colon)
+    const tilde = prov === 'OBSERVED' ? segment.indexOf('~') : -1
+    const envPart = tilde === -1 ? segment : segment.slice(0, tilde)
+    const env = envPart ? envPart.slice(1) : ENV_UNKNOWN
+    if (envPart && (normalizeEnv(env) !== env || env === ENV_UNKNOWN)) return null
+    const parsed = { type, provenance: prov, source: rest.slice(colon + 1), target, env }
+    if (tilde === -1) return parsed
+    const ranBy = decoded(segment.slice(tilde + 1))
+    return ranBy ? { ...parsed, ranBy } : null
   }
   return { type, provenance: 'EXTRACTED', source: rest, target, env: ENV_UNKNOWN }
 }

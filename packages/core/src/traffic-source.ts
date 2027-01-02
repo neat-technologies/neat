@@ -35,7 +35,7 @@ export function owningService(graph: NeatGraph, id: string): string {
   if (nodeType(graph, id) === NodeType.ServiceNode) return id
   for (const eid of graph.inboundEdges(id)) {
     const e = graph.getEdgeAttributes(eid) as GraphEdge
-    if (e.type === EdgeType.CONTAINS && nodeType(graph, e.source) === NodeType.ServiceNode) return e.source
+    if (e.type === EdgeType.CONTAINS && !e.ran && nodeType(graph, e.source) === NodeType.ServiceNode) return e.source
   }
   return id
 }

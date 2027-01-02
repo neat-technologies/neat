@@ -287,6 +287,12 @@ export const GraphEdgeSchema = z.object({
   target: z.string(),
   type: EdgeTypeSchema,
   provenance: ProvenanceSchema,
+  // On an OBSERVED CONTAINS from a service to a file of another workspace package that the service ran (#2647):
+  // traversals follow it from the service into what that code did, but it never makes the service the file's owner.
+  ran: z.literal(true).optional(),
+  // On an OBSERVED edge out of another workspace package's file: the service that ran it, also in the edge's id.
+  // Absent when the file's own service did. Each service reads only its own (file-awareness.md §4).
+  ranBy: z.string().optional(),
   confidence: z.number().min(0).max(1).optional(),
   lastObserved: z.string().datetime().optional(),
   // When an OBSERVED edge was first seen (its first span's time). Absent on edges older than this field (#2645).

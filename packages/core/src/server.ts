@@ -4,6 +4,7 @@ import { DEFAULT_PROJECT, getGraph } from './graph.js'
 import { buildApi } from './api.js'
 import { extractFromDirectory } from './extract.js'
 import { loadGraphFromDisk, startPersistLoop } from './persist.js'
+import { followMovedFiles } from './workspace-file-migration.js'
 import { buildOtelReceiver, type OtelReceiverApp } from './otel.js'
 import { startOtelGrpcReceiver } from './otel-grpc.js'
 import { makeSpanHandler, startStalenessLoop } from './ingest.js'
@@ -20,6 +21,7 @@ async function bootProject(
   const paths = pathsForProject(name, baseDir)
   const graph = getGraph(name)
   await loadGraphFromDisk(graph, paths.snapshotPath)
+  followMovedFiles(graph, paths.errorsPath)
 
   if (scanPath) {
     const r = await extractFromDirectory(graph, scanPath)

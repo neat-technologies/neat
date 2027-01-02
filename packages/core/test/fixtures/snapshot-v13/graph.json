@@ -1,0 +1,583 @@
+{
+ "schemaVersion": 13,
+ "exportedAt": "2027-01-02T03:24:52.488Z",
+ "graph": {
+  "options": {
+   "type": "directed",
+   "multi": true,
+   "allowSelfLoops": false
+  },
+  "attributes": {},
+  "nodes": [
+   {
+    "key": "service:a",
+    "attributes": {
+     "id": "service:a",
+     "type": "ServiceNode",
+     "name": "a",
+     "language": "javascript",
+     "version": "1.0.0",
+     "dependencies": {},
+     "repoPath": "apps/a",
+     "discoveredVia": "static"
+    }
+   },
+   {
+    "key": "service:c",
+    "attributes": {
+     "id": "service:c",
+     "type": "ServiceNode",
+     "name": "c",
+     "language": "javascript",
+     "version": "1.0.0",
+     "dependencies": {},
+     "repoPath": "apps/c",
+     "discoveredVia": "static"
+    }
+   },
+   {
+    "key": "service:b",
+    "attributes": {
+     "id": "service:b",
+     "type": "ServiceNode",
+     "name": "b",
+     "language": "javascript",
+     "version": "1.0.0",
+     "dependencies": {},
+     "repoPath": "packages/b",
+     "discoveredVia": "static"
+    }
+   },
+   {
+    "key": "service:utils",
+    "attributes": {
+     "id": "service:utils",
+     "type": "ServiceNode",
+     "name": "utils",
+     "language": "javascript",
+     "version": "1.0.0",
+     "dependencies": {},
+     "repoPath": "utils",
+     "discoveredVia": "static"
+    }
+   },
+   {
+    "key": "file:a:main.js",
+    "attributes": {
+     "id": "file:a:main.js",
+     "type": "FileNode",
+     "service": "a",
+     "path": "main.js",
+     "language": "javascript",
+     "discoveredVia": "static"
+    }
+   },
+   {
+    "key": "file:c:main.js",
+    "attributes": {
+     "id": "file:c:main.js",
+     "type": "FileNode",
+     "service": "c",
+     "path": "main.js",
+     "language": "javascript",
+     "discoveredVia": "static"
+    }
+   },
+   {
+    "key": "file:b:src/x.js",
+    "attributes": {
+     "id": "file:b:src/x.js",
+     "type": "FileNode",
+     "service": "b",
+     "path": "src/x.js",
+     "language": "javascript",
+     "discoveredVia": "static"
+    }
+   },
+   {
+    "key": "file:utils:log.js",
+    "attributes": {
+     "id": "file:utils:log.js",
+     "type": "FileNode",
+     "service": "utils",
+     "path": "log.js",
+     "language": "javascript",
+     "discoveredVia": "static"
+    }
+   },
+   {
+    "key": "database:postgresql:db.internal",
+    "attributes": {
+     "id": "database:postgresql:db.internal",
+     "type": "DatabaseNode",
+     "name": "db.internal",
+     "engine": "postgresql",
+     "engineVersion": "unknown",
+     "compatibleDrivers": [],
+     "host": "db.internal",
+     "discoveredVia": "otel",
+     "observedVia": [
+      "otel"
+     ]
+    }
+   },
+   {
+    "key": "file:a:srv/repo/packages/b/src/x.js",
+    "attributes": {
+     "id": "file:a:srv/repo/packages/b/src/x.js",
+     "type": "FileNode",
+     "service": "a",
+     "path": "srv/repo/packages/b/src/x.js",
+     "language": "javascript",
+     "discoveredVia": "otel",
+     "observedVia": [
+      "otel"
+     ]
+    }
+   },
+   {
+    "key": "file:a:app/packages/b/src/x.js",
+    "attributes": {
+     "id": "file:a:app/packages/b/src/x.js",
+     "type": "FileNode",
+     "service": "a",
+     "path": "app/packages/b/src/x.js",
+     "language": "javascript",
+     "discoveredVia": "otel",
+     "observedVia": [
+      "otel"
+     ]
+    }
+   },
+   {
+    "key": "file:c:app/packages/b/src/x.js",
+    "attributes": {
+     "id": "file:c:app/packages/b/src/x.js",
+     "type": "FileNode",
+     "service": "c",
+     "path": "app/packages/b/src/x.js",
+     "language": "javascript",
+     "discoveredVia": "otel",
+     "observedVia": [
+      "otel"
+     ]
+    }
+   },
+   {
+    "key": "database:postgresql:dep.internal",
+    "attributes": {
+     "id": "database:postgresql:dep.internal",
+     "type": "DatabaseNode",
+     "name": "dep.internal",
+     "engine": "postgresql",
+     "engineVersion": "unknown",
+     "compatibleDrivers": [],
+     "host": "dep.internal",
+     "discoveredVia": "otel",
+     "observedVia": [
+      "otel"
+     ]
+    }
+   },
+   {
+    "key": "file:a:app/node_modules/dep/packages/b/src/x.js",
+    "attributes": {
+     "id": "file:a:app/node_modules/dep/packages/b/src/x.js",
+     "type": "FileNode",
+     "service": "a",
+     "path": "app/node_modules/dep/packages/b/src/x.js",
+     "language": "javascript",
+     "discoveredVia": "otel",
+     "observedVia": [
+      "otel"
+     ]
+    }
+   },
+   {
+    "key": "database:postgresql:log.internal",
+    "attributes": {
+     "id": "database:postgresql:log.internal",
+     "type": "DatabaseNode",
+     "name": "log.internal",
+     "engine": "postgresql",
+     "engineVersion": "unknown",
+     "compatibleDrivers": [],
+     "host": "log.internal",
+     "discoveredVia": "otel",
+     "observedVia": [
+      "otel"
+     ]
+    }
+   },
+   {
+    "key": "file:a:app/utils/log.js",
+    "attributes": {
+     "id": "file:a:app/utils/log.js",
+     "type": "FileNode",
+     "service": "a",
+     "path": "app/utils/log.js",
+     "language": "javascript",
+     "discoveredVia": "otel",
+     "observedVia": [
+      "otel"
+     ]
+    }
+   }
+  ],
+  "edges": [
+   {
+    "key": "CONTAINS:service:a->file:a:main.js",
+    "source": "service:a",
+    "target": "file:a:main.js",
+    "attributes": {
+     "id": "CONTAINS:service:a->file:a:main.js",
+     "source": "service:a",
+     "target": "file:a:main.js",
+     "type": "CONTAINS",
+     "provenance": "EXTRACTED",
+     "confidence": 0.85,
+     "evidence": {
+      "file": "main.js"
+     }
+    }
+   },
+   {
+    "key": "CONTAINS:service:c->file:c:main.js",
+    "source": "service:c",
+    "target": "file:c:main.js",
+    "attributes": {
+     "id": "CONTAINS:service:c->file:c:main.js",
+     "source": "service:c",
+     "target": "file:c:main.js",
+     "type": "CONTAINS",
+     "provenance": "EXTRACTED",
+     "confidence": 0.85,
+     "evidence": {
+      "file": "main.js"
+     }
+    }
+   },
+   {
+    "key": "CONTAINS:service:b->file:b:src/x.js",
+    "source": "service:b",
+    "target": "file:b:src/x.js",
+    "attributes": {
+     "id": "CONTAINS:service:b->file:b:src/x.js",
+     "source": "service:b",
+     "target": "file:b:src/x.js",
+     "type": "CONTAINS",
+     "provenance": "EXTRACTED",
+     "confidence": 0.85,
+     "evidence": {
+      "file": "src/x.js"
+     }
+    }
+   },
+   {
+    "key": "CONTAINS:service:utils->file:utils:log.js",
+    "source": "service:utils",
+    "target": "file:utils:log.js",
+    "attributes": {
+     "id": "CONTAINS:service:utils->file:utils:log.js",
+     "source": "service:utils",
+     "target": "file:utils:log.js",
+     "type": "CONTAINS",
+     "provenance": "EXTRACTED",
+     "confidence": 0.85,
+     "evidence": {
+      "file": "log.js"
+     }
+    }
+   },
+   {
+    "key": "CONTAINS:OBSERVED:service:a->file:a:srv/repo/packages/b/src/x.js",
+    "source": "service:a",
+    "target": "file:a:srv/repo/packages/b/src/x.js",
+    "attributes": {
+     "id": "CONTAINS:OBSERVED:service:a->file:a:srv/repo/packages/b/src/x.js",
+     "source": "service:a",
+     "target": "file:a:srv/repo/packages/b/src/x.js",
+     "type": "CONTAINS",
+     "provenance": "OBSERVED"
+    }
+   },
+   {
+    "key": "CONNECTS_TO:OBSERVED@production:file:a:srv/repo/packages/b/src/x.js->database:postgresql:db.internal",
+    "source": "file:a:srv/repo/packages/b/src/x.js",
+    "target": "database:postgresql:db.internal",
+    "attributes": {
+     "id": "CONNECTS_TO:OBSERVED@production:file:a:srv/repo/packages/b/src/x.js->database:postgresql:db.internal",
+     "source": "file:a:srv/repo/packages/b/src/x.js",
+     "target": "database:postgresql:db.internal",
+     "type": "CONNECTS_TO",
+     "provenance": "OBSERVED",
+     "confidence": 0.417,
+     "lastObserved": "2026-12-01T10:00:04.000Z",
+     "firstObserved": "2026-12-01T10:00:01.000Z",
+     "callCount": 4,
+     "signal": {
+      "spanCount": 4,
+      "errorCount": 1,
+      "lastObservedAgeMs": 0,
+      "latencyHist": {
+       "193": 4
+      },
+      "latencyMs": {
+       "p50": 4.13,
+       "p95": 4.13
+      },
+      "lastError": {
+       "exceptionType": "Error",
+       "message": "connection refused",
+       "at": "2026-12-01T10:00:04.000Z"
+      },
+      "lastErrorAt": "2026-12-01T10:00:04.000Z",
+      "okSinceError": 0
+     },
+     "observedVia": [
+      "otel"
+     ],
+     "grain": "file",
+     "env": "production",
+     "evidence": {
+      "file": "srv/repo/packages/b/src/x.js",
+      "line": 2
+     }
+    }
+   },
+   {
+    "key": "CONTAINS:OBSERVED:service:a->file:a:app/packages/b/src/x.js",
+    "source": "service:a",
+    "target": "file:a:app/packages/b/src/x.js",
+    "attributes": {
+     "id": "CONTAINS:OBSERVED:service:a->file:a:app/packages/b/src/x.js",
+     "source": "service:a",
+     "target": "file:a:app/packages/b/src/x.js",
+     "type": "CONTAINS",
+     "provenance": "OBSERVED"
+    }
+   },
+   {
+    "key": "CONNECTS_TO:OBSERVED@production:file:a:app/packages/b/src/x.js->database:postgresql:db.internal",
+    "source": "file:a:app/packages/b/src/x.js",
+    "target": "database:postgresql:db.internal",
+    "attributes": {
+     "id": "CONNECTS_TO:OBSERVED@production:file:a:app/packages/b/src/x.js->database:postgresql:db.internal",
+     "source": "file:a:app/packages/b/src/x.js",
+     "target": "database:postgresql:db.internal",
+     "type": "CONNECTS_TO",
+     "provenance": "OBSERVED",
+     "confidence": 0.422,
+     "lastObserved": "2026-12-05T10:00:02.000Z",
+     "firstObserved": "2026-12-05T10:00:01.000Z",
+     "callCount": 2,
+     "signal": {
+      "spanCount": 2,
+      "errorCount": 0,
+      "lastObservedAgeMs": 0,
+      "latencyHist": {
+       "193": 2
+      },
+      "latencyMs": {
+       "p50": 4.13,
+       "p95": 4.13
+      }
+     },
+     "observedVia": [
+      "otel"
+     ],
+     "grain": "file",
+     "env": "production",
+     "evidence": {
+      "file": "app/packages/b/src/x.js",
+      "line": 2
+     }
+    }
+   },
+   {
+    "key": "CONTAINS:OBSERVED:service:c->file:c:app/packages/b/src/x.js",
+    "source": "service:c",
+    "target": "file:c:app/packages/b/src/x.js",
+    "attributes": {
+     "id": "CONTAINS:OBSERVED:service:c->file:c:app/packages/b/src/x.js",
+     "source": "service:c",
+     "target": "file:c:app/packages/b/src/x.js",
+     "type": "CONTAINS",
+     "provenance": "OBSERVED"
+    }
+   },
+   {
+    "key": "CONNECTS_TO:OBSERVED@production:file:c:app/packages/b/src/x.js->database:postgresql:db.internal",
+    "source": "file:c:app/packages/b/src/x.js",
+    "target": "database:postgresql:db.internal",
+    "attributes": {
+     "id": "CONNECTS_TO:OBSERVED@production:file:c:app/packages/b/src/x.js->database:postgresql:db.internal",
+     "source": "file:c:app/packages/b/src/x.js",
+     "target": "database:postgresql:db.internal",
+     "type": "CONNECTS_TO",
+     "provenance": "OBSERVED",
+     "confidence": 0.4,
+     "lastObserved": "2026-12-05T11:00:00.000Z",
+     "firstObserved": "2026-12-05T11:00:00.000Z",
+     "callCount": 1,
+     "signal": {
+      "spanCount": 1,
+      "errorCount": 0,
+      "lastObservedAgeMs": 0,
+      "latencyHist": {
+       "193": 1
+      },
+      "latencyMs": {
+       "p50": 4.13,
+       "p95": 4.13
+      }
+     },
+     "observedVia": [
+      "otel"
+     ],
+     "grain": "file",
+     "env": "production",
+     "evidence": {
+      "file": "app/packages/b/src/x.js",
+      "line": 2
+     }
+    }
+   },
+   {
+    "key": "CONNECTS_TO:OBSERVED@staging:file:a:app/packages/b/src/x.js->database:postgresql:db.internal",
+    "source": "file:a:app/packages/b/src/x.js",
+    "target": "database:postgresql:db.internal",
+    "attributes": {
+     "id": "CONNECTS_TO:OBSERVED@staging:file:a:app/packages/b/src/x.js->database:postgresql:db.internal",
+     "source": "file:a:app/packages/b/src/x.js",
+     "target": "database:postgresql:db.internal",
+     "type": "CONNECTS_TO",
+     "provenance": "OBSERVED",
+     "confidence": 0.4,
+     "lastObserved": "2026-12-05T12:00:00.000Z",
+     "firstObserved": "2026-12-05T12:00:00.000Z",
+     "callCount": 1,
+     "signal": {
+      "spanCount": 1,
+      "errorCount": 0,
+      "lastObservedAgeMs": 0,
+      "latencyHist": {
+       "193": 1
+      },
+      "latencyMs": {
+       "p50": 4.13,
+       "p95": 4.13
+      }
+     },
+     "observedVia": [
+      "otel"
+     ],
+     "grain": "file",
+     "env": "staging",
+     "evidence": {
+      "file": "app/packages/b/src/x.js",
+      "line": 2
+     }
+    }
+   },
+   {
+    "key": "CONTAINS:OBSERVED:service:a->file:a:app/node_modules/dep/packages/b/src/x.js",
+    "source": "service:a",
+    "target": "file:a:app/node_modules/dep/packages/b/src/x.js",
+    "attributes": {
+     "id": "CONTAINS:OBSERVED:service:a->file:a:app/node_modules/dep/packages/b/src/x.js",
+     "source": "service:a",
+     "target": "file:a:app/node_modules/dep/packages/b/src/x.js",
+     "type": "CONTAINS",
+     "provenance": "OBSERVED"
+    }
+   },
+   {
+    "key": "CONNECTS_TO:OBSERVED@production:file:a:app/node_modules/dep/packages/b/src/x.js->database:postgresql:dep.internal",
+    "source": "file:a:app/node_modules/dep/packages/b/src/x.js",
+    "target": "database:postgresql:dep.internal",
+    "attributes": {
+     "id": "CONNECTS_TO:OBSERVED@production:file:a:app/node_modules/dep/packages/b/src/x.js->database:postgresql:dep.internal",
+     "source": "file:a:app/node_modules/dep/packages/b/src/x.js",
+     "target": "database:postgresql:dep.internal",
+     "type": "CONNECTS_TO",
+     "provenance": "OBSERVED",
+     "confidence": 0.4,
+     "lastObserved": "2026-12-05T13:00:00.000Z",
+     "firstObserved": "2026-12-05T13:00:00.000Z",
+     "callCount": 1,
+     "signal": {
+      "spanCount": 1,
+      "errorCount": 0,
+      "lastObservedAgeMs": 0,
+      "latencyHist": {
+       "193": 1
+      },
+      "latencyMs": {
+       "p50": 4.13,
+       "p95": 4.13
+      }
+     },
+     "observedVia": [
+      "otel"
+     ],
+     "grain": "file",
+     "env": "production",
+     "evidence": {
+      "file": "app/node_modules/dep/packages/b/src/x.js",
+      "line": 2
+     }
+    }
+   },
+   {
+    "key": "CONTAINS:OBSERVED:service:a->file:a:app/utils/log.js",
+    "source": "service:a",
+    "target": "file:a:app/utils/log.js",
+    "attributes": {
+     "id": "CONTAINS:OBSERVED:service:a->file:a:app/utils/log.js",
+     "source": "service:a",
+     "target": "file:a:app/utils/log.js",
+     "type": "CONTAINS",
+     "provenance": "OBSERVED"
+    }
+   },
+   {
+    "key": "CONNECTS_TO:OBSERVED@production:file:a:app/utils/log.js->database:postgresql:log.internal",
+    "source": "file:a:app/utils/log.js",
+    "target": "database:postgresql:log.internal",
+    "attributes": {
+     "id": "CONNECTS_TO:OBSERVED@production:file:a:app/utils/log.js->database:postgresql:log.internal",
+     "source": "file:a:app/utils/log.js",
+     "target": "database:postgresql:log.internal",
+     "type": "CONNECTS_TO",
+     "provenance": "OBSERVED",
+     "confidence": 0.4,
+     "lastObserved": "2026-12-05T13:00:00.000Z",
+     "firstObserved": "2026-12-05T13:00:00.000Z",
+     "callCount": 1,
+     "signal": {
+      "spanCount": 1,
+      "errorCount": 0,
+      "lastObservedAgeMs": 0,
+      "latencyHist": {
+       "193": 1
+      },
+      "latencyMs": {
+       "p50": 4.13,
+       "p95": 4.13
+      }
+     },
+     "observedVia": [
+      "otel"
+     ],
+     "grain": "file",
+     "env": "production",
+     "evidence": {
+      "file": "app/utils/log.js",
+      "line": 2
+     }
+    }
+   }
+  ]
+ }
+}

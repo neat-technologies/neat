@@ -130,7 +130,7 @@ export function ingestGraphqlOperationSpan(s: SpanIngest): void {
     targetId,
     ts,
     isError,
-    { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+    { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: s.sourceId },
   )
 }
 
@@ -165,7 +165,7 @@ export function ingestGrpcMethodSpan(s: SpanIngest): void {
     targetId,
     ts,
     isError,
-    { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+    { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: s.sourceId },
   )
 }
 
@@ -207,6 +207,6 @@ export function ingestWebsocketChannelSpan(s: SpanIngest): void {
     targetId,
     ts,
     isError,
-    { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+    { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: s.sourceId },
   )
 }

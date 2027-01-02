@@ -41,7 +41,13 @@ export function runtimeEdgesIn(graph: NeatGraph, edgeIds: Iterable<string>, env:
 
 /** Whether the OBSERVED twin of a static hop exists in this environment. */
 export function hasObservedIn(graph: NeatGraph, source: string, target: string, type: EdgeTypeValue, env: string): boolean {
-  return graph.hasEdge(observedEdgeId(source, target, type, env))
+  if (graph.hasEdge(observedEdgeId(source, target, type, env))) return true
+  // A file several services run holds one edge per service (#2647).
+  return (
+    graph.hasNode(source) &&
+    graph.hasNode(target) &&
+    graph.someDirectedEdge(source, target, (_id, e) => e.ranBy !== undefined && e.type === type && e.provenance === Provenance.OBSERVED && edgeEnv(e) === env)
+  )
 }
 
 /** Every environment the graph holds runtime evidence for, sorted. Empty for a static-only graph. */

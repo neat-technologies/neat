@@ -11,7 +11,7 @@ import {
   type RunCoverageUnknownReason,
   type UncoveredEdge,
 } from '@neat.is/types'
-import { nodeScope, type NeatGraph } from './graph.js'
+import { isRunOf, nodeScope, type NeatGraph } from './graph.js'
 import { normalizePathTemplate } from './identity/route.js'
 import { routeMatchesTemplate } from './ingest/route.js'
 import { envField, isRuntimeEdgeIn, resolveEnvironment } from './runtime-env.js'
@@ -60,11 +60,13 @@ export function exercised(run: NeatGraph, project: NeatGraph, edgeId: string): E
   let hit = false
   let errors = 0
   const targets = twinsOf(run, project, p.target)
-  for (const n of nodeScope(run, owningService(project, p.source))) {
+  // Out of another package's file, the service that ran it in production is the one to match (#2647).
+  const service = p.ranBy ?? owningService(project, p.source)
+  for (const n of nodeScope(run, service)) {
     if (!run.hasNode(n)) continue
     for (const target of targets) for (const id of run.outEdges(n, target)) {
       const e = run.getEdgeAttributes(id) as GraphEdge
-      if (e.type !== p.type || e.provenance !== Provenance.OBSERVED || !isRuntimeEdgeIn(e, RECON_ENV)) continue
+      if (e.type !== p.type || e.provenance !== Provenance.OBSERVED || !isRuntimeEdgeIn(e, RECON_ENV) || !isRunOf(run, service, e)) continue
       hit = true
       errors += e.signal?.errorCount ?? 0
     }
