@@ -697,9 +697,11 @@ function detectColumnDrift(graph: NeatGraph, node: InfraNode): Divergence[] {
     } else if (observed && !declared && !statements?.named.has(col.name)) {
       const unsure = statements?.perhaps.has(col.name)
         ? `a statement in the code names it, and NEAT can't tell where the service starts, so it can't tell whether that code is what runs.`
-        : !anyDeclared && statements?.unread
-          ? `the code uses this table in a way that doesn't say which columns it reads or writes, so NEAT can't tell whether it uses this one.`
-          : undefined
+        : statements?.words.has(col.name)
+          ? `a statement in the code has the word "${col.name}", and NEAT can't tell whether it means this column or is part of the SQL.`
+          : !anyDeclared && statements?.unread
+            ? `the code uses this table in a way that doesn't say which columns it reads or writes, so NEAT can't tell whether it uses this one.`
+            : undefined
       out.push({
         type: 'missing-extracted',
         source: node.id,

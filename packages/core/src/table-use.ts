@@ -66,6 +66,8 @@ export interface StatementColumns {
   named: Set<string>
   /** Named only where NEAT can't tell whether that code runs. */
   perhaps: Set<string>
+  /** Written in one as a bare word that may be SQL's own. */
+  words: Set<string>
   /** That code uses the table in a way that doesn't say which columns. */
   unread: boolean
 }
@@ -79,7 +81,7 @@ export function statementColumns(graph: NeatGraph, table: string): StatementColu
     const owner = resolveOwningService(graph, e.source)
     if (owner) callers.add(owner.id)
   }
-  const out: StatementColumns = { named: new Set(), perhaps: new Set(), unread: false }
+  const out: StatementColumns = { named: new Set(), perhaps: new Set(), words: new Set(), unread: false }
   let statements = false
   for (const e of into) {
     if (e.provenance !== Provenance.EXTRACTED) continue
@@ -88,6 +90,7 @@ export function statementColumns(graph: NeatGraph, table: string): StatementColu
     const isStatement = e.evidence?.confirmsOnly === true || e.evidence?.namedColumns !== undefined || e.evidence?.columnsUnread === true
     if (isStatement && runs) statements = true
     for (const c of e.evidence?.namedColumns ?? []) (runs ? out.named : out.perhaps).add(c)
+    for (const c of e.evidence?.perhapsColumns ?? []) out.words.add(c)
     if (!isStatement || e.evidence?.columnsUnread) out.unread = true
   }
   return statements ? out : null
