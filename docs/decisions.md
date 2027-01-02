@@ -8617,3 +8617,82 @@ Measured in real Docker on an Express and Postgres app with no cases ([run 53207
 - A repository that already asks for a seeded database gets this with the release that carries it.
 - A change that writes to a missing column still passes when no case sends that write. It now says so in its first line. Catching it from the code is open in #2671, and how often that would be wrong on real apps isn't measured.
 - NEAT runs no migration for these two checks, and doesn't use a compose file's own Postgres in them.
+
+## ADR-350: Recon signs in to a throwaway copy of the app, with a made-up person
+
+### Status
+
+Proposed. Deniz decides. Nothing here is built, and it isn't ready to accept until the experiment has run in NEAT's own containers and the unmeasured case below has numbers. Refs #2761.
+
+### Contracts
+
+`recon-sign-in.md` (new, draft). It builds on `recon-ui.md` and `sandbox-qa.md`, and changes neither.
+
+### Context
+
+Recon opens an app's pages in a browser, signed out. A page behind a sign-in reads as "redirects to sign-in", so a change that breaks it isn't noticed.
+
+Measured on a laptop with two public apps, NEAT's own page plan and browser driver, and a page broken on purpose:
+
+| App | Visit | The broken page | The same page, changed well |
+|---|---|---|---|
+| A Clerk demo, no database | signed out | missed, 3 of 3 | |
+| | signed in, server error | broke, 3 of 3 | opened, 3 of 3 |
+| | signed in, error in the browser | broke, 3 of 3 | opened, 3 of 3 |
+| An app with its own users, in Postgres | signed out | missed, 3 of 3 | |
+| | signed in, server error | broke, 3 of 3 | opened, 3 of 3 |
+
+What else the runs showed:
+
+- **Good pages called broken: 0, in 27 signed-in runs** of an unchanged app or a good change (21 Clerk, 6 own users). That's few: if every run were independent, the true rate could still be about 1 in 10. They cover two apps and three good changes, so it could be higher.
+- **One error nobody has explained.** React error #418 appeared once on a good page, before the stand-in answered Clerk's round trip. It hasn't come back since.
+- **Proof works.** With Clerk, signed out in the browser, `/dashboard` went to sign-in and `/` opened. Signed in, `/dashboard` opened. 6 of 6 runs of the unchanged app and a good change. A session signed with the wrong key went to sign-in, 3 of 3.
+- **When Clerk's script was down or threw,** good pages were not tested, and an error of the app's own still counted as broken, 3 of 3 each. An error that only shows after Clerk's script has loaded was then not tested.
+- **The form works.** NEAT filled in the own-users app's sign-up form, which made one user, one team and the owner role. 4 of its 8 pages opened signed out, and all 8 signed in.
+- **The address matters.** At a container's name that app's `secure` cookie was dropped, and protected pages still went to sign-in. At `localhost` they opened.
+- **No key was found** in the apps' or the network's logs. A request to a host outside the list was refused and written down.
+- **A page with the same 404 or 403 on both versions** already reads as "answered 4xx", and one that redirects as a redirect, never as opened. The `ui` check around them still passes. A "not found" page sent with status 200 does read as opened: NEAT can't tell.
+- **A webhook signed with a key NEAT made** is accepted by Clerk's own library, and one signed with another key is refused.
+
+Versions: `@clerk/nextjs` 7.9.17, `@clerk/backend` 3.25.0, `@clerk/clerk-js` 6.50.6, `@clerk/ui` 1.48.0 and Next 16.4.2 for the Clerk demo; Next 15.6.0-canary.59 for the other. `@clerk/nextjs` 7.15.3 with `@clerk/backend` 3.41.0 and Next 16.5.3 was tried on the server side only, on a small app of our own.
+
+A note on the builds: Next 16.4.2 stopped the Clerk demo's first build with a security notice, and a second try went through. The build scripts for both apps then retried once by themselves and kept only the last log, so which later builds needed it isn't known. All the numbers above rest on those builds. They were throwaway copies with made-up keys. NEAT won't retry past a security stop again.
+
+**Not measured:**
+
+- **A provider and the app's own records together**: a user, workspace, membership and role in the app's database, and pages with an id in the address. The Clerk demo has no database, so it says nothing about this. A public app that has both is chosen, and its code read, but it hasn't been run.
+- Anything in NEAT's own containers. There `localhost` has to lead to another container, and whether the browser still keeps `secure` cookies then is the first thing to check.
+- `@clerk/nextjs` 7.12 with `@clerk/backend` 3.37 and Next 16.5.
+- Browsers other than Chromium.
+- NextAuth, Supabase and Auth0.
+
+### Decision
+
+1. **Proof of sign-in is a page that sent NEAT to sign-in and now opens.** Landing on a dashboard isn't.
+2. **The browser opens the app at `localhost`.** A page that depends on another origin or host is not tested.
+3. **The guard lets through the stand-in's exact hosts only,** resolved to the stand-in and never to the real one. The control that showed a refused host becomes a permanent test.
+4. **Clerk's browser scripts are fetched from npm before the run,** at a pinned version and hash. They're MIT, and nothing is bundled. NEAT supports the versions it has run in its own containers, as a list in data. Any other is not tested, with the reason.
+5. **A signed-in page that breaks is opened a second time** before it's called broken.
+6. **The result says in plain words what wasn't tested and why.**
+7. **First version:** apps with their own users and a plain sign-up form, and Clerk. For an app with a provider and its own records, only when it makes the user on the first signed-in page and the workspace from one plain form. Webhooks, hosts other than `localhost`, and special database logins come later and read as not tested until then.
+
+### The open question for Deniz
+
+**Should a page that breaks signed in block the pull request?**
+
+- **Report it only (proposed for now).** Other declared pages work this way today. A real break is named, and nobody is stopped by a mistake of NEAT's.
+- **Block.** It would have stopped every bad change above. But 0 wrong in 27 runs on two apps is too few to promise that a good change is never stopped.
+
+A fair point to ask again is after it has run in NEAT's containers on more apps, with the count of good changes wrongly called broken.
+
+### Consequences
+
+- NEAT keeps a stand-in for Clerk up to date with Clerk's versions. A new version is not tested until someone has run it.
+- The guard is the security-sensitive part, and the core reviewer reads it before it merges.
+- Each side is visited twice, signed out and signed in, which takes longer.
+
+### Rejected
+
+- **Turning off the app's check, or adding a way past it.** It tests an app nobody runs, and edits the customer's code.
+- **Asking for a test account or a key.** NEAT has no account with the provider and may not ask for the customer's keys.
+- **Writing the app's records into its database directly.** NEAT would have to guess the app's rules, and a wrong guess looks like a broken page.
