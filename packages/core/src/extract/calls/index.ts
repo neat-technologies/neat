@@ -224,6 +224,8 @@ async function addExternalEndpointEdges(
     if (endpoints.length === 0) continue
 
     const seenEdges = new Set<string>()
+    // The first endpoint for a file and table keeps the edge, so one that only confirms comes last.
+    endpoints.sort((a, b) => Number(a.evidence.confirmsOnly ?? false) - Number(b.evidence.confirmsOnly ?? false))
     for (const ep of endpoints) {
       declared(graph, 'node', ep.infraId)
       if (!graph.hasNode(ep.infraId)) {

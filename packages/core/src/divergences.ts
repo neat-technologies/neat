@@ -170,16 +170,21 @@ function agreedTables(graph: NeatGraph, buckets: Map<string, EdgeBucket>): (buck
   }
   const declared = new Set<string>()
   const observed = new Set<string>()
+  const quiet = new Set<string>()
   for (const b of buckets.values()) {
     const k = key(b)
     if (k === undefined) continue
     if (b.extracted) declared.add(k)
     if (b.observed?.provenance === Provenance.OBSERVED) observed.add(k)
+    else if (b.observed) quiet.add(k)
   }
   return (b) => {
     if (b.extracted && b.observed) return false
     const k = key(b)
-    return k !== undefined && (b.extracted ? observed : declared).has(k)
+    if (k === undefined) return false
+    // A statement that only confirms says nothing until the table has been seen and gone quiet.
+    if (b.extracted?.evidence?.confirmsOnly) return !quiet.has(k) || observed.has(k)
+    return (b.extracted ? observed : declared).has(k)
   }
 }
 

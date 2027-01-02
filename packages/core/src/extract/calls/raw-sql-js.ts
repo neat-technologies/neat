@@ -6,6 +6,7 @@ import { sqlClientOf, type SqlClient } from '../../compat.js'
 import { tableFromSqlStatement, columnsFromSqlStatement } from '../../identity/sql-table.js'
 import { GRAMMAR_BY_EXT, parseSource } from '../symbols.js'
 import { collectJsImports, resolveJsImport, type RawImport, type TsPathConfig } from '../imports.js'
+import { isTestOrFixturePath } from '../shared.js'
 import { snippet, toPosix, type ExternalEndpoint, type SourceFile } from './shared.js'
 
 // JS/TS raw-SQL data-axis recognizer (#1432, #2684): the JavaScript sibling of the
@@ -58,7 +59,9 @@ const IMPORT_SPECIFIER_RE = /(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)['"`]
 /** What the SQL clients this source imports accept, together. */
 function sqlClientIn(content: string): SqlClient | undefined {
   const found = [...content.matchAll(IMPORT_SPECIFIER_RE)].flatMap((m) => sqlClientOf(m[1]!) ?? [])
-  return found.length > 0 ? { methods: found.flatMap((c) => c.methods), tag: found.some((c) => c.tag) } : undefined
+  if (found.length === 0) return undefined
+  // With two clients in one file, which of them ran a statement isn't known: one that only confirms decides.
+  return { methods: found.flatMap((c) => c.methods), tag: found.some((c) => c.tag), confirmsOnly: found.some((c) => c.confirmsOnly) }
 }
 
 // A tag and a call on an imported name say less about what they take, so there the
@@ -249,7 +252,7 @@ function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.SyntaxNo
     const statement = node.type === 'call_expression' ? statementOf(node, root, client, imported) : null
     const table = statement !== null ? tableFromSqlStatement(statement) : null
     if (statement !== null && table) {
-      const columns = columnsFromSqlStatement(statement)
+      const columns = client.confirmsOnly ? [] : columnsFromSqlStatement(statement)
       const line = node.startPosition.row + 1
       out.push({
         infraId: infraId('sql-table', table),
@@ -262,6 +265,7 @@ function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.SyntaxNo
           file: toPosix(path.relative(serviceDir, file.path)),
           line,
           snippet: snippet(file.content, line),
+          ...(client.confirmsOnly ? { confirmsOnly: true } : {}),
         },
       })
     }
@@ -273,7 +277,7 @@ function endpointsIn(file: SourceFile, serviceDir: string, root: Parser.SyntaxNo
 
 export function rawSqlJsEndpointsFromFile(file: SourceFile, serviceDir: string): ExternalEndpoint[] {
   const ext = path.extname(file.path)
-  if (!JS_EXTS.has(ext)) return []
+  if (!JS_EXTS.has(ext) || isTestOrFixturePath(path.relative(serviceDir, file.path))) return []
   // Cheap textual pre-check before parsing: inert on files that import no driver.
   const client = sqlClientIn(file.content)
   if (!client) return []
@@ -291,7 +295,7 @@ export async function rawSqlJsCrossFileEndpoints(
   const makers = new Map<string, SqlClient>()
   const others: SourceFile[] = []
   for (const f of files) {
-    if (!JS_EXTS.has(path.extname(f.path))) continue
+    if (!JS_EXTS.has(path.extname(f.path)) || isTestOrFixturePath(path.relative(serviceDir, f.path))) continue
     const client = sqlClientIn(f.content)
     if (client) makers.set(toPosix(path.relative(serviceDir, f.path)), client)
     else if (SQL_TEXT_RE.test(f.content)) others.push(f)

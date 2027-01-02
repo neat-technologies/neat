@@ -74,6 +74,8 @@ export interface DbNamespaceRule {
 export interface SqlClient {
   methods: string[]
   tag?: boolean
+  /** Its statements settle a table seen in production and are never reported as unseen. */
+  confirmsOnly?: boolean
 }
 
 export interface CompatMatrix {

@@ -58,6 +58,10 @@ export const EdgeEvidenceSchema = z.object({
   // CONNECTS_TO edges from a recogniser that distinguishes the two; absent on
   // every other edge.
   hostSource: z.enum(['literal', 'config']).optional(),
+  // The edge was read from SQL text that confirms a table production is seen calling and
+  // is not itself reported as unseen (divergence-query.md section 5c-1). Present only on
+  // a `sql-table` edge from a client marked so in compat.json.
+  confirmsOnly: z.boolean().optional(),
   // Reconstruction fidelity of a client↔route match (ADR-219). `approximate` is
   // true when the client URL could not be fully reconstructed from source — an
   // interpolation sat in a load-bearing position and was not statically

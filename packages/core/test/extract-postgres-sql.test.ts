@@ -30,14 +30,24 @@ describe('the statements a Postgres client is handed', () => {
     expect(tables(pg + "await client.query('BEGIN')")).toEqual([])
   })
 
-  it('reads a postgres.js tag whole, with its columns', () => {
+  it('reads a postgres.js tag whole, and claims no columns from it', () => {
     const text = js + 'await sql`SELECT id, total FROM orders WHERE customer_id = ${id} AND state = ${s}`'
     const [endpoint] = rawSqlJsEndpointsFromFile({ path: '/svc/q.ts', content: text }, '/svc')
-    expect(endpoint).toMatchObject({ infraId: ORDERS, edgeType: 'CALLS', columns: ['id', 'total', 'customer_id', 'state'] })
+    expect(endpoint).toMatchObject({ infraId: ORDERS, edgeType: 'CALLS', evidence: { confirmsOnly: true } })
+    // A query names the columns it uses; it isn't the table's schema.
+    expect(endpoint!.columns).toBeUndefined()
     // The join comes after a value: read whole, it names no single table, as production's text doesn't.
     expect(tables(js + 'await sql`SELECT ${cols} FROM orders JOIN items ON true`')).toEqual([])
     expect(tables(js + 'await sql`SELECT id FROM ${sql(table)}`')).toEqual([])
     expect(tables(js + 'const where = sql`AND id IN (1) from orders`')).toEqual([])
+  })
+
+  it('only confirms in a file that uses a second client too', () => {
+    const both = "import mysql from 'mysql2'\n" + pg + "await pool.query('SELECT id FROM orders')"
+    const only = "import mysql from 'mysql2'\nconst pool = mysql.createPool({})\npool.query('SELECT id FROM orders')"
+    const evidence = (content: string) => rawSqlJsEndpointsFromFile({ path: '/svc/q.ts', content }, '/svc')[0]!.evidence
+    expect(evidence(both).confirmsOnly).toBe(true)
+    expect(evidence(only).confirmsOnly).toBeUndefined()
   })
 
   it('reads a tag only for a client that is one, and nothing without a client', () => {
@@ -87,10 +97,11 @@ describe('a service on the graph', () => {
     expect(about(graph)).toEqual([])
   })
 
-  it('still reports a table seen on one side only', async () => {
+  it('still reports a table production calls and the code never names', async () => {
     const graph = await extracted()
     await traffic(graph, (x) => x.replaceAll('FROM orders', 'FROM refunds'))
-    expect(about(graph)).toEqual([['missing-observed', 'file:shop:lib/db.js']])
+    // The statement in the code only confirms: not having seen `orders` yet is no finding.
+    expect(about(graph)).toEqual([])
     expect(about(graph, 'infra:sql-table:refunds')).toEqual([['missing-extracted', 'service:shop']])
   })
 
@@ -98,7 +109,19 @@ describe('a service on the graph', () => {
     const graph = await extracted()
     await traffic(graph, (x) => x.replaceAll('"stringValue":"shop"', '"stringValue":"billing"').replaceAll(shop, '/other'))
     expect(edges(graph, 'OBSERVED')).toEqual(['service:billing'])
-    expect(about(graph)).toEqual(expect.arrayContaining([['missing-observed', 'file:shop:lib/db.js'], ['missing-extracted', 'service:billing']]))
+    expect(about(graph)).toEqual([['missing-extracted', 'service:billing']])
+  })
+
+  it('keeps a declaration in the same file, which is reported when unseen', async () => {
+    await fs.appendFile(path.join(shop, 'lib/db.js'), "\nconst { pgTable, serial } = require('drizzle-orm/pg-core')\nexports.orders = pgTable('orders', { id: serial('id') })\n")
+    expect(about(await extracted())).toEqual([['missing-observed', 'file:shop:lib/db.js']])
+  })
+
+  it('reads no statement in a test', async () => {
+    await fs.mkdir(path.join(shop, 'test'))
+    await fs.rename(path.join(shop, 'lib/db.js'), path.join(shop, 'test/db.js'))
+    await fs.writeFile(path.join(shop, 'test/run.js'), "const { pool } = require('./db')\npool.query('SELECT id FROM orders')\n")
+    expect(edges(await extracted(), 'EXTRACTED')).toEqual([])
   })
 
   it('says a table went quiet, once its service-level traffic is stale', async () => {
