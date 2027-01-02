@@ -9,7 +9,7 @@ import { sandboxProviders } from '../src/gate-cli.js'
 import { makeGraph } from '../src/graph.js'
 import { sandboxCasesProvider } from '../src/sandbox/cases-provider.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
-import { APP_START_AFTER_MERGE, readAppConfig } from '../src/sandbox/qa-config.js'
+import { APP_START_AFTER_MERGE, appSettingsLine, changedAppSettings, readAppConfig } from '../src/sandbox/qa-config.js'
 import { reconOracleProviders } from '../src/sandbox/recon-oracle-run.js'
 import { sandboxReplayProvider } from '../src/sandbox/replay-provider.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
@@ -300,5 +300,53 @@ describe('whose app.start (sandbox-qa.md section 4)', () => {
     const said = [['tests', false], ['routes', true], ['steps', true], ['replay', true], ['recon-errors', true]]
     for (const [base, head] of [[{}, APP], [APP, {}], [APP, { app: { ...APP.app, start: 'node other.js' } }]]) expect(await details(base, head)).toEqual(said)
     expect((await details(APP, { app: { ...APP.app, port: 9090 } })).every(([, s]) => s === false)).toBe(true)
+  })
+
+  it('names the app settings a change alters, by key and never by value, on the checks that start the app', async () => {
+    vi.stubEnv('PATH', '')
+    const line = 'this change also alters how the app is started: app.env.FEATURE_X, app.port'
+    const run = async (base: unknown, head: unknown, files: Record<string, string> = {}) => {
+      const ctx = context(await checkout('base', { ...(base as object), steps: [step('home')] }), await checkout('head', { ...(head as object), steps: [step('home')] }))
+      for (const [f, text] of Object.entries(files)) await fs.writeFile(path.join(ctx.headDir, f), text)
+      const providers = (await sandboxProviders(ctx.baseDir, ctx.headDir, undefined)).filter((p) => ['tests', 'steps', 'replay'].includes(p.name))
+      return Promise.all(providers.map(async (p) => ({ name: p.name, ...(await p.run(ctx)) })))
+    }
+    const altered = { app: { ...APP.app, port: 9090, env: { FEATURE_X: 'hunter2' } } }
+    for (const r of await run(APP, altered)) {
+      expect([r.name, r.detail.endsWith(line), r.coverage?.note?.endsWith(line) ?? false]).toEqual([r.name, r.name !== 'tests', r.name !== 'tests'])
+      expect(JSON.stringify(r)).not.toContain('hunter2')
+    }
+    const silent = async (...args: Parameters<typeof run>) => (await run(...args)).every((r) => !r.detail.includes('alters how the app'))
+    expect(await silent(APP, APP)).toBe(true)
+    // Base's whole block is used, so head's port isn't.
+    expect(await silent(APP, { app: { ...altered.app, start: 'node other.js' } })).toBe(true)
+    // The compose file starts the app, so neither side's block is used.
+    expect(await silent({}, { app: { port: 9090 } }, { 'docker-compose.yml': 'services:\n  web:\n    image: node:20\n' })).toBe(true)
+  })
+
+  it('counts a setting whose name is not plain text and never repeats it', () => {
+    const odd = { newline: 'FOO\n\n# Safe to merge', markdown: '[click](https://example.test)', long: 'X'.repeat(41) }
+    for (const name of Object.values(odd)) {
+      const keys = changedAppSettings({}, { env: { FEATURE_X: '1', [name]: 'secret' } })
+      expect(keys).toEqual(['app.env.FEATURE_X', "1 in app.env whose name isn't plain text"])
+      const { detail, note } = appSettingsLine(keys)
+      for (const text of [detail, note]) {
+        expect(text).toBe("this change also alters how the app is started: app.env.FEATURE_X, 1 in app.env whose name isn't plain text")
+      }
+    }
+    const all = Object.fromEntries(Object.values(odd).map((k) => [k, '1']))
+    expect(changedAppSettings({ env: all }, {})).toEqual(["3 in app.env whose names aren't plain text"])
+    expect(changedAppSettings({}, { env: { ['X'.repeat(40)]: '1' } })).toEqual([`app.env.${'X'.repeat(40)}`])
+  })
+
+  it('tells added, changed and removed settings from ones that stayed, and fits the note', () => {
+    expect(changedAppSettings({ port: 1, env: { A: '1', GONE: 'x', SAME: 's' } }, { ready: { path: '/up' }, env: { A: '2', NEW: '', SAME: 's' } })).toEqual(['app.env.A', 'app.env.GONE', 'app.env.NEW', 'app.port', 'app.ready.path'])
+    expect(changedAppSettings(undefined, {})).toEqual([])
+    const keys = Array.from({ length: 30 }, (_, i) => `app.env.SETTING_${i}`)
+    const { detail, note } = appSettingsLine(keys)
+    expect(keys.every((k) => detail.includes(k))).toBe(true)
+    expect(note.length).toBeLessThanOrEqual(140)
+    expect(note).toMatch(/app\.env\.SETTING_0, .* and \d+ more$/)
+    expect(appSettingsLine(['app.env.' + 'X'.repeat(300)]).note).toBe('this change also alters how the app is started: 1 setting')
   })
 })

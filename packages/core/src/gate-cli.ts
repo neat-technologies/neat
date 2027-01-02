@@ -4,10 +4,10 @@ import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
 import { BLAST_RADIUS_WARNS_TEXT, blastRadiusWarns, blockingConditions, gateUntested } from '@neat.is/types'
-import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
+import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type GateConditionProvider, type GateProviderResult } from './gate-providers.js'
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
-import { APP_START_AFTER_MERGE, readQaConfig } from './sandbox/qa-config.js'
+import { APP_START_AFTER_MERGE, appSettingsLine, changedAppSettings, readQaConfig } from './sandbox/qa-config.js'
 import { brokenNeatJsonNote, brokenSettingsProvider, neatJsonState, settingsSourceNotes, unknownSettingsNote } from './sandbox/neat-json-read.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
@@ -24,6 +24,7 @@ import { gitRootAbove, leavesRepository, linksNote } from './copy-links.js'
 import { markWrittenFromTree } from './sandbox/context.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { gateScopeFromEnv } from './sandbox/test-scope.js'
+import { composeFileOf } from './sandbox/compose-run.js'
 import { readTraffic } from './sandbox/traffic.js'
 import { sandboxUiProviders } from './sandbox/ui-run.js'
 import { sandboxUiReplayProvider } from './sandbox/ui-replay-run.js'
@@ -225,7 +226,10 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
     providers.push(reconAgentProvider({ pass: agentPass }), reconReproProvider({ pass: agentPass, denyWords, ...(deadline !== undefined ? { deadline } : {}) }))
   }
   const taken = new Set(providers.map((p) => p.name))
-  const said = base.ok && head.ok && base.config.app?.start !== head.config.app?.start ? providers.map(sayStartWaits) : providers
+  const startWaits = base.ok && head.ok && base.config.app?.start !== head.config.app?.start
+  const settings = base.ok && head.ok ? changedAppSettings(base.config.app, head.config.app, (await composeFileOf(headDir)) !== null) : []
+  const aboutApp = startWaits ? { detail: APP_START_AFTER_MERGE, note: APP_START_AFTER_MERGE } : settings.length > 0 ? appSettingsLine(settings) : undefined
+  const said = aboutApp ? providers.map((p) => sayOfApp(p, aboutApp)) : providers
   // A broken neat.json on either side is said on every check of every run (ADR-333 decision 5), and blocks nothing.
   // Where the settings came from, when neat.json and an old file are both there (ADR-333 decision 6).
   const baseValid = (await neatJsonState(baseDir)).state === 'ok'
@@ -243,23 +247,21 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...settingsCheck, ...withSuiteChecks(told, resolved.suite.checks)]
 }
 
-// The checks that start no app of the repo's, so a changed `app.start` says nothing about them.
+// The checks that start no app of the repo's, so a change to the `app` settings says nothing about them.
 const NO_APP: ReadonlySet<string> = new Set(['tests', 'n8n-workflows', 'recon-agent'])
 
-/** `p`, saying that the change to `app.start` waits for the merge, unless it had nothing to check. */
-function sayStartWaits(p: GateConditionProvider): GateConditionProvider {
+/** `p`, saying what the change does to the `app` settings, unless it starts no app or had nothing to check. */
+function sayOfApp(p: GateConditionProvider, say: { detail: string; note: string }): GateConditionProvider {
   if (NO_APP.has(p.name)) return p
+  const told = (r: GateProviderResult): GateProviderResult => (r.coverage?.empty ? r : { ...withNote(r, say.note), detail: `${r.detail}; ${say.detail}` } as GateProviderResult)
   return {
     ...p,
-    run: async (ctx) => {
-      const r = await p.run(ctx)
-      return r.coverage?.empty ? r : withNote(r, APP_START_AFTER_MERGE)
-    },
+    run: async (ctx) => told(await p.run(ctx)),
     ...(p.last
       ? {
           last: async (ctx, answer, leftMs) => {
             const r = await p.last!(ctx, answer, leftMs)
-            return r && !r.coverage?.empty ? withNote(r, APP_START_AFTER_MERGE) : r
+            return r ? told(r) : r
           },
         }
       : {}),
