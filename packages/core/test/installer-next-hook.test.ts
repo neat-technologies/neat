@@ -432,6 +432,16 @@ export const onRequestError: Instrumentation.onRequestError = async (
     expect(await skippedAppNote(nuxt)).toContain('Add a nuxt.config file, then re-run `neat init --apply`.')
     const library = await tree({ 'package.json': { name: 'utils', dependencies: { lodash: '^4.17.21' } } })
     expect(await skippedAppNote(library)).toBeNull()
+    // A library's dev script that only builds or shows stories isn't a server (#2718 review).
+    for (const dev of ['tsup --watch', 'storybook dev -p 6006', 'tsc -w']) {
+      const lib = await tree({ 'package.json': { name: 'lib', scripts: { dev } } })
+      expect(await skippedAppNote(lib)).toBeNull()
+    }
+    // One that runs a server is.
+    for (const dev of ['tsx watch src/server.ts', 'nodemon index.js', 'next dev']) {
+      const svc = await tree({ 'package.json': { name: 'svc', scripts: { dev } } })
+      expect(await skippedAppNote(svc)).toContain(`its start script runs \`${dev}\``)
+    }
   })
 
   it('says so when a workspace package is not installed yet, since its drivers could not be checked', async () => {

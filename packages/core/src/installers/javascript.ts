@@ -482,6 +482,10 @@ const APP_FRAMEWORK_DEPS = [...WEB_FRAMEWORK_DEPS, ...WORKER_FRAMEWORK_DEPS] as 
  * For a package init skipped as lib-only, one plain sentence when it looks like an app (a start script, or a web or
  * worker framework dependency), saying it won't be traced and what it needs (#2711). Null for a true library.
  */
+// A dev script that runs a server: a framework's dev server, or Node (or a runner of it) on a file.
+const DEV_SERVER =
+  /(?:^|[\s;&|(])(?:next|nuxt|nuxi|remix|astro|nest|fastify)\s+(?:dev|start)\b|(?:^|[\s;&|(])(?:node|nodemon|tsx|ts-node|ts-node-dev|bun)\b(?:\s+(?:watch|run|--watch|-w))*\s+[^\s-][^\s]*\.(?:[cm]?[jt]sx?)\b/
+
 export async function skippedAppNote(serviceDir: string): Promise<string | null> {
   let pkg: PackageJsonShape
   try {
@@ -490,7 +494,10 @@ export async function skippedAppNote(serviceDir: string): Promise<string | null>
     return null
   }
   const scripts = (pkg.scripts ?? {}) as Record<string, unknown>
-  const start = ['start', 'dev', 'serve'].map((k) => scripts[k]).find((v): v is string => typeof v === 'string' && v.trim() !== '')
+  const text = (k: string): string | undefined => (typeof scripts[k] === 'string' && (scripts[k] as string).trim() !== '' ? (scripts[k] as string) : undefined)
+  // A `dev` script counts only when it runs a server: a library's `tsup --watch` or `storybook dev` isn't one.
+  const dev = text('dev')
+  const start = text('start') ?? text('serve') ?? (dev && DEV_SERVER.test(dev) ? dev : undefined)
   const frameworks = appFrameworkDependencies(pkg)
   if (!start && frameworks.length === 0) return null
   const deps = allDeps(pkg)
