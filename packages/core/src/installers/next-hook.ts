@@ -577,11 +577,15 @@ export async function bundledWorkspaceDrivers(
 ): Promise<BundledWorkspaceDriver[]> {
   const app = await readJsonFile(path.join(appDir, 'package.json'))
   const appDeps = depsOf(app)
-  const nextRange = appDeps.next ?? depsOf(app, ['devDependencies']).next
+  // Anything the app itself declares resolves from its folder, whatever the field.
+  const appDeclares = depsOf(app, ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'])
+  const nextRange = appDeclares.next
   if (!app || !nextRange) return []
+  // A range that could install either side of Next 16 (`>=15`, `*`, `latest`) doesn't say which bundler runs: silent.
   let major: number | undefined
   try {
-    major = semver.minVersion(nextRange)?.major
+    const spansBoth = semver.intersects(nextRange, '<16.0.0-0') && semver.intersects(nextRange, '>=16.0.0-0')
+    major = spansBoth ? undefined : semver.minVersion(nextRange)?.major
   } catch {
     major = undefined
   }
@@ -598,6 +602,9 @@ export async function bundledWorkspaceDrivers(
     const npmrc = await fs.readFile(path.join(dir, '.npmrc'), 'utf8').catch(() => '')
     if (/^\s*(?:shamefully-hoist|node-linker|public-hoist-pattern|hoist-pattern)\s*=/m.test(npmrc)) return []
   }
+  // pnpm 10 also takes these settings in pnpm-workspace.yaml.
+  const workspaceYaml = await fs.readFile(path.join(repoRoot, 'pnpm-workspace.yaml'), 'utf8').catch(() => '')
+  if (/^\s*(?:shamefullyHoist|nodeLinker|publicHoistPattern|hoistPattern)\s*:/m.test(workspaceYaml)) return []
   const { monorepoGlobs } = await import('../sandbox/test-scope.js')
   const { expandWorkspaceGlobs } = await import('../extract/services.js')
   const globs = await monorepoGlobs(repoRoot).catch(() => null)
@@ -615,12 +622,12 @@ export async function bundledWorkspaceDrivers(
     const pkg = packages.get(name)
     if (!pkg) continue
     for (const driver of Object.keys({ ...depsOf(pkg, ['peerDependencies']), ...depsOf(pkg) })) {
-      if (out.has(driver) || driver in appDeps || driver in rootDeps || packages.has(driver) || !traced(driver)) continue
+      if (out.has(driver) || driver in appDeclares || driver in rootDeps || packages.has(driver) || !traced(driver)) continue
       out.set(driver, {
         service,
         driver,
         via: name,
-        sentence: `${service} reaches ${driver} through ${name}, and Next will bundle it, so its calls can't be seen: run neat init --apply again.`,
+        sentence: `${service} reaches ${driver} through ${name}, and Next will bundle it, so its calls can't be seen: run neat init --apply again, then install and build.`,
       })
     }
   }

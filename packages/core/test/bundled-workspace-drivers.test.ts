@@ -50,7 +50,7 @@ async function workspace(opts: {
 }
 
 const sentences = async (w: { root: string; app: string }) => (await bundledWorkspaceDrivers(w.root, w.app, keptOutOfBundles)).map((d) => d.sentence)
-const PG = "web reaches pg through @mono/db, and Next will bundle it, so its calls can't be seen: run neat init --apply again."
+const PG = "web reaches pg through @mono/db, and Next will bundle it, so its calls can't be seen: run neat init --apply again, then install and build."
 
 describe('a driver a Next app reaches only through a workspace package (neat#2692)', () => {
   it('says so once, in one plain sentence, for a pnpm workspace building with webpack', async () => {
@@ -60,7 +60,7 @@ describe('a driver a Next app reaches only through a workspace package (neat#269
   it('once per driver, however many workspace packages declare it', async () => {
     // Sorted by driver; pg through @mono/db counts once although @mono/cache declares it too.
     expect(await sentences(await workspace({ second: { pg: '^8.13.1', ioredis: '^5.4.1' } }))).toEqual([
-      "web reaches ioredis through @mono/cache, and Next will bundle it, so its calls can't be seen: run neat init --apply again.",
+      "web reaches ioredis through @mono/cache, and Next will bundle it, so its calls can't be seen: run neat init --apply again, then install and build.",
       PG,
     ])
   })
@@ -81,6 +81,30 @@ describe('a driver a Next app reaches only through a workspace package (neat#269
     expect(await sentences(await workspace({ pnpm: false }))).toEqual([])
     expect(await sentences(await workspace({ npmrc: 'shamefully-hoist=true\n' }))).toEqual([])
     expect(await sentences(await workspace({ npmrc: 'node-linker=hoisted\n' }))).toEqual([])
+  })
+
+  // Review of #2702.
+  it('stays silent on an open Next range that could be either side of 16', async () => {
+    expect(await sentences(await workspace({ next: '>=15' }))).toEqual([])
+    expect(await sentences(await workspace({ next: '*' }))).toEqual([])
+    expect(await sentences(await workspace({ next: '^15.5.4' }))).toEqual([PG])
+  })
+
+  it("counts the app's dev, optional and peer dependencies as resolvable", async () => {
+    for (const field of ['devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      const w = await workspace()
+      const pkgPath = path.join(w.app, 'package.json')
+      const pkg = JSON.parse(await fs.readFile(pkgPath, 'utf8'))
+      pkg[field] = { pg: '^8.13.1' }
+      await fs.writeFile(pkgPath, JSON.stringify(pkg))
+      expect(await sentences(w)).toEqual([])
+    }
+  })
+
+  it('reads hoisting settings in pnpm-workspace.yaml too', async () => {
+    const w = await workspace()
+    await fs.appendFile(path.join(w.root, 'pnpm-workspace.yaml'), 'publicHoistPattern:\n  - "*pg*"\n')
+    expect(await sentences(w)).toEqual([])
   })
 
   it('names only packages NEAT traces', async () => {
