@@ -1,5 +1,5 @@
 import { MultiDirectedGraph } from 'graphology'
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,6 +10,17 @@ import { runGateCommand, sandboxProviders } from '../src/gate-cli.js'
 import { advisoryConditionNames, gateFromCheckouts, type GateCheckoutsDeps } from '../src/pr-verdict.js'
 import type { EvaluatedCondition } from '../src/gate-providers.js'
 import { findingsAdvisoryOf } from '../src/recon-worker.js'
+
+// No test here may wait on the machine's Docker: a busy daemon can take seconds to answer. This one is up,
+// answers nothing but its version, and keeps what it was asked.
+const docker = vi.hoisted(() => ({ asked: [] as string[] }))
+vi.mock('../src/sandbox/docker.js', async (original) => ({
+  ...(await original<typeof import('../src/sandbox/docker.js')>()),
+  spawnExec: async (cmd: string, args: string[]) => {
+    docker.asked.push([cmd, args[0]].join(' '))
+    return { code: args[0] === 'version' ? 0 : 1, timedOut: false, stdout: '', stderr: '', durationMs: 0 }
+  },
+}))
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -206,6 +217,16 @@ describe('runGateCommand, the ref form', () => {
     await fs.writeFile(path.join(repo, 'b.ts'), 'export const b = 2\n')
     sh(['add', 'b.ts'])
     sh(['commit', '-q', '-m', 'feature'])
+    // Made here, so that no test moves the checkout the others share.
+    sh(['checkout', '-q', '-b', 'big', 'main'])
+    await fs.writeFile(path.join(repo, 'big.bin'), Buffer.alloc(3 * 1024 * 1024, 0x61))
+    sh(['add', 'big.bin'])
+    sh(['commit', '-q', '-m', 'big'])
+    sh(['checkout', '-q', '-b', 'big-head'])
+    await fs.writeFile(path.join(repo, 'c.ts'), 'export const c = 3\n')
+    sh(['add', 'c.ts'])
+    sh(['commit', '-q', '-m', 'head'])
+    sh(['checkout', '-q', 'feature'])
   })
 
   afterAll(async () => {
@@ -242,46 +263,34 @@ describe('runGateCommand, the ref form', () => {
   })
 
   it('gives a sandboxed run the whole tree on base and head alike, and makes every condition capacity past the cap (neat#2375)', async () => {
-    sh(['checkout', '-q', '-b', 'big', 'main'])
-    await fs.writeFile(path.join(repo, 'big.bin'), Buffer.alloc(3 * 1024 * 1024, 0x61))
-    sh(['add', 'big.bin'])
-    sh(['commit', '-q', '-m', 'big'])
-    sh(['checkout', '-q', '-b', 'big-head'])
-    await fs.writeFile(path.join(repo, 'c.ts'), 'export const c = 3\n')
-    sh(['add', 'c.ts'])
-    sh(['commit', '-q', '-m', 'head'])
-    try {
-      const sizes: number[] = []
-      await runGateCommand(['--json', '--sandbox', '--base', 'big', '--head', 'big-head'], {
-        cwd: repo,
-        tmpRoot,
-        out: () => undefined,
-        err: () => undefined,
-        gate: async (input) => {
-          for (const d of [input.baseDir, input.headDir]) sizes.push((await fs.stat(path.join(d, 'big.bin'))).size)
-          return greenVerdict()
-        },
-      })
-      expect(sizes).toEqual([3 * 1024 * 1024, 3 * 1024 * 1024])
+    const sizes: number[] = []
+    await runGateCommand(['--json', '--sandbox', '--base', 'big', '--head', 'big-head'], {
+      cwd: repo,
+      tmpRoot,
+      out: () => undefined,
+      err: () => undefined,
+      gate: async (input) => {
+        for (const d of [input.baseDir, input.headDir]) sizes.push((await fs.stat(path.join(d, 'big.bin'))).size)
+        return greenVerdict()
+      },
+    })
+    expect(sizes).toEqual([3 * 1024 * 1024, 3 * 1024 * 1024])
 
-      const results: Array<{ status: string; reason?: string }> = []
-      await runGateCommand(['--json', '--sandbox', '--base', 'big', '--head', 'big-head'], {
-        cwd: repo,
-        tmpRoot,
-        fullCopyMaxBytes: 1024,
-        out: () => undefined,
-        err: () => undefined,
-        gate: async (input) => {
-          for (const p of input.providers ?? []) results.push(await p.run({ baseDir: input.baseDir, headDir: input.headDir } as never))
-          expect(input.providers?.filter((p) => p.last)).toEqual([])
-          return greenVerdict()
-        },
-      })
-      expect(results.length).toBeGreaterThan(0)
-      for (const r of results) expect(r).toMatchObject({ status: 'unknown', reason: 'capacity' })
-    } finally {
-      sh(['checkout', '-q', 'feature'])
-    }
+    const results: Array<{ status: string; reason?: string }> = []
+    await runGateCommand(['--json', '--sandbox', '--base', 'big', '--head', 'big-head'], {
+      cwd: repo,
+      tmpRoot,
+      fullCopyMaxBytes: 1024,
+      out: () => undefined,
+      err: () => undefined,
+      gate: async (input) => {
+        for (const p of input.providers ?? []) results.push(await p.run({ baseDir: input.baseDir, headDir: input.headDir } as never))
+        expect(input.providers?.filter((p) => p.last)).toEqual([])
+        return greenVerdict()
+      },
+    })
+    expect(results.length).toBeGreaterThan(0)
+    for (const r of results) expect(r).toMatchObject({ status: 'unknown', reason: 'capacity' })
   })
 
   it('records a sandbox run on the working tree with its Recon subject, as full, and the run id the daemon handed it', async () => {
@@ -432,7 +441,14 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
   let proof: string
   const verdict = (): NoRegressionGateVerdict => ({ conditions: [], findings: [], passed: true })
   const quiet = { out: () => undefined, err: () => undefined }
-  const checkout = (extra: string[]) => ['--base', baseDir, '--head', headDir, '--max-files', '5', '--max-services', '5', ...extra]
+  const checkout = (extra: string[], head = headDir) => ['--base', baseDir, '--head', head, '--max-files', '5', '--max-services', '5', ...extra]
+
+  // A head of the test's own with this policy.json, so the shared one never has a policy.
+  const headWith = async (policies: unknown[]) => {
+    const head = await fs.mkdtemp(path.join(dir, 'head-'))
+    await fs.writeFile(path.join(head, 'policy.json'), JSON.stringify({ version: 1, policies }))
+    return head
+  }
 
   beforeAll(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gate-proof-flags-'))
@@ -493,24 +509,16 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
 
   it('adds the openapi check after routes with --sandbox when a head openapi rule covers violated, required for a block rule', async () => {
     const policy = (onViolation: string, checks?: string[]) =>
-      fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [{ id: 'spec', name: 'spec', severity: 'info', onViolation, rule: { type: 'openapi', spec: 'openapi.yaml', ...(checks ? { checks } : {}) } }] }))
+      headWith([{ id: 'spec', name: 'spec', severity: 'info', onViolation, rule: { type: 'openapi', spec: 'openapi.yaml', ...(checks ? { checks } : {}) } }])
     const seen: Array<Array<{ name: string; required: boolean }>> = []
     const gate = async (input: { providers?: Array<{ name: string; required: boolean }> }) => {
       seen.push((input.providers ?? []).map((p) => ({ name: p.name, required: p.required })))
       return verdict()
     }
-    try {
-      await policy('block')
-      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate })
-      await policy('log', ['violated'])
-      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate })
-      await policy('block', ['unimplemented', 'undeclared'])
-      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate })
-      await policy('block')
-      await runGateCommand(checkout([]), { ...quiet, gate })
-    } finally {
-      await fs.rm(path.join(headDir, 'policy.json'))
-    }
+    await runGateCommand(checkout(['--sandbox'], await policy('block')), { ...quiet, gate })
+    await runGateCommand(checkout(['--sandbox'], await policy('log', ['violated'])), { ...quiet, gate })
+    await runGateCommand(checkout(['--sandbox'], await policy('block', ['unimplemented', 'undeclared'])), { ...quiet, gate })
+    await runGateCommand(checkout([], await policy('block')), { ...quiet, gate })
     const openapi = seen.map((list) => list.find((p) => p.name === 'openapi'))
     expect(openapi).toEqual([{ name: 'openapi', required: true }, { name: 'openapi', required: false }, undefined, undefined])
     const names = seen[0]!.map((p) => p.name)
@@ -520,22 +528,18 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
 
   // decision 5 end to end: proven-policies reads whether the run's providers include the check.
   ;(process.env.NEAT_LEAN_ELAN_HOME ? it : it.skip)('holds a block violated rule with the openapi check in a --sandbox run, and fails it closed without --sandbox', async () => {
-    await fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [{ id: 'spec', name: 'spec', severity: 'critical', rule: { type: 'openapi', spec: 'openapi.yaml', checks: ['violated'] } }] }))
+    const head = await headWith([{ id: 'spec', name: 'spec', severity: 'critical', rule: { type: 'openapi', spec: 'openapi.yaml', checks: ['violated'] } }])
     const results: Array<{ status: string; failClosed: string[]; sandbox: string[] }> = []
     const gate = async (input: { providers?: Array<{ name: string; run: (ctx: never) => Promise<{ status: string; evidence?: unknown }> }> }) => {
       const proof = input.providers!.find((p) => p.name === 'proven-policies')!
       const { makeGraph } = await import('../src/graph.js')
-      const r = await proof.run({ baseDir, headDir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] } as never)
+      const r = await proof.run({ baseDir, headDir: head, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] } as never)
       const e = r.evidence as { failClosed: string[]; sandbox: string[] }
       results.push({ status: r.status, failClosed: e.failClosed, sandbox: e.sandbox })
       return verdict()
     }
-    try {
-      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate: gate as never })
-      await runGateCommand(checkout([]), { ...quiet, gate: gate as never })
-    } finally {
-      await fs.rm(path.join(headDir, 'policy.json'))
-    }
+    await runGateCommand(checkout(['--sandbox'], head), { ...quiet, gate: gate as never })
+    await runGateCommand(checkout([], head), { ...quiet, gate: gate as never })
     expect(results).toEqual([
       { status: 'pass', failClosed: [], sandbox: ['spec (openapi: violated)'] },
       { status: 'unknown', failClosed: ['spec (openapi: violated)'], sandbox: [] },
@@ -543,20 +547,15 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
   }, 120_000)
 
   it('registers proven-policies when the head has a policy.json', async () => {
-    await fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [] }))
-    try {
-      const names: string[][] = []
-      await runGateCommand(checkout([]), {
-        ...quiet,
-        gate: async (input) => {
-          names.push((input.providers ?? []).map((p) => p.name))
-          return verdict()
-        },
-      })
-      expect(names).toEqual([['proven-policies']])
-    } finally {
-      await fs.rm(path.join(headDir, 'policy.json'))
-    }
+    const names: string[][] = []
+    await runGateCommand(checkout([], await headWith([])), {
+      ...quiet,
+      gate: async (input) => {
+        names.push((input.providers ?? []).map((p) => p.name))
+        return verdict()
+      },
+    })
+    expect(names).toEqual([['proven-policies']])
   })
 
   it('exits 2 for --proof without --conditions', async () => {
@@ -588,6 +587,21 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
   }
   const required = async (base: string, head: string) =>
     Object.fromEntries((await sandboxProviders(base, head, undefined, undefined)).map((p) => [p.name, p.required]))
+  // NEAT_GATE_SUITE_FROM holds only while `start` is called, which is when a run reads it. It is put back before
+  // anything is awaited, so a test that is cut short leaves the next one nothing.
+  const suiteFrom = <T>(value: string | undefined, start: () => Promise<T>): Promise<T> => {
+    const before = process.env.NEAT_GATE_SUITE_FROM
+    const set = (v: string | undefined) => {
+      if (v === undefined) delete process.env.NEAT_GATE_SUITE_FROM
+      else process.env.NEAT_GATE_SUITE_FROM = v
+    }
+    set(value)
+    try {
+      return start()
+    } finally {
+      set(before)
+    }
+  }
 
   it('runs the agent findings replay after every other sandbox check (recon-worker.md rule 12)', async () => {
     const none = await side('order')
@@ -623,22 +637,12 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
   it('takes a relaxation only from a known base (neat#2477)', async () => {
     const relaxed = await side('relaxed', 'version: 1\nchecks: { routes: warn, cases: warn }\nflows: { deny: [orders] }\n')
     const plain = await side('plain-known')
-    const before = process.env.NEAT_GATE_SUITE_FROM
-    try {
-      process.env.NEAT_GATE_SUITE_FROM = 'base'
-      expect(await required(relaxed, plain)).toMatchObject({ routes: false, cases: false })
-      process.env.NEAT_GATE_SUITE_FROM = 'none'
-      expect(await required(relaxed, plain)).toMatchObject({ routes: true, cases: true })
-      // Head still can't add one, and can still tighten.
-      expect(await required(plain, relaxed)).toMatchObject({ routes: true, cases: true })
-      process.env.NEAT_GATE_SUITE_FROM = 'unexpected'
-      expect(await required(relaxed, plain)).toMatchObject({ routes: true, cases: true })
-      delete process.env.NEAT_GATE_SUITE_FROM
-      expect(await required(relaxed, plain)).toMatchObject({ routes: false, cases: false })
-    } finally {
-      if (before === undefined) delete process.env.NEAT_GATE_SUITE_FROM
-      else process.env.NEAT_GATE_SUITE_FROM = before
-    }
+    expect(await suiteFrom('base', () => required(relaxed, plain))).toMatchObject({ routes: false, cases: false })
+    expect(await suiteFrom('none', () => required(relaxed, plain))).toMatchObject({ routes: true, cases: true })
+    // Head still can't add one, and can still tighten.
+    expect(await suiteFrom('none', () => required(plain, relaxed))).toMatchObject({ routes: true, cases: true })
+    expect(await suiteFrom('unexpected', () => required(relaxed, plain))).toMatchObject({ routes: true, cases: true })
+    expect(await suiteFrom(undefined, () => required(relaxed, plain))).toMatchObject({ routes: false, cases: false })
   })
 
   it('keeps what such a base tightens or leaves out, and earns no pass from it (neat#2477)', async () => {
@@ -649,22 +653,18 @@ describe("recon.yml's checks reach every sandbox condition (recon-suite.md secti
     const graph = new MultiDirectedGraph()
     graph.addNode('r', { type: 'RouteNode', method: 'GET', pathTemplate: '/orders' })
     const ctx = { baseDir: base, headDir: head, baseGraph: graph, headGraph: graph, changedPaths: [] } as never
-    const before = process.env.NEAT_GATE_SUITE_FROM
     const run = async (mode: string) => {
-      process.env.NEAT_GATE_SUITE_FROM = mode
-      const by = new Map((await sandboxProviders(base, head, undefined)).map((p) => [p.name, p]))
+      const by = new Map((await suiteFrom(mode, () => sandboxProviders(base, head, undefined))).map((p) => [p.name, p]))
       const steps = await by.get('steps')!.run(ctx)
       const routes = await by.get('routes')!.run(ctx)
       return { ui: await by.get('ui')!.applies!(ctx), steps: steps.status, sent: (steps.evidence as { outcome: string }).outcome, routes: (routes.evidence as { outcome: string }).outcome }
     }
-    try {
-      expect(await run('base')).toEqual({ ui: true, steps: 'pass', sent: 'all-denied', routes: 'none-callable' })
-      // The routes check plans its calls whatever such a base lists: here it stops at an app with no way to start, or without Docker.
-      expect(await run('none')).toEqual({ ui: true, steps: 'unknown', sent: 'all-denied', routes: expect.stringMatching(/^no-(start-command|docker)$/) })
-    } finally {
-      if (before === undefined) delete process.env.NEAT_GATE_SUITE_FROM
-      else process.env.NEAT_GATE_SUITE_FROM = before
-    }
+    docker.asked.length = 0
+    expect(await run('base')).toEqual({ ui: true, steps: 'pass', sent: 'all-denied', routes: 'none-callable' })
+    expect(docker.asked).toEqual([])
+    // The routes check plans its calls whatever such a base lists: here it gets as far as Docker, and stops at an app with no way to start.
+    expect(await run('none')).toEqual({ ui: true, steps: 'unknown', sent: 'all-denied', routes: 'no-start-command' })
+    expect(docker.asked).toEqual(['docker version', 'docker info'])
   })
 
   it("only base's recon-repro: warn reaches a hosted callback as findingsAdvisory (recon-worker.md rule 12, neat#2475)", async () => {
