@@ -16,11 +16,32 @@ afterEach(() => fs.rm(root, { recursive: true, force: true }))
 
 /**
  * page.ts imports lib.ts, which imports deep.ts. other.ts is another route's. alone.ts is used by nothing. server.ts
- * has a health check and imports both route files. `/twin` is declared in two files.
+ * has a health check and imports both route files. `/twin` is declared in two files. ping.ts takes `ping` from
+ * index.ts, which also hands on orders.ts and bills.ts. view.py imports a package that hands on its own model.
  */
-const FILES = ['page.ts', 'other.ts', 'lib.ts', 'deep.ts', 'alone.ts', 'server.ts', 'twin-a.ts', 'twin-b.ts']
-const IMPORTS = [['page.ts', 'lib.ts'], ['lib.ts', 'deep.ts'], ['server.ts', 'page.ts'], ['server.ts', 'other.ts']] as const
-const ROUTES = [['GET', '/page', 'page.ts', 'svc'], ['GET', '/other/:id', 'other.ts', 'svc'], ['GET', '/health', 'server.ts', 'svc'], ['GET', '/twin', 'twin-a.ts', 'svc'], ['ALL', '/twin', 'twin-b.ts', 'svc'], ['GET', '/both', 'twin-a.ts', 'svc'], ['GET', '/both', 'twin-b.ts', 'svc']] as const
+const SOURCES: Record<string, string> = {
+  'page.ts': "import { lib } from './lib'\nexport const page = () => lib()\n",
+  'other.ts': "import { bill as b } from './index'\nexport const other = () => b\n",
+  'lib.ts': "import { deep } from './deep'\nexport const lib = () => deep\n",
+  'deep.ts': 'export const deep = 1\n',
+  'alone.ts': 'export const alone = 1\n',
+  'server.ts': "import { page } from './page'\nimport { other } from './other'\nexport const app = [page, other]\n",
+  'twin-a.ts': 'export const a = 1\n',
+  'twin-b.ts': 'export const b = 1\n',
+  'ping.ts': "import { ping } from './index'\nexport const get = () => ping()\n",
+  'whole.ts': "import * as db from './index'\nexport const get = () => db.orders()\n",
+  'index.ts': "export * from './orders'\nexport { bill } from './bills'\nimport { kept } from './kept'\nexport { kept }\nexport const ping = () => 1\n",
+  'orders.ts': 'export const orders = () => 1\n',
+  'bills.ts': 'export const bill = 1\n',
+  'kept.ts': 'export const kept = 1\n',
+  'view.py': 'from models import A\n',
+  'models/__init__.py': 'from .a import A\n',
+  'models/a.py': 'A = 1\n',
+}
+const FILES = Object.keys(SOURCES)
+// The graph's own edges, which decide for a language NEAT reads no names in.
+const IMPORTS = [['view.py', 'models/__init__.py'], ['models/__init__.py', 'models/a.py']] as const
+const ROUTES = [['GET', '/page', 'page.ts', 'svc'], ['GET', '/other/:id', 'other.ts', 'svc'], ['GET', '/health', 'server.ts', 'svc'], ['GET', '/ping', 'ping.ts', 'svc'], ['GET', '/whole', 'whole.ts', 'svc'], ['GET', '/py', 'view.py', 'svc'], ['GET', '/twin', 'twin-a.ts', 'svc'], ['ALL', '/twin', 'twin-b.ts', 'svc'], ['GET', '/both', 'twin-a.ts', 'svc'], ['GET', '/both', 'twin-b.ts', 'svc']] as const
 
 function fill(graph: NeatGraph, dir: string, files: readonly string[]): void {
   graph.addNode('service:svc', { id: 'service:svc', type: NodeType.ServiceNode, name: 'svc', repoPath: '', language: 'javascript' } as never)
@@ -52,8 +73,9 @@ async function run(providers: GateConditionProvider[], changed: readonly string[
     for (const f of new Set([...FILES, ...changed])) {
       if (side === 'head' && gone.includes(f)) continue
       await fs.mkdir(path.dirname(path.join(root, side, f)), { recursive: true })
-      await fs.writeFile(path.join(root, side, f), side === 'head' && changed.includes(f) ? 'new' : 'old')
+      await fs.writeFile(path.join(root, side, f), (SOURCES[f] ?? '') + (side === 'head' && changed.includes(f) ? (f.endsWith('.py') ? '# new\n' : '// new\n') : ''))
     }
+    await fs.writeFile(path.join(root, side, 'package.json'), '{"name":"svc"}')
   }
   const verdict = await gateFromCheckouts({
     baseDir: path.join(root, 'base'), headDir: path.join(root, 'head'), gate: { tests: 'none' }, providers,
@@ -99,6 +121,10 @@ describe('a change to code needs an answer that leads to it', () => {
     ["the route's own file", 'page.ts', ok('/page')],
     ['a file it imports through another', 'deep.ts', ok('/page')],
     ['a request that fills a parameter', 'other.ts', ok('/other/7')],
+    ['one that takes the name from a file handing it on', 'bills.ts', ok('/other/7')],
+    ['one that takes it from a whole module', 'orders.ts', ok('/whole')],
+    ['one using a name the handing file declares', 'index.ts', ok('/ping')],
+    ['a Python file that imports it', 'models/__init__.py', ok('/py')],
     ['a service the check named', 'lib.ts', ok('/page', { services: ['svc'] })],
   ])('passes when an answer came from %s', async (_name, changed, answer) => {
     expect((await run([check('routes', { answers: [answer] })], [changed])).status).toBe('pass')
@@ -108,6 +134,12 @@ describe('a change to code needs an answer that leads to it', () => {
     ['the route that answered is another one', 'other.ts', ok('/page')],
     ['only the health check of the file that starts the app answered', 'page.ts', ok('/health')],
     ['the same, for a file the route uses', 'deep.ts', ok('/health')],
+    ["it is behind an `export *` the route's file takes another name from", 'orders.ts', ok('/ping')],
+    ['it is behind a named re-export of another name', 'bills.ts', ok('/ping')],
+    ['it is imported only to be handed on', 'kept.ts', ok('/ping')],
+    ['it is behind another member of a whole module', 'bills.ts', ok('/whole')],
+    ['it is behind a Python package that hands it on', 'models/a.py', ok('/py')],
+    ['the app answers that route as it answers any address', 'page.ts', ok('/page', { ran: false, anyAddress: true })],
     ['two files declare what answered', 'twin-a.ts', ok('/both')],
     ['a handler of every method stood behind another', 'twin-b.ts', ok('/twin')],
     ['the changed file is used by nothing', 'alone.ts', ok('/page')],
@@ -119,11 +151,19 @@ describe('a change to code needs an answer that leads to it', () => {
   ])('is unknown when %s, and names the changed file', async (_name, changed, answer) => {
     const r = await run([check('routes', { answers: [answer] })], [changed])
     expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
-    expect(r.detail).toContain(`nothing that answered leads to the changed code (${changed})`)
+    expect(r.detail).toContain(`nothing that answered leads to the changed code, by file (${changed})`)
   })
 
   it('takes an answer from any check: a page, a step or a case', async () => {
     expect((await run([check('routes', {}), check('cases', { answers: [ok('/page')] })], ['deep.ts'])).status).toBe('pass')
+  })
+
+  it("doesn't take a step's answer from a route a catch-all may have answered", async () => {
+    const step = check('steps', { answers: [ok('/page')] })
+    expect((await run([check('routes', {}), step], ['page.ts'])).status).toBe('pass')
+    const r = await run([check('routes', { answers: [ok('/page', { ran: false, anyAddress: true })] }), step], ['page.ts'])
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toContain('The app answers GET /page as it answers any address')
   })
 
   it('reads what a deleted file led to from base', async () => {
@@ -143,10 +183,10 @@ describe('a change to code needs an answer that leads to it', () => {
     const writes = "1 write wasn't tested"
     const r = await run([check('routes', { answers: [ok('/page')], coverage: { note: writes, untested: writes } } as never)], ['deep.ts', 'alone.ts'])
     expect(r.status).toBe('pass')
-    expect(r.coverage?.untested).toBe(`${writes}; 1 changed file wasn't reached: alone.ts`)
+    expect(r.coverage?.untested).toBe(`${writes}; 1 changed file wasn't reached (by file): alone.ts`)
     expect(r.coverage!.note.startsWith(r.coverage!.untested!)).toBe(true)
     const long = Array.from({ length: 9 }, (_, i) => `a-rather-long-directory-name/file-number-${i}.ts`)
     const many = await run([check('routes', { answers: [ok('/page')] })], ['deep.ts', ...long])
-    expect(many.coverage?.untested).toBe("9 changed files weren't reached")
+    expect(many.coverage?.untested).toBe("9 changed files weren't reached (by file)")
   })
 })

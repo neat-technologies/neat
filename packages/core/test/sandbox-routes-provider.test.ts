@@ -6,6 +6,7 @@ import { NodeType } from '@neat.is/types'
 import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph, type NeatGraph } from '../src/graph.js'
 import { appArgs, DEFAULT_LIMITS, type Exec, type ExecResult } from '../src/sandbox/docker.js'
+import { NOWHERE } from '../src/sandbox/routes-both-sides.js'
 import { readQaConfig } from '../src/sandbox/qa-config.js'
 import {
   fillPathTemplate,
@@ -53,7 +54,8 @@ function fakeDocker(
     // The driver is the `run` that is not detached: its last argument is the request list.
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
-      const status = (p: string) => (opts.statusFor ?? (() => 200))(p, side)
+      // Nothing stands behind the addresses nobody declared (sandbox-catch-all.test.ts covers an app where something does).
+      const status = (p: string) => (p.includes(NOWHERE) ? 404 : (opts.statusFor ?? (() => 200))(p, side))
       const answer = (p: string) => (opts.typeFor || opts.locationFor ? { status: status(p), type: opts.typeFor?.(p) ?? null, location: opts.locationFor?.(p) } : status(p))
       return ok({ stdout: JSON.stringify(requests.map((r) => answer(r.path))) + '\n' })
     }
@@ -63,6 +65,7 @@ function fakeDocker(
     calls
       .filter((c) => c[1] === 'run' && !c.includes('--detach'))
       .flatMap((c) => (JSON.parse(c[c.length - 1]!) as Array<{ method: string; path: string }>).map((r) => `${r.method} ${r.path}`))
+      .filter((c) => !c.includes(NOWHERE))
   return { exec, calls, driven }
 }
 

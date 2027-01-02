@@ -1,4 +1,5 @@
 import { NodeType, fileId, type GateCondition, type GraphNode, type RouteNode } from '@neat.is/types'
+import { filesUsedBy, readsNames } from './extract/file-uses.js'
 import { isTestOrFixturePath, isNonSourcePath } from './extract/shared.js'
 import type { AppAnswer, EvaluatedCondition, GateConditionProvider, GateContext } from './gate-providers.js'
 import type { NeatGraph } from './graph.js'
@@ -32,53 +33,70 @@ const routesOf = (graph: NeatGraph): RouteNode[] => {
 }
 const filesOf = (routes: readonly RouteNode[]): Set<string> => new Set(routes.flatMap((r) => (r.path ? [fileId(r.service, r.path)] : [])))
 
+/** The routes an answer came from: the ones declared for it, else the one its path fits. */
+function routesBehind(graph: NeatGraph, routes: readonly RouteNode[], { method, path: asked, services: of }: AppAnswer): RouteNode[] {
+  if (method === undefined || asked === undefined) return []
+  const from = [...new Set(routes.map((r) => r.service))].filter((s) => of === undefined || of.includes(s))
+  const at = routes.filter((r) => from.includes(r.service) && r.pathTemplate === asked)
+  const exact = at.filter((r) => r.method === method)
+  const hits = exact.length > 0 ? exact : at.filter((r) => r.method === 'ALL')
+  if (hits.length > 0) return hits
+  return from.flatMap((s) => {
+    const id = findRouteNodeByRequestPath(graph, s, method, asked)
+    return id ? [graph.getNodeAttributes(id) as RouteNode] : []
+  })
+}
+
 /** The files of the handlers behind the answers that ran the app's code. An answer two files could have given says nothing of either. */
 function handlersOf(graph: NeatGraph, answers: readonly AppAnswer[]): Set<string> {
   const routes = routesOf(graph)
-  const services = [...new Set(routes.map((r) => r.service))]
+  // What a catch-all may have answered counts for no check.
+  const stoodIn = new Set(answers.filter((a) => a.anyAddress).flatMap((a) => routesBehind(graph, routes, a)))
   const out = new Set<string>()
-  for (const { ran, method, path: asked, services: of } of answers) {
-    if (!ran || method === undefined || asked === undefined) continue
-    const from = services.filter((s) => of === undefined || of.includes(s))
-    const at = routes.filter((r) => from.includes(r.service) && r.pathTemplate === asked)
-    let hits = at.filter((r) => r.method === method)
-    if (hits.length === 0) hits = at.filter((r) => r.method === 'ALL')
-    if (hits.length === 0) {
-      hits = from.flatMap((s) => {
-        const id = findRouteNodeByRequestPath(graph, s, method, asked)
-        return id ? [graph.getNodeAttributes(id) as RouteNode] : []
-      })
-    }
-    const files = filesOf(hits)
+  for (const answer of answers) {
+    if (!answer.ran) continue
+    const files = filesOf(routesBehind(graph, routes, answer).filter((r) => !stoodIn.has(r)))
     if (files.size === 1) for (const f of files) out.add(f)
   }
   return out
 }
 
-/** The changed paths whose code none of the handlers leads to. */
-function unreached(ctx: GateContext, code: readonly string[], handlers: ReadonlySet<string>, reach: FileReach): string[] {
-  const routed = new Map([ctx.headGraph, ctx.baseGraph].map((g) => [g, filesOf(routesOf(g))]))
-  return code.filter((p) => {
+/** Files that hand on what the files beside them declare, where NEAT can't follow a single name through. */
+const HANDS_ON = /(?:^|[/:])(?:__init__\.py|mod\.rs|lib\.rs)$/
+
+/** The changed paths whose code none of the handlers leads to, by file. */
+async function unreached(ctx: GateContext, code: readonly string[], handlers: ReadonlySet<string>, reach: FileReach): Promise<string[]> {
+  if (handlers.size === 0) return [...code]
+  const used = new Map<NeatGraph, Set<string>>()
+  const out: string[] = []
+  for (const p of code) {
     // A deleted file is only in base's graph. What led to it there, and still answers, is what the deletion reaches.
-    const graph = reach.nodesOf(ctx.headGraph, p).length > 0 ? ctx.headGraph : ctx.baseGraph
-    const own = routed.get(graph)!
-    const seen = new Set<string>()
+    const [graph, dir] = reach.nodesOf(ctx.headGraph, p).length > 0 ? [ctx.headGraph, ctx.headDir] : [ctx.baseGraph, ctx.baseDir]
+    const nodes = reach.nodesOf(graph, p)
     // A file with routes of its own is where the search stops: what imports it registers those routes, and
     // another route answering there (a health check in the file that starts the app) never ran them.
-    for (let next = reach.nodesOf(graph, p); next.length > 0; ) {
+    const own = filesOf(routesOf(graph))
+    if (readsNames(p)) {
+      if (!used.has(graph)) used.set(graph, await filesUsedBy(dir, handlers, own))
+      if (!nodes.some((id) => handlers.has(id) || used.get(graph)!.has(id))) out.push(p)
+      continue
+    }
+    const seen = new Set<string>()
+    for (let next = nodes; next.length > 0; ) {
+      const through = next.filter((id) => !own.has(id) && (nodes.includes(id) || !HANDS_ON.test(id)))
       for (const id of next) seen.add(id)
-      const through = next.filter((id) => !own.has(id))
       next = through.length === 0 ? [] : reach.dependentsOf(graph, through).filter((id) => !seen.has(id))
     }
-    return ![...seen].some((id) => handlers.has(id))
-  })
+    if (![...seen].some((id) => handlers.has(id))) out.push(p)
+  }
+  return out
 }
 
 const LINE_MAX = 200
 
-const unreachedCount = (files: readonly string[]): string => `${files.length} changed ${files.length === 1 ? "file wasn't" : "files weren't"} reached`
+const unreachedCount = (files: readonly string[]): string => `${files.length} changed ${files.length === 1 ? "file wasn't" : "files weren't"} reached (by file)`
 
-/** `2 changed files weren't reached: lib/a.ts, lib/b.ts`, or only the count when the names don't fit. */
+/** `2 changed files weren't reached (by file): lib/a.ts, lib/b.ts`, or only the count when the names don't fit. */
 function unreachedLine(files: readonly string[]): string {
   const named = `${unreachedCount(files)}: ${files.join(', ')}`
   return named.length <= LINE_MAX ? named : unreachedCount(files)
@@ -90,7 +108,7 @@ const some = (files: readonly string[]): string => `${files.slice(0, 3).join(', 
  * The run's conditions, with `routes` taken back when every required sandboxed check passed and the app answered
  * nothing, or nothing that leads to the changed code. Without a `routes` pass there is nothing to take back.
  */
-export function holdToAnswers(evaluated: readonly EvaluatedCondition[], providers: readonly GateConditionProvider[], ctx: GateContext, reach: FileReach): EvaluatedCondition[] {
+export async function holdToAnswers(evaluated: readonly EvaluatedCondition[], providers: readonly GateConditionProvider[], ctx: GateContext, reach: FileReach): Promise<EvaluatedCondition[]> {
   const sandboxed = new Set(providers.filter((p) => p.section === 'sandbox').map((p) => p.name))
   const routes = evaluated.find((e) => e.condition.name === 'routes' && sandboxed.has('routes'))
   if (!routes || routes.condition.status !== 'pass') return [...evaluated]
@@ -110,10 +128,12 @@ export function holdToAnswers(evaluated: readonly EvaluatedCondition[], provider
 
   const code = ctx.changedPaths.filter(isAppCode)
   if (code.length === 0) return [...evaluated]
-  const missed = unreached(ctx, code, handlersOf(ctx.headGraph, answers), reach)
+  const missed = await unreached(ctx, code, handlersOf(ctx.headGraph, answers), reach)
   if (missed.length === code.length) {
     if (answers.every((a) => a.stayedUp)) return takenBack(`the app started and stayed up, and nothing NEAT can call reaches this change (${some(missed)})`)
-    return takenBack(`nothing that answered leads to the changed code (${some(missed)}), so NEAT can't say whether this change is safe. To test it, declare a case that reaches it`)
+    const stood = answers.filter((a) => a.anyAddress).map((a) => `${a.method} ${a.path}`)
+    const alike = stood.length > 0 ? `. The app answers ${some(stood)} as it answers any address` : ''
+    return takenBack(`nothing that answered leads to the changed code, by file (${some(missed)})${alike}, so NEAT can't say whether this change is safe. To test it, declare a case that reaches it`)
   }
   if (missed.length === 0) return [...evaluated]
   // Beside what's already untested when both fit, by count alone when the names don't.

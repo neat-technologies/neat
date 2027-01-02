@@ -27,7 +27,7 @@ export interface GateContext {
   liveGraph?: NeatGraph
 }
 
-/** One answer the running app gave on head, and a check judged (sandbox-qa.md section 5, ADR-348). */
+/** One answer the running app gave on head (never base's), and a check judged (sandbox-qa.md section 5, ADR-348). */
 export interface AppAnswer {
   /** The app's own code for it ran: not a sign-in, a redirect or a refusal. */
   ran: boolean
@@ -36,6 +36,8 @@ export interface AppAnswer {
   path?: string
   /** The services whose route it is, when the check knows. */
   services?: readonly string[]
+  /** It answered as any address does, so nothing says its own code ran (sandbox/catch-all.ts). Then no check's answer from it counts. */
+  anyAddress?: true
   /** Nothing was asked: the app started and stayed up. */
   stayedUp?: true
 }

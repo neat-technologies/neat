@@ -1046,7 +1046,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     ctx,
     input.deadline !== undefined ? { deadline: input.deadline } : {},
   )
-  const evaluated = holdToAnswers(answered, providers, ctx, fileReach())
+  const evaluated = await holdToAnswers(answered, providers, ctx, fileReach())
   reportStage('verdict')
   const noApp = ranNoApp(evaluated, providers)
   const extra = noApp ? evaluated.map(asNoApp) : evaluated
