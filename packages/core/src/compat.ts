@@ -74,6 +74,10 @@ export interface DbNamespaceRule {
 export interface SqlClient {
   methods: string[]
   tag?: boolean
+  /** Methods that give a callback a handle to run SQL on, as its first argument. */
+  callbacks?: string[]
+  /** Methods that return such a handle. */
+  checkouts?: string[]
   /** Its statements settle a table seen in production and are never reported as unseen. */
   confirmsOnly?: boolean
 }
