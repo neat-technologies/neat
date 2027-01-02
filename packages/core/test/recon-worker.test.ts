@@ -923,3 +923,70 @@ describe('findingOutcomesOf (recon-worker.md rule 12)', () => {
     expect(findingOutcomesOf(record(), new Set(['finding:aaaaaaaaaaaa']))).toEqual([])
   })
 })
+
+describe('the routes production used on a hosted run (recon-worker.md rule 13, neat#2626)', () => {
+  const PRODUCTION_URL = 'https://cp.test/internal/recon/runs/rcn_abc/production'
+  const at = '2026-12-14T10:00:00.000Z'
+  const list = { state: 'routes', environment: 'production', readAt: at, lastSeenAt: at, leftOut: 0, routes: [{ service: 'shop', method: 'GET', pathTemplate: '/orders', calls: 7, lastSeenAt: at }] }
+  const compared = { state: 'compared', environment: 'production', readAt: at, lastSeenAt: at, used: 1, checked: 1, working: 0, broken: 0, removed: 1, removedUnused: 0, notMatched: 0, items: [{ method: 'GET', pathTemplate: '/orders', used: true, lastSeenAt: at, result: 'removed' }], itemsLeftOut: 0 }
+  const ran = (evidence?: unknown) => record({ sandbox: evidence ? { 'recon-observed-breaks': evidence } : {} } as never)
+  const go = async (over: Partial<ReconDispatch>, answer: { status: number; body?: unknown }, out = ran(compared), refuse = false) => {
+    const seen: { file?: unknown; path?: string; args?: readonly string[] } = {}
+    const cp = fakeCp((c) => (c.url === PRODUCTION_URL ? answer : refuse && c.body.includes('productionComparison') ? { status: 400, body: {} } : { status: 200, body: {} }))
+    const exec: ExecFn = async (cmd, args, opts) => {
+      const i = args.indexOf('--production')
+      if (cmd !== 'git') seen.args = args
+      if (i !== -1) {
+        seen.path = path.relative(String(opts.cwd), args[i + 1]!)
+        seen.file = JSON.parse(await fs.readFile(args[i + 1]!, 'utf8'))
+      }
+      return gitAndGate({ stdout: JSON.stringify(out) })(cmd, args, opts)
+    }
+    const code = await runReconWorker(dispatch(over), 'rcw_secret', { ...base, fetch: cp.doFetch, exec })
+    return { code, seen, cp, terminal: cp.callbacks().filter((b) => b.completed) }
+  }
+
+  it('hands the gate the list outside the checkout, and sends back the gate\'s comparison', async () => {
+    const r = await go({ production: { url: PRODUCTION_URL } }, { status: 200, body: { ...list, extra: 'https://shop.example/?token=x' } })
+    expect(r.code).toBe(0)
+    expect(r.cp.calls.find((c) => c.url === PRODUCTION_URL)!.headers).toEqual({ Authorization: 'Bearer rcw_secret' })
+    expect(r.seen.file).toEqual(list)
+    expect(r.seen.path!.startsWith('..')).toBe(true)
+    expect(r.terminal).toHaveLength(1)
+    expect(r.terminal[0].productionComparison).toEqual(compared)
+  })
+
+  it('says NEAT could not read it, and changes no condition', async () => {
+    for (const answer of [{ status: 404 }, { status: 502 }, { status: 200, body: { routes: [] } }]) {
+      const r = await go({ production: { url: PRODUCTION_URL } }, answer, ran())
+      expect(r.seen.file).toEqual({ state: 'unreadable' })
+      expect(r.terminal[0].productionComparison).toEqual({ state: 'unreadable' })
+      expect(r.terminal[0].conditions).toEqual(conditionsOf(ran()))
+    }
+  })
+
+  it('never takes the credential to another origin', async () => {
+    const r = await go({ production: { url: 'https://elsewhere.test/production' } }, { status: 200, body: list }, ran())
+    expect(r.cp.calls.some((c) => c.url.startsWith('https://elsewhere.test'))).toBe(false)
+    expect(r.terminal[0].productionComparison).toEqual({ state: 'unreadable' })
+  })
+
+  it('passes on why there is no data, and sends nothing when the gate compared nothing', async () => {
+    const none = await go({ production: { url: PRODUCTION_URL } }, { status: 200, body: { state: 'none', reason: 'quiet', readAt: at } }, ran())
+    expect(none.terminal[0].productionComparison).toEqual({ state: 'no-data', reason: 'quiet' })
+    const stopped = await go({ production: { url: PRODUCTION_URL } }, { status: 200, body: list }, ran())
+    expect(stopped.terminal[0]).not.toHaveProperty('productionComparison')
+  })
+
+  it('is off without the field, and is dropped first for a control plane that refuses it', async () => {
+    const off = await go({}, { status: 200, body: list })
+    expect(off.seen.args).not.toContain('--production')
+    expect(off.terminal[0]).not.toHaveProperty('productionComparison')
+    const older = await go({ production: { url: PRODUCTION_URL } }, { status: 200, body: list }, ran(compared), true)
+    expect(older.code).toBe(0)
+    expect(older.terminal).toHaveLength(2)
+    const { productionComparison: _dropped, revision: _a, ...rest } = older.terminal[0]
+    const { revision: _b, ...second } = older.terminal[1]
+    expect(second).toEqual(rest)
+  })
+})

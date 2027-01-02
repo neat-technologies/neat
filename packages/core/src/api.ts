@@ -4,6 +4,7 @@ import { envView } from './env-view.js'
 import { evidenceLine } from './evidence-line.js'
 import { serviceCoverage } from './service-coverage.js'
 import { readProductionEnv } from './project-environments.js'
+import { productionRoutes } from './production-routes.js'
 import path from 'node:path'
 import Fastify, {
   type FastifyInstance,
@@ -891,6 +892,18 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         : {}),
     })
     return ref ? { ...line, ref } : line
+  })
+
+  // What production used in the last 30 days, for a Recon run to compare a change with
+  // (production-comparison.md section 1). Only the environment the project names as production.
+  scope.get<{ Params: { project?: string } }>('/graph/production-routes', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    const query = (req.query ?? {}) as { ref?: unknown; env?: unknown }
+    if (query.ref !== undefined || query.env !== undefined) {
+      return reply.code(400).send({ error: 'production routes answer for the live graph and the production environment only; they take no ref or env' })
+    }
+    return productionRoutes(proj.graph, await readProductionEnv(proj.scanPath))
   })
 
   // Per-service coverage (service-coverage.md, neat#2085): the facts behind the

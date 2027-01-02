@@ -1,4 +1,4 @@
-import { NodeType, isPageRoute, type RouteNode } from '@neat.is/types'
+import { NodeType, isPageRoute, type GateUnknownReason, type RouteNode } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { normalizePathTemplate } from '../identity/route.js'
 import type { RouteCall } from './routes-provider.js'
@@ -16,6 +16,27 @@ export interface GoneRoute {
   page?: true
   /** What head's app answered at its path. Left out when NEAT didn't call it, so only the code says it's gone. */
   status?: number
+}
+
+/** What one of `routes`' calls says about the change. */
+export type HeardOutcome = 'answered' | 'breaks' | 'fails-already' | 'not-certain'
+export interface HeardAnswer {
+  method: string
+  pathTemplate: string
+  standIn: boolean
+  status: number | null
+  outcome: HeardOutcome
+}
+
+/** What `routes` learned, for the comparison with production. Never part of what `routes` decides. */
+export interface RoutesHeard {
+  /** False when head's app had to start and didn't, or its calls couldn't be made. */
+  reached: boolean
+  /** Why not, as `routes` gave it. */
+  reason?: GateUnknownReason
+  /** Everything head dropped and doesn't serve, uncut. */
+  removed: GoneRoute[]
+  answers: HeardAnswer[]
 }
 
 const routesOf = (graph: NeatGraph): RouteNode[] => {

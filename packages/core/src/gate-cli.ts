@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
-import { BLAST_RADIUS_WARNS_TEXT, CODE_ONLY_TEXT, blastRadiusWarns, blockingConditions, codeOnly } from '@neat.is/types'
+import { BLAST_RADIUS_WARNS_TEXT, CODE_ONLY_TEXT, ProductionInputSchema, type ProductionInput, blastRadiusWarns, blockingConditions, codeOnly } from '@neat.is/types'
 import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
@@ -12,6 +12,8 @@ import { brokenNeatJsonNote, brokenSettingsProvider, neatJsonState, settingsSour
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
+import { productionBreaksProvider } from './sandbox/production-breaks.js'
+import type { RoutesHeard } from './sandbox/routes-both-sides.js'
 import { SAFE_METHODS, sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { openApiCheckRules, sandboxOpenApiProvider } from './sandbox/openapi-provider.js'
 import { loadPolicyFile } from './policy.js'
@@ -43,9 +45,9 @@ import { bold, dim, green, red, amber } from './style.js'
 //   bare verdict as JSON and nothing else, exactly as before the verb was public.
 
 // --budget is read by the scan guard (scan-supervisor.ts) before the verb runs; it's accepted here.
-const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--findings', '--budget', '--conditions', '--proof']
+const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--findings', '--production', '--budget', '--conditions', '--proof']
 const USAGE = [
-  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail|none] [--sandbox [--steps <file>] [--findings <file>]]',
+  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail|none] [--sandbox [--steps <file>] [--findings <file>] [--production <file>]]',
   '                 [--max-files <N>] [--max-services <N>]',
   '                 [--conditions <file> [--proof <file>]] [--json]',
   '',
@@ -71,6 +73,8 @@ const USAGE = [
   '  --steps <file>      with --sandbox: more QA steps to run, from a JSON file',
   '  --findings <file>   with --sandbox: a Recon QA agent pass\'s findings, replayed on base',
   '                      and head with no model (recon-repro); the agent\'s own call is advisory',
+  '  --production <file> with --sandbox: the routes production used in the last 30 days;',
+  '                      a change that removes or breaks one of them fails',
   '  --max-files <N>     blast-radius limit on changed files plus their direct',
   '                      dependents. Unset, over 50 is reported but doesn\'t fail the gate',
   '  --max-services <N>  blast-radius limit on services touched. Unset, over 10 is',
@@ -162,7 +166,7 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * a checkout has recorded traffic. The openapi check is only there when the head's policy.json
  * has an `openapi` rule covering `violated`.
  */
-export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
+export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number, production?: ProductionInput): Promise<GateConditionProvider[]> {
   // The app's own answers first, then what its people use, then declared checks, then traffic (ADR-348).
   const providers: GateConditionProvider[] = []
   const base = await readQaConfig(baseDir)
@@ -178,7 +182,8 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   const methods = named || !baseMethods ? baseMethods : [...new Set([...SAFE_METHODS, ...baseMethods])]
   const headSuite = await readReconSuite(headDir)
   const denyWords = suiteDenyWords(baseSuite)
-  providers.push(...guarded([sandboxRoutesProvider({ methods, denyWords, deadline: gateDeadlineFromEnv() })]))
+  let heard: RoutesHeard | undefined
+  providers.push(...guarded([sandboxRoutesProvider({ methods, denyWords, deadline: gateDeadlineFromEnv(), ...(production ? { onHeard: (h: RoutesHeard) => void (heard = h) } : {}) })]))
   // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
   // selection, so every accepted flow runs (recon-flows.md section 5).
   const flows = { accepted: suiteFlowRefs(baseSuite, headSuite), skip: baseSuite.ok ? (baseSuite.suite.flows?.skip ?? []) : [] }
@@ -219,7 +224,9 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   // Recon's graph oracles (recon-oracles.md): both sides booted beside their own neat-sink, the
   // same traffic sent, and the run's spans read into a scratch graph per side. In the run only
   // when there is traffic to send.
-  providers.push(...guarded(reconOracleProviders({ denyWords, flows, methods })))
+  const oracles = reconOracleProviders({ denyWords, flows, methods })
+  // Told what production uses, the run compares with that and not with two run graphs (production-comparison.md).
+  providers.push(...guarded(production ? [...oracles.filter((p) => p.name !== 'recon-observed-breaks'), productionBreaksProvider({ production, heard: () => heard, denyWords })] : oracles))
   // A Recon QA agent pass's findings (recon-findings.md), run last so a long replay can't take the other checks'
   // time: it stops itself before the gate's deadline. The agent's call is advisory; the replay is what can block.
   if (agentPass !== undefined) {
@@ -382,7 +389,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
     Number.isNaN(maxFiles) ||
     Number.isNaN(maxServices) ||
     (tests !== undefined && !['pass', 'fail', 'none'].includes(tests)) ||
-    (!parsed.sandbox && (parsed.flags.has('--steps') || parsed.flags.has('--findings'))) ||
+    (!parsed.sandbox && (parsed.flags.has('--steps') || parsed.flags.has('--findings') || parsed.flags.has('--production'))) ||
     (parsed.flags.has('--proof') && !parsed.flags.has('--conditions'))
   ) {
     err(USAGE)
@@ -407,6 +414,15 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
       return 2
     }
   }
+  let production: ProductionInput | undefined
+  if (parsed.flags.has('--production')) {
+    try {
+      production = ProductionInputSchema.parse(JSON.parse(await fs.readFile(path.resolve(cwd, parsed.flags.get('--production')!), 'utf8')))
+    } catch {
+      err('neat gate: --production must be a readable JSON file of the routes production used\n')
+      return 2
+    }
+  }
   const base = parsed.flags.get('--base')
   const head = parsed.flags.get('--head')
   const conditionsFile = parsed.flags.get('--conditions')
@@ -426,7 +442,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   // `violated` check as held by it; without it a `block` rule covering `violated` fails closed
   // (formal-proofs.md section 7).
   const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => {
-    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass, deadline) : gateProviders.list()
+    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass, deadline, production) : gateProviders.list()
     // The agent findings' replay runs after the proof checks too, so it can't take their time (recon-findings.md section 3).
     const replay = checks.filter((p) => p.name === 'recon-agent' || p.name === 'recon-repro')
     return [

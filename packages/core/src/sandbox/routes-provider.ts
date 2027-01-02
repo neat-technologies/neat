@@ -9,7 +9,7 @@ import { startedServices } from './started-service.js'
 import { DEFAULT_LIMITS, RERUN_RESERVE_MS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
 import { aboutTheApp, confirmBreak, readStarts, startAsPackage } from './own-start.js'
-import { goneCalls, goneRoutes, hasRoutes, isRemoved, namesOf, notServed, NOWHERE, removedOf, removedText, stoppedServing, type GoneRoute } from './routes-both-sides.js'
+import { goneCalls, goneRoutes, hasRoutes, isRemoved, namesOf, notServed, NOWHERE, removedOf, removedText, stoppedServing, type GoneRoute, type HeardOutcome, type RoutesHeard } from './routes-both-sides.js'
 import { onlyEveryMethod, startBase, startsOnNeither } from './routes-not-started.js'
 
 // The gate's `routes` condition (#1777): boot the head checkout's app in the sandbox and call
@@ -42,6 +42,8 @@ export interface SandboxRoutesOptions {
   deadline?: number
   /** How long an app with no route to call has to stay up. STAYS_UP_MS unless a test sets it. */
   staysUpMs?: number
+  /** Told what the calls said, for the comparison with production (production-comparison.md section 3). Decides nothing here. */
+  onHeard?: (heard: RoutesHeard) => void
 }
 
 /** An app with no route to call is up when it still runs this long after its start (sandbox-qa.md section 5). */
@@ -397,12 +399,14 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       let uncovered: { full: string; short: string } | undefined
       let silentHandlers: { full: string; short: string } | undefined
       let appStopped: { full: string; short: string } | undefined
+      const heard: RoutesHeard = { reached: true, removed: [], answers: [] }
       const main = await (async (): Promise<GateProviderResult> => {
         const plan = routePlan(ctx.headGraph, options.methods, options.denyWords, await startedServices(ctx.headDir, ctx.headGraph))
         const isNew = newEveryMethod(ctx.baseGraph)
         // Base's routes that head's code no longer has are called on head too, after its own (ADR-348).
         const basePlan = routePlan(ctx.baseGraph, options.methods, options.denyWords)
         const gone = goneRoutes(ctx.baseGraph, ctx.headGraph)
+        heard.removed = gone
         const gonePages = gone
           .filter((r) => r.page && !isDestructiveGet(r.pathTemplate, options.denyWords))
           .map((r): RouteCall => ({ method: 'GET', path: fillPathTemplate(r.pathTemplate), pathTemplate: r.pathTemplate, standIn: fillPathTemplate(r.pathTemplate) !== withLeadingSlash(r.pathTemplate), page: true }))
@@ -429,6 +433,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const stopAt = (options.deadline ?? Infinity) - RERUN_RESERVE_MS
         // Head's app didn't start. Base's start says whether this change is why (own-start.ts).
         const notStarted = async (ran: AppNotStarted, tookMs: number, up: Partial<AppOptions> = {}): Promise<GateProviderResult> => {
+          heard.reached = false
           const every = calls.length > 0 && !calls.some((c) => c.page) && onlyEveryMethod([plan, basePlan])
           const base = every || aboutTheApp(ran) ? await startBase(ctx, ran, { ...appOptions, ...up }, stopAt, tookMs, every) : null
           for (const n of base?.notes ?? []) notes.add(n)
@@ -565,6 +570,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         if (!ran.ok) return notStarted(ran, Date.now() - headAt)
         const { responses: answers, bootMs, nowhere, failing = [], lost = new Set<RouteCall>(), base, again }: HeadRun = ran.value
         if (answers === null) {
+          heard.reached = false
           // The driver is NEAT's: calls that couldn't be made are its side (neat#2238).
           return result('unknown', 'the app booted, but the route calls could not be made', {
             ...none,
@@ -593,6 +599,20 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         // Head's code dropped these and its app doesn't serve them: removed, which alone is no break.
         const droppedCalls = at.filter((r) => isRemoved(r.call, r.status, nowhere))
         const removed = removedOf(gone, at.map((r) => ({ ...r, removed: droppedCalls.includes(r) })))
+        heard.removed = removed
+        const secondly = again && 'statuses' in again ? again.statuses : null
+        heard.answers = at.filter((r) => !droppedCalls.includes(r)).map((r) => {
+          const onHead = isError(r.status) || mayHaveStopped(r.call, r.status)
+          const was = onBase(r.call)
+          const settled = (): HeardOutcome => {
+            if (unsure.includes(r) || mute.includes(r) || lost.has(r.call) || isNew(r.call)) return 'not-certain'
+            if (!onHead) return 'answered'
+            if (was === null) return 'not-certain'
+            if (!worse(r.call, r.status, was)) return 'fails-already'
+            return secondly !== null && worse(r.call, secondly[nth.get(r.call)!] ?? null, was) ? 'breaks' : 'not-certain'
+          }
+          return { method: r.call.method, pathTemplate: r.call.pathTemplate, standIn: r.call.standIn, status: r.status, outcome: settled() }
+        })
         const asked = at.filter((r) => !unsure.includes(r) && !mute.includes(r) && !droppedCalls.includes(r))
         const total = asked.length
         const notCertain = `${unsure.length} not checked for certain, because NEAT can't read the prefix ${unsure.length === 1 ? 'it is' : 'they are'} served under (${named(unsure.map((r) => r.call), false)})`
@@ -767,6 +787,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           outcome: 'failed',
         })
       })()
+      if (main.reason) heard.reason = main.reason
+      options.onHeard?.(heard)
       const out = await withPackageStart(ctx, main, { exec, limits, installScripts: options.installScripts }, (options.deadline ?? Infinity) - RERUN_RESERVE_MS, notes)
       // Whatever the outcome, the report says what it didn't do (pages, which ui opens) or
       // couldn't (a Dockerfile built without stage labels).
