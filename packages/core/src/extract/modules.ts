@@ -28,6 +28,7 @@ export class Modules {
   private constructor(
     readonly files: ReadonlyMap<string, ModuleFile>,
     private readonly workspace: Awaited<ReturnType<typeof buildWorkspaceIndex>> | null,
+    readonly scanPath: string | undefined,
   ) {}
 
   /** Keyed by file id. Test material is left out. */
@@ -41,7 +42,7 @@ export class Modules {
         files.set(fileId(service.pkg.name, rel), { service, rel, tsPaths, path: f.path, content: f.content, targets: new Map() })
       }
     }
-    return new Modules(files, scanPath ? await buildWorkspaceIndex(services, scanPath) : null)
+    return new Modules(files, scanPath ? await buildWorkspaceIndex(services, scanPath) : null, scanPath)
   }
 
   /** The module an import specifier names, or null when it isn't one of these. */

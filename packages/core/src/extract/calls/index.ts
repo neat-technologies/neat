@@ -38,10 +38,11 @@ import { gormEndpointsFromFile } from './gorm.js'
 import { efcoreEndpointsFromFile } from './efcore.js'
 import { rawSqlJsCrossFileEndpoints, rawSqlJsEndpointsFromFile } from './raw-sql-js.js'
 import { loadTsPathConfig } from '../imports.js'
+import { recordProviderHosts } from './provider-hosts.js'
 import { pythonDbapiEndpointsFromFile } from './dbapi-python.js'
 import { jpaEndpoints } from './jpa.js'
 import { Modules } from '../modules.js'
-import { addTableReach } from '../table-reach.js'
+import { markTableReach } from '../table-reach.js'
 import { sqlHandleReader } from './sql-handles.js'
 import { declared } from '../declare.js'
 
@@ -96,6 +97,11 @@ async function addExternalEndpointEdges(
       // evidence line-mapping.
       const masked = maskCommentsInSource(file.content)
       const maskedFile = { path: file.path, content: masked }
+      try {
+        recordProviderHosts(graph, service, file)
+      } catch (err) {
+        recordExtractionError('provider address extraction', file.path, err)
+      }
       maskedFiles.push(maskedFile)
       endpoints.push(...kafkaEndpointsFromFile(maskedFile, service.dir))
       endpoints.push(...redisEndpointsFromFile(maskedFile, service.dir))
@@ -352,7 +358,7 @@ export async function addCallEdges(
   let loaded: Promise<Modules> | undefined
   const modules = (): Promise<Modules> => (loaded ??= Modules.load(services, scanPath))
   const ext = await addExternalEndpointEdges(graph, services, sites, modules, scanPath)
-  await addTableReach(graph, services, modules, sites)
+  await markTableReach(graph, services, modules, sites)
   // Cross-service contract matching (ADR-119). Runs after the RouteNodes are in
   // the graph (addRoutes, a prior phase) so client call sites can be matched
   // against the full route table, minting route-grained CALLS edges.
