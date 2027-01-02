@@ -210,15 +210,24 @@ function shellLineAfter(
   return after === line ? null : after
 }
 
+// What a start file's planner found. `carried` counts the starts already under
+// `opentelemetry-instrument`.
+export interface PythonStarts {
+  edits: EntrypointEdit[]
+  unplaced: PlanUnplaced[]
+  carried: number
+}
+
 // ── Procfile ─────────────────────────────────────────────────────────────
 
 export function planProcfileStartPath(
   file: string,
   raw: string,
   serviceName?: string,
-): { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] } {
+): PythonStarts {
   const edits: EntrypointEdit[] = []
   const unplaced: PlanUnplaced[] = []
+  let carried = 0
   const lines = raw.split('\n')
   lines.forEach((full, idx) => {
     const line = full.endsWith('\r') ? full.slice(0, -1) : full
@@ -238,10 +247,11 @@ export function planProcfileStartPath(
       unplaced.push({ file, line: idx + 1, start: line, reason: placed.reason })
       return
     }
+    if (placed.kind === 'already') carried++
     const after = shellLineAfter(line, cmdStart, tokens, placed, serviceName)
     if (after !== null) edits.push({ file, line: idx + 1, before: line, after, startPath: true })
   })
-  return { edits, unplaced }
+  return { edits, unplaced, carried }
 }
 
 // ── Dockerfile ───────────────────────────────────────────────────────────
@@ -423,9 +433,9 @@ export function planDockerfileStartPath(
   file: string,
   raw: string,
   serviceName?: string,
-): { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] } {
+): PythonStarts {
   const stages = dockerStages(raw)
-  if (stages.length === 0) return { edits: [], unplaced: [] }
+  if (stages.length === 0) return { edits: [], unplaced: [], carried: 0 }
   const chain = stageChain(stages)
   let entry: Instruction | undefined
   let entryStage = -1
@@ -446,10 +456,11 @@ export function planDockerfileStartPath(
   })
   if (entry && cmd && cmdStage > entryStage) cmd = undefined
 
-  const result: { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] } = { edits: [], unplaced: [] }
+  const result: PythonStarts = { edits: [], unplaced: [], carried: 0 }
   const take = (r: DockerResult) => {
     if (r.edit) result.edits.push(r.edit)
     if (r.unplaced) result.unplaced.push(r.unplaced)
+    if (r.already) result.carried++
     // A wrapped start also carries the service name, as an ENV in the final
     // stage, unless the final stage or a stage it builds on sets one.
     if ((r.edit || r.already) && plainServiceName(serviceName)) {
@@ -503,16 +514,17 @@ export function planMakefileStartPath(
   file: string,
   raw: string,
   serviceName?: string,
-): { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] } {
+): PythonStarts {
   const lines = raw.split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l))
   const target = lines.findIndex((l) => /^run\s*:(?!=)/.test(l))
-  if (target < 0) return { edits: [], unplaced: [] }
+  if (target < 0) return { edits: [], unplaced: [], carried: 0 }
   const recipe: number[] = []
   for (let i = target + 1; i < lines.length && lines[i]!.startsWith('\t'); i++) {
     if (lines[i]!.trim() !== '') recipe.push(i)
   }
-  const unplacedHere = (reason: string): { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] } => ({
+  const unplacedHere = (reason: string): PythonStarts => ({
     edits: [],
+    carried: 0,
     unplaced: [{ file, line: target + 1, start: lines[target]!, reason }],
   })
   if (recipe.length !== 1) return unplacedHere('the `run` target is not a single command')
@@ -531,7 +543,7 @@ export function planMakefileStartPath(
   const placed = placeWrapper(tokens.map((t) => t.text))
   if (placed.kind === 'unplaced') return unplacedHere(placed.reason)
   const after = shellLineAfter(line, pre.length, tokens, placed, serviceName, '$$')
-  return { edits: after === null ? [] : [{ file, line: idx + 1, before: line, after, startPath: true }], unplaced: [] }
+  return { edits: after === null ? [] : [{ file, line: idx + 1, before: line, after, startPath: true }], unplaced: [], carried: placed.kind === 'already' ? 1 : 0 }
 }
 
 // Rewrite the lines a set of edits names. Each edit's line must still read
