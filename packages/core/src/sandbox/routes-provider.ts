@@ -438,13 +438,14 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           const why = base ? `; ${base.alike ? "base's app doesn't start either, and stops in the same way" : base.why}` : ''
           return result('unknown', `${said}${why}`, failed, bootFailureReason(ran.failure))
         }
-        const staysUp = async (): Promise<GateProviderResult> => {
-          const up = { staysUpMs: options.staysUpMs ?? STAYS_UP_MS }
+        // `silent`: NEAT knows nothing the app would answer, so up means still running. Otherwise it has to answer.
+        const staysUp = async (silent: boolean): Promise<GateProviderResult> => {
+          const up = silent ? { staysUpMs: options.staysUpMs ?? STAYS_UP_MS } : {}
           const at = Date.now()
           const ran = await withSandboxedApp(ctx.headDir, { ...headOptions, ...up }, async (app) => app.bootMs)
           for (const n of ran.notes) notes.add(n)
           if (!ran.ok) return notStarted(ran, Date.now() - at, up)
-          return result('judged', 'the app started and stayed up. NEAT found no route to call', { ...none, bootMs: ran.value, outcome: 'stays-up' })
+          return result('judged', silent ? 'the app started and stayed up. NEAT found no route to call' : 'the app started and answered. NEAT called no route of it', { ...none, bootMs: ran.value, outcome: 'stays-up' })
         }
         if (calls.length === 0) {
           if (gone.length > 0 && !hasRoutes(ctx.headGraph)) return nothingLeft(gone, { ...none, outcome: 'all-removed', ...tellRemoved(gone) })
@@ -459,16 +460,16 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             ].join('; ')
             return result('unknown', `NEAT knows of ${known} ${known === 1 ? 'route' : 'routes'} it could read and called none: ${why}`, { ...none, outcome: 'none-callable' }, 'nothing-judged')
           }
-          // No route to call and a start command in the settings: a worker, a bot, or an app NEAT can't read.
-          if (starts.base !== undefined || starts.head !== undefined) {
+          // No route to call and still an app: a worker, a bot, or one with only pages or only writes. It has to start.
+          const inSettings = starts.base !== undefined || starts.head !== undefined
+          if (inSettings || hasRoutes(ctx.headGraph)) {
             if (plan.others.length > 0) notes.add(uncalledWhy(plan.others))
-            return staysUp()
+            return staysUp(!hasRoutes(ctx.headGraph))
           }
           // Nothing to call is not a failure: a library has no server. The contract has no
           // "not applicable" status yet, so this is a pass that says so in its detail.
-          const why = plan.others.length > 0 ? uncalledWhy(plan.others) : 'none extracted, not applicable'
-          const noApp = plan.others.length === 0 && !hasRoutes(ctx.headGraph) ? { noApp: true as const } : {}
-          return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, ...noApp, outcome: 'no-routes' } })
+          const why = 'none extracted, not applicable'
+          return emptyPass('routes', why, { note: why, empty: 'nothing-to-check' }, { evidence: { ...none, noApp: true, outcome: 'no-routes' } })
         }
         // Declared routes, then handlers that serve every method, then the new ones among those. Each group is
         // asked in full, its slash redirects included, before the next can take the app down.

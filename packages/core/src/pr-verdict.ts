@@ -1061,8 +1061,21 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   // Run notes: the providers' (a check left out and why, no-regression-gate.md section 5) and the
   // unlinked workspace imports (ADR-291). Notes never affect `passed`.
   const note = unlinkedImportsNote(unlinked)
-  const notes = [...providerNotes, ...(note ? [note] : [])]
+  const notes = [...providerNotes, ...(ranNoApp(extra, providers) ? [NO_APP_FOUND] : []), ...(note ? [note] : [])]
   return notes.length > 0 ? { ...withReason, coverage: { complete: true, notes } } : withReason
+}
+
+/** Said once when neither side has an app and no check found anything else to run (sandbox-qa.md section 5, ADR-348). */
+export const NO_APP_FOUND = 'NEAT found no app to run here, so it ran nothing. If there is one, set app.start in neat.json'
+
+/** Whether `routes` found no app on either side and every sandboxed check of the run had nothing to check. */
+function ranNoApp(evaluated: readonly EvaluatedCondition[], providers: readonly GateConditionProvider[]): boolean {
+  const sandboxed = new Set(providers.filter((p) => p.section === 'sandbox').map((p) => p.name))
+  const ran = evaluated.filter((e) => sandboxed.has(e.condition.name))
+  return (
+    ran.some((e) => e.condition.name === 'routes' && (e.evidence as { noApp?: true } | undefined)?.noApp === true) &&
+    ran.every((e) => e.condition.status === 'pass' && e.condition.coverage?.empty !== undefined)
+  )
 }
 
 // Files that mark a directory as an app or service in some language: a manifest, a

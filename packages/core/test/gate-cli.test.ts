@@ -529,10 +529,10 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     // The oracles, ui and visual are always registered; each decides whether it applies
     // (recon-oracles.md section 3: only with traffic to send; recon-ui.md).
     // ui-replay (ADR-320) is registered too, and applies only when a side holds a recorded UI flow.
-    expect(seen).toEqual([['routes', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'ui-replay', 'stated-conditions']])
+    expect(seen).toEqual([['routes', 'ui', 'visual', 'ui-replay', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'stated-conditions']])
   })
 
-  it('adds the openapi check after routes with --sandbox when a head openapi rule covers violated, required for a block rule', async () => {
+  it('adds the openapi check before the traffic checks with --sandbox when a head openapi rule covers violated, required for a block rule', async () => {
     const policy = (onViolation: string, checks?: string[]) =>
       fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [{ id: 'spec', name: 'spec', severity: 'info', onViolation, rule: { type: 'openapi', spec: 'openapi.yaml', ...(checks ? { checks } : {}) } }] }))
     const seen: Array<Array<{ name: string; required: boolean }>> = []
@@ -555,7 +555,7 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     const openapi = seen.map((list) => list.find((p) => p.name === 'openapi'))
     expect(openapi).toEqual([{ name: 'openapi', required: true }, { name: 'openapi', required: false }, undefined, undefined])
     const names = seen[0]!.map((p) => p.name)
-    expect(names.indexOf('openapi')).toBe(names.indexOf('routes') + 1)
+    expect(names.indexOf('openapi')).toBe(names.indexOf('n8n-workflows') - 1)
     expect(names.at(-1)).toBe('proven-policies')
   })
 

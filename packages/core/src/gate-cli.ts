@@ -163,6 +163,7 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * has an `openapi` rule covering `violated`.
  */
 export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
+  // The app's own answers first, then what its people use, then declared checks, then traffic (ADR-348).
   const providers: GateConditionProvider[] = []
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
@@ -178,32 +179,9 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   const headSuite = await readReconSuite(headDir)
   const denyWords = suiteDenyWords(baseSuite)
   providers.push(...guarded([sandboxRoutesProvider({ methods, denyWords, deadline: gateDeadlineFromEnv() })]))
-  // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs head's rules opt
-  // in. A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
-  // Nor does one that leads outside the repository, which is not read there either.
-  const policyFile = path.join(headDir, 'policy.json')
-  const headPolicies = (await leavesRepository(headDir, policyFile)) ? [] : await loadPolicyFile(policyFile).catch(() => [])
-  if (openApiCheckRules(headPolicies).length > 0) {
-    providers.push(...guarded([sandboxOpenApiProvider({ policies: headPolicies, methods, denyWords })]))
-  }
   // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
   // selection, so every accepted flow runs (recon-flows.md section 5).
   const flows = { accepted: suiteFlowRefs(baseSuite, headSuite), skip: baseSuite.ok ? (baseSuite.suite.flows?.skip ?? []) : [] }
-  // A malformed QA file still gets the check, so it shows up as unknown and is not skipped.
-  const declared = [base, head].some((qa) => !qa.ok || (qa.config.steps?.length ?? 0) > 0)
-  if (declared || callerSteps !== undefined) {
-    providers.push(...guarded([sandboxStepsProvider({ flows, denyWords, ...(callerSteps !== undefined ? { steps: callerSteps } : {}) })]))
-  }
-  // Cases (sandbox-qa.md section 9): added when either side declares them, or a QA file is malformed.
-  if ([base, head].some((qa) => !qa.ok || (qa.config.cases?.length ?? 0) > 0)) providers.push(sandboxCasesProvider())
-  // n8n workflows, base against head on the shared stub (sandbox-qa.md section 5); applies() keeps it out of a run with none.
-  providers.push(n8nWorkflowsProvider())
-  const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
-  if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
-  // Recon's graph oracles (recon-oracles.md): both sides booted beside their own neat-sink, the
-  // same traffic sent, and the run's spans read into a scratch graph per side. In the run only
-  // when there is traffic to send.
-  providers.push(...guarded(reconOracleProviders({ denyWords, flows, methods })))
   // Recon's UI conditions (recon-ui.md). They decide from both graphs whether they're in the run
   // (`applies`), and say why not in a run note: no platform, or no UI driver yet.
   const resolved = resolveReconSuite({ preset: { budgets: { minutes: 30, fixAttempts: 0 }, personas: [], platforms: [] }, base: baseSuite, head: headSuite })
@@ -219,13 +197,37 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
     // Recorded UI flows, replayed on base and head with no model (ADR-320, recon-ui-flows.md).
     sandboxUiReplayProvider({ checks: resolved.suite.checks }),
   )
+  // A malformed QA file still gets the check, so it shows up as unknown and is not skipped.
+  const declared = [base, head].some((qa) => !qa.ok || (qa.config.steps?.length ?? 0) > 0)
+  if (declared || callerSteps !== undefined) {
+    providers.push(...guarded([sandboxStepsProvider({ flows, denyWords, ...(callerSteps !== undefined ? { steps: callerSteps } : {}) })]))
+  }
+  // Cases (sandbox-qa.md section 9): added when either side declares them, or a QA file is malformed.
+  if ([base, head].some((qa) => !qa.ok || (qa.config.cases?.length ?? 0) > 0)) providers.push(sandboxCasesProvider())
+  // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs head's rules opt
+  // in. A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
+  // Nor does one that leads outside the repository, which is not read there either.
+  const policyFile = path.join(headDir, 'policy.json')
+  const headPolicies = (await leavesRepository(headDir, policyFile)) ? [] : await loadPolicyFile(policyFile).catch(() => [])
+  if (openApiCheckRules(headPolicies).length > 0) {
+    providers.push(...guarded([sandboxOpenApiProvider({ policies: headPolicies, methods, denyWords })]))
+  }
+  // n8n workflows, base against head on the shared stub (sandbox-qa.md section 5); applies() keeps it out of a run with none.
+  providers.push(n8nWorkflowsProvider())
+  const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
+  if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
+  // Recon's graph oracles (recon-oracles.md): both sides booted beside their own neat-sink, the
+  // same traffic sent, and the run's spans read into a scratch graph per side. In the run only
+  // when there is traffic to send.
+  providers.push(...guarded(reconOracleProviders({ denyWords, flows, methods })))
   // A Recon QA agent pass's findings (recon-findings.md), run last so a long replay can't take the other checks'
   // time: it stops itself before the gate's deadline. The agent's call is advisory; the replay is what can block.
   if (agentPass !== undefined) {
     providers.push(reconAgentProvider({ pass: agentPass }), reconReproProvider({ pass: agentPass, denyWords, ...(deadline !== undefined ? { deadline } : {}) }))
   }
   const taken = new Set(providers.map((p) => p.name))
-  const said = base.ok && head.ok && base.config.app?.start !== head.config.app?.start ? providers.map(sayStartWaits) : providers
+  // `routes` starts each side in its own way then, and says so itself (ADR-348).
+  const said = base.ok && head.ok && base.config.app?.start !== head.config.app?.start ? providers.map((p) => (p.name === 'routes' ? p : sayStartWaits(p))) : providers
   // A broken neat.json on either side is said on every check of every run (ADR-333 decision 5), and blocks nothing.
   // Where the settings came from, when neat.json and an old file are both there (ADR-333 decision 6).
   const baseValid = (await neatJsonState(baseDir)).state === 'ok'

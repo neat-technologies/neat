@@ -144,7 +144,13 @@ describe('routes: no app to run', () => {
     expect(result).toMatchObject({ status: 'pass', coverage: { empty: 'nothing-to-check' } })
     expect(evidence).toMatchObject({ outcome: 'no-routes', noApp: true })
     expect(started).toEqual([])
-    expect((await run({ routes: [] }, { routes: [['POST', '/a']] })).evidence.noApp).toBeUndefined()
+  })
+
+  it.each<[string, Routes]>([['only write routes', [['POST', '/a']]], ['only pages', [['PAGE', '/a']]]])('still starts an app with %s, and fails when the change stops it from starting', async (_name, routes) => {
+    const up = await run({ routes }, { routes })
+    expect(up.result).toMatchObject({ status: 'pass', evidence: { outcome: 'stays-up' } })
+    expect(up.evidence.noApp).toBeUndefined()
+    expect((await run({ routes }, { routes, broken: ['node server.js'] })).result).toMatchObject({ status: 'fail', evidence: { outcome: 'start-broken' } })
   })
 })
 
