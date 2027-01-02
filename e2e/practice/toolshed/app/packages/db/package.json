@@ -1,0 +1,10 @@
+{
+  "name": "@toolshed/db",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": { "test": "node --import tsx --test test/*.test.ts" },
+  "dependencies": { "pg": "8.23.1" },
+  "devDependencies": { "@types/node": "20.19.43", "@types/pg": "8.23.1", "tsx": "4.23.18" }
+}

@@ -59,7 +59,7 @@ describe('GET /instrumentation (ObservedOverlay probe)', () => {
     expect(typeof body.diagnosis.detail).toBe('string')
   })
 
-  it('reports engaged:false with a `neat extend` diagnosis naming an uninstrumented library', async () => {
+  it('reports engaged:false with a neat_apply_extension diagnosis naming an uninstrumented library', async () => {
     await writeHook()
     // hono resolves to a `gap` registry entry — listUninstrumented keeps it.
     await writePkg({ hono: '^4.0.0' })
@@ -68,7 +68,7 @@ describe('GET /instrumentation (ObservedOverlay probe)', () => {
     expect(res.statusCode).toBe(200)
     const body = res.json()
     expect(body.engaged).toBe(false)
-    expect(body.diagnosis.fixCommand).toBe('neat extend')
+    expect(body.diagnosis.fixCommand).toBe('neat_apply_extension')
     expect(body.diagnosis.reason).toContain('hono')
     expect(body.diagnosis.detail).toContain('hono')
   })
