@@ -101,6 +101,31 @@ echo
 echo "── build / test / lint ──"
 npx turbo build test lint
 
+# ── Practice gate (ADR-346) ─────────────────────────────────────────────
+# What was just built has to pass a good change to a practice app and catch a broken one, as in
+# publish.yml. Only the release's own tag, on this commit, can send a security release out first.
+practice_gate() {
+  local packed
+  packed=$(mktemp -d)
+  npm pack --silent --pack-destination "$packed" "${PACKAGES[@]/#/--workspace=}" > /dev/null
+  node e2e/practice/run.mjs --packages "$packed"
+}
+
+echo
+echo "── practice gate ──"
+GATE_AFTER="false"
+if [ "$DRY_RUN" = "true" ]; then
+  echo "  not run on a dry run"
+else
+  TAG_REF="refs/tags/v${VERSIONS[0]}"
+  if [ "$(git ls-remote origin "${TAG_REF}^{}" | cut -f1)" = "$(git rev-parse HEAD)" ]; then
+    ANSWER=$(mktemp)
+    GITHUB_REF="$TAG_REF" GITHUB_OUTPUT="$ANSWER" node scripts/practice-gate-skip.mjs
+    if grep -qx 'skip=true' "$ANSWER"; then GATE_AFTER="true"; fi
+  fi
+  if [ "$GATE_AFTER" = "false" ]; then practice_gate; fi
+fi
+
 # ── Publish ─────────────────────────────────────────────────────────────
 echo
 echo "── publish ──"
@@ -144,4 +169,10 @@ else
   for p in "${PUBLISHED[@]}"; do echo "    - $p"; done
   echo "  skipped:   ${#SKIPPED[@]}"
   for p in "${SKIPPED[@]}"; do echo "    - $p"; done
+fi
+
+if [ "$GATE_AFTER" = "true" ]; then
+  echo
+  echo "── practice gate, after a security release ──"
+  practice_gate
 fi

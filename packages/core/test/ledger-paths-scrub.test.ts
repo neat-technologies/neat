@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -10,7 +10,7 @@ import {
   writeExtractionErrors,
   writeRejectedExtracted,
 } from '../src/extract/errors.js'
-import { applyExtension } from '../src/extend/index.js'
+import { applyExtension, ExtensionInstallError } from '../src/extend/index.js'
 import { scrubLedgerAtRest } from '../src/ledger-scrub.js'
 
 // The ledgers besides incidents whose rows can carry text from outside NEAT
@@ -118,18 +118,22 @@ describe('extend log (extend-log.ndjson)', () => {
       `npm error 401 Unauthorized - GET https://ci:${REG_PASS}@registry.example.com/@prisma%2finstrumentation`,
       `npm error //registry.npmjs.org/:_authToken=${NPM_AUTH}`,
     ].join('\n')
+    await fs.mkdir(path.join(dir, 'node_modules'))
     process.env.NEAT_EXTEND_LOG = logPath
     try {
-      await applyExtension(
-        { project: 'p', scanPath: dir },
-        {
-          library: '@prisma/client',
-          instrumentation_package: '@prisma/instrumentation',
-          version: '^6.0.0',
-          registration_snippet: "instrumentations.push(new (require('@prisma/instrumentation').PrismaInstrumentation)())",
-        },
-        { runInstall: async (cmd) => ({ pm: cmd.pm as 'npm', cwd: cmd.cwd, args: cmd.args, exitCode: 1 as const, stderr }) },
-      )
+      // A failed install throws once the files are back, and is logged first.
+      await expect(
+        applyExtension(
+          { project: 'p', scanPath: dir },
+          {
+            library: '@prisma/client',
+            instrumentation_package: '@prisma/instrumentation',
+            version: '6.19.3',
+            registration_snippet: "instrumentations.push(new (require('@prisma/instrumentation').PrismaInstrumentation)())",
+          },
+          { runInstall: async (cmd) => ({ pm: cmd.pm as 'npm', cwd: cmd.cwd, args: cmd.args, exitCode: 1 as const, stderr }) },
+        ),
+      ).rejects.toBeInstanceOf(ExtensionInstallError)
     } finally {
       delete process.env.NEAT_EXTEND_LOG
     }
@@ -137,8 +141,36 @@ describe('extend log (extend-log.ndjson)', () => {
     expect(text).not.toContain(NPM_AUTH)
     expect(text).not.toContain(REG_PASS)
     const row = JSON.parse(text)
+    expect(row.outcome).toBe('install-failed')
     expect(row.installOutput).toContain('npm error 401 Unauthorized')
     expect(row.installOutput).toContain('_authToken=[REDACTED]')
+  })
+
+  it('a log that cannot be written changes nothing: the files come back and the install error is the one thrown', async () => {
+    const dir = await tmp()
+    const pkg = JSON.stringify({ name: 'a', version: '1.0.0', dependencies: { '@prisma/client': '^6.1.0' } })
+    const hook = ['const instrumentations = []', '__INSTRUMENTATION_BLOCK__'].join('\n')
+    await fs.writeFile(path.join(dir, 'package.json'), pkg)
+    await fs.writeFile(path.join(dir, 'otel-init.js'), hook)
+    await fs.mkdir(path.join(dir, 'node_modules'))
+    // A path under a regular file can never be created.
+    process.env.NEAT_EXTEND_LOG = path.join(dir, 'package.json', 'extend-log.ndjson')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await expect(
+        applyExtension(
+          { project: 'p', scanPath: dir },
+          { library: '@prisma/client', instrumentation_package: '@prisma/instrumentation', version: '6.19.3', registration_snippet: 'new PrismaInstrumentation()' },
+          { runInstall: async (cmd) => ({ pm: cmd.pm as 'npm', cwd: cmd.cwd, args: cmd.args, exitCode: 1 as const, stderr: 'npm error code E404' }) },
+        ),
+      ).rejects.toThrow(/installing @prisma\/instrumentation@6\.19\.3 with npm failed/)
+      expect(await fs.readFile(path.join(dir, 'package.json'), 'utf8')).toBe(pkg)
+      expect(await fs.readFile(path.join(dir, 'otel-init.js'), 'utf8')).toBe(hook)
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('extend log could not be written'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+      delete process.env.NEAT_EXTEND_LOG
+    }
   })
 })
 

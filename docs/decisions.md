@@ -184,7 +184,7 @@ On main, no refresh job exists in `.github/workflows/` or `scripts/`; the packag
 
 ## ADR-081 — `/neat extend` agent skill for long-tail instrumentation
 
-**Status:** Accepted. Lands in v0.5.0. The standalone CLI fallback and the `NEAT_LLM_API_KEY` path are superseded by ADR-086.
+**Status:** Accepted. Amended 2026-12-30: the operative tools apply only what the instrumentation registry lists (package, version and registration from the registry), install that one package with install scripts off, and refuse a registry miss; a miss is no longer applied through NEAT's tools (`extend-skill.md`). Lands in v0.5.0. The standalone CLI fallback and the `NEAT_LLM_API_KEY` path are superseded by ADR-086.
 **Contract:** `docs/contracts/extend-skill.md`.
 
 ### Context
@@ -335,7 +335,7 @@ NEAT's engineering attention concentrates on the OTel substrate. Specifically:
 
 ## ADR-086 — Agent-driven extension: NEAT exposes surgical tools, the agent reasons
 
-**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. §1 (NEAT holds no LLM key) is superseded by ADR-332. The dashboard named in §5 was removed with the local web UI (ADR-289).
+**Status:** Accepted. Amended 2026-12-30: the operative tools apply only what the instrumentation registry lists (package, version and registration from the registry), install that one package with install scripts off, and refuse a registry miss; a miss is no longer applied through NEAT's tools (`extend-skill.md`). Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. §1 (NEAT holds no LLM key) is superseded by ADR-332. The dashboard named in §5 was removed with the local web UI (ADR-289).
 **Contracts:** `docs/contracts/extend-skill.md`, `docs/contracts/llm-policy.md`, `docs/contracts/package-split.md`.
 
 ### Context
@@ -8543,6 +8543,43 @@ Measured on Next 16.5.3 (Turbopack, App Router, strict TypeScript), `next build`
 - Middleware and edge routes stay untraced; the Node SDK doesn't run in the edge runtime.
 - Vercel is not claimed until measured on a real deployment, since a function can freeze before the batch exporter flushes.
 - `next.config` joins the files the installer may edit.
+
+## ADR-346: No release unless NEAT judges a practice app right
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-30: no release unless it passes a good change and catches a deliberately broken one, on practice apps from 2 January 2027, as an automatic gate and not a manual step; security fixes may go first, with the checks right after. Refs #2662.
+
+### Contracts
+
+`publish-system.md`, "Practice gate".
+
+### Context
+
+Nothing checked NEAT's judgement before npm had the packages. `docker-tests.yml` runs the sandbox's tests from source and holds no release, `e2e/release` installs the packed build and never runs the sandbox, and `publish.yml`'s smoke test runs after the publish. An npm version can't be replaced.
+
+Measured on GitHub's runners, with NEAT packed from the branch and the practice app `toolshed` (Next.js and Postgres in a pnpm monorepo):
+
+- The good change answers 201 and writes its row. The broken one, which writes a column the table doesn't have, type checks, builds, passes the app's tests, and answers 500 with no row. Both were settled by running the app and asking Postgres, without NEAT.
+- NEAT passed the good change and failed the broken one on the right case, twice ([run 53200224276](https://github.com/NEAT-Technologies/neat/actions/runs/53200224276), [run 53202700577](https://github.com/NEAT-Technologies/neat/actions/runs/53202700577)). The second took 7m14s from its first job to its last.
+- With the app's `cases` taken out of `neat.json`, NEAT passed the broken change ([run 53201934786](https://github.com/NEAT-Technologies/neat/actions/runs/53201934786)). Only `cases` gets a database.
+- In that same run, a copy of the publish jobs with an echo where they publish: after a red gate the publish job was skipped, and with the gate skipped for security the publish, image and Release jobs all ran. `publish.yml` itself has not run with this wiring.
+
+### Decision
+
+1. **`publish.yml` runs the gate on the commit it is releasing,** and its `publish` job needs it. It looks up no earlier run.
+2. **Only PASS lets a release out.** NEAT being wrong is FAIL. No verdict, or a required check that is `unknown`, is NOT PROVEN. The broken change has to be caught by the right check, for the right reason, with nothing else failing.
+3. **What a change does is settled without NEAT,** on every run.
+4. **A security release goes first only by one fixed line in its annotated tag,** `Skip-practice-gate: security release`. A tag is public at once, so there is no room for a reason. The gate runs right after.
+5. **`scripts/publish.sh` holds to the same gate.** `@nightly` doesn't yet.
+6. **The gate doesn't require NEAT to catch the break in a repository with no cases until NEAT can.** The README says so. Once it can, the gate asks for that too.
+
+### Consequences
+
+- A release waits for the gate, and a registry or runner failure during it holds the release until it's run again.
+- A green gate says NEAT judged this app right, with its cases declared. It doesn't say so for every app.
+- The sandbox installs a fixed `@neat.is/otel-node` from npm, so the candidate's own copy isn't tested inside the app here.
+- A second app, a Node API with a queue and an Expo web client, covers a break that raises no error.
 
 ## ADR-347: The app that routes and ui start gets the seeded database, and a pass says first what nothing tested
 

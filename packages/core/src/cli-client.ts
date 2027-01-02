@@ -31,6 +31,7 @@ import type {
 import { Provenance } from '@neat.is/types'
 import { gzipSync } from 'node:zlib'
 import * as style from './style.js'
+import { localTokenFor } from './local-token.js'
 import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase, incidentDetailLines, specDivergencePhrase } from './incidents-render.js'
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -84,9 +85,11 @@ export function createHttpClient(
 ): HttpClient {
   const root = baseUrl.replace(/\/$/, '')
   // `x-neat-client` names this caller to the daemon's debug recorder (#878).
+  // With no operator token, a loopback daemon gets the local token (local-token.ts).
+  const bearer = bearerToken && bearerToken.length > 0 ? bearerToken : localTokenFor(root)
   const authHeader: Record<string, string> = {
     'x-neat-client': 'cli',
-    ...(bearerToken && bearerToken.length > 0 ? { authorization: `Bearer ${bearerToken}` } : {}),
+    ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
   }
   return {
     async get<T>(path: string): Promise<T> {
@@ -1036,11 +1039,12 @@ async function postSnapshotBody(
 ): Promise<PushSnapshotResult> {
   const root = input.baseUrl.replace(/\/$/, '')
   const path = `/projects/${encodeURIComponent(input.project)}/snapshot`
+  const snapshotBearer = input.token && input.token.length > 0 ? input.token : localTokenFor(root)
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'x-neat-client': 'cli',
     ...(gzipped ? { 'content-encoding': 'gzip' } : {}),
-    ...(input.token && input.token.length > 0 ? { authorization: `Bearer ${input.token}` } : {}),
+    ...(snapshotBearer ? { authorization: `Bearer ${snapshotBearer}` } : {}),
   }
   let res: Response
   try {
