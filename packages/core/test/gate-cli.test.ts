@@ -523,6 +523,8 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
   })
 
   it('adds the openapi check after routes with --sandbox when a head openapi rule covers violated, required for a block rule', async () => {
+    // Base has the same policies: a project's first ones aren't required (#2715).
+    const both = (extra: string[], side: string) => ['--base', side, ...checkout(extra, side).slice(2)]
     const policy = (onViolation: string, checks?: string[]) =>
       headWith([{ id: 'spec', name: 'spec', severity: 'info', onViolation, rule: { type: 'openapi', spec: 'openapi.yaml', ...(checks ? { checks } : {}) } }])
     const seen: Array<Array<{ name: string; required: boolean }>> = []
@@ -530,10 +532,10 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
       seen.push((input.providers ?? []).map((p) => ({ name: p.name, required: p.required })))
       return verdict()
     }
-    await runGateCommand(checkout(['--sandbox'], await policy('block')), { ...quiet, gate })
-    await runGateCommand(checkout(['--sandbox'], await policy('log', ['violated'])), { ...quiet, gate })
-    await runGateCommand(checkout(['--sandbox'], await policy('block', ['unimplemented', 'undeclared'])), { ...quiet, gate })
-    await runGateCommand(checkout([], await policy('block')), { ...quiet, gate })
+    await runGateCommand(both(['--sandbox'], await policy('block')), { ...quiet, gate })
+    await runGateCommand(both(['--sandbox'], await policy('log', ['violated'])), { ...quiet, gate })
+    await runGateCommand(both(['--sandbox'], await policy('block', ['unimplemented', 'undeclared'])), { ...quiet, gate })
+    await runGateCommand(both([], await policy('block')), { ...quiet, gate })
     const openapi = seen.map((list) => list.find((p) => p.name === 'openapi'))
     expect(openapi).toEqual([{ name: 'openapi', required: true }, { name: 'openapi', required: false }, undefined, undefined])
     const names = seen[0]!.map((p) => p.name)

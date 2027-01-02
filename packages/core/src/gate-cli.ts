@@ -16,7 +16,8 @@ import { SAFE_METHODS, sandboxRoutesProvider } from './sandbox/routes-provider.j
 import { openApiCheckRules, sandboxOpenApiProvider } from './sandbox/openapi-provider.js'
 import { loadPolicyFile } from './policy.js'
 import { brokenNeatJson } from './policy-text.js'
-import { gateSuiteFromBase, readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs, suiteFromUnnamedBase, withholdUnnamedSkips, withSuiteChecks } from './sandbox/recon-suite.js'
+import { gateSuiteFromBase } from './sandbox/suite-from.js'
+import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs, suiteFromUnnamedBase, withholdUnnamedSkips, withSuiteChecks } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
@@ -30,6 +31,7 @@ import { sandboxUiReplayProvider } from './sandbox/ui-replay-run.js'
 import { stopSandbox } from './sandbox/cleanup.js'
 import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
 import { readSubject } from './recon-subject.js'
+import { FIRST_POLICIES_NOTE, heldPolicies, isFirst, readBasePolicies } from './formal/policy-sides.js'
 import { CONDITIONS_FILE, formalGateProviders, gitRootOf, type HeadConditions } from './formal/gate-providers.js'
 import { CopyTooLargeError, holdsCommit, materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
@@ -80,7 +82,7 @@ const USAGE = [
   '  --proof <file>      Lean proofs for stated conditions, keyed by index. Tried only',
   '                      where NEAT\'s own proof fails. Needs --conditions',
   '',
-  '  When the head has a policy.json, the gate also proves the change adds no policy',
+  '  When base or head has policies, the gate also proves the change adds no policy',
   '  violation. Proofs need Lean, which NEAT installs under NEAT_HOME on first use.',
   '  --json              print the gate run as one JSON object',
   '',
@@ -157,8 +159,8 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * tests condition. The methods the route calls may use come from the base checkout's QA file,
  * so a change cannot opt itself into more. The steps check is only there when steps were
  * declared, in either checkout's QA file or by the caller. The replay check is only there when
- * a checkout has recorded traffic. The openapi check is only there when the head's policy.json
- * has an `openapi` rule covering `violated`.
+ * a checkout has recorded traffic. The openapi check is only there when a policy the
+ * change is held to (formal/policy-sides.ts) has an `openapi` rule covering `violated`.
  */
 export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, deadline?: number): Promise<GateConditionProvider[]> {
   // What the environment says about this run is read here, before the first await.
@@ -178,13 +180,16 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   const headSuite = await readReconSuite(headDir)
   const denyWords = suiteDenyWords(baseSuite)
   providers.push(...guarded([sandboxRoutesProvider({ methods, denyWords, deadline: gateDeadlineFromEnv() })]))
-  // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs head's rules opt
-  // in. A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
+  // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs the rules this change is held to
+  // opt in: head's, and base's that it drops or changes (formal-proofs.md section 1). A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
   // Nor does one that leads outside the repository, or sits beside a broken neat.json: neither is read there.
   const policyFile = path.join(headDir, 'policy.json')
-  const headPolicies = (await leavesRepository(headDir, policyFile)) || (await brokenNeatJson(headDir)) !== undefined ? [] : await loadPolicyFile(policyFile).catch(() => [])
-  if (openApiCheckRules(headPolicies).length > 0) {
-    providers.push(...guarded([sandboxOpenApiProvider({ policies: headPolicies, methods, denyWords })]))
+  const headPolicies = (await leavesRepository(headDir, policyFile)) || (await brokenNeatJson(headDir)) !== undefined ? undefined : await loadPolicyFile(policyFile).catch(() => undefined)
+  const basePolicies = await readBasePolicies(baseDir)
+  const openApiPolicies = headPolicies === undefined ? [] : heldPolicies(basePolicies.ok ? basePolicies.policies : [], headPolicies).policies
+  if (openApiCheckRules(openApiPolicies).length > 0) {
+    const check = sandboxOpenApiProvider({ policies: openApiPolicies, methods, denyWords })
+    providers.push(...guarded([isFirst(basePolicies) ? { ...sayAlways(check, FIRST_POLICIES_NOTE), required: false } : check]))
   }
   // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
   // selection, so every accepted flow runs (recon-flows.md section 5).

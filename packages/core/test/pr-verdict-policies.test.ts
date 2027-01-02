@@ -78,7 +78,7 @@ describe('the hosted verdict holds policies (#2188)', () => {
 
   it('adds a required proven-policies that is unknown with prover-unavailable when Lean cannot run', async () => {
     const run = createPrVerdictRunner({
-      cloneCommit: clones(APP_ONLY, { ...WITH_DB, 'policy.json': OWNED_ROUTES }),
+      cloneCommit: clones({ ...APP_ONLY, 'policy.json': OWNED_ROUTES }, { ...WITH_DB, 'policy.json': OWNED_ROUTES }),
       prove: noLean,
     })
     const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
@@ -90,13 +90,27 @@ describe('the hosted verdict holds policies (#2188)', () => {
     expect(out.gate.passed).toBe(false)
   })
 
-  it('reads the policy.json from the head, not the base', async () => {
+  it("holds the change to base's policies when the head deletes policy.json (#2715)", async () => {
     const run = createPrVerdictRunner({
       cloneCommit: clones({ ...APP_ONLY, 'policy.json': OWNED_ROUTES }, WITH_DB),
       prove: noLean,
     })
     const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
-    expect(out.gate.conditions.map((c) => c.name)).toEqual(BUILTINS)
+    expect(out.gate.conditions.map((c) => c.name)).toEqual([...BUILTINS, 'proven-policies'])
+    expect(out.gate.conditions.find((c) => c.name === 'proven-policies')!.detail).toContain('this change removes the policy route-owned')
+    expect(out.gate.passed).toBe(false)
+  })
+
+  it("doesn't let a project's first policies decide the verdict (#2715)", async () => {
+    const run = createPrVerdictRunner({
+      cloneCommit: clones(APP_ONLY, { ...WITH_DB, 'policy.json': OWNED_ROUTES }),
+      prove: noLean,
+    })
+    const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
+    const proof = out.gate.conditions.find((c) => c.name === 'proven-policies')!
+    expect(proof.status).toBe('unknown')
+    expect(out.gate.advisory).toContain('proven-policies')
+    expect(proof.detail).toContain("the project's first policies")
   })
 
   it('holds the head’s stated conditions, read at the clone’s root and never above it', async () => {

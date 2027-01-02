@@ -45,7 +45,7 @@ export interface GateConditionProvider {
   // adds nothing. Names and counts only.
   note?(ctx: GateContext): string | null | Promise<string | null>
   // Set only by a provider whose own contract gives its condition a weight that depends on the
-  // run (today only Recon's `visual`, recon-ui.md section 5): its run result's `required`, when
+  // run (Recon's `visual`, recon-ui.md section 5, and `proven-policies`, formal-proofs.md section 1): its run result's `required`, when
   // present, replaces `required` for that run, and the detail says so. Any other provider's
   // run-result `required` is ignored, and a throw keeps `required` (no-regression-gate.md section 5).
   runWeighted?: boolean

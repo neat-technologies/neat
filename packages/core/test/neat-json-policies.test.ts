@@ -97,7 +97,8 @@ describe('policies from neat.json', () => {
     const { evaluated } = await evaluateGateProviders(providers, { baseDir: baseDir ?? headDir, headDir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
     return evaluated.map((e) => ({ name: e.condition.name, status: e.condition.status, reason: e.condition.reason, required: e.required, detail: e.condition.detail }))
   }
-  const notAPass = { name: 'proven-policies', status: 'unknown', reason: 'no-runtime-plan', detail: expect.stringMatching(/neat\.json can't be read .*No policy was checked, so this is not a pass/) }
+  // No reason: a host prints a reason's own sentence in place of this detail.
+  const notAPass = { name: 'proven-policies', status: 'unknown', reason: undefined, detail: expect.stringMatching(/neat\.json can't be read .*No policy was checked, so this is not a pass/) }
 
   it.each([
     ['invalid JSON', '{ not json', 'is not valid JSON'],
@@ -162,7 +163,7 @@ describe('policies from neat.json', () => {
     }
     // Inside a policy, an unknown key is still an error.
     const inside = await repo({ 'neat.json': JSON.stringify({ policies: [{ ...policy('own'), sevrity: 'error' }] }) })
-    expect(await gateChecks(inside, inside)).toMatchObject([{ status: 'unknown', reason: 'no-runtime-plan' }])
+    expect(await gateChecks(inside, inside)).toMatchObject([{ status: 'unknown' }])
   })
 
   it('takes a newer setting, or a key repeated below the top level, for neither policies nor a broken file', async () => {
@@ -239,7 +240,7 @@ describe('policies from neat.json', () => {
     await expect(loadPolicyFile(policyPath)).rejects.toThrow(/can't be read/)
     expect(await readPolicySources(policyPath)).toMatchObject({ ok: false, error: 'the policies could not be read' })
     const proof = await policyProofProvider().run({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
-    expect(proof).toMatchObject({ name: 'proven-policies', status: 'unknown', reason: 'no-runtime-plan' })
+    expect(proof).toMatchObject({ name: 'proven-policies', status: 'unknown' })
   })
 
   it('keeps the last policies a running loop read when neat.json breaks with nothing to fall back to', async () => {
