@@ -9,7 +9,7 @@ import {
 } from '@neat.is/types'
 import { canonicalEngine, databaseNameFromNamespace } from '../compat.js'
 import { databaseIdentity, localDatabaseIdentity } from '../identity/database.js'
-import { nodeScope, type NeatGraph } from '../graph.js'
+import { edgesInScope, nodeScope, type NeatGraph } from '../graph.js'
 import type { SpanIngest } from './context.js'
 import type { ParsedSpan } from '../otel.js'
 import { collapseNestedDbSpan, type DbCallGroup } from './db-span-pair.js'
@@ -93,7 +93,7 @@ export function transportTarget(
   if (!transport || !host) return undefined
   const found = new Set<string>()
   for (const src of nodeScope(graph, serviceNodeId)) {
-    for (const edgeId of graph.outboundEdges(src)) {
+    for (const edgeId of edgesInScope(graph, serviceNodeId, src, 'out')) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.provenance !== Provenance.OBSERVED || !graph.hasNode(e.target)) continue
       const t = graph.getNodeAttributes(e.target) as DatabaseNode
@@ -215,7 +215,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
       targetId,
       ts,
       isError,
-      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: s.sourceId },
     ))
 
     // ADR-148 — a mongodb span also names the collection it operated on, one
@@ -237,7 +237,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
         collectionId,
         ts,
         isError,
-        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: s.sourceId },
       ))
     }
     // A SQL span's table (ADR-152), recovered from `db.statement` because the
@@ -255,7 +255,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
         tableId,
         ts,
         isError,
-        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: s.sourceId },
       ))
       // ADR-157 — the same `db.statement` that named the table also names the
       // columns it touched. Merge them onto the table node as OBSERVED column
@@ -287,7 +287,7 @@ function fillPairedDbCall(s: SpanIngest, group: DbCallGroup): void {
       evidence: callSiteEvidence,
       durationMs,
       errorDetail,
-      env: s.env,
+      env: s.env, service: s.sourceId,
     })
     if (r) group.edges.push(r.edge.id)
   }
@@ -347,7 +347,7 @@ export function ingestPrismaQuerySpan(s: SpanIngest): void {
     warnPrismaUnmatched(span.service, found.missing, found.count)
     return
   }
-  const opts = { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env }
+  const opts = { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: s.sourceId }
   upsertObservedEdge(ctx.graph, EdgeType.CONNECTS_TO, observedSource(), found.id, ts, isError, opts)
   if (span.dbTable) {
     const tableId = ensureInfraNode(ctx.graph, 'sql-table', span.dbTable, 'self')

@@ -124,6 +124,11 @@ function bucketSourceFor(graph: NeatGraph, edge: GraphEdge): string {
   return serviceId(parsed.service)
 }
 
+function outspeaks(a: GraphEdge, b: GraphEdge): boolean {
+  const live = (e: GraphEdge): number => (e.provenance === Provenance.OBSERVED ? 1 : 0)
+  return live(a) - live(b) > 0 || (live(a) === live(b) && (a.signal?.errorCount ?? 0) > (b.signal?.errorCount ?? 0))
+}
+
 function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
   const buckets = new Map<string, EdgeBucket>()
   graph.forEachEdge((id, attrs) => {
@@ -141,7 +146,9 @@ function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
         cur.extracted = e
         break
       case Provenance.OBSERVED:
-        cur.observed = e
+        // One edge per service for a file several run (#2647): a live one speaks for the
+        // hop over a stale one, then the one with the most errors.
+        if (!cur.observed || (e.ranBy === undefined && cur.observed.ranBy === undefined) || outspeaks(e, cur.observed)) cur.observed = e
         break
       case Provenance.INFERRED:
         cur.inferred = e

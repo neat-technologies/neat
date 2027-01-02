@@ -601,7 +601,7 @@ function rebuildEdge(
   // matched typed node; an INFERRED edge stays INFERRED; etc.
   const newId =
     edge.provenance === Provenance.OBSERVED
-      ? observedEdgeId(newSource, newTarget, edge.type, edge.env)
+      ? observedEdgeId(newSource, newTarget, edge.type, edge.env, edge.ranBy)
       : edge.provenance === Provenance.INFERRED
         ? inferredEdgeId(newSource, newTarget, edge.type, edge.env)
         : extractedEdgeId(newSource, newTarget, edge.type)

@@ -161,7 +161,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
       datastoreId,
       ts,
       isError,
-      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: sourceId },
     )
     resolvedViaAddress = true
   }
@@ -194,7 +194,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
       grpcMethodNodeId,
       ts,
       isError,
-      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: sourceId },
     )
     resolvedViaAddress = true
   }
@@ -215,7 +215,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
           targetId,
           ts,
           isError,
-          { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, ...(calleeName ? { pairCounted: true } : {}) },
+          { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: sourceId, ...(calleeName ? { pairCounted: true } : {}) },
         )?.edge.id
       // A ServiceNode callee is one side of a pair, counted once whichever side or resent span comes.
       if (calleeName && span.traceId && span.spanId) countOnce(ctx.graph, pairKey(span.traceId, span.spanId, calleeName), nowMs, { ts, isError, errorDetail }, mint)
@@ -231,7 +231,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
           routeId,
           ts,
           isError,
-          { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+          { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: sourceId },
         )
       }
       resolvedViaAddress = true
@@ -246,7 +246,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
         frontierNodeId,
         ts,
         isError,
-        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
+        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env, service: sourceId },
       )
       resolvedViaAddress = true
     }
@@ -319,6 +319,7 @@ function mintFromParent(
       ...(child.durationMs !== undefined ? { durationMs: child.durationMs } : {}),
       ...(errorDetail ? { errorDetail } : {}),
       ...(child.env !== undefined ? { env: child.env } : {}),
+      service: parentId,
       pairCounted: true,
     })?.edge.id
   })

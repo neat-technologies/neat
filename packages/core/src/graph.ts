@@ -1,6 +1,6 @@
 import GraphDefault from 'graphology'
 import type { MultiDirectedGraph as MDGType } from 'graphology'
-import { EdgeType, NodeType, type GraphEdge, type GraphNode } from '@neat.is/types'
+import { EdgeType, NodeType, Provenance, observedEdgeId, type FileNode, type GraphEdge, type GraphNode } from '@neat.is/types'
 
 // graphology ships as a CJS bundle that does `module.exports = Graph` with
 // the other constructors attached as properties (`Graph.MultiDirectedGraph =
@@ -58,6 +58,7 @@ export function resetGraph(project?: string): void {
 // belong to "what this thing does at runtime" (the scope getObservedDependencies
 // walks). Not an ownership answer: an owner lookup skips `ran`. A service's runtime signal lands on its files (file-awareness.md §4).
 // One walk for ingest and the queries: a service and what it does at runtime.
+// What a service did through each node comes from `edgesInScope` below.
 export function nodeScope(graph: NeatGraph, nodeId: string): string[] {
   const scope = [nodeId]
   if (!graph.hasNode(nodeId)) return scope
@@ -70,4 +71,50 @@ export function nodeScope(graph: NeatGraph, nodeId: string): string[] {
     }
   }
   return scope
+}
+
+/** The file a code node is or sits in (a symbol's file), or undefined for anything else. */
+function fileOf(graph: NeatGraph, nodeId: string): string | undefined {
+  const type = graph.getNodeAttribute(nodeId, 'type')
+  if (type === NodeType.FileNode) return nodeId
+  if (type !== NodeType.SymbolNode) return undefined
+  return graph.findInNeighbor(nodeId, (_id, a) => a.type === NodeType.FileNode)
+}
+
+/** Whether a service other than its owner ran this code (#2647). */
+export function isSharedCode(graph: NeatGraph, nodeId: string): boolean {
+  const file = fileOf(graph, nodeId)
+  return file !== undefined && ((graph.getNodeAttributes(file) as FileNode).runtimeServices?.length ?? 0) > 0
+}
+
+/** Whether `serviceNodeId` ran this code without owning it: its `ran` link to the file says so. */
+export function ranWithoutOwning(graph: NeatGraph, serviceNodeId: string, nodeId: string): boolean {
+  if (!graph.hasNode(nodeId)) return false
+  const file = fileOf(graph, nodeId)
+  if (file === undefined) return false
+  const link = observedEdgeId(serviceNodeId, file, EdgeType.CONTAINS)
+  return graph.hasEdge(link) && graph.getEdgeAttributes(link).ran === true
+}
+
+/**
+ * Whether an edge out of a file or symbol is part of what this service does
+ * (file-awareness.md §4). What the code declares is, for every service that runs
+ * it. A runtime edge is only for the service whose run made it.
+ */
+export function isRunOf(graph: NeatGraph, serviceNodeId: string, e: GraphEdge): boolean {
+  if (e.ranBy !== undefined) return e.ranBy === serviceNodeId
+  if (e.type === EdgeType.CONTAINS || (e.provenance !== Provenance.OBSERVED && e.provenance !== Provenance.STALE)) return true
+  return !ranWithoutOwning(graph, serviceNodeId, e.source)
+}
+
+/**
+ * The edges of `member`, a node in `nodeScope(graph, nodeId)` or a symbol below
+ * one, that belong to `nodeId`. Out of a file several services run, a service
+ * keeps its own runs. Into a file it only ran, nothing is its own.
+ */
+export function edgesInScope(graph: NeatGraph, nodeId: string, member: string, direction: 'in' | 'out'): string[] {
+  const ids = direction === 'in' ? graph.inboundEdges(member) : graph.outboundEdges(member)
+  if (member === nodeId || !isSharedCode(graph, member) || graph.getNodeAttribute(nodeId, 'type') !== NodeType.ServiceNode) return ids
+  if (direction === 'in') return ranWithoutOwning(graph, nodeId, member) ? [] : ids
+  return ids.filter((id) => isRunOf(graph, nodeId, graph.getEdgeAttributes(id)))
 }

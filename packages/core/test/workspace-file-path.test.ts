@@ -3,13 +3,14 @@ import path from 'node:path'
 import os from 'node:os'
 import { promises as fs } from 'node:fs'
 import { MultiDirectedGraph } from 'graphology'
-import { EdgeType, NodeType, type FileNode, type GraphEdge, type GraphNode } from '@neat.is/types'
+import { EdgeType, NodeType, observedEdgeId, parseEdgeId, type ErrorEvent, type FileNode, type GraphEdge, type GraphNode } from '@neat.is/types'
 import type { NeatGraph } from '../src/graph.js'
 import type { ParsedSpan } from '../src/otel.js'
 import { ensureFileNode } from '../src/extract/calls/shared.js'
 import { handleSpan, resetParentSpanCache, type IngestContext } from '../src/ingest.js'
 import { serviceCoverage } from '../src/service-coverage.js'
-import { getBlastRadius, getObservedDependencies, getRootCause } from '../src/traverse.js'
+import { expandNode, getBlastRadius, getObservedDependencies, getRootCause, getTransitiveDependencies, incidentMatchesNode, nodeContext, relate } from '../src/traverse.js'
+import { loadGraphFromDisk, saveGraphToDisk } from '../src/persist.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { owningService } from '../src/traffic-source.js'
 import { unlinkedWorkspaceImports } from '../src/pr-verdict.js'
@@ -225,5 +226,133 @@ describe('a span from another workspace package lands on its file (#2647)', () =
     await ingest(g, [dbSpan('/repo/packages/b/src/x.ts')], '/repo')
     // a ran b's file, and b's file imports b's own code; a's files still import nothing of b's.
     expect(unlinkedWorkspaceImports(g, ['file:a:main.mjs'])).toEqual(['b'])
+  })
+})
+
+// Review of #2649: two services running one shared file each show only their own calls and failures.
+describe('two services running the same workspace file (#2647)', () => {
+  const X = 'file:b:src/x.ts'
+  const db = (host: string) => `database:postgresql:${host}`
+
+  /** One run of packages/b/src/x.ts by `service`, calling the database at `host`. */
+  function run(service: string, host: string, n: number, failure?: string): ParsedSpan {
+    const s = { ...dbSpan('/repo/packages/b/src/x.ts', n), service } as ParsedSpan
+    s.attributes = { ...s.attributes, 'server.address': host }
+    if (failure) {
+      s.statusCode = 2
+      s.attributes['error.type'] = failure
+      s.exception = { type: failure, message: `${failure} on ${host}` }
+    }
+    return s
+  }
+
+  async function shared(spans: ParsedSpan[]): Promise<{ g: NeatGraph; incidents: ErrorEvent[] }> {
+    const g = graph()
+    g.addNode('service:d', { id: 'service:d', type: NodeType.ServiceNode, name: 'd', language: 'typescript', repoPath: 'apps/d' } as unknown as GraphNode)
+    ensureFileNode(g, 'd', 'service:d', 'main.mjs')
+    const errorsPath = await ingest(g, spans, '/repo')
+    const raw = await fs.readFile(errorsPath, 'utf8').catch(() => '')
+    return { g, incidents: raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as ErrorEvent) }
+  }
+
+  const targets = (g: NeatGraph, id: string) => getObservedDependencies(g, id).dependencies.map((e) => e.target).sort()
+  const errorsOn = (g: NeatGraph, id: string) =>
+    getObservedDependencies(g, id).dependencies.map((e) => [e.target, e.signal?.errorCount ?? 0, e.signal?.lastError?.exceptionType])
+  const affected = (g: NeatGraph, id: string) => getBlastRadius(g, id).affectedNodes.map((n) => n.nodeId)
+
+  it('keeps different failures on different databases apart', async () => {
+    const { g, incidents } = await shared([run('a', 'one.internal', 1, 'ECONNREFUSED'), run('d', 'two.internal', 2, 'ETIMEDOUT')])
+    expect(errorsOn(g, 'service:a')).toEqual([[db('one.internal'), 1, 'ECONNREFUSED']])
+    expect(errorsOn(g, 'service:d')).toEqual([[db('two.internal'), 1, 'ETIMEDOUT']])
+    for (const [svc, mine, other] of [['service:a', db('one.internal'), db('two.internal')], ['service:d', db('two.internal'), db('one.internal')]] as const) {
+      expect(nodeContext(g, svc)).toMatchObject({ outboundVolume: 1 })
+      expect(expandNode(g, svc, 'down').neighbours.map((n) => n.node)).toEqual([mine])
+      expect(getTransitiveDependencies(g, svc).dependencies.map((d) => d.nodeId)).toEqual([mine])
+      expect(relate(g, svc, mine).related).toBe(true)
+      expect(relate(g, svc, other).related).toBe(false)
+      expect(relate(g, other, svc).related).toBe(false)
+      expect(getRootCause(g, svc, undefined, incidents)!.rootCauseNode).toBe(mine)
+      expect(affected(g, mine)).toContain(svc)
+      expect(affected(g, other)).not.toContain(svc)
+      expect(incidents.filter((ev) => incidentMatchesNode(ev, svc)).map((ev) => `service:${ev.service}`)).toEqual([svc])
+    }
+    // The file itself shows both, and reaches both.
+    expect(targets(g, X)).toEqual([db('one.internal'), db('two.internal')])
+    expect(affected(g, X)).toEqual(expect.arrayContaining(['service:a', 'service:d', 'service:b']))
+    // The package did neither.
+    expect(targets(g, 'service:b')).toEqual([])
+    expect(nodeContext(g, 'service:b')).toMatchObject({ outboundVolume: 0 })
+  })
+
+  it('keeps counts and errors apart on the same database, and blames only the one that failed', async () => {
+    const { g, incidents } = await shared([run('a', 'db.internal', 1, 'ECONNREFUSED'), run('a', 'db.internal', 2, 'ECONNREFUSED'), run('d', 'db.internal', 3)])
+    expect(errorsOn(g, 'service:a')).toEqual([[db('db.internal'), 2, 'ECONNREFUSED']])
+    expect(errorsOn(g, 'service:d')).toEqual([[db('db.internal'), 0, undefined]])
+    expect(nodeContext(g, 'service:a')).toMatchObject({ outboundVolume: 2, observedErroringDownstream: true })
+    expect(nodeContext(g, 'service:d')).toMatchObject({ outboundVolume: 1, observedErroringDownstream: false })
+    expect(getRootCause(g, 'service:a', undefined, incidents)!.rootCauseNode).toBe(db('db.internal'))
+    expect(getRootCause(g, 'service:d', undefined, incidents)).toBeNull()
+    expect(affected(g, db('db.internal'))).toEqual(expect.arrayContaining(['service:a', 'service:d']))
+  })
+
+  it("keeps the package's own run apart from an app's", async () => {
+    const own = { ...run('b', 'own.internal', 1), attributes: { ...run('b', 'own.internal', 1).attributes, 'code.file.path': 'src/x.ts' } } as ParsedSpan
+    const { g } = await shared([own, run('a', 'one.internal', 2, 'ECONNREFUSED')])
+    expect(targets(g, 'service:b')).toEqual([db('own.internal')])
+    expect(targets(g, 'service:a')).toEqual([db('one.internal')])
+    expect(affected(g, db('own.internal'))).not.toContain('service:a')
+    expect(g.edges(X, db('own.internal')).map((id) => (g.getEdgeAttributes(id) as GraphEdge).ranBy)).toEqual([undefined])
+  })
+
+  it('follows a failing call to another service only for the service that made it', async () => {
+    const call = { ...run('a', 'c', 1, 'ECONNRESET'), dbSystem: undefined, dbName: undefined, name: 'GET' } as ParsedSpan
+    call.attributes = { 'server.address': 'c', 'code.file.path': '/repo/packages/b/src/x.ts', 'code.line.number': 3, 'error.type': 'ECONNRESET' }
+    const { g } = await shared([call, run('d', 'two.internal', 2)])
+    expect(targets(g, 'service:a')).toEqual(['service:c'])
+    expect(getRootCause(g, 'service:a')?.rootCauseNode).toBe('service:c')
+    expect(getRootCause(g, 'service:d')).toBeNull()
+    expect(affected(g, 'service:c')).toContain('service:a')
+    expect(affected(g, 'service:c')).not.toContain('service:d')
+  })
+
+  it('shows what the code declares to every service that runs it, and its importers to none of them', async () => {
+    const { g } = await shared([run('a', 'one.internal', 1), run('d', 'two.internal', 2)])
+    ensureFileNode(g, 'c', 'service:c', 'uses.ts')
+    const edge = (id: string, source: string, target: string, type: string, more = {}) =>
+      g.addEdgeWithKey(id, source, target, { id, source, target, type, provenance: 'EXTRACTED', ...more } as unknown as GraphEdge)
+    edge('decl', X, db('one.internal'), EdgeType.CONNECTS_TO)
+    edge('imp', 'file:c:uses.ts', X, EdgeType.IMPORTS)
+    edge('call', 'file:c:uses.ts', X, EdgeType.CALLS, { callCount: 5 })
+    expect(expandNode(g, 'service:d', 'down').neighbours.map((n) => n.node)).toEqual([db('one.internal'), db('two.internal')])
+    expect(affected(g, db('one.internal'))).toContain('service:d')
+    expect(expandNode(g, 'service:a', 'up').neighbours).toEqual([])
+    expect(nodeContext(g, 'service:a').callCount).toBe(0)
+    expect(expandNode(g, 'service:b', 'up').neighbours.map((n) => n.node)).toEqual(['file:c:uses.ts'])
+  })
+
+  it('credits coverage only to a service whose own run was seen in that environment', async () => {
+    const { g } = await shared([run('a', 'db.internal', 1), { ...run('d', 'db.internal', 2), env: 'staging' }])
+    const observed = (env: string) => serviceCoverage(g, env, undefined).services.filter((s) => s.observed).map((s) => s.name)
+    expect(observed('production')).toEqual(['a'])
+    expect(observed('staging')).toEqual(['d'])
+  })
+
+  it('keeps them apart across a save and a load', async () => {
+    const { g } = await shared([run('a', 'db.internal', 1, 'ECONNREFUSED'), run('d', 'db.internal', 2)])
+    const file = path.join(dirs.at(-1)!, 'graph.json')
+    await saveGraphToDisk(g, file)
+    const back: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
+    await loadGraphFromDisk(back, file)
+    expect(errorsOn(back, 'service:a')).toEqual([[db('db.internal'), 1, 'ECONNREFUSED']])
+    expect(errorsOn(back, 'service:d')).toEqual([[db('db.internal'), 0, undefined]])
+  })
+
+  it('names the running service in the edge id, and reads it back', () => {
+    for (const env of [undefined, 'staging']) {
+      const id = observedEdgeId(X, 'service:c', 'CALLS', env, 'service:a')
+      expect(parseEdgeId(id)).toEqual({ type: 'CALLS', provenance: 'OBSERVED', source: X, target: 'service:c', env: env ?? 'unknown', ranBy: 'service:a' })
+    }
+    expect(parseEdgeId('CALLS:OBSERVED~%E0%A4%A:file:b:x->service:c')).toBeNull()
+    expect(parseEdgeId('CALLS:OBSERVED~:file:b:x->service:c')).toBeNull()
   })
 })

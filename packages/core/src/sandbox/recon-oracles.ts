@@ -288,7 +288,7 @@ export function reconObservedBreaks(input: {
   for (const e of edges) {
     // The same owning-service call recon-coverage.md section 2 reads, on the project graph.
     // A source no service owns is matched as itself.
-    const service = owningService(prod, e.source)
+    const service = e.ranBy ?? owningService(prod, e.source)
     const removedTarget = input.baseExtracted.hasNode(e.target) && !input.headExtracted.hasNode(e.target)
     const removedService = input.baseExtracted.hasNode(service) && !input.headExtracted.hasNode(service)
     if (removedTarget || removedService) continue

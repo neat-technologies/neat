@@ -302,7 +302,7 @@ function migrateV10ToV11(payload: PersistedGraph): PersistedGraph {
     const env = sm?.env !== undefined && sm.env !== ENV_UNKNOWN ? sm.env : tm?.env ?? ENV_UNKNOWN
     const parsed = oldId ? parseEdgeId(oldId) : null
     let newId: string | undefined
-    if (parsed && parsed.provenance === 'OBSERVED') newId = observedEdgeId(source, target, parsed.type, env)
+    if (parsed && parsed.provenance === 'OBSERVED') newId = observedEdgeId(source, target, parsed.type, env, parsed.ranBy)
     else if (parsed && parsed.provenance === 'INFERRED') newId = inferredEdgeId(source, target, parsed.type, env)
     else {
       const tail = `${e.source}->${e.target}`

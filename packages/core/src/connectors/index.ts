@@ -424,7 +424,7 @@ export async function runConnectorPoll(
         resolved.targetNodeId,
         signal.lastObservedIso,
         i < errors,
-        { evidence, via, ...(ctx.env ? { env: ctx.env } : {}) },
+        { evidence, via, service: serviceNodeId, ...(ctx.env ? { env: ctx.env } : {}) },
       )
       if (!result) {
         // Target node doesn't exist yet — an extractor gap (supabase.md

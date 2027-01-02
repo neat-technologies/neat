@@ -6,7 +6,7 @@ import {
   type GraphEdge,
   type StubFixture,
 } from '@neat.is/types'
-import { nodeScope, type NeatGraph } from '../graph.js'
+import { edgesInScope, nodeScope, type NeatGraph } from '../graph.js'
 import { edgeEnv, resolveEnvironment } from '../runtime-env.js'
 import { templateLiteralCount, templateMatchesPath, templatesOverlap } from '../ingest/route.js'
 import { STUBS_PATH } from './stubs.js'
@@ -67,7 +67,7 @@ export function planStub(graph: NeatGraph, input: StubPlanInput): StubPlanResult
   for (const service of input.services) {
     for (const node of nodeScope(graph, service)) {
       if (!graph.hasNode(node)) continue
-      for (const id of graph.outboundEdges(node)) {
+      for (const id of edgesInScope(graph, service, node, 'out')) {
         const e = graph.getEdgeAttributes(id) as GraphEdge
         const frontier = parseFrontierId(e.target)
         if (frontier === null || e.provenance !== Provenance.OBSERVED) continue
