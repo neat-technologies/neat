@@ -67,6 +67,31 @@ describe('the names in a statement', () => {
     expect(names(sql).perhaps).not.toContain(name)
   })
 
+  it.each([
+    ['SELECT total FROM a, b', ['total']],
+    ['SELECT total FROM a x, b AS y WHERE x.id = y.ref', ['id', 'ref', 'total']],
+    ['SELECT total FROM date d, b', ['total']],
+    ['SELECT total FROM shop.a, shop.b, "c" WHERE paid', ['paid', 'total']],
+    ['SELECT total FROM (SELECT id, kind FROM a, b WHERE seen) s, c', ['id', 'kind', 'seen', 'total']],
+    ['SELECT total FROM a, (SELECT id, kind FROM b) s, c ORDER BY region', ['id', 'kind', 'region', 'total']],
+    ['SELECT total FROM (a, b), c', ['total']],
+    ['SELECT total FROM generate_series(1, 5) g, b', ['total']],
+    ['SELECT total FROM a JOIN b ON a.id = b.ref, c', ['id', 'ref', 'total']],
+    ['DELETE FROM a USING b, c WHERE a.id = b.ref', ['id', 'ref']],
+    // And where the tables end, a comma brings a column again.
+    ['SELECT id FROM a ORDER BY b, c', ['b', 'c', 'id']],
+    ['SELECT id FROM a GROUP BY b, c HAVING d > 1', ['b', 'c', 'd', 'id']],
+    ['SELECT id, (SELECT max(seen) FROM a), total FROM b', ['id', 'seen', 'total']],
+    ['SELECT extract(year FROM created_at), total FROM a', ['total']],
+    ['SELECT a IS DISTINCT FROM b, c FROM t', ['a', 'b', 'c']],
+    ['UPDATE a SET b = 1, c = 2 WHERE d', ['b', 'c', 'd']],
+    ['UPDATE a, x SET b = 1, c = 2', ['b', 'c']],
+    ['INSERT INTO t (id) SELECT id FROM a ON DUPLICATE KEY UPDATE b = 1, c = 2', ['b', 'c', 'id']],
+    ['INSERT INTO t (id, b) SELECT id, b FROM a ON CONFLICT (id) DO UPDATE SET b = 1, c = 2', ['b', 'c', 'id']],
+  ])('tell a table in a list from a column, as in %s', (sql, columns) => {
+    expect(names(sql).names).toEqual(columns)
+  })
+
   it('leave out the type a value is cast to, as production\'s are read', () => {
     expect(columnsFromSqlStatement('SELECT id FROM orders WHERE ($1::bigint IS NULL OR id < $2::bigint) AND kind::text = ANY($3::text[])')).toEqual(['id', 'kind'])
   })

@@ -166,6 +166,8 @@ const MORE_SQL_WORDS = new Set(
 // `TIMESTAMPDIFF(MINUTE, a, b)`: a unit stands where a column could.
 const UNITS = new Set('microsecond second minute hour day week month quarter year'.split(' '))
 const SQL_TOKEN = /'[^']*(?:'|$)|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"[^"]*(?:"|$)|\$\d+|[A-Za-z_][\w$]*|\d[\w.]*|\?+|::|\S/g
+// What ends a list of tables, where a comma brings another one.
+const AFTER_TABLES = /^(?:where|group|order|having|limit|offset|fetch|for|union|intersect|except|window|returning|set|values|select|duplicate|conflict)$/i
 // What a bare column can follow. It can't stand before a string, and after anything else the word is SQL's.
 const BEFORE_COLUMN = /^(?:[(,=<>+\-*/%|~^&]|select|distinct|all|where|having|and|or|not|on|by|set|when|then|else|case|between|returning|like|ilike|in|div|mod|regexp|rlike|xor|binary)$/i
 const COMPARISON = /^(?:[=<>+\-/|%]|like|ilike|in|limit|offset|between|values)$/
@@ -186,13 +188,25 @@ export function namesInSqlStatement(sql: string): { names: string[]; perhaps: st
   const isName = (t: string | undefined): boolean => t !== undefined && /^["A-Za-z_]/.test(t) && !word(t) && !more(t)
   let whole = !sql.includes('$$')
   let table = false
+  let lastTable = -1
   // What opened each bracket: the token before it, and whether it lists an INSERT's columns.
   const open: { columns: boolean }[] = []
+  // Whether a list of tables is open, outside every bracket and then in each one.
+  const tables = [false]
   tokens.forEach((t, i) => {
     const prev = tokens[i - 1]
     const next = tokens[i + 1]
-    if (t === '(') open.push({ columns: isName(prev) && tokens.slice(Math.max(0, i - 4), i).some((x) => word(x) === 'into') })
-    else if (t === ')') open.pop()
+    if (AFTER_TABLES.test(t)) tables[tables.length - 1] = false
+    if (t === '(') {
+      open.push({ columns: isName(prev) && tokens.slice(Math.max(0, i - 4), i).some((x) => word(x) === 'into') })
+      // `FROM (a, b)` goes on with tables, `FROM (SELECT ...)` doesn't.
+      table &&= !/^(?:select|with|values|\()$/i.test(next ?? '')
+      tables.push(table)
+    } else if (t === ')') {
+      open.pop()
+      if (tables.length > 1) tables.pop()
+      table = false
+    } else if (t === ',' && tables[tables.length - 1]) table = true
     else if (t === '*') {
       // `count(*)` and a product read no column by it.
       if (prev !== '(' && !isName(prev) && prev !== ')' && !/^[\d$?]/.test(prev ?? '')) whole = false
@@ -205,21 +219,25 @@ export function namesInSqlStatement(sql: string): { names: string[]; perhaps: st
     } else if (word(t) || (more(t) && !(table && !/^lateral$/i.test(t)))) {
       if (next !== '.' && next !== '(' && prev !== '::' && (more(t) || BARE_SQL_WORDS.has(t.toLowerCase()))) perhaps.add(t.toLowerCase())
       const w = word(t)
-      if (w === 'from' || w === 'into' || (w === 'update' && (prev === undefined || prev === ')' || prev === ';'))) table = true
+      // `a IS DISTINCT FROM b` compares two values.
+      const list = (w === 'from' && !(word(prev) === 'distinct' && /^(?:is|not)$/i.test(tokens[i - 2] ?? ''))) || (w === 'update' && (prev === undefined || prev === ')' || prev === ';')) || (w === 'using' && next !== '(' && /^["A-Za-z_]/.test(next ?? ''))
+      if (list) tables[tables.length - 1] = true
+      if (list || w === 'into' || t.toLowerCase() === 'join') table = true
     } else if (isName(t) || more(t)) {
       if (next === '.') return
       if (table) {
         table = false
+        lastTable = i
         const into = tokens.slice(Math.max(0, i - 3), i).some((x) => word(x) === 'into')
         if (into && next !== '(' && word(next) !== 'set') whole = false
         return
       }
-      const alias = word(prev) === 'as' || prev === ')' || isName(prev)
+      const alias = word(prev) === 'as' || prev === ')' || isName(prev) || lastTable === i - 1
       if (alias || prev === '::' || next === '(') return
       const name = t.replace(/"/g, '').toLowerCase()
       const at = open[open.length - 1]
       const unit = UNITS.has(name) && prev === '(' && next === ',' && at?.columns !== true
-      const asName = t.startsWith('"') || (BEFORE_COLUMN.test(prev ?? '') && !/^'/.test(next ?? '') && !unit && !(prev === '(' && word(next) === 'from'))
+      const asName = t.startsWith('"') || ((BEFORE_COLUMN.test(prev ?? '') || word(prev) === 'from' || (word(prev) === 'update' && /^key$/i.test(tokens[i - 2] ?? ''))) && !/^'/.test(next ?? '') && !unit && !(prev === '(' && word(next) === 'from'))
       ;(asName ? names : perhaps).add(name)
     }
   })
