@@ -8691,11 +8691,13 @@ So it would have let through the change it exists for. It also forgot a route a 
 5. **A used write the code no longer declares counts as removed without being called,** since NEAT never calls it to find out.
 6. **The list goes in the way an agent's findings do:** fetched as the run starts, with the run's own credential, into a file the code under test can't read.
 7. **Off until it is switched on,** on each side.
+8. **A health check, an uptime monitor and NEAT's own requests are not use.** Ingest keeps the newest real use on the route's edge, apart from its newest request. NEAT's Node preload removes the user agent, so it leaves one boolean saying the request was a check.
 
 ### Consequences
 
 - A planned removal of a used route needs an owner or admin to let it through, or a release that first moves its callers away.
-- NEAT can't tell a customer from a health check or a crawler. Removing a route only a monitor calls is blocked too.
+- NEAT can't tell a customer from a crawler, or from a probe it doesn't recognise. Removing a route only those call is blocked too.
+- Use is counted from when a daemon with this decision starts. Until a route is used again after that, its removal is only mentioned, with how long NEAT has watched.
 - A route rewritten in a way NEAT can't read, which answers 404 to the id NEAT made up, looks removed.
 - Production's calls to databases and other services are not compared yet.
 - A page that still exists is left to the `ui` check, so here only its removal is judged.

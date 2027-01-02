@@ -6,6 +6,8 @@ governs:
   - "packages/core/src/production-routes.ts"
   - "packages/core/src/sandbox/production-breaks.ts"
   - "packages/core/test/production-routes.test.ts"
+  - "packages/core/test/route-use.test.ts"
+  - "packages/types/src/redact/check-agent.ts"
   - "packages/core/test/production-breaks.test.ts"
 adr: [ADR-349, ADR-348, ADR-280, ADR-277]
 enforcement: [review]
@@ -19,7 +21,7 @@ A hosted Recon run never had the project's production evidence, so "compared wit
 
 ## What already exists
 
-- **The observed routes.** A request a service served is an OBSERVED CONTAINS edge to its `RouteNode`, with `firstObserved`, `lastObserved` and `callCount` ([`otel-ingest.md`](./otel-ingest.md)). It goes STALE after 24 hours and stays in the graph.
+- **The observed routes.** A request a service served is an OBSERVED CONTAINS edge to its `RouteNode`, with `lastObserved` and `callCount` ([`otel-ingest.md`](./otel-ingest.md)). It goes STALE after 24 hours and stays in the graph.
 - **The production environment.** `readProductionEnv` ([`env-dimension.md`](./env-dimension.md) section 7).
 - **Calling what a change removed.** `routes` calls base's removed routes and pages on head's app ([`sandbox-qa.md`](./sandbox-qa.md) section 5, ADR-348). Nothing here calls a route a second time.
 - **The way in.** An agent pass's findings already reach the gate by address, file and flag ([`recon-worker.md`](./recon-worker.md) rule 12). The list takes the same way.
@@ -28,11 +30,15 @@ A hosted Recon run never had the project's production evidence, so "compared wit
 
 `GET /graph/production-routes` on the project's daemon answers a `ProductionRoutes` (`@neat.is/types`), computed by one pure function, `productionRoutes` (`packages/core/src/production-routes.ts`). It reads the live graph and writes nothing. It takes neither `?env=` nor `?ref=` (400).
 
-- **Which routes.** Every `RouteNode`, pages included, with an OBSERVED or STALE CONTAINS edge in the production environment last observed in the 30 days before the read. STALE counts: a route used two days ago is in use. INFERRED, FRONTIER and EXTRACTED never count.
+- **Which routes.** Every `RouteNode`, pages included, with an OBSERVED or STALE CONTAINS edge in the production environment whose `lastUse` is in the 30 days before the read. STALE counts: a route used two days ago is in use. INFERRED, FRONTIER and EXTRACTED never count.
+- **What is use.** A request from anyone or anything but a checker. Ingest keeps it apart from every other request on the edge: `lastUse` is the newest use, `useCount` how many there were, and `useSince` when NEAT began telling the two apart there. `lastObserved` and `callCount` count checks too, and are never read here.
+  - **A check is** a request whose user agent is a load balancer's, an orchestrator's or an uptime monitor's health check, or NEAT's own (`isCheckRequest`, `@neat.is/types/redact`). NEAT's Node preload takes the user agent off a span, so it leaves `neat.check: true` in its place ([`sdk-install.md`](./sdk-install.md)).
+  - **A route named for health checks** (`/health`, `/healthz`, `/livez`, `/readyz`, `/ping` and their like, as the last part of the path) is never in the list. A page is never read that way, and neither is `/status` or `/live`, which people open.
+  - **An edge from before these fields** has no known use, and isn't in the list until it is used again.
 - **Which environment.** Only the one the project names as production: `NEAT_PRODUCTION_ENV`, else `productionEnv`, else an environment called `production`. An only environment that is unnamed or called something else is never taken for production. This is stricter than `resolveEnvironment`, which falls back to it.
 - **What an entry holds.** `{ service, method, pathTemplate, page?, seenOnly?, calls, lastSeenAt }`. `seenOnly` marks a route no code of the project declares, so its service name comes from the traces alone. `calls` orders the list and is never shown or reported.
 - **What it never holds.** A host, a concrete path, a query, a header, a body, an error's text, a setting, a person's data, or an edge or node id.
-- **With it.** `environment`, `readAt`, `watchedSince` (the earliest `firstObserved` of any runtime edge in that environment) and `lastSeenAt` (the newest use of any route in it).
+- **With it.** `environment`, `readAt`, `watchedSince` (the earliest `useSince` of any route in that environment) and `lastSeenAt` (the newest use of any route in it).
 - **At most 2,000 routes,** the most called first. `leftOut` counts the rest.
 - **No routes is an answer.** `state: 'none'` with a `reason`:
   - `no-production-environment`: the graph has runtime evidence, and none of it in the production environment;
@@ -62,7 +68,7 @@ With `--production`, `recon-observed-breaks` answers from the list and from what
 
 - **The `why`s are closed:** `changes-data` (a write), `deletes-data` (a destructive GET), `needs-sign-in` (401 or 403), `page` (the `ui` check opens it), `no-record` (a 404 where NEAT had to make up an id), `fails-already` (it errors on base too), `not-certain` (it errored once, base couldn't be asked, or nothing NEAT heard settles it).
 - **A break is `fail`.** An owner or admin can let it through as they can any failed check, and a repository can set the check to `warn` ([`recon-suite.md`](./recon-suite.md)).
-- **A removed route nobody used is never a break.** It is an item with `used: false`, and the sentence gives the time NEAT really watched: 30 days, or less when `watchedSince` is later.
+- **A removed route nobody used is never a break.** It is an item with `used: false`, and the sentence gives the time NEAT really watched: 30 days only when it watched for all 30, whole days rounded down when it is less, and no time when `watchedSince` is absent.
 - **A used removal fails even when the change removes every route,** and when head's app then no longer starts.
 - **When head's app didn't start,** and head still declares a route, there is no comparison: the check is `unknown` with the reason `routes` gave, and no evidence. The run says once why it couldn't start.
 - **Nothing checked is never a pass that reads as one.** With no used route checked and no break, the check passes with `empty: 'nothing-to-check'`.
@@ -86,7 +92,7 @@ With `--production`, `recon-observed-breaks` answers from the list and from what
 
 ## 5. The words
 
-Off until Deniz approves them. They are NEAT's only words for this, in the gate's detail and on the hosted page.
+Approved 2027-01-02. They are NEAT's only words for this, in the gate's detail and on the hosted page. The first two are never mixed up: one says there is nothing to compare with, the other that NEAT failed.
 
 | When | What it says |
 |---|---|
@@ -94,8 +100,9 @@ Off until Deniz approves them. They are NEAT's only words for this, in the gate'
 | NEAT couldn't read it | NEAT couldn't read your production data this time, so it didn't compare this change with production. That's ours to fix. |
 | the data is old | The newest production data NEAT has is 12 days old, so this comparison can miss recent use. |
 | some routes weren't checked | NEAT checked 8 of the 11 routes used in production. Not checked: 2 that would change data, 1 behind a sign-in. |
-| the code declares none of them | None of the routes used in production is one this code declares. |
-| removed and used | This change removes `GET /orders`. It was last used in production 2 hours ago. |
+| none of them is in this code | NEAT couldn't match the routes used in production to this code, so it couldn't compare them. |
+| removed and used | This change removes `GET /orders`. It was last used in production 2 hours ago. An owner or admin can let it through. |
+| a removed page | This change removes the page `/orders`. (and as above) |
 | breaks, and is used | This change breaks `GET /orders`. It was last used in production 2 hours ago. |
 | removed and unused | This change also removes `GET /old-export`. NEAT saw no one use it in production in the last 30 days. |
 | removed and unused, watched for less | This change also removes `GET /old-export`. NEAT saw no one use it in production in the last 3 days, which is as long as it has watched. |
@@ -103,10 +110,11 @@ Off until Deniz approves them. They are NEAT's only words for this, in the gate'
 ## Not in this step
 
 - **Production's calls to databases and other services.** They need the two run graphs, and come after this.
-- **Who called.** NEAT can't tell a customer from a health check or a crawler, so either one counts as use.
+- **Who called.** NEAT can't tell a customer from a crawler, so a crawler counts as use. A check it can't recognise counts as use too: an unnamed probe on an ordinary route, sent through a preload from before `neat.check`.
 
 ## Evidence
 
 - `packages/core/test/production-routes.test.ts`: a STALE route inside 30 days and one outside; staging alone; an unnamed environment alone; each `reason`; the cap; no id, host or concrete path in the answer.
+- `packages/core/test/route-use.test.ts`, from a span to the list: a check after a use, checks alone, a span that arrives late. `packages/otel-node/test/check-mark.test.ts`: the mark, and no user agent.
 - `packages/core/test/production-breaks.test.ts`: each row of section 3's table, the service-name fallback, every route removed, an app that doesn't start, no data, unreadable.
 - The practice app, with made-up production data: a change that removes a used route is caught, and the same change to an unused one is only mentioned.
