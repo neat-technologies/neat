@@ -40,6 +40,7 @@ import { rawSqlJsCrossFileEndpoints, rawSqlJsEndpointsFromFile } from './raw-sql
 import { loadTsPathConfig } from '../imports.js'
 import { pythonDbapiEndpointsFromFile } from './dbapi-python.js'
 import { jpaEndpoints } from './jpa.js'
+import { addTableReach } from '../table-reach.js'
 import { declared } from '../declare.js'
 
 export interface CallExtractResult {
@@ -69,6 +70,7 @@ function isAwsKind(kind: string): boolean {
 async function addExternalEndpointEdges(
   graph: NeatGraph,
   services: DiscoveredService[],
+  sites: Map<string, Set<number>>,
   scanPath?: string,
 ): Promise<CallExtractResult> {
   let nodesAdded = 0
@@ -313,6 +315,7 @@ async function addExternalEndpointEdges(
         continue
       }
       const edgeId = makeEdgeId(fileNodeId, ep.infraId, edgeType)
+      if (ep.evidence.line !== undefined) sites.set(edgeId, (sites.get(edgeId) ?? new Set()).add(ep.evidence.line))
       if (seenEdges.has(edgeId)) continue
       seenEdges.add(edgeId)
       declared(graph, 'edge', edgeId)
@@ -340,7 +343,9 @@ export async function addCallEdges(
   scanPath?: string,
 ): Promise<CallExtractResult> {
   const http = await addHttpCallEdges(graph, services)
-  const ext = await addExternalEndpointEdges(graph, services, scanPath)
+  const sites = new Map<string, Set<number>>()
+  const ext = await addExternalEndpointEdges(graph, services, sites, scanPath)
+  await addTableReach(graph, services, scanPath, sites)
   // Cross-service contract matching (ADR-119). Runs after the RouteNodes are in
   // the graph (addRoutes, a prior phase) so client call sites can be matched
   // against the full route table, minting route-grained CALLS edges.

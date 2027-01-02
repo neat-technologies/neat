@@ -326,6 +326,11 @@
                               "pathTemplate": {
                                 "_optional": "_string"
                               },
+                              "reachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
+                              },
                               "reason": {
                                 "_optional": "_string"
                               },
@@ -747,6 +752,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "reachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "reason": {
                                 "_optional": "_string"
@@ -1205,6 +1215,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "reachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "reason": {
                                 "_optional": "_string"
@@ -1688,6 +1703,11 @@
                             },
                             "pathTemplate": {
                               "_optional": "_string"
+                            },
+                            "reachedFrom": {
+                              "_optional": {
+                                "_array": "_string"
+                              }
                             },
                             "reason": {
                               "_optional": "_string"
@@ -2278,6 +2298,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "reachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "reason": {
                                 "_optional": "_string"
@@ -3101,6 +3126,11 @@
                         "pathTemplate": {
                           "_optional": "_string"
                         },
+                        "reachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
+                        },
                         "reason": {
                           "_optional": "_string"
                         },
@@ -3522,6 +3552,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "reachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "reason": {
                           "_optional": "_string"
@@ -3980,6 +4015,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "reachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "reason": {
                           "_optional": "_string"
@@ -4463,6 +4503,11 @@
                       },
                       "pathTemplate": {
                         "_optional": "_string"
+                      },
+                      "reachedFrom": {
+                        "_optional": {
+                          "_array": "_string"
+                        }
                       },
                       "reason": {
                         "_optional": "_string"
@@ -5053,6 +5098,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "reachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "reason": {
                           "_optional": "_string"
@@ -5848,6 +5898,11 @@
             },
             "pathTemplate": {
               "_optional": "_string"
+            },
+            "reachedFrom": {
+              "_optional": {
+                "_array": "_string"
+              }
             },
             "reason": {
               "_optional": "_string"

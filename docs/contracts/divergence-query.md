@@ -146,13 +146,27 @@ Static extraction now reaches route grain: the HTTP client↔route matcher mints
 
 ### 5c-1. A table is compared at the service (#2684)
 
-A SQL table is declared in one file and read from another: a Prisma schema names it, a query module holds the SQL, and production's call site may be a third file, or unknown. A query through a connection pool starts once the pool hands out a connection, so its span often carries no call site and its OBSERVED edge starts at the service. Compared file by file, one access is then two findings: `missing-observed` on the file and `missing-extracted` on the service.
+A SQL table is named in one file and read from another: a query module holds the SQL, and production's call site may be a third file, or unknown. A query through a connection pool starts once the pool hands out a connection, so its span often carries no call site and its OBSERVED edge starts at the service. Compared file by file, one access is then two findings: `missing-observed` on the file and `missing-extracted` on the service.
 
-So when a service both declares a `sql-table` and is observed calling it, from whichever of its files or symbols, neither is reported. This is the rule a database `CONNECTS_TO` already follows (ADR-141). Only the comparison changes: the edges keep their own sources, and a table seen on one side only is still reported at the file or service its edge starts from.
+So the two are one access when the service's running code reaches the place that names the table, in its own files as in a package's (section 5c-2). A table that only a script or a seed file of the service names is not explained by it, and both findings stay.
 
-**A statement confirms; it doesn't accuse (#2684).** A `sql-table` edge read from SQL text on a client marked `confirmsOnly` in `compat.json` carries `evidence.confirmsOnly`. Such an edge answers "does the code use this table", so it settles a `missing-extracted`. It isn't reported as `missing-observed` while its service has never been seen calling the table: a code base names many more statements than one day's traffic runs, and each would outrank the findings that matter. Once the service has been seen calling the table and that traffic goes STALE, it is reported as any declared edge is.
+**A statement confirms; it doesn't accuse (#2684).** A `sql-table` edge read from SQL text on a client marked `confirmsOnly` in `compat.json` carries `evidence.confirmsOnly`. Such an edge answers "does the code use this table", so it settles a `missing-extracted` when the running code reaches it. It isn't reported as `missing-observed` while no service that reaches it has been seen calling the table: a code base names many more statements than one day's traffic runs, and each would outrank the findings that matter. Once one has, and that traffic goes STALE, it is reported as any declared edge is.
 
 **The limit.** A file whose query never runs isn't reported while another part of the same service reads the same table.
+
+### 5c-1a. When a warning goes away
+
+A `missing-extracted` or `missing-observed` finding goes away only when NEAT can show that the running service's own code explains it. When it can't tell, it keeps the finding, or reports one that says it can't tell. It never drops a finding because an explanation is possible.
+
+### 5c-2. A table declared in a package the service imports (#2691)
+
+An app often keeps its tables and queries in a shared workspace package. The query runs inside the app, so its OBSERVED edge starts at the app, while the declared edge starts at the package's file. Compared by source, one access is then two findings: `missing-extracted` on the app and `missing-observed` on the package.
+
+So when a service is observed calling a `sql-table`, and the declared edge says the service's running code reaches the place that names the table (`evidence.reachedFrom`, static-extraction.md, "Which services reach a table"), neither is reported. Only the comparison changes: the edges keep their own sources.
+
+- **By name, not by file.** An app that imports `users` from a package doesn't explain a call to `orders`, whether the two tables share an index file or a file. Both findings on `orders` stay.
+- **From where the service starts.** A table only a script, a seed or a test names is not explained by it.
+- **Traffic that went quiet.** A STALE edge still isn't `missing-extracted` when the code reaches the table: the code holds it, whether or not production calls it today. The declared side is reported, as it isn't called any more.
 
 ### 5d. OBSERVED-only nodes are excluded from `missing-extracted` (ADR-125)
 

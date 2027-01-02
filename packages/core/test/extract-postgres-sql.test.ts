@@ -131,13 +131,43 @@ describe('a service on the graph', () => {
     expect(about(graph)).toEqual([['missing-observed', 'file:shop:lib/db.js']])
   })
 
-  it('covers a Prisma schema, whose file is never the one that queries', async () => {
-    await write('lib/db.js', 'module.exports = {}\n')
-    await write('prisma/schema.prisma', 'datasource db {\n  provider = "postgresql"\n  url = env("DATABASE_URL")\n}\nmodel Order {\n  id Int @id\n  @@map("orders")\n}\n')
-    const graph = await extracted()
-    expect(edges(graph, 'EXTRACTED')).toEqual(['file:shop:prisma/schema.prisma'])
-    await traffic(graph)
-    expect(about(graph)).toEqual([])
+  describe('a table only code nobody runs in production names', () => {
+    const items = "const { Pool } = require('pg')\nconst pool = new Pool({ connectionString: process.env.DATABASE_URL })\nexports.listOrders = () => pool.query('SELECT id FROM items')\n"
+    const once = (sql: string) => `const { Pool } = require('pg')\nnew Pool().query(${JSON.stringify(sql)})\n`
+    const start = async () => write('package.json', JSON.stringify({ name: 'shop', version: '1.0.0', scripts: { start: 'node server.js', 'fix-orders': 'node fix-orders.js' }, dependencies: { pg: '8.23.1' } }))
+
+    it.each([
+      ['no other file', null, ''],
+      ['a backfill script', 'scripts/backfill.js', once('UPDATE orders SET total = 0')],
+      ['a migration', 'migrations/001_init.js', once('CREATE TABLE orders (id int)')],
+      ['a seed file', 'db/seed.js', once('INSERT INTO orders (id) VALUES (1)')],
+    ])('is still reported with %s', async (_what, file, text) => {
+      await write('lib/db.js', items)
+      if (file) await write(file, text)
+      for (const known of [false, true]) {
+        if (known) await start()
+        const graph = await extracted()
+        await traffic(graph)
+        expect(about(graph)).toEqual([['missing-extracted', 'service:shop']])
+      }
+    })
+
+    it('is still reported when the script has an ordinary name, once the start command says what runs', async () => {
+      await write('lib/db.js', items)
+      await write('fix-orders.js', once('UPDATE orders SET total = 0'))
+      await start()
+      const graph = await extracted()
+      await traffic(graph)
+      expect(edges(graph, 'EXTRACTED')).toEqual(['file:shop:fix-orders.js'])
+      expect(about(graph)).toEqual([['missing-extracted', 'service:shop']])
+    })
+
+    it('is explained when what the start command runs reaches it', async () => {
+      await start()
+      const graph = await extracted()
+      await traffic(graph)
+      expect(about(graph)).toEqual([])
+    })
   })
 
   it('follows an import to the file that makes the client', async () => {

@@ -46,7 +46,6 @@ import {
   Provenance,
   serviceId,
 } from '@neat.is/types'
-import { resolveOwningService } from './traverse.js'
 import type { NeatGraph } from './graph.js'
 import { stagedTouching } from './staged.js'
 import { columnIsDeclared, columnIsObserved } from './columns.js'
@@ -61,6 +60,7 @@ import { confidenceForEdge, nodeScope, serviceConnectsToEdges } from './traverse
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
 import { detectConfigMismatches } from './config-drift.js'
 import { computeSpecDivergences, type SpecCoverage } from './spec-divergences.js'
+import { tableUse } from './table-use.js'
 
 export interface DivergenceQueryOpts {
   // Filter the result to a subset of divergence types. Undefined keeps all of
@@ -155,37 +155,6 @@ function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
     buckets.set(key, cur)
   })
   return buckets
-}
-
-// The tables a service both declares and is observed calling, from whichever of its
-// files or symbols (divergence-query.md section 5c-1, #2684): one access, though the
-// two edges start at different nodes. Keyed `service|table`.
-function agreedTables(graph: NeatGraph, buckets: Map<string, EdgeBucket>): (bucket: EdgeBucket) => boolean {
-  const key = (b: EdgeBucket): string | undefined => {
-    if (b.type !== EdgeType.CALLS || !graph.hasNode(b.target)) return undefined
-    const target = graph.getNodeAttributes(b.target) as GraphNode
-    if (target.type !== NodeType.InfraNode || target.kind !== 'sql-table') return undefined
-    const owner = resolveOwningService(graph, b.source)?.id
-    return owner && `${owner}|${b.target}`
-  }
-  const declared = new Set<string>()
-  const observed = new Set<string>()
-  const quiet = new Set<string>()
-  for (const b of buckets.values()) {
-    const k = key(b)
-    if (k === undefined) continue
-    if (b.extracted) declared.add(k)
-    if (b.observed?.provenance === Provenance.OBSERVED) observed.add(k)
-    else if (b.observed) quiet.add(k)
-  }
-  return (b) => {
-    if (b.extracted && b.observed) return false
-    const k = key(b)
-    if (k === undefined) return false
-    // A statement that only confirms says nothing until the table has been seen and gone quiet.
-    if (b.extracted?.evidence?.confirmsOnly) return !quiet.has(k) || observed.has(k)
-    return (b.extracted ? observed : declared).has(k)
-  }
 }
 
 function nodeIsFrontier(graph: NeatGraph, nodeId: string): boolean {
@@ -1506,9 +1475,11 @@ export function computeDivergences(
   // plus observed-failing (ADR-220) for a declared+observed edge whose observed
   // calls predominantly fail.
   const buckets = bucketEdges(graph)
-  const agreed = agreedTables(graph, buckets)
+  const sameUse = tableUse(graph)
   for (const bucket of buckets.values()) {
-    if (!agreed(bucket)) for (const d of detectMissingDivergences(graph, bucket)) all.push(d)
+    const half = bucket.observed ?? bucket.extracted
+    const fused = bucket.observed !== undefined && bucket.extracted !== undefined
+    if (fused || half === undefined || !sameUse(half)) for (const d of detectMissingDivergences(graph, bucket)) all.push(d)
     for (const d of detectObservedFailingEdge(graph, bucket)) all.push(d)
   }
 
