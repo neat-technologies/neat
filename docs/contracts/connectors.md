@@ -15,6 +15,7 @@ On main, EAS is also a built pull provider (incident-emitting, §10) (packages/c
 
 Neon (ADR-156) uses the database's cumulative `pg_stat_statements` view because Neon's management and consumption APIs do not expose table-grained query telemetry. A dedicated `LOGIN` role granted only `pg_read_all_stats` reads through the shared DB junction and a read-only transaction. Positive counter deltas from conservatively parsed single-table statements resolve with `infraId('sql-table', table)`, exactly matching the SQLAlchemy and Django ORM extractors. Which calls are new is decided per statement by `callsSinceLastRead` (`pg-stat-statements.ts`, shared with Supabase's reader, #2637). Each read carries the database's own clock: `statement_timestamp()`, `pg_stat_statements_info.stats_reset`, and each statement's `stats_since` (Postgres 17 and later, read through `to_jsonb` so older versions run the same query).
 - The first read only sets a baseline.
+- A read whose time is at or before the last read's (two reads arriving out of order) is stale: it counts nothing, and moves neither the clock nor the baselines back.
 - After a reset since the last read, every call counts.
 - A statement whose entry started after the last read (`stats_since`) counts in full, so a new statement's first calls are counted.
 - A count that went down restarted after the last read, so all of its calls count.

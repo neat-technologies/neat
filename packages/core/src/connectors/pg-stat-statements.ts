@@ -111,6 +111,9 @@ export interface StatementReadContext {
   lastReadAt?: number
   // Whether the database reports when each statement's counters started (Postgres 17 and later).
   sinceKnown: boolean
+  // A read whose time is at or before the last read's (two reads arriving out of order): it counts nothing, and
+  // moves neither the clock nor the baselines back (#2722 review).
+  stale?: true
 }
 
 /** Reads this read's clock off its rows and advances `clock` to it. */
@@ -123,6 +126,10 @@ export function advanceStatementClock(rows: StatementRowLike[], clock: Statement
     readAt ??= epoch(row.read_at)
     statsReset ??= epoch(row.stats_reset)
     if (row.hidden_count !== true && epoch(row.stats_since) !== undefined) sinceKnown = true
+  }
+  // A read older than the last one counts nothing and leaves the clock where it is.
+  if (readAt !== undefined && clock.lastReadAt !== undefined && clock.lastReadAt > 0 && readAt <= clock.lastReadAt) {
+    return { first: false, reset: false, sinceKnown, lastReadAt: clock.lastReadAt, stale: true }
   }
   const first = clock.lastReadAt === undefined
   const reset = !first && statsReset !== undefined && clock.statsReset !== undefined && statsReset !== clock.statsReset
@@ -144,7 +151,7 @@ export function advanceStatementClock(rows: StatementRowLike[], clock: Statement
  *   so a new statement sets a baseline too and is counted from its next read.
  */
 export function callsSinceLastRead(calls: number, prior: { calls: number } | undefined, statsSince: unknown, ctx: StatementReadContext): number {
-  if (ctx.first) return 0
+  if (ctx.first || ctx.stale) return 0
   if (ctx.reset) return calls
   const since = epoch(statsSince)
   if (since !== undefined && ctx.lastReadAt !== undefined && since > ctx.lastReadAt) return calls
@@ -154,7 +161,7 @@ export function callsSinceLastRead(calls: number, prior: { calls: number } | und
 
 /** What a read that counted nothing found, when nothing is wrong: for a manual poll's answer (#2637). */
 export function statementReadNote(counted: number, ctx: StatementReadContext, visible: number): string | undefined {
-  if (counted > 0 || ctx.first || visible === 0) return undefined
+  if (counted > 0 || ctx.first || ctx.stale || visible === 0) return undefined
   const when = ctx.lastReadAt ? ` (${new Date(ctx.lastReadAt * 1000).toISOString()})` : ''
   return `no statement ran since the last read${when}`
 }

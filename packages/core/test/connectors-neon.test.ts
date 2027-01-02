@@ -258,4 +258,28 @@ describe('Neon column-grain fusion (ADR-157)', () => {
     expect(columns.map((c) => c.name)).toEqual(['amount', 'id'])
     expect(columns.every((c) => c.provenances.includes(Provenance.OBSERVED))).toBe(true)
   })
+
+  it('a read older than the last one counts nothing and moves neither the clock nor the baselines back (#2722 review)', async () => {
+    const { advanceStatementClock, statementReadNote } = await import('../src/connectors/pg-stat-statements.js')
+    const clock = {}
+    const baselines = new Map()
+    const read = (readAt: number, calls: number) => {
+      const rows: NeonStatementRow[] = [{ queryid: 'q', query: 'SELECT id FROM users WHERE id = $1', calls, read_at: readAt, stats_reset: 1 }]
+      const ctx = advanceStatementClock(rows, clock)
+      const signals = diffNeonStatementsToSignals(rows, baselines, new Date(readAt * 1000).toISOString(), ctx)
+      return { counted: signals.map((s) => s.callCount), ctx, note: statementReadNote(signals.length, ctx, rows.length) }
+    }
+    expect(read(100, 10).counted).toEqual([])
+    expect(read(200, 15).counted).toEqual([5])
+    // Arrives late, from before the read at 200.
+    const late = read(150, 12)
+    expect(late.counted).toEqual([])
+    expect(late.ctx.stale).toBe(true)
+    expect(late.note).toBeUndefined()
+    // A read at exactly the last read's time is stale too.
+    expect(read(200, 15).counted).toEqual([])
+    // The clock and the baseline stayed at 200 and 15: the next read counts 5, not 8.
+    expect(read(300, 20).counted).toEqual([5])
+  })
 })
+

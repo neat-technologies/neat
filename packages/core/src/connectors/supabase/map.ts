@@ -183,6 +183,8 @@ export function diffPgStatStatementsToSignals(
   const signals: ObservedSignal[] = []
   const seen = new Set<string>()
   if (!Array.isArray(rows)) return signals
+  // A stale read (older than the last) counts nothing and leaves the baselines as they are (#2722 review).
+  if (ctx.stale) return signals
 
   for (const row of rows) {
     // Drop a null/garbage slot or a row with no usable queryid honestly rather
