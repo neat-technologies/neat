@@ -164,6 +164,13 @@
     { "engine": "redis", "use": "ignore", "reason": "db.namespace on Redis is the database index (`0`), not a name; db.name was never set, so the node stays named by its engine as before (#2379)." },
     { "engine": "oracle", "use": "ignore", "reason": "Semantic conventions qualify Oracle's db.namespace with `|` without fixing which part is the database, and no captured span shows it; ignored until a real capture settles it, so the node is named by its engine (#2379)." }
   ],
+  "sqlClients": {
+    "_comment": "Node packages handed SQL as text: the methods that take a statement, whether the client is also a template tag, the methods that give a callback a handle to run SQL on or return one, and whether its statements only confirm what production shows (static-extraction.md, #1432, #2684). List only clients whose spans carry the statement, or every table read from the code would look unused in production.",
+    "mysql": { "methods": ["query", "execute"] },
+    "mysql2": { "methods": ["query", "execute"], "checkouts": ["getConnection"] },
+    "pg": { "methods": ["query"], "checkouts": ["connect"], "confirmsOnly": true },
+    "postgres": { "methods": ["unsafe"], "tag": true, "callbacks": ["begin", "savepoint"], "checkouts": ["reserve"], "confirmsOnly": true }
+  },
   "dataClients": {
     "_comment": "Client packages that talk to a data store, and the store's engine (null for an ORM or query builder over another client). Read by serviceCoverage (#2645).",
     "pg": "postgresql",
@@ -201,5 +208,44 @@
     "@planetscale/database": { "hosts": ["psdb.cloud"], "paths": ["/psdb.v1alpha1.Database/"] },
     "@libsql/client": { "hosts": ["turso.io"], "excludeHosts": ["api", "app"] },
     "@upstash/redis": { "hosts": ["upstash.io"], "excludeHosts": ["qstash", "vector", "search", "kafka"] }
+  },
+  "tenantHosts": {
+    "_comment": "Provider domains that give each customer an address of its own, so two addresses under one are two different projects (divergence-query.md 5d-1, #2670). notTenants are first labels the provider keeps for itself. An SDK may call a host it derives from the address: insert puts a label after the customer's (abc.storage.supabase.co), firstLabel replaces the customer's (api.us-east-2.aws.neon.tech), suffix adds to the customer's (ep-x-pooler).",
+    "supabase.co": { "insert": ["storage", "functions"] },
+    "supabase.in": { "insert": ["storage", "functions"] },
+    "neon.tech": { "firstLabel": ["api", "apiauth"], "suffix": ["-pooler"], "notTenants": ["console", "www", "docs"] },
+    "turso.io": {},
+    "upstash.io": {},
+    "psdb.cloud": {},
+    "auth0.com": { "notTenants": ["cdn", "manage", "www", "docs", "community"] },
+    "kinde.com": { "notTenants": ["app", "www", "docs"] }
+  },
+  "providerHosts": {
+    "_comment": "Provider SDKs and the hosts each one calls, matched on whole host labels (api.stripe.com, and anything under it). Read by get_divergences: a service that depends on the SDK has declared the provider, so traffic to its host is not reported as absent from the code (divergence-query.md 5d-1, #2670). List only hosts the published package calls or its documentation gives, never a shared parent domain that other products answer on. Data clients with their own hosts are in dataClientCalls.",
+    "@clerk/backend": ["api.clerk.com"],
+    "@clerk/nextjs": ["api.clerk.com"],
+    "@clerk/express": ["api.clerk.com"],
+    "@clerk/fastify": ["api.clerk.com"],
+    "@clerk/astro": ["api.clerk.com"],
+    "@clerk/remix": ["api.clerk.com"],
+    "auth0": ["auth0.com"],
+    "@auth0/nextjs-auth0": ["auth0.com"],
+    "@workos-inc/node": ["api.workos.com"],
+    "stytch": ["api.stytch.com", "test.stytch.com"],
+    "@kinde-oss/kinde-auth-nextjs": ["kinde.com"],
+    "stripe": ["api.stripe.com", "files.stripe.com"],
+    "resend": ["api.resend.com"],
+    "@sendgrid/client": ["api.sendgrid.com", "api.eu.sendgrid.com"],
+    "@sendgrid/mail": ["api.sendgrid.com", "api.eu.sendgrid.com"],
+    "twilio": ["twilio.com"],
+    "openai": ["api.openai.com"],
+    "@anthropic-ai/sdk": ["api.anthropic.com"],
+    "@slack/web-api": ["slack.com"],
+    "posthog-node": ["i.posthog.com"],
+    "@octokit/request": ["api.github.com"],
+    "@octokit/rest": ["api.github.com"],
+    "@hubspot/api-client": ["api.hubapi.com"],
+    "@notionhq/client": ["api.notion.com"],
+    "svix": ["svix.com"]
   }
 }

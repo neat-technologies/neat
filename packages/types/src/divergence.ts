@@ -62,6 +62,10 @@ export const MissingExtractedDivergenceSchema = z.object({
   ...commonFields,
   edgeType: EdgeTypeSchema.optional(),
   observed: GraphEdgeSchema.optional(),
+  // Production reached more than one of something the code uses without saying where it
+  // is, so NEAT can't tell which one the code means (divergence-query.md §5d-1). A reader
+  // never words such a finding as missing from the code.
+  cannotTell: z.literal(true).optional(),
   // Column locus (ADR-157 §4): the `sql-table` node id and the observed-only column.
   table: z.string().optional(),
   column: z.string().optional(),

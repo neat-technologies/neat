@@ -41,20 +41,20 @@ These are the same questions the [CLI query verbs](./querying.md) answer, handed
 | Tool | What it answers |
 |------|-----------------|
 | `ask` | Anything, in plain language. The front door, it resolves the entities in your question to nodes and routes to the right traversal, so you don't have to know which tool or which node id. |
-| `get_divergences` | Where does code disagree with production? The most NEAT-shaped query, start here on an unfamiliar codebase. A service as `node` covers the files it owns. |
+| `query` (`op: "divergences"`) | Where does code disagree with production? The most NEAT-shaped query, start here on an unfamiliar codebase. A service as `node` covers the files it owns. |
 | `get_root_cause` | A node is failing, which upstream component is the actual culprit? When the chain ends at a dependency NEAT doesn't observe itself, such as a database, it says so, and the agent weighs that failing call as evidence rather than a verdict. A cause that has since recovered is marked as recovered. |
-| `get_blast_radius` | What breaks downstream if this node fails or is redeployed? Its confidence says a dependent exists; errors on an edge don't lower it. |
-| `get_dependencies` | What does this node depend on, transitively, static and runtime? A service reaches through its own files without spending depth on them. |
-| `get_observed_dependencies` | What did this node actually call in production (OBSERVED only)? |
+| `query` (`op: "dependents"`) | What breaks downstream if this node fails or is redeployed? Its confidence says a dependent exists; errors on an edge don't lower it. |
+| `query` (`op: "dependencies"`) | What does this node depend on, transitively, static and runtime? A service reaches through its own files without spending depth on them. |
+| `query` (`op: "observed"`) | What did this node actually call in production (OBSERVED only)? |
 | `get_incident_history` | Recent error events recorded against a node, newest first. On a database it also lists the failing calls that were reaching it, still recorded on the calling file. |
 | `get_incident_card` | One self-sufficient work order for an incident, the incident fused with its root-cause chain, blast radius, governing policies and node divergence, each claim provenance-stamped. |
-| `semantic_search` | Find a node by natural-language description. |
-| `list_nodes` | What's in this system? The graph's services (or the nodes of another kind), each with how it was found, from source, at runtime or both, and how many nodes of every kind the graph holds. |
-| `get_graph_diff` | What changed in the architecture between a saved snapshot and now? |
-| `get_recent_stale_edges` | Which integrations have gone quiet? |
+| `query` (`op: "search"`) | Find a node by natural-language description. |
+| `query` (`op: "nodes"`) | What's in this system? The graph's services (or the nodes of another kind), each with how it was found, from source, at runtime or both, and how many nodes of every kind the graph holds. |
+| `query` (`op: "diff"`) | What changed in the architecture between a saved snapshot and now? |
+| `query` (`op: "stale"`) | Which integrations have gone quiet? |
 | `check_policies` | What architectural assertions are currently violated, or would be, for a hypothetical change? With `authored: true`, the policies this project declares (`policy.json`) and their sources: each OpenAPI spec a rule names, and any that failed to load. |
-| `expand` | Take one navigation step from a node and classify each neighbour primary-failure / symptom-only / unrelated. Walk a failure a hop at a time instead of trusting one verdict. On a service it steps through the files the service owns. |
-| `relate` | Are these two nodes connected, which way, and does the connecting path actually carry the failure? It prefers a path whose runtime hops carry it. |
+| `query` (`op: "step"`) | Take one navigation step from a node and classify each neighbour primary-failure / symptom-only / unrelated. Walk a failure a hop at a time instead of trusting one verdict. On a service it steps through the files the service owns. |
+| `query` (`op: "path"`) | Are these two nodes connected, which way, and does the connecting path actually carry the failure? It prefers a path whose runtime hops carry it. |
 | `investigate` | A failing, slow, or crashing system, start here. One call composes the whole incident work order (the failure, likely cause, blast radius, governing policies, divergences) from a service name, a node id, or a symptom sentence as written ("why is /data returning 500s"). |
 | `get_reachable_cves` | Which known vulnerabilities in your dependencies does your own code actually reach, ranked by exposure, with the bump that clears each? |
 | `is_reachable` | Is a known-vulnerable version of a package reached by your code, at dependency grain or, given a symbol, by an extracted call path? |

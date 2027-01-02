@@ -36,9 +36,14 @@ import { foldColumns, foldSdkWrites } from '../../columns.js'
 import { goSqlEndpointsFromFile } from './go.js'
 import { gormEndpointsFromFile } from './gorm.js'
 import { efcoreEndpointsFromFile } from './efcore.js'
-import { mysqlJsEndpointsFromFile } from './mysql-js.js'
+import { rawSqlJsCrossFileEndpoints, rawSqlJsEndpointsFromFile } from './raw-sql-js.js'
+import { loadTsPathConfig } from '../imports.js'
+import { recordProviderHosts } from './provider-hosts.js'
 import { pythonDbapiEndpointsFromFile } from './dbapi-python.js'
 import { jpaEndpoints } from './jpa.js'
+import { Modules } from '../modules.js'
+import { markTableReach } from '../table-reach.js'
+import { sqlHandleReader } from './sql-handles.js'
 import { declared } from '../declare.js'
 
 export interface CallExtractResult {
@@ -68,9 +73,13 @@ function isAwsKind(kind: string): boolean {
 async function addExternalEndpointEdges(
   graph: NeatGraph,
   services: DiscoveredService[],
+  sites: Map<string, Set<number>>,
+  modules: () => Promise<Modules>,
+  scanPath?: string,
 ): Promise<CallExtractResult> {
   let nodesAdded = 0
   let edgesAdded = 0
+  const sqlHandleEndpoints = sqlHandleReader(modules)
 
   for (const service of services) {
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
@@ -88,6 +97,11 @@ async function addExternalEndpointEdges(
       // evidence line-mapping.
       const masked = maskCommentsInSource(file.content)
       const maskedFile = { path: file.path, content: masked }
+      try {
+        recordProviderHosts(graph, service, file)
+      } catch (err) {
+        recordExtractionError('provider address extraction', file.path, err)
+      }
       maskedFiles.push(maskedFile)
       endpoints.push(...kafkaEndpointsFromFile(maskedFile, service.dir))
       endpoints.push(...redisEndpointsFromFile(maskedFile, service.dir))
@@ -104,15 +118,15 @@ async function addExternalEndpointEdges(
       } catch (err) {
         recordExtractionError('go SQL call extraction', file.path, err)
       }
-      // JS/TS raw-SQL data axis (#1432). `mysql`/`mysql2` `.query`/`.execute` with a
+      // JS/TS raw-SQL data axis (#1432, #2684). A plain SQL client handed a
       // literal (or literal-headed, variable-resolved) statement → `sql-table` nodes +
       // touched columns, the JS sibling of the Go database/sql reader above. Runs on
       // the comment-masked copy like the other JS recognizers; wrapped because
       // tree-sitter is a native module — a per-file failure must not abort the phase.
       try {
-        endpoints.push(...mysqlJsEndpointsFromFile(maskedFile, service.dir))
+        endpoints.push(...rawSqlJsEndpointsFromFile(maskedFile, service.dir))
       } catch (err) {
-        recordExtractionError('mysql/mysql2 SQL call extraction', file.path, err)
+        recordExtractionError('raw SQL call extraction', file.path, err)
       }
       // Go/GORM data axis (ADR-180). Model structs → `sql-table` nodes + literal
       // columns. Parsed via tree-sitter-go from the raw file (not the JS-comment-
@@ -199,6 +213,13 @@ async function addExternalEndpointEdges(
     // whole-program shape as the mongoose pass below, applied to the client.
     endpoints.push(...(await firestoreCrossFileEndpoints(maskedFiles, service.dir)))
     endpoints.push(...(await mongooseCrossFileEndpoints(maskedFiles, service.dir)))
+    // SQL run through a client another file of the service makes (#2684).
+    try {
+      endpoints.push(...(await rawSqlJsCrossFileEndpoints(maskedFiles, service.dir, await loadTsPathConfig(service.dir, scanPath))))
+      endpoints.push(...(await sqlHandleEndpoints(service, maskedFiles)))
+    } catch (err) {
+      recordExtractionError('raw SQL call extraction', service.dir, err)
+    }
     // Cross-file SQLAlchemy model→table query attribution (ADR-149 analog): a
     // query file gets the table edge for a model imported from another file.
     endpoints.push(...pythonOrmCrossFileEndpoints(maskedFiles, service.dir))
@@ -216,6 +237,8 @@ async function addExternalEndpointEdges(
     if (endpoints.length === 0) continue
 
     const seenEdges = new Set<string>()
+    // The first endpoint for a file and table keeps the edge, so one that only confirms comes last.
+    endpoints.sort((a, b) => Number(a.evidence.confirmsOnly ?? false) - Number(b.evidence.confirmsOnly ?? false))
     for (const ep of endpoints) {
       declared(graph, 'node', ep.infraId)
       if (!graph.hasNode(ep.infraId)) {
@@ -303,6 +326,7 @@ async function addExternalEndpointEdges(
         continue
       }
       const edgeId = makeEdgeId(fileNodeId, ep.infraId, edgeType)
+      if (ep.evidence.line !== undefined) sites.set(edgeId, (sites.get(edgeId) ?? new Set()).add(ep.evidence.line))
       if (seenEdges.has(edgeId)) continue
       seenEdges.add(edgeId)
       declared(graph, 'edge', edgeId)
@@ -327,9 +351,14 @@ async function addExternalEndpointEdges(
 export async function addCallEdges(
   graph: NeatGraph,
   services: DiscoveredService[],
+  scanPath?: string,
 ): Promise<CallExtractResult> {
   const http = await addHttpCallEdges(graph, services)
-  const ext = await addExternalEndpointEdges(graph, services)
+  const sites = new Map<string, Set<number>>()
+  let loaded: Promise<Modules> | undefined
+  const modules = (): Promise<Modules> => (loaded ??= Modules.load(services, scanPath))
+  const ext = await addExternalEndpointEdges(graph, services, sites, modules, scanPath)
+  await markTableReach(graph, services, modules, sites)
   // Cross-service contract matching (ADR-119). Runs after the RouteNodes are in
   // the graph (addRoutes, a prior phase) so client call sites can be matched
   // against the full route table, minting route-grained CALLS edges.

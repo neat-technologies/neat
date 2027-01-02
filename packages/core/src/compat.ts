@@ -70,6 +70,26 @@ export interface DbNamespaceRule {
   reason: string
 }
 
+/** How a Node package is handed SQL as text (#2684). */
+export interface SqlClient {
+  methods: string[]
+  tag?: boolean
+  /** Methods that give a callback a handle to run SQL on, as its first argument. */
+  callbacks?: string[]
+  /** Methods that return such a handle. */
+  checkouts?: string[]
+  /** Its statements settle a table seen in production and are never reported as unseen. */
+  confirmsOnly?: boolean
+}
+
+/** A provider domain whose subdomains are one customer's each, and the hosts its SDK derives from one. */
+export interface TenantDomain {
+  insert?: string[]
+  firstLabel?: string[]
+  suffix?: string[]
+  notTenants?: string[]
+}
+
 export interface CompatMatrix {
   pairs: CompatPair[]
   nodeEngineConstraints?: NodeEngineConstraint[]
@@ -80,6 +100,10 @@ export interface CompatMatrix {
   dataClients?: Record<string, string | null>
   // HTTP data client -> what identifies one of its database calls (#2645).
   dataClientCalls?: Record<string, DataClientCall | string>
+  sqlClients?: Record<string, SqlClient | string>
+  // Provider SDK -> the hosts it calls (#2670).
+  providerHosts?: Record<string, string[] | string>
+  tenantHosts?: Record<string, TenantDomain | string>
   engineAliases?: EngineAlias[]
   dbNamespaceRules?: DbNamespaceRule[]
 }
@@ -258,6 +282,11 @@ function mergeMatrices(a: CompatMatrix, b: CompatMatrix): CompatMatrix {
     packageConflicts: [...(a.packageConflicts ?? []), ...(b.packageConflicts ?? [])],
     deprecatedApis: [...(a.deprecatedApis ?? []), ...(b.deprecatedApis ?? [])],
     flagStores: [...(a.flagStores ?? []), ...(b.flagStores ?? [])],
+    sqlClients: { ...a.sqlClients, ...b.sqlClients },
+    dataClients: { ...a.dataClients, ...b.dataClients },
+    dataClientCalls: { ...a.dataClientCalls, ...b.dataClientCalls },
+    providerHosts: { ...a.providerHosts, ...b.providerHosts },
+    tenantHosts: { ...a.tenantHosts, ...b.tenantHosts },
     engineAliases: [...(a.engineAliases ?? []), ...(b.engineAliases ?? [])],
     dbNamespaceRules: [...(a.dbNamespaceRules ?? []), ...(b.dbNamespaceRules ?? [])],
   }
@@ -406,6 +435,59 @@ export function isDataApiCall(host: string, path: string | undefined): boolean {
     if (isClientDatabaseCall(c, host, path)) return true
   }
   return false
+}
+
+/** The SQL client an import specifier names, a subpath of the package included (`mysql2/promise`). */
+export function sqlClientOf(specifier: string): SqlClient | undefined {
+  const pkg = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/')
+  const client = currentMatrix().sqlClients?.[pkg]
+  return typeof client === 'object' ? client : undefined
+}
+
+/** The engine a package is a client or driver of, canonical, whatever its language. Undefined for an ORM or any other package. */
+export function clientEngineOf(pkg: string): string | undefined {
+  // A Go module's major version is part of its path: `github.com/jackc/pgx/v5`.
+  const name = pkg.replace(/\/v\d+$/, '')
+  const engine = dataClientEngine(name) ?? compatPairs().find((p) => p.driver === name)?.engine
+  return engine ? canonicalEngine(engine) : undefined
+}
+
+/** Whether `host` belongs to the provider this SDK or data client calls (#2670). */
+export function packageOwnsHost(pkg: string, host: string): boolean {
+  const call = dataClientCall(pkg)
+  // The path is not on the graph: here the question is whose host it is, not which API was called.
+  if (call && isClientDatabaseCall({ ...call, paths: undefined }, host, undefined)) return true
+  const hosts = currentMatrix().providerHosts?.[pkg]
+  return Array.isArray(hosts) && hostUnder(host.toLowerCase(), hosts)
+}
+
+function tenantRuleOf(host: string): TenantDomain | undefined {
+  for (const [domain, rule] of Object.entries(currentMatrix().tenantHosts ?? {})) {
+    if (typeof rule !== 'object' || !host.endsWith(`.${domain}`)) continue
+    return (rule.notTenants ?? []).includes(host.split('.')[0]!) ? undefined : rule
+  }
+  return undefined
+}
+
+/** Whether `host` is one customer's own address at a provider (#2670). */
+export function isTenantHost(host: string): boolean {
+  return tenantRuleOf(host.toLowerCase()) !== undefined
+}
+
+/** Whether `seen` is the address `named` gives, or a host an SDK derives from it (#2670). */
+export function isSameTenantHost(named: string, seen: string): boolean {
+  const to = seen.toLowerCase()
+  const from = named.toLowerCase()
+  if (from === to) return true
+  const rule = tenantRuleOf(from)
+  if (!rule) return false
+  const [first = '', ...labels] = from.split('.')
+  const rest = labels.join('.')
+  return [
+    ...(rule.insert ?? []).map((l) => `${first}.${l}.${rest}`),
+    ...(rule.firstLabel ?? []).map((l) => `${l}.${rest}`),
+    ...(rule.suffix ?? []).map((s) => (first.endsWith(s) ? `${first.slice(0, -s.length)}.${rest}` : `${first}${s}.${rest}`)),
+  ].includes(to)
 }
 
 export function flagStoreProviders(): readonly FlagStoreProvider[] {

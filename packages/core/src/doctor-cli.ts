@@ -23,6 +23,8 @@
 // work). Handlers take their cwd, environment, `fetch`, and record reader as
 // injected deps so the whole surface is testable without a live daemon.
 
+import { bundledWorkspaceDrivers } from './installers/next-hook.js'
+import { keptOutOfBundles } from './installers/javascript.js'
 import type { ServiceCoverageResult } from '@neat.is/types'
 import { formatGraphSize } from './graph-size.js'
 import type { GraphSize } from '@neat.is/types'
@@ -362,19 +364,46 @@ export async function runDoctorChecks(deps: DoctorCliDeps = {}): Promise<DoctorC
 
   const t = d.resolve(d.cwd, d.env)
   const node = checkNode(d.nodeVersion)
+  // Read from the checkout, so it needs no daemon (neat#2692).
+  const bundling = await checkBundledDrivers(d.cwd)
+  const local = bundling ? [bundling] : []
   if (!t.project && !t.endpoint) {
-    return [node, { name: 'project', ok: false, detail: t.projectError ?? 'no NEAT project here', fix: 'set one up: `neat init .`, or run from inside a project' }, checkAdvisories(d.env)]
+    return [node, { name: 'project', ok: false, detail: t.projectError ?? 'no NEAT project here', fix: 'set one up: `neat init .`, or run from inside a project' }, ...local, checkAdvisories(d.env)]
   }
   const project: DoctorCheck = t.project
     ? { name: 'project', ok: true, detail: t.project.detail }
     : { name: 'project', ok: true, detail: `none resolved — pinned to ${t.endpoint} by NEAT_API_URL / NEAT_CORE_URL / --profile` }
   if (!t.endpoint) {
-    return [node, project, { name: 'daemon', ok: false, detail: t.daemonDown ?? 'no daemon to check', fix: 'start it: `neat up`' }, checkAdvisories(d.env)]
+    return [node, project, { name: 'daemon', ok: false, detail: t.daemonDown ?? 'no daemon to check', fix: 'start it: `neat up`' }, ...local, checkAdvisories(d.env)]
   }
   const daemon = await checkDaemon(d, t.endpoint, t.token, t.via)
   const connectors = daemon.ok && t.daemonProject ? await checkConnectors(d, t.endpoint, t.daemonProject, t.token) : undefined
   const data = daemon.ok && t.daemonProject ? await checkData(d, t.endpoint, t.daemonProject, t.token) : undefined
-  return [node, project, daemon, ...(connectors ? [connectors] : []), ...(data ? [data] : []), checkAdvisories(d.env)]
+  return [node, project, daemon, ...(connectors ? [connectors] : []), ...(data ? [data] : []), ...local, checkAdvisories(d.env)]
+}
+
+/**
+ * A database driver a Next app in this pnpm workspace gets only through a workspace package, which webpack will bundle
+ * so its calls go unseen (installers/next-hook.ts bundledWorkspaceDrivers, neat#2692). A warning, never a failure;
+ * nothing when there is none or the check isn't sure.
+ */
+export async function checkBundledDrivers(cwd: string): Promise<DoctorCheck | undefined> {
+  let root = path.resolve(cwd)
+  for (;;) {
+    if (await fs.access(path.join(root, 'pnpm-workspace.yaml')).then(() => true, () => false)) break
+    const up = path.dirname(root)
+    if (up === root) return undefined
+    root = up
+  }
+  const { readWorkspaces } = await import('./sandbox/test-scope.js')
+  const workspaces = await readWorkspaces(root).catch(() => null)
+  if (!workspaces) return undefined
+  const sentences: string[] = []
+  for (const w of workspaces) {
+    for (const d of await bundledWorkspaceDrivers(root, path.join(root, w.dir), keptOutOfBundles).catch(() => [])) sentences.push(d.sentence)
+  }
+  if (sentences.length === 0) return undefined
+  return { name: 'bundling', ok: true, warning: true, detail: sentences.join(' '), fix: '`neat init --apply`, then install and rebuild' }
 }
 
 // Longest check name, for aligning the human table.

@@ -25,6 +25,7 @@ import {
 } from './otel-redact.js'
 import { limitOtlpRequest, refusedMessage, type SpanCut } from './otlp-limits.js'
 import { capText, cutNote } from './text-cap.js'
+import { noteSpan } from './trace-routes.js'
 import { redactSecretValues } from './credential-scrub.js'
 import { MAX_STATEMENT_CHARS, statementsAreMasked, type DbErrorMessages } from '@neat.is/types/redact'
 
@@ -410,7 +411,7 @@ function normalizeDbSystem(attrs: Record<string, AttributeValue>): string | unde
 }
 
 // The SQL-statement table/column recovery moved to identity/sql-table.ts (#1641), so
-// the static SQL-literal extractors (extract/calls/go, dbapi-python, mysql-js) and
+// the static SQL-literal extractors (extract/calls/go, dbapi-python, raw-sql-js) and
 // this observed parser share one home. Re-exported here for the connectors and tests
 // that import it from otel; imported above for this module's own span parsing.
 export { tableFromSqlStatement, columnsFromSqlStatement } from './identity/sql-table.js'
@@ -737,6 +738,17 @@ export function parseOtlpRequest(request: OtlpTracesRequest, opts: ParseOtlpOpti
           flagEvaluations: extractFlagEvaluations(span.events),
         }
         out.push(parsed)
+        // The request each span ran in and its route, noted before any span of this batch is handled (neat#2674).
+        noteSpan(parsed.traceId, {
+          service: parsed.service,
+          spanId: parsed.spanId,
+          parentSpanId: parsed.parentSpanId,
+          kind: parsed.kind,
+          name: parsed.name,
+          ...(typeof attrs['next.span_name'] === 'string' ? { nextSpanName: attrs['next.span_name'] as string } : {}),
+          ...(parsed.httpRoute ? { httpRoute: parsed.httpRoute } : {}),
+          ...(parsed.httpMethod ? { httpMethod: parsed.httpMethod } : {}),
+        })
       }
     }
   }

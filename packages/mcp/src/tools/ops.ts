@@ -14,7 +14,7 @@ import {
 } from '../format.js'
 import { projectPath, withMissingNodeFallback } from './shared.js'
 import { z } from 'zod'
-import { defineTool, projectField } from './registry.js'
+import { defineTool, projectField, defineOp, isQueryOp, type QueryOpDef, type ToolDef } from './registry.js'
 
 // Shared caps so no ops answer runs long on a busy system.
 const MAX_LINES = 40
@@ -284,12 +284,12 @@ export async function getEdges(client: HttpClient, input: EdgesInput): Promise<T
       const outbound = cap(
         r.outbound.slice(0, MAX_LINES).map((e) => `  → ${e.target} (${edgeTags(e)})`),
         r.outbound.length,
-        'Use get_dependencies for a deeper walk.',
+        'Use `query` with op "dependencies" for a deeper walk.',
       )
       const inbound = cap(
         r.inbound.slice(0, MAX_LINES).map((e) => `  ← ${e.source} (${edgeTags(e)})`),
         r.inbound.length,
-        'Use get_blast_radius for dependents.',
+        'Use `query` with op "dependents" for dependents.',
       )
       const block = [
         `Outbound (${r.outbound.length}):`,
@@ -361,7 +361,7 @@ export async function connectorHealth(
   }
 }
 
-export const opsTools = [
+const opsDefs: Array<ToolDef | QueryOpDef> = [
   defineTool({
     name: 'get_logs',
     description:
@@ -378,7 +378,8 @@ export const opsTools = [
     },
     build: (ctx) => async (input) => getLogs(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'changes',
     name: 'get_changes',
     description:
       'What changed since the system was last healthy: served feature-flag changes, infrastructure or spec changes, and edges that started erroring, each with the fields that moved. Distinct from get_graph_diff, which compares against a saved snapshot. Pass from=<node id> to scope to one neighbourhood, or at=<ISO time> to pick the compare point.',
@@ -389,7 +390,8 @@ export const opsTools = [
     },
     build: (ctx) => async (input) => getChanges(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'health',
     name: 'graph_trust',
     description:
       'Is the graph current and trustworthy here before you rely on its answers? Returns the node and edge counts and the last extraction pass: clean, partial (files failed to parse), or not yet recorded (first scan in flight). Check this when a tool comes back empty or thin, to tell a real empty answer from a still-building index.',
@@ -403,10 +405,11 @@ export const opsTools = [
     schema: { project: projectField },
     build: (ctx) => async (input) => getIncidentLead(ctx.client, { project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'edges',
     name: 'get_edges',
     description:
-      "One node's raw inbound and outbound edges, finer than the get_dependencies and get_blast_radius rollups: each edge with its type and provenance. Use it when you want the exact edge set on a node rather than a traversal summary.",
+      "One node's raw inbound and outbound edges, finer than the `dependencies` and `dependents` rollups: each edge with its type and provenance. Use it when you want the exact edge set on a node rather than a traversal summary.",
     schema: {
       nodeId: z.string().describe('Graph node id to read edges for.'),
       project: projectField,
@@ -421,3 +424,7 @@ export const opsTools = [
     build: (ctx) => async (input) => connectorHealth(ctx.client, { project: ctx.projectFor(input) }),
   }),
 ]
+
+export const opsTools: ToolDef[] = opsDefs.filter((d): d is ToolDef => !isQueryOp(d))
+// The reads `query` answers (query.ts).
+export const opsOps: QueryOpDef[] = opsDefs.filter(isQueryOp)
