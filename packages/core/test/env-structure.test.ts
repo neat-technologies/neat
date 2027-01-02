@@ -112,7 +112,7 @@ describe('a part found from live traffic', () => {
     await extract()
     await request('staging')
     await request('production')
-    expect(owned('production')).toEqual([`${FILE} > ${FUNCTION}`, `${SERVICE} > ${FILE}`])
+    expect(owned('production')).toEqual([`${FILE} > ${FUNCTION}`, `${FILE} > symbol:shop:lib/work.js#rates`, `${SERVICE} > ${FILE}`])
     expect(owned('staging')).toEqual(owned('production'))
   })
 })
