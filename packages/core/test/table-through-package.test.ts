@@ -90,10 +90,10 @@ describe('a table declared in a package the service imports', () => {
     expect(onOrders(await graphOf({}, false))).toEqual(['missing-observed file:@acme/db:src/orders.ts'])
   })
 
-  it('reports it when the only observation has gone stale', async () => {
+  it('reports only the declared side once the traffic has gone quiet', async () => {
     const graph = await graphOf()
     graph.mergeEdgeAttributes(`CALLS:OBSERVED:service:shop->${ORDERS}`, { provenance: 'STALE' } as never)
-    expect(onOrders(graph)).toContain('missing-observed file:@acme/db:src/orders.ts')
+    expect(onOrders(graph)).toEqual(['missing-observed file:@acme/db:src/orders.ts'])
   })
 
   it('carries the blast radius of a file through the index that re-exports it', async () => {

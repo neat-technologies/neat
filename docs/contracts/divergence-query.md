@@ -152,7 +152,7 @@ So when a service is observed calling a `sql-table`, and a file that declares th
 
 - **Reached, not merely present.** The package being in the repository, or in the service's manifest, isn't enough: the path runs file by file. A table only an unreached file declares is still reported on both sides.
 - **Test material doesn't count,** as the start of a path or as the file that declares the table: what a test imports is not what production runs.
-- **OBSERVED only.** A STALE edge is not an observation here, so a table that went quiet is reported as before.
+- **Traffic that went quiet.** A STALE edge still isn't `missing-extracted` when a reached file declares the table: the code holds it, whether or not production calls it today. The declared side is reported, as it isn't called any more.
 
 ### 5d. OBSERVED-only nodes are excluded from `missing-extracted` (ADR-125)
 

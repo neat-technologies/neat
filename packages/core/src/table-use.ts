@@ -63,7 +63,9 @@ export function tableUse(graph: NeatGraph): (edge: GraphEdge) => boolean {
     if (edge.provenance === Provenance.EXTRACTED) {
       return [...(callers.get(edge.target) ?? [])].some((service) => reaches(service, edge.source))
     }
-    if (edge.provenance !== Provenance.OBSERVED || !declaring.has(edge.target)) return false
+    // Traffic that went quiet doesn't take the table out of the code.
+    const seen = edge.provenance === Provenance.OBSERVED || edge.provenance === Provenance.STALE
+    if (!seen || !declaring.has(edge.target)) return false
     const owner = resolveOwningService(graph, edge.source)
     return owner !== null && [...declaring.get(edge.target)!].some((file) => reaches(owner.id, file))
   }
