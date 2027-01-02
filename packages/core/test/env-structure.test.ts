@@ -3,13 +3,16 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { MultiDirectedGraph } from 'graphology'
-import { EdgeType, Provenance, type GraphEdge, type GraphNode } from '@neat.is/types'
+import { EdgeType, Provenance, type GraphEdge, type GraphNode, type Policy, type PolicyViolation } from '@neat.is/types'
 import { buildApi } from '../src/api.js'
 import { envView } from '../src/env-view.js'
+import { eventBus } from '../src/events.js'
 import { extractFromDirectory } from '../src/extract.js'
 import type { NeatGraph } from '../src/graph.js'
 import { handleSpan, resetParentSpanCache } from '../src/ingest.js'
 import { parseOtlpRequest } from '../src/otel.js'
+import { evaluateAllPolicies, PolicyViolationsLog } from '../src/policy.js'
+import { evaluatePolicySet } from '../src/policy-union.js'
 import { runtimeEnvironments } from '../src/runtime-env.js'
 import { viewForEnvironment } from '../src/runtime-view.js'
 
@@ -114,5 +117,53 @@ describe('a part found from live traffic', () => {
     await request('production')
     expect(owned('production')).toEqual([`${FILE} > ${FUNCTION}`, `${FILE} > symbol:shop:lib/work.js#rates`, `${SERVICE} > ${FILE}`])
     expect(owned('staging')).toEqual(owned('production'))
+  })
+
+  // A violation only production's traffic shows, as main recorded it: with `@production`, because the links counted
+  // as a second environment.
+  const POLICY = { id: 'calls-stay-inferred', name: 'calls stay inferred', severity: 'error', onViolation: 'alert', rule: { type: 'provenance', edgeType: EdgeType.CONNECTS_TO, targetNodeId: 'database:postgresql:127.0.0.1', requiredProvenance: Provenance.EXTRACTED } } as unknown as Policy
+  const now = () => 0
+  async function recorded(before: PolicyViolation[], after: PolicyViolation[]): Promise<{ announced: string[]; lines: number }> {
+    const file = path.join(root, 'policy-violations.ndjson')
+    await fs.writeFile(file, before.map((v) => JSON.stringify(v) + '\n').join(''))
+    const announced: string[] = []
+    const hear = (e: { type: string; payload: { violation: PolicyViolation } }) => {
+      if (e.type === 'policy-violation') announced.push(e.payload.violation.id)
+    }
+    eventBus.on('event', hear)
+    try {
+      const log = new PolicyViolationsLog(file, 'shop')
+      for (const v of after) await log.append(v)
+      return { announced, lines: (await log.readAll()).length }
+    } finally {
+      eventBus.off('event', hear)
+    }
+  }
+  const renamed = (v: PolicyViolation, repo = ''): PolicyViolation => ({ ...v, id: `${v.id.slice(0, v.id.length - repo.length)}@production${repo}` })
+
+  it('leaves a known policy violation known, under either of its ids', async () => {
+    await extract()
+    await request('production')
+    const current = evaluateAllPolicies(graph, [POLICY], { now })
+    expect(current.length).toBeGreaterThan(0)
+    expect(current.every((v) => v.env === 'production' && !v.id.endsWith('@production'))).toBe(true)
+    expect(await recorded(current.map((v) => renamed(v)), current)).toEqual({ announced: [], lines: current.length })
+    // A project that starts sending another environment gets the longer ids back.
+    expect(await recorded(current, current.map((v) => renamed(v)))).toEqual({ announced: [], lines: current.length })
+    // With each repo's own rule.
+    const repo = { repo: 'acme/shop', policies: [POLICY], specs: new Map(), qualified: new Set([POLICY.id]) }
+    const named = evaluatePolicySet(graph, { policies: [POLICY], units: [repo] } as never, { now })
+    expect(named.every((v) => v.id.endsWith('#acme/shop'))).toBe(true)
+    expect(await recorded(named.map((v) => renamed(v, '#acme/shop')), named)).toEqual({ announced: [], lines: named.length })
+  })
+
+  it('announces the same violation in another environment', async () => {
+    await extract()
+    await request('production')
+    const before = evaluateAllPolicies(graph, [POLICY], { now }).map((v) => renamed(v))
+    await request('staging')
+    const staging = evaluateAllPolicies(graph, [POLICY], { now }, { env: 'staging' })
+    expect(staging.length).toBeGreaterThan(0)
+    expect((await recorded(before, staging)).announced).toEqual(staging.map((v) => v.id))
   })
 })
