@@ -7,7 +7,7 @@
 // stands in for it yet, since the backup waits behind the same switch as the other stored data.
 
 import path from 'node:path'
-import { NEAT_JSON_PATH, readNeatJson, unknownKeysNote, type NeatJson, type QaConfig, type ReconSuite, type StubFixture } from '@neat.is/types'
+import { NEAT_JSON_PATH, parseNeatJson, unknownKeysNote, type NeatJson, type QaConfig, type ReconSuite, type StubFixture } from '@neat.is/types'
 import { promises as fs } from 'node:fs'
 import { leavesRepository, notReadText } from '../copy-links.js'
 import type { GateConditionProvider } from '../gate-providers.js'
@@ -30,13 +30,9 @@ export async function neatJsonState(dir: string): Promise<NeatJsonState> {
   if (!st) return { state: 'absent' }
   if (!st.isFile()) return { state: 'broken', reason: `${NEAT_JSON_PATH} is not a file` }
   if (st.size > NEAT_JSON_MAX_BYTES) return { state: 'broken', reason: `${NEAT_JSON_PATH} is larger than ${NEAT_JSON_MAX_BYTES / 1024} KB` }
-  let raw: unknown
-  try {
-    raw = JSON.parse(await fs.readFile(file, 'utf8'))
-  } catch {
-    return { state: 'broken', reason: `${NEAT_JSON_PATH} is not valid JSON` }
-  }
-  const read = readNeatJson(raw)
+  const text = await fs.readFile(file, 'utf8').catch(() => null)
+  if (text === null) return { state: 'broken', reason: `${NEAT_JSON_PATH} can't be opened` }
+  const read = parseNeatJson(text)
   if (!read.ok) return { state: 'broken', reason: read.reason }
   return { state: 'ok', value: read.value, ...(read.unknownKeys.length > 0 ? { unknownKeys: read.unknownKeys } : {}) }
 }

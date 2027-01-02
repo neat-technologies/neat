@@ -14,7 +14,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { leavesRepository, notReadText } from './copy-links.js'
-import { NEAT_JSON_PATH, readNeatJson, unknownKeysNote, type Policy } from '@neat.is/types'
+import { NEAT_JSON_PATH, parseNeatJson, unknownKeysNote, type Policy } from '@neat.is/types'
 
 export const POLICY_FILE_NAME = 'policy.json'
 const NEAT_JSON_MAX_BYTES = 4 * 1024 * 1024
@@ -36,13 +36,9 @@ async function neatJsonPolicies(policyPath: string): Promise<NeatJsonPolicies> {
   if (st === 'unknown') return { state: 'broken', reason: `${NEAT_JSON_PATH} can't be opened` }
   if (!st.isFile()) return { state: 'broken', reason: `${NEAT_JSON_PATH} is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a file'}` }
   if (st.size > NEAT_JSON_MAX_BYTES) return { state: 'broken', reason: `${NEAT_JSON_PATH} is larger than ${NEAT_JSON_MAX_BYTES / 1024} KB` }
-  let raw: unknown
-  try {
-    raw = JSON.parse(await fs.readFile(file, 'utf8'))
-  } catch {
-    return { state: 'broken', reason: `${NEAT_JSON_PATH} is not valid JSON` }
-  }
-  const read = readNeatJson(raw)
+  const text = await fs.readFile(file, 'utf8').catch(() => null)
+  if (text === null) return { state: 'broken', reason: `${NEAT_JSON_PATH} can't be opened` }
+  const read = parseNeatJson(text)
   if (!read.ok) return { state: 'broken', reason: read.reason }
   const note = unknownKeysNote(read.unknownKeys)
   const policies = read.value.policies

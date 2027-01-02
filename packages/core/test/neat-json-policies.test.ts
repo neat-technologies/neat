@@ -14,6 +14,7 @@ import { getGraph, makeGraph } from '../src/graph.js'
 import { loadPolicyFile, loadPolicySources } from '../src/policy.js'
 import { readAuthoredPolicies, readPolicySources } from '../src/policy-status.js'
 import { readDirectoryPolicySources } from '../src/policy-sources.js'
+import { neatJsonState } from '../src/sandbox/neat-json-read.js'
 import { neatJsonHoldsPolicies, readPolicySource } from '../src/policy-text.js'
 import { startPolicyTriggers } from '../src/policy-triggers.js'
 import { classifyChange } from '../src/watch.js'
@@ -102,6 +103,14 @@ describe('policies from neat.json', () => {
     ['invalid JSON', '{ not json', 'is not valid JSON'],
     ['a misspelled key', JSON.stringify({ version: 1, policys: [] }), 'unknown key "policys", which looks like "policies"'],
     ['the rules under another key', JSON.stringify({ rules: [policy('p1')] }), 'unknown key "rules", which looks like "policies"'],
+    ['a misspelled key with an empty list', '{"pollicies":[]}', 'unknown key "pollicies", which looks like "policies"'],
+    ['a shorter misspelling', '{"plicies":[]}', 'unknown key "plicies", which looks like "policies"'],
+    ['bare rules under another key', JSON.stringify({ rules: [policy('p1').rule] }), 'unknown key "rules", which looks like "policies"'],
+    ['policies by name under another key', JSON.stringify({ guards: { p1: policy('p1') } }), 'unknown key "guards", which looks like "policies"'],
+    ['a whole policy.json under another key', JSON.stringify({ checks: { version: 1, policies: [policy('p1').rule] } }), 'unknown key "checks", which looks like "policies"'],
+    ['policies twice, the last one empty', `{"policies":${JSON.stringify([policy('p1')])},"policies":[]}`, 'a top-level key is written twice: "policies"'],
+    ['policies twice, once with an escape', `{"policies":${JSON.stringify([policy('p1')])},"\\u0070olicies":[]}`, 'a top-level key is written twice: "policies"'],
+    ['another key twice', '{"app":{"port":1},"app":{}}', 'a top-level key is written twice: "app"'],
     ['a policy that is not one', JSON.stringify({ version: 1, policies: [{ id: 'x' }] }), 'policies: '],
   ])('keeps the policy check in the gate when neat.json is broken and there is no policy.json: %s', async (_what, text, why) => {
     const head = await repo({ 'neat.json': text })
@@ -154,6 +163,14 @@ describe('policies from neat.json', () => {
     // Inside a policy, an unknown key is still an error.
     const inside = await repo({ 'neat.json': JSON.stringify({ policies: [{ ...policy('own'), sevrity: 'error' }] }) })
     expect(await gateChecks(inside, inside)).toMatchObject([{ status: 'unknown', reason: 'no-runtime-plan' }])
+  })
+
+  it('takes a newer setting, or a key repeated below the top level, for neither policies nor a broken file', async () => {
+    const text = '{"notify":[{"type":"slack"}],"journal":{"app":1},"app":{"env":{"A":"{\\"app\\":1, \\"app\\":2}"}},"stubs":[]}'
+    const dir = await repo({ 'policy.json': policyJson, 'neat.json': text })
+    expect((await readPolicySource(path.join(dir, 'policy.json'))).notice).toContain('left out: "notify", "journal"')
+    expect(ids(await loadPolicyFile(path.join(dir, 'policy.json')))).toEqual(['from-policy-json'])
+    expect((await neatJsonState(dir)).state).toBe('ok')
   })
 
   it('says it in the gate without blocking when base had no policies, or could not be read either', async () => {
