@@ -912,8 +912,9 @@ async function bootstrapProject(
         console.warn(`neatd: repo-sync "${repo}" failed for project "${entry.name}" — ${err.message}`),
       // A repo-sync pass announces its extraction under no project name, so the
       // findings loop and the policy loop are told here that the graph may have moved.
-      onExtracted: (repo) => {
-        report(`after the sync of ${repo}`, true)
+      onExtracted: () => {
+        // No repository named: the tenant and the time already say which.
+        report('after a repository sync', true)
         findings.schedule()
         policyLoop.schedule()
       },
