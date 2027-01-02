@@ -9,6 +9,7 @@ import {
 } from '@neat.is/types'
 import { canonicalEngine, databaseNameFromNamespace } from '../compat.js'
 import { databaseIdentity, localDatabaseIdentity } from '../identity/database.js'
+import { plainHost } from '../identity/host.js'
 import { nodeScope, type NeatGraph } from '../graph.js'
 import type { SpanIngest } from './context.js'
 import type { ParsedSpan } from '../otel.js'
@@ -122,7 +123,8 @@ export function databaseTarget(
   serviceNodeId: string,
 ): DatabaseTarget | undefined {
   if (!span.dbSystem) return undefined
-  const host = pickAddress(span)
+  // A peer address that isn't a plain host name or address names no database.
+  const host = plainHost(pickAddress(span))
   if (host) return { id: databaseIdentity(span.dbSystem, host).id, host }
   const declared = findDeclaredDatabaseForService(graph, serviceNodeId, span.dbSystem)
   if (declared) return { id: declared, declared: true }

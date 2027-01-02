@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "app": {
+    "port": 3000,
+    "ready": { "path": "/api/health", "timeoutSeconds": 120 },
+    "env": { "DATABASE_URL": "postgres://neat:neat@postgres:5432/neat" }
+  },
+  "cases": [
+    {
+      "name": "list the loans",
+      "request": { "method": "GET", "path": "/loans" },
+      "expect": { "status": 200, "bodyContains": "Cordless drill" }
+    },
+    {
+      "name": "lend a tool",
+      "request": { "method": "POST", "path": "/api/loans", "body": { "toolId": 2, "borrower": "practice-gate" } },
+      "expect": { "status": 201 },
+      "rows": [{ "table": "loans", "exactly": 1 }]
+    }
+  ],
+  "recon": { "testData": { "database": "seeded", "seed": "db/seed.sql" } }
+}

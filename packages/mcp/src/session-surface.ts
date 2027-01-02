@@ -141,13 +141,24 @@ export function withoutLegacy(raw: string | undefined): string | undefined {
   return rest.length > 0 ? rest.join(',') : undefined
 }
 
+// Whether NEAT_MCP_TOOLS asks for the extend tools by name: `all`, or a list that names `extend`.
+function namesExtend(raw: string | undefined): boolean {
+  const value = raw?.trim()
+  if (!value) return false
+  if (value === 'all') return true
+  return value.split(',').some((s) => s.trim() === 'extend')
+}
+
 function sessionFamilies(env: Env, opts: { remote?: boolean }): readonly Family[] {
   // `legacy` only lists old tool names (tool-aliases.ts, neat#2630). It never changes which tools are on, so it
   // is taken out before anything else reads the value: `legacy` alone reads as unset, `all,legacy` as `all`.
   const tools = withoutLegacy(env.NEAT_MCP_TOOLS)
   // Over the HTTP transport (ADR-296) the server's disk is not the caller's, so
-  // the extend tools, which write the project's files, are off unless named.
-  return opts.remote && !tools ? defaultFamilies(env).filter((f) => f !== 'extend') : selectedFamilies(tools, env)
+  // the extend tools are off unless the value names `extend` or is `all`. A value
+  // that falls back to the default set never brings them in. Read after `legacy` is
+  // taken out, so `all,legacy` counts as `all`.
+  const selected = selectedFamilies(tools, env)
+  return opts.remote && !namesExtend(tools) ? selected.filter((f) => f !== 'extend') : selected
 }
 
 /** The `query` ops this session answers: those whose family it has on (QUERY_OP_FAMILIES). */

@@ -1,10 +1,10 @@
 import path from 'node:path'
-import type { FastifyInstance } from 'fastify'
+import { daemonLocalToken } from './local-token.js'
 import { DEFAULT_PROJECT, getGraph } from './graph.js'
 import { buildApi } from './api.js'
 import { extractFromDirectory } from './extract.js'
 import { loadGraphFromDisk, startPersistLoop } from './persist.js'
-import { buildOtelReceiver } from './otel.js'
+import { buildOtelReceiver, type OtelReceiverApp } from './otel.js'
 import { startOtelGrpcReceiver } from './otel-grpc.js'
 import { makeSpanHandler, startStalenessLoop } from './ingest.js'
 import { buildSearchIndex, searchProviderFromEnv } from './search.js'
@@ -88,12 +88,13 @@ async function main(): Promise<void> {
 
   // Set once the OTLP receiver is built below; its routes answer on the REST
   // port too (see buildApi's `otlpReceiver`).
-  let otelReceiver: FastifyInstance | undefined
+  let otelReceiver: OtelReceiverApp | undefined
   const app = await buildApi({
     projects: registry,
     authToken: auth.authToken,
     trustProxy: auth.trustProxy,
     publicRead: auth.publicRead,
+    localToken: daemonLocalToken(auth),
     otlpReceiver: () => otelReceiver,
   })
   await app.listen({ port, host })

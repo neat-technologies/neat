@@ -13,7 +13,7 @@ import { queryOps } from '../src/tools/query.js'
 import { navigationOps } from '../src/tools/navigation.js'
 import { opsOps } from '../src/tools/ops.js'
 import { sessionOps } from '../src/tools/sessions.js'
-import { QUERY_OP_FAMILIES } from '../src/session-surface.js'
+import { QUERY_OP_FAMILIES, TOOL_GROUPS } from '../src/session-surface.js'
 import { call, connectTo, type Connected } from './support/same-payload.js'
 
 const graph = {
@@ -72,9 +72,9 @@ afterEach(async () => {
   for (const c of open.splice(0)) await c.close()
 })
 
-async function session(env: Record<string, string> = {}) {
+async function session(env: Record<string, string> = {}, remote = false) {
   const rec = recordingClient()
-  const connected = await connectTo(createNeatMcpServer({ client: rec.client, env }))
+  const connected = await connectTo(createNeatMcpServer({ client: rec.client, env, remote }))
   open.push(connected)
   return { ...rec, client: connected.client }
 }
@@ -169,6 +169,22 @@ describe("query keeps each op in its old tool's family", () => {
     for (const op of [...OPS_FAMILY, 'sessions']) {
       const { args } = byOp.get(op)!
       expect((await call(s.client, 'query', { op, ...args })).isError, op).toBe(true)
+    }
+  })
+
+  // Over HTTP the server's disk isn't the caller's: the extend tools, which write files, stay off unless the value is
+  // `all` or names `extend` (main's namesExtend), whatever `query` brings in with the families it rides on.
+  it('over HTTP lists query with its families and keeps the extend tools off unless extend is named', async () => {
+    const listed = async (env: Record<string, string>) => (await (await session(env, true)).client.listTools()).tools.map((t) => t.name)
+    for (const env of [{}, { NEAT_MCP_TOOLS: 'ops' }, { NEAT_MCP_TOOLS: 'investigation,ops' }, { NEAT_MCP_TOOLS: 'sessions' }, { NEAT_MCP_TOOLS: 'core' }, { NEAT_MCP_TOOLS: 'navigaton' }, { NEAT_MCP_TOOLS: 'legacy' }]) {
+      const names = await listed(env)
+      expect(names, JSON.stringify(env)).toContain('query')
+      for (const t of TOOL_GROUPS.extend) expect(names, `${JSON.stringify(env)} ${t}`).not.toContain(t)
+    }
+    for (const env of [{ NEAT_MCP_TOOLS: 'all' }, { NEAT_MCP_TOOLS: 'ops,extend' }]) {
+      const names = await listed(env)
+      expect(names).toContain('query')
+      for (const t of TOOL_GROUPS.extend) expect(names, `${JSON.stringify(env)} ${t}`).toContain(t)
     }
   })
 
