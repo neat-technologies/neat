@@ -589,8 +589,9 @@ const depsOf = (pkg: Record<string, unknown> | null, fields = ['dependencies']):
  * installed. Says nothing whenever it isn't sure:
  * - the bundler: webpack only for Next before 16 without `--turbopack`, or Next 16 and later with `--webpack`, read from
  *   the app's `next` range and build script;
- * - the layout: only a pnpm workspace with no hoisting settings in `.npmrc`. npm and Yarn hoist a workspace package's
- *   dependencies to the root, where the app resolves them, and Yarn's Plug'n'Play resolves differently again.
+ * - the layout: a pnpm workspace with no hoisting settings. npm, Yarn classic and a hoisting pnpm put a workspace
+ *   package's dependencies where the app resolves them; there a driver is named when Next's own list doesn't keep it
+ *   external and the app's config doesn't either (hoistedWorkspaceDrivers, #2740). Yarn's Plug'n'Play: silent.
  * - a package the app or the workspace root already declares resolves from the app, so it isn't named.
  */
 export async function bundledWorkspaceDrivers(
@@ -615,28 +616,36 @@ export async function bundledWorkspaceDrivers(
   if (major === undefined) return []
   const build = typeof (app.scripts as Record<string, unknown> | undefined)?.build === 'string' ? String((app.scripts as Record<string, string>).build) : ''
   const webpack = major < 16 ? !/--turbo(?:pack)?\b/.test(build) : /--webpack\b/.test(build)
-  if (!webpack) return []
   const exists = (f: string) => fs.access(f).then(() => true, () => false)
   const pnpm =
     (await exists(path.join(repoRoot, 'pnpm-workspace.yaml'))) ||
     (await import('./package-manager.js').then((m) => m.detectPackageManager(repoRoot)).then((c) => c.pm === 'pnpm', () => false))
-  if (!pnpm) return []
+  let hoisted = !pnpm
   for (const dir of new Set([repoRoot, appDir])) {
     const npmrc = await fs.readFile(path.join(dir, '.npmrc'), 'utf8').catch(() => '')
-    if (/^\s*(?:shamefully-hoist|node-linker|public-hoist-pattern|hoist-pattern)\s*=/m.test(npmrc)) return []
+    if (/^\s*(?:shamefully-hoist|node-linker|public-hoist-pattern|hoist-pattern)\s*=/m.test(npmrc)) hoisted = true
   }
   // pnpm 10 also takes these settings in pnpm-workspace.yaml.
   const workspaceYaml = await fs.readFile(path.join(repoRoot, 'pnpm-workspace.yaml'), 'utf8').catch(() => '')
-  if (/^\s*(?:shamefullyHoist|nodeLinker|publicHoistPattern|hoistPattern)\s*:/m.test(workspaceYaml)) return []
+  if (/^\s*(?:shamefullyHoist|nodeLinker|publicHoistPattern|hoistPattern)\s*:/m.test(workspaceYaml)) hoisted = true
+  // Yarn's Plug'n'Play resolves differently again: silent.
+  if ((await exists(path.join(repoRoot, '.pnp.cjs'))) || (await exists(path.join(repoRoot, '.pnp.js')))) return []
+  // The pnpm rule (below) is about webpack only; a hoisted layout's rule holds for both bundlers.
+  if (!hoisted && !webpack) return []
   const { monorepoGlobs } = await import('../sandbox/test-scope.js')
   const { expandWorkspaceGlobs } = await import('../extract/services.js')
   const globs = await monorepoGlobs(repoRoot).catch(() => null)
   if (!globs) return []
   const packages = new Map<string, Record<string, unknown>>()
+  const packageDirs = new Map<string, string>()
   for (const dir of await expandWorkspaceGlobs(repoRoot, globs)) {
     const pkg = await readJsonFile(path.join(dir, 'package.json'))
-    if (pkg && typeof pkg.name === 'string') packages.set(pkg.name, pkg)
+    if (pkg && typeof pkg.name === 'string') {
+      packages.set(pkg.name, pkg)
+      packageDirs.set(pkg.name, dir)
+    }
   }
+  if (hoisted) return hoistedWorkspaceDrivers(app, appDir, appDeps, packages, packageDirs, traced)
   const rootDeps = depsOf(await readJsonFile(path.join(repoRoot, 'package.json')), ['dependencies', 'devDependencies'])
   const service = typeof app.name === 'string' ? app.name : path.basename(appDir)
   const out = new Map<string, BundledWorkspaceDriver>()
@@ -646,6 +655,70 @@ export async function bundledWorkspaceDrivers(
     if (!pkg) continue
     for (const driver of Object.keys({ ...depsOf(pkg, ['peerDependencies']), ...depsOf(pkg) })) {
       if (out.has(driver) || driver in appDeclares || driver in rootDeps || packages.has(driver) || !traced(driver)) continue
+      out.set(driver, {
+        service,
+        driver,
+        via: name,
+        sentence: `${service} reaches ${driver} through ${name}, and Next will bundle it, so its calls can't be seen: run neat init --apply again, then install and build.`,
+      })
+    }
+  }
+  return [...out.values()].sort((a, b) => a.driver.localeCompare(b.driver))
+}
+
+const NEXT_CONFIG_FILES = ['next.config.js', 'next.config.mjs', 'next.config.cjs', 'next.config.ts', 'next.config.mts']
+
+// Whether the app's next.config lists `driver` in serverExternalPackages: true, false, or undefined when NEAT can't
+// be sure (two configs, or one it can't read as the Next config). No config at all lists nothing.
+async function configKeepsExternal(appDir: string, driver: string): Promise<boolean | undefined> {
+  const found: Array<{ file: string; raw: string }> = []
+  for (const file of NEXT_CONFIG_FILES) {
+    const raw = await fs.readFile(path.join(appDir, file), 'utf8').catch(() => undefined)
+    if (raw !== undefined) found.push({ file, raw })
+  }
+  if (found.length === 0) return false
+  if (found.length > 1) return undefined
+  const edit = addServerExternal(found[0]!.raw, found[0]!.file, [driver])
+  return edit.kind === 'present' ? true : edit.kind === 'edit' ? false : undefined
+}
+
+// A hoisted layout (npm, Yarn classic, or pnpm with hoisting settings) puts a workspace package's driver where the app
+// resolves it, but Next still bundles a driver that isn't on its own external list unless serverExternalPackages names
+// it, on webpack and Turbopack alike (measured: postgres.js, mysql2 and ioredis gave no spans until listed, #2740).
+// Named only when NEAT is sure: Next's list is read from the installed next (silent without it), and the app's
+// config must be readable. A workspace package with its own copy of a driver, which npm nests when it can't hoist it,
+// is bundled from that copy even when the app has one (#2727), so it's named whatever the config says.
+async function hoistedWorkspaceDrivers(
+  app: Record<string, unknown>,
+  appDir: string,
+  appDeps: Record<string, string>,
+  packages: Map<string, Record<string, unknown>>,
+  packageDirs: Map<string, string>,
+  traced: (name: string) => boolean,
+): Promise<BundledWorkspaceDriver[]> {
+  const builtIn = await nextBuiltInExternals(appDir)
+  if (builtIn.size === 0) return []
+  const service = typeof app.name === 'string' ? app.name : path.basename(appDir)
+  const out = new Map<string, BundledWorkspaceDriver>()
+  for (const name of Object.keys(appDeps)) {
+    const pkg = packages.get(name)
+    const pkgDir = packageDirs.get(name)
+    if (!pkg || !pkgDir) continue
+    for (const driver of Object.keys({ ...depsOf(pkg, ['peerDependencies']), ...depsOf(pkg) })) {
+      if (out.has(driver) || packages.has(driver) || !traced(driver)) continue
+      const ownCopy = await fs.access(path.join(pkgDir, 'node_modules', driver, 'package.json')).then(() => true, () => false)
+      if (ownCopy) {
+        out.set(driver, {
+          service,
+          driver,
+          via: name,
+          sentence: `${name} has its own copy of ${driver}, so Next bundles that copy into ${service} and its calls can't be seen: make them share one copy (the same version in both, then \`npm dedupe\` or a fresh install), then build again.`,
+        })
+        continue
+      }
+      if (builtIn.has(driver)) continue
+      const kept = await configKeepsExternal(appDir, driver)
+      if (kept !== false) continue
       out.set(driver, {
         service,
         driver,

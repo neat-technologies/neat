@@ -27,6 +27,11 @@ async function workspace(opts: {
   pnpm?: boolean
   npmrc?: string
   second?: Record<string, string>
+  // Next's own external list, as the installed next ships it (#2740).
+  builtIns?: string[]
+  config?: { file: string; body: string }
+  // A copy of the driver installed under the workspace package itself.
+  nested?: string
 } = {}): Promise<{ root: string; app: string }> {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'neat-2692-')))
   dirs.push(root)
@@ -40,11 +45,14 @@ async function workspace(opts: {
   if (opts.npmrc) await write('.npmrc', opts.npmrc)
   await write('packages/db/package.json', { name: '@mono/db', version: '1.0.0', dependencies: opts.db ?? { pg: '^8.13.1' } })
   if (opts.second) await write('packages/cache/package.json', { name: '@mono/cache', version: '1.0.0', dependencies: opts.second })
+  if (opts.builtIns) await write('node_modules/next/dist/lib/server-external-packages.json', opts.builtIns)
+  if (opts.config) await write(`apps/web/${opts.config.file}`, opts.config.body)
+  if (opts.nested) await write(`packages/db/node_modules/${opts.nested}/package.json`, { name: opts.nested, version: '1.0.0' })
   await write('apps/web/package.json', {
     name: 'web',
     private: true,
     scripts: { build: opts.build ?? 'next build' },
-    dependencies: { next: opts.next ?? '15.5.4', '@mono/db': 'workspace:*', ...(opts.second ? { '@mono/cache': 'workspace:*' } : {}), ...(opts.appDeps ?? {}) },
+    dependencies: { next: opts.next ?? '15.5.4', '@mono/db': pnpm ? 'workspace:*' : '*', ...(opts.second ? { '@mono/cache': 'workspace:*' } : {}), ...(opts.appDeps ?? {}) },
   })
   return { root, app: path.join(root, 'apps/web') }
 }
@@ -77,10 +85,46 @@ describe('a driver a Next app reaches only through a workspace package (neat#269
     expect(await sentences(await workspace({ next: 'latest' }))).toEqual([])
   })
 
-  it('is silent when the layout may hoist: npm or Yarn workspaces, or pnpm hoisting settings', async () => {
+  it('is silent about a driver Next keeps external itself when the layout hoists: npm or Yarn workspaces, or pnpm hoisting settings', async () => {
     expect(await sentences(await workspace({ pnpm: false }))).toEqual([])
     expect(await sentences(await workspace({ npmrc: 'shamefully-hoist=true\n' }))).toEqual([])
     expect(await sentences(await workspace({ npmrc: 'node-linker=hoisted\n' }))).toEqual([])
+  })
+
+  describe('a hoisted layout: npm or Yarn workspaces, or pnpm hoisting settings (#2740)', () => {
+    const BUILT_IN = ['pg', 'mongodb', 'mongoose', '@prisma/client']
+    const POSTGRES = "web reaches postgres through @mono/db, and Next will bundle it, so its calls can't be seen: run neat init --apply again, then install and build."
+
+    it('names a driver Next does not keep external, on webpack and Turbopack alike', async () => {
+      expect(await sentences(await workspace({ pnpm: false, db: { postgres: '^3.4.7' }, builtIns: BUILT_IN }))).toEqual([POSTGRES])
+      expect(await sentences(await workspace({ pnpm: false, db: { postgres: '^3.4.7' }, builtIns: BUILT_IN, build: 'next build --turbopack' }))).toEqual([POSTGRES])
+      expect(await sentences(await workspace({ npmrc: 'node-linker=hoisted\n', db: { postgres: '^3.4.7' }, builtIns: BUILT_IN }))).toEqual([POSTGRES])
+    })
+
+    it("is silent once the app's config keeps it external, or when the config can't be read for sure", async () => {
+      const kept = { file: 'next.config.mjs', body: "export default { serverExternalPackages: ['@neat.is/otel-node', 'postgres'] }\n" }
+      expect(await sentences(await workspace({ pnpm: false, db: { postgres: '^3.4.7' }, builtIns: BUILT_IN, config: kept }))).toEqual([])
+      const spread = { file: 'next.config.mjs', body: 'const base = {}\nexport default { ...base }\n' }
+      expect(await sentences(await workspace({ pnpm: false, db: { postgres: '^3.4.7' }, builtIns: BUILT_IN, config: spread }))).toEqual([])
+      const other = { file: 'next.config.mjs', body: "export default { serverExternalPackages: ['@neat.is/otel-node'] }\n" }
+      expect(await sentences(await workspace({ pnpm: false, db: { postgres: '^3.4.7' }, builtIns: BUILT_IN, config: other }))).toEqual([POSTGRES])
+    })
+
+    it("is silent without Next's own list, since it can't tell a built-in driver from another", async () => {
+      expect(await sentences(await workspace({ pnpm: false, db: { postgres: '^3.4.7' } }))).toEqual([])
+    })
+
+    it('names a workspace package with its own copy of a driver, built in or not', async () => {
+      expect(await sentences(await workspace({ pnpm: false, db: { mongodb: '6.12.0' }, builtIns: BUILT_IN, nested: 'mongodb' }))).toEqual([
+        "@mono/db has its own copy of mongodb, so Next bundles that copy into web and its calls can't be seen: make them share one copy (the same version in both, then `npm dedupe` or a fresh install), then build again.",
+      ])
+    })
+
+    it("is silent under Yarn's Plug'n'Play", async () => {
+      const w = await workspace({ pnpm: false, db: { postgres: '^3.4.7' }, builtIns: BUILT_IN })
+      await fs.writeFile(path.join(w.root, '.pnp.cjs'), '')
+      expect(await sentences(w)).toEqual([])
+    })
   })
 
   // Review of #2702.
