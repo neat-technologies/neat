@@ -1461,7 +1461,7 @@ function customServerNotes(serviceDir: string, pkg: PackageJsonShape): string[] 
 
 // A package NEAT's hooks patch, by the instrumentation registry: an OpenTelemetry auto-instrumentation, a vendor's
 // own (Prisma), or one @neat.is/otel-node ships. A package traced only through its HTTP calls, or not at all, isn't.
-function keptOutOfBundles(name: string): boolean {
+export function keptOutOfBundles(name: string): boolean {
   const entry = resolveRegistry(name)
   if (!entry) return false
   if (entry.coverage === 'bundled' || entry.coverage === 'first-party') return true
