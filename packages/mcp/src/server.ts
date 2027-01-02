@@ -13,10 +13,11 @@ import type { HttpClient } from './client.js'
 import type { ConnectorDeps } from './connectors.js'
 import { runWithBindingLine } from './format.js'
 import { registerResources } from './resources.js'
-import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
+import { hiddenTools, queryOpsOn, sessionLeadEnabled } from './session-surface.js'
 import { aliasNote, oldNamesListed, TOOL_ALIASES, type ToolAlias } from './tool-aliases.js'
 import { hideFromToolList } from './tool-list-filter.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
+import { queryDescriptionFor } from './tools/query.js'
 import type { ReconToolDeps } from './tools/recon-deps.js'
 
 export { createHttpClient, HttpError, ProjectNotFoundError, RequestTimeoutError, type HttpClient } from './client.js'
@@ -32,7 +33,7 @@ export { createHttpClient, HttpError, ProjectNotFoundError, RequestTimeoutError,
 // doesn't try to; it just says plainly what its own data is.
 export const NEAT_SERVER_INSTRUCTIONS = [
   "NEAT does the investigation for this software system so you spend your effort on the code. It answers from a live graph fusing code, data, infrastructure, runtime traffic, incidents, and supported provider telemetry at the finest grain the evidence allows. These are NEAT's MCP tools (mcp__neat__*); load them before you reach for a shell.",
-  'Start here when a system is failing, slow, crashing, or misbehaving. First call: investigate with the service or the symptom — one call composes the incident: the recorded failure with its deploy/env context, the likely cause and its provenance, the blast radius, the governing policies, and where declared and observed behavior diverge. If you already have the exact node, get_incident_card composes the same card; if you do not yet know what is failing, ask a plain-language question first. For detail: get_incident_history and get_root_cause on the failing node, get_divergences for declared-versus-observed drift, get_graph_diff for what changed, get_blast_radius and get_dependencies before an edit, expand and relate to test the cause one hop at a time. Reach for kubectl, logs, or grep after NEAT, or for what the graph does not model.',
+  'Start here when a system is failing, slow, crashing, or misbehaving. First call: investigate with the service or the symptom — one call composes the incident: the recorded failure with its deploy/env context, the likely cause and its provenance, the blast radius, the governing policies, and where declared and observed behavior diverge. If you already have the exact node, get_incident_card composes the same card; if you do not yet know what is failing, ask a plain-language question first. For detail: get_incident_history and get_root_cause on the failing node; query with op "divergences" for declared-versus-observed drift, op "diff" for what changed, ops "dependents" and "dependencies" before an edit, and ops "step" and "path" to test the cause one hop at a time. Reach for kubectl, logs, or grep after NEAT, or for what the graph does not model.',
   'Every claim carries provenance and confidence: EXTRACTED from source or config, OBSERVED from spans or supported provider signals, INFERRED from a bounded stitch, STALE when a once-seen edge goes quiet. A cluster read (kubectl get pods, a log tail) shows what the system looks like right now; NEAT reads what it actually did over time, fused to the exact service, file, and symbol — plus the declared-versus-observed divergence, the blast radius across observed edges, and the code locus of the failure, which a cluster read has no source for. One investigate call is the cheaper path to that answer.',
   'Trust each result by its provenance and stop once the fault is localized — the failing node and what is wrong with it. A graph answer is not a live call to a provider, and missing observations do not prove a path never runs. Use Read/Grep for comments, arbitrary literals, config minutiae, unsupported syntax, and repositories without a graph.',
 ].join('\n\n')
@@ -87,8 +88,10 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
   // the audit still sees the full manifest. build(ctx) closes each handler over
   // the client, the project resolver and the connector deps.
   const hidden = hiddenTools(options.env ?? {}, { remote })
+  const queryOps = queryOpsOn(options.env ?? {}, { remote })
   const ctx: ToolContext = {
     client,
+    queryOps,
     projectFor,
     connectorDeps: options.connectorDeps ?? null,
     ...(options.recon ? { recon: options.recon } : {}),
@@ -103,7 +106,8 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     // result and error with the project that answered it (format.ts).
     const scoped: typeof handler =
       bindingLine === undefined ? handler : (...args) => runWithBindingLine(bindingLine, () => handler(...args))
-    server.tool(def.name, def.description, def.schema, scoped)
+    // `query` lists only the ops this session answers (tools/query.ts).
+    server.tool(def.name, def.name === 'query' ? queryDescriptionFor(queryOps) : def.description, def.schema, scoped)
     built.set(def.name, { handler: scoped, schema: def.schema })
   }
 
@@ -115,6 +119,8 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
   for (const alias of options.aliases ?? TOOL_ALIASES) {
     const target = built.get(alias.to)
     if (!target) continue
+    // An old name answering through a `query` op this session leaves off is off with it, as the old tool was.
+    if (alias.op && !queryOps.has(alias.op)) continue
     const targetInput = toolInputParser(target.schema)
     const answer: ToolCallback<z.ZodRawShape> = async (input, extra) => {
       const mapped = targetInput.safeParse(alias.args(input as Record<string, unknown>))

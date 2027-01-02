@@ -8,13 +8,14 @@ import { gateEvidence, gateProviders, withNote, type EvaluatedCondition, type Ga
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { APP_START_AFTER_MERGE, readQaConfig } from './sandbox/qa-config.js'
-import { brokenNeatJsonNote, brokenSettingsProvider, neatJsonState, settingsSourceNotes } from './sandbox/neat-json-read.js'
+import { brokenNeatJsonNote, brokenSettingsProvider, neatJsonState, settingsSourceNotes, unknownSettingsNote } from './sandbox/neat-json-read.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
 import { SAFE_METHODS, sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { openApiCheckRules, sandboxOpenApiProvider } from './sandbox/openapi-provider.js'
 import { loadPolicyFile } from './policy.js'
+import { brokenNeatJson } from './policy-text.js'
 import { gateSuiteFromBase, readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs, suiteFromUnnamedBase, withholdUnnamedSkips, withSuiteChecks } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
@@ -179,9 +180,9 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   providers.push(...guarded([sandboxRoutesProvider({ methods, denyWords, deadline: gateDeadlineFromEnv() })]))
   // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs head's rules opt
   // in. A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
-  // Nor does one that leads outside the repository, which is not read there either.
+  // Nor does one that leads outside the repository, or sits beside a broken neat.json: neither is read there.
   const policyFile = path.join(headDir, 'policy.json')
-  const headPolicies = (await leavesRepository(headDir, policyFile)) ? [] : await loadPolicyFile(policyFile).catch(() => [])
+  const headPolicies = (await leavesRepository(headDir, policyFile)) || (await brokenNeatJson(headDir)) !== undefined ? [] : await loadPolicyFile(policyFile).catch(() => [])
   if (openApiCheckRules(headPolicies).length > 0) {
     providers.push(...guarded([sandboxOpenApiProvider({ policies: headPolicies, methods, denyWords })]))
   }
@@ -231,6 +232,8 @@ export async function sandboxProviders(baseDir: string, headDir: string, callerS
   const brokenSettings = [
     await brokenNeatJsonNote(baseDir, 'base'),
     await brokenNeatJsonNote(headDir, 'head', baseValid),
+    await unknownSettingsNote(baseDir, 'base'),
+    await unknownSettingsNote(headDir, 'head'),
     ...(await settingsSourceNotes(baseDir, await gitRootOf(baseDir), 'base')),
     ...(await settingsSourceNotes(headDir, await gitRootOf(headDir), 'head')),
   ].filter((n): n is string => n !== undefined)
@@ -426,6 +429,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
       ...checks.filter((p) => !replay.includes(p)),
       ...(await formalGateProviders({
         headDir,
+        baseDir,
         sandbox: { openapiViolated: checks.some((p) => p.name === 'openapi') },
         ...(headConditions !== undefined ? { headConditions } : {}),
         ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),

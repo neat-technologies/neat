@@ -36,9 +36,11 @@ import { foldColumns, foldSdkWrites } from '../../columns.js'
 import { goSqlEndpointsFromFile } from './go.js'
 import { gormEndpointsFromFile } from './gorm.js'
 import { efcoreEndpointsFromFile } from './efcore.js'
+import { recordProviderHosts } from './provider-hosts.js'
 import { mysqlJsEndpointsFromFile } from './mysql-js.js'
 import { pythonDbapiEndpointsFromFile } from './dbapi-python.js'
 import { jpaEndpoints } from './jpa.js'
+import { markTableReach } from '../table-reach.js'
 import { declared } from '../declare.js'
 
 export interface CallExtractResult {
@@ -68,6 +70,7 @@ function isAwsKind(kind: string): boolean {
 async function addExternalEndpointEdges(
   graph: NeatGraph,
   services: DiscoveredService[],
+  sites: Map<string, Set<number>>,
 ): Promise<CallExtractResult> {
   let nodesAdded = 0
   let edgesAdded = 0
@@ -88,6 +91,11 @@ async function addExternalEndpointEdges(
       // evidence line-mapping.
       const masked = maskCommentsInSource(file.content)
       const maskedFile = { path: file.path, content: masked }
+      try {
+        recordProviderHosts(graph, service, file)
+      } catch (err) {
+        recordExtractionError('provider address extraction', file.path, err)
+      }
       maskedFiles.push(maskedFile)
       endpoints.push(...kafkaEndpointsFromFile(maskedFile, service.dir))
       endpoints.push(...redisEndpointsFromFile(maskedFile, service.dir))
@@ -303,6 +311,7 @@ async function addExternalEndpointEdges(
         continue
       }
       const edgeId = makeEdgeId(fileNodeId, ep.infraId, edgeType)
+      if (ep.evidence.line !== undefined) sites.set(edgeId, (sites.get(edgeId) ?? new Set()).add(ep.evidence.line))
       if (seenEdges.has(edgeId)) continue
       seenEdges.add(edgeId)
       declared(graph, 'edge', edgeId)
@@ -327,9 +336,12 @@ async function addExternalEndpointEdges(
 export async function addCallEdges(
   graph: NeatGraph,
   services: DiscoveredService[],
+  scanPath?: string,
 ): Promise<CallExtractResult> {
   const http = await addHttpCallEdges(graph, services)
-  const ext = await addExternalEndpointEdges(graph, services)
+  const sites = new Map<string, Set<number>>()
+  const ext = await addExternalEndpointEdges(graph, services, sites)
+  await markTableReach(graph, services, scanPath, sites)
   // Cross-service contract matching (ADR-119). Runs after the RouteNodes are in
   // the graph (addRoutes, a prior phase) so client call sites can be matched
   // against the full route table, minting route-grained CALLS edges.

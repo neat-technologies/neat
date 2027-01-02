@@ -34,7 +34,7 @@ import {
   type SearchResponse,
 } from './shared.js'
 import { z } from 'zod'
-import { defineTool, projectField } from './registry.js'
+import { defineTool, projectField, defineOp, isQueryOp, type QueryOpDef, type ToolDef } from './registry.js'
 
 export interface BlastRadiusInput {
   nodeId: string
@@ -640,7 +640,7 @@ function formatDivergenceLine(d: Divergence): string {
       if (d.column) {
         return `  • [${d.type}] ${d.table ?? d.source} column ${d.column} — confidence ${d.confidence.toFixed(2)}`
       }
-      return `  • [${d.type}] ${d.source} → ${d.target} (${d.edgeType}) — confidence ${d.confidence.toFixed(2)}`
+      return `  • [${d.type}] ${d.source} → ${d.target} (${d.edgeType}) — confidence ${d.confidence.toFixed(2)}${d.type === 'missing-extracted' && d.cannotTell ? ": can't tell whether the code means this one" : ''}`
     case 'version-mismatch':
       return `  • [${d.type}] ${d.source} → ${d.target} — declared ${d.extractedVersion}, observed engine ${d.observedVersion} (${d.compatibility})`
     case 'host-mismatch':
@@ -825,11 +825,11 @@ export async function listNodes(client: HttpClient, input: ListNodesInput): Prom
   })
 }
 
-export const navigationTools = [
+const navigationDefs: Array<ToolDef | QueryOpDef> = [
   defineTool({
     name: 'ask',
     description:
-      "Ask the graph a question in plain language — the front door to NEAT. Reach for this FIRST, before Read/Grep/Bash, for any question about this system's behaviour, dependencies, failures, root cause, or blast radius. You do NOT need to know which tool or the exact node id: `ask` resolves the entities in your question to graph nodes and routes it to the right traversal (root cause, dependencies, observed runtime calls, incidents, divergences, blast radius), returning one compact answer with every fact provenance-tagged (EXTRACTED/OBSERVED/INFERRED/STALE) and confidence-scored. Ask what a node talks to, connects to, uses, hits, calls, reads from, or writes to for dependencies; add actually, in production, or at runtime for observed calls. Ask who calls or depends on a node, or for its consumers or callers, for blast radius. Ask about slow, latency, p95, or timing for runtime evidence; a why/failure question leads with root cause. Use the structured tools (get_root_cause, get_dependencies, …) when you already have a node id and want just that one traversal. When something is failing, investigate returns the whole incident in one call.",
+      "Ask the graph a question in plain language — the front door to NEAT. Reach for this FIRST, before Read/Grep/Bash, for any question about this system's behaviour, dependencies, failures, root cause, or blast radius. You do NOT need to know which tool or the exact node id: `ask` resolves the entities in your question to graph nodes and routes it to the right traversal (root cause, dependencies, observed runtime calls, incidents, divergences, blast radius), returning one compact answer with every fact provenance-tagged (EXTRACTED/OBSERVED/INFERRED/STALE) and confidence-scored. Ask what a node talks to, connects to, uses, hits, calls, reads from, or writes to for dependencies; add actually, in production, or at runtime for observed calls. Ask who calls or depends on a node, or for its consumers or callers, for blast radius. Ask about slow, latency, p95, or timing for runtime evidence; a why/failure question leads with root cause. Use the structured tools (get_root_cause, query with its op, …) when you already have a node id and want just that one traversal. When something is failing, investigate returns the whole incident in one call.",
     schema: {
       question: z
         .string()
@@ -840,7 +840,8 @@ export const navigationTools = [
     },
     build: (ctx) => async (input) => ask(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'dependents',
     name: 'get_blast_radius',
     description:
       'What depends on this node, and what breaks if I change it? Before changing or redeploying a node, see its downstream dependents and evidence-bearing paths. Returns the bounded blast radius so an edit plan includes the affected services, routes, data, and callers. Confidence here means the dependent exists: errors on an edge do not lower it, so read it as reach, not health.',
@@ -857,7 +858,8 @@ export const navigationTools = [
     },
     build: (ctx) => async (input) => getBlastRadius(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'dependencies',
     name: 'get_dependencies',
     description:
       "What does this node depend on? Map a node's outgoing dependencies across code, data, and infrastructure. Returns a bounded traversal (default depth 3, max 10) with distance, edge type, provenance, and confidence; depth=1 shows direct dependencies only. Stepping from a service into a file it owns costs no depth.",
@@ -874,7 +876,8 @@ export const navigationTools = [
     },
     build: (ctx) => async (input) => getDependencies(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'observed',
     name: 'get_observed_dependencies',
     description:
       'What did this node actually call at runtime? Return only its OBSERVED outgoing dependencies, from spans or supported provider signals. Compare with get_dependencies or get_divergences to tell declared intent from seen behavior.',
@@ -884,7 +887,8 @@ export const navigationTools = [
     },
     build: (ctx) => async (input) => getObservedDependencies(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'step',
     name: 'expand',
     description:
       'Walk one evidence-bearing hop from a node after investigate or an incident card points to a locus. "up" finds callers/dependents and "down" finds callees/dependencies; each neighbor is classified primary-failure, symptom-only, or unrelated so you can separate cause from downstream symptoms. On a service it steps through the files the service owns, and a neighbor reached from one names that file ("from <file>").',
@@ -897,7 +901,8 @@ export const navigationTools = [
     },
     build: (ctx) => async (input) => expandNode(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'path',
     name: 'relate',
     description:
       'Are these two nodes cause and symptom? Test a suspected cause-and-symptom pair. Returns a bounded connecting path, direction, per-hop provenance, and whether error/latency signal carries end to end, judged on runtime hops only, so a service-to-file CONTAINS hop neither breaks nor makes it. It prefers a path whose runtime hops carry the failure. No path within the bound is reported as such, not as proof the nodes are unrelated.',
@@ -915,7 +920,8 @@ export const navigationTools = [
     },
     build: (ctx) => async (input) => relate(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'search',
     name: 'semantic_search',
     description:
       'When you cannot name a graph node, find candidate nodes by a natural-language description. Searches node labels through Ollama nomic-embed-text when reachable, then in-process MiniLM, then substring fallback; it does not search arbitrary source contents. MiniLM downloads a ~23 MB quantized model on a cold cache; set NEAT_SEARCH_PROVIDER=substring before daemon startup to avoid model initialization and download.',
@@ -925,7 +931,8 @@ export const navigationTools = [
     },
     build: (ctx) => async (input) => semanticSearch(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'diff',
     name: 'get_graph_diff',
     description:
       'What changed since a known-good point? Compare a saved snapshot with the live graph. Returns added, removed, and changed nodes and edges plus both timestamps, so architecture drift and regressions are visible beyond a file diff.',
@@ -939,7 +946,8 @@ export const navigationTools = [
     },
     build: (ctx) => async (input) => getGraphDiff(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'nodes',
     name: 'list_nodes',
     description:
       "What's in this system? List the graph's services (or the nodes of another kind) with how each was found, EXTRACTED from source, OBSERVED at runtime, or both, and how many nodes of every kind the graph holds. The whole list, not a search: use it for \"what services does this project have\" before semantic_search or blast radius.",
@@ -950,7 +958,8 @@ export const navigationTools = [
     },
     build: (ctx) => async (input) => listNodes(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'stale',
     name: 'get_recent_stale_edges',
     description:
       'What traffic or integration went quiet? List recent OBSERVED → STALE edge transitions — the edges that stopped being seen, and when. Quiet is a signal to investigate, not proof the dependency is healthy or removed.',
@@ -970,7 +979,8 @@ export const navigationTools = [
     },
     build: (ctx) => async (input) => getRecentStaleEdges(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
-  defineTool({
+  defineOp({
+    op: 'divergences',
     name: 'get_divergences',
     description:
       "Where do the code and what's actually running disagree? Return ranked divergences between declared code/config and observed behavior: missing edges, version or host mismatches, compatibility violations, symbol/field mismatches, and observed failures. Each carries confidence and severity; use it for a broad audit before choosing a specific failing node. A service as node covers the files it owns.",
@@ -996,3 +1006,7 @@ export const navigationTools = [
     build: (ctx) => async (input) => getDivergences(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
 ]
+
+export const navigationTools: ToolDef[] = navigationDefs.filter((d): d is ToolDef => !isQueryOp(d))
+// The reads `query` answers (query.ts).
+export const navigationOps: QueryOpDef[] = navigationDefs.filter(isQueryOp)

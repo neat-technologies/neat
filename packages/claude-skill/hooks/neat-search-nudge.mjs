@@ -38,7 +38,7 @@
 //
 //   GATE (opt-in) — DENIES Grep / Glob / grep-family Bash until the agent has
 //     consulted the graph — any NEAT query (`ask`, get_root_cause, get_incident_*,
-//     get_divergences, …) — at least once this session, forcing the graph-first
+//     query, …) — at least once this session, forcing the graph-first
 //     orientation. Once the graph has been consulted, search is allowed and the
 //     nudge rides along. State is a per-session marker under ~/.neat/hooks/gate/,
 //     keyed by session_id, since each hook call is a fresh process.
@@ -178,11 +178,11 @@ function nudge(toolName) {
     'structured, provenance-tagged facts, in roughly this order:',
     '',
     '  - get_incident_history / get_root_cause — why something is failing',
-    '  - get_divergences — where the code and production disagree',
-    '  - get_blast_radius / get_dependencies — what a change reaches, what a node uses',
-    '  - get_observed_dependencies — what it actually calls at runtime (OBSERVED)',
+    '  - query op divergences — where the code and production disagree',
+    '  - query op dependents / dependencies — what a change reaches, what a node uses',
+    '  - query op observed — what it actually calls at runtime (OBSERVED)',
     '  - ask — one plain-language question, routed to the right query',
-    '  - semantic_search — find a node by description when you cannot name it',
+    '  - query op search — find a node by description when you cannot name it',
     '',
     'Raw text search is a fine fallback for comments, string literals, and config the',
     'graph does not model — run it if the graph does not have what you need.',
@@ -195,7 +195,7 @@ function loudNudge(toolName) {
     'You are mid-investigation — your last NEAT call was an incident or root-cause query —',
     'and now reaching for ' + toolName + '. Stay in the graph: it carries the cause chain, the',
     'blast radius, and the OBSERVED runtime behaviour that raw search cannot see. Ask NEAT the',
-    'next step — get_root_cause, get_incident_history, get_divergences, then expand / relate to',
+    'next step — get_root_cause, get_incident_history, query op divergences, then query op step / path to',
     'confirm the cause — before you scan files. Raw search is for what the graph does not model.',
   ].join('\n')
 }
@@ -203,7 +203,7 @@ function loudNudge(toolName) {
 function denyReason(toolName) {
   return (
     'NEAT gate: consult the graph before text search. Call `neat ask "<your question>"` ' +
-    '(or any NEAT query — get_root_cause, get_incident_history, get_divergences) first — it ' +
+    '(or any NEAT query — get_root_cause, get_incident_history, query) first — it ' +
     'answers with structured, provenance-tagged facts (EXTRACTED from code, OBSERVED from ' +
     'runtime) that ' + (toolName || 'grep') + ' cannot see. After you have asked the graph once ' +
     'this session, text search is available as a fallback for what the graph does not model ' +
@@ -382,6 +382,9 @@ const INVESTIGATION = new Set([
   'expand',
   'relate',
 ])
+// The same reads through `query` (mcp-tools.md, the one query tool), named by their op.
+const INVESTIGATION_OPS = new Set(['divergences', 'step', 'path'])
+const investigating = (name, input) => INVESTIGATION.has(name) || (name === 'query' && INVESTIGATION_OPS.has(input?.op))
 
 // 1. Did the agent consult the graph? Any NEAT query — the MCP tools (mcp__neat__*),
 //    a bare `ask`, or a Bash `neat <query>` — opens the gate for the session. An
@@ -392,7 +395,7 @@ const isNeatQuery =
 if (isNeatQuery) {
   recordDebug(sessionId, bareName === 'Bash' ? 'neat (Bash)' : bareName, 'neat', markerExists(consultedMarker(sessionId)), 'none')
   touchMarker(consultedMarker(sessionId))
-  if (INVESTIGATION.has(bareName) || (bashCommand && DEBUG_BASH.test(bashCommand))) {
+  if (investigating(bareName, toolInput) || (bashCommand && DEBUG_BASH.test(bashCommand))) {
     touchMarker(debugMarker(sessionId))
   }
   process.exit(0)

@@ -16,6 +16,7 @@ import { connectTools } from './tools/connect.js'
 import { opsTools } from './tools/ops.js'
 import { sessionTools } from './tools/sessions.js'
 import { reconTools } from './tools/recon.js'
+import { queryTool } from './tools/query.js'
 import type { ToolDef } from './tools/registry.js'
 
 export type { ToolResponse } from './format.js'
@@ -32,6 +33,7 @@ export * from './tools/connect.js'
 export * from './tools/ops.js'
 export * from './tools/sessions.js'
 export * from './tools/recon.js'
+export * from './tools/query.js'
 
 // The full registered set — the MCP_TOOL_NAMES manifest (ADR-091). index.ts
 // loops over this and skips any name a lean session hides (session-surface.ts),
@@ -39,6 +41,7 @@ export * from './tools/recon.js'
 export const allTools: ToolDef[] = [
   ...investigationTools,
   ...navigationTools,
+  queryTool,
   ...policyTools,
   ...instrumentationTools,
   ...securityTools,

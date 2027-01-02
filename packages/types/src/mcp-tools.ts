@@ -6,9 +6,6 @@ import { z } from 'zod'
 // never disagree about what tools exist.
 export const MCP_TOOL_NAMES = [
   'get_root_cause',
-  'get_blast_radius',
-  'get_dependencies',
-  'get_observed_dependencies',
   'get_incident_history',
   // One self-sufficient work order per incident (ADR-221): the incident fused
   // with its root-cause chain, blast radius, governing policies, and node
@@ -18,19 +15,13 @@ export const MCP_TOOL_NAMES = [
   // name, a symptom, or a node id to a node and compose its card (the ADR-244
   // pull side), so the entry point does not require a node id in hand.
   'investigate',
-  'semantic_search',
-  // What the graph holds, by kind: its services by default (neat#2218).
-  'list_nodes',
-  'get_graph_diff',
-  'get_recent_stale_edges',
   'check_policies',
-  'get_divergences',
-  // Two-way RCA navigation (ADR-189): step the graph and confirm a link.
-  'expand',
-  'relate',
   // Plain-language door over the fused graph (ADR-198): resolve a question to
   // nodes, route to the right traversal, answer with provenance-tagged context.
   'ask',
+  // An exact read of the graph by op, for when the agent holds a node id or a kind (mcp-tools.md, the one
+  // query tool). It took over fourteen reads, whose old names still answer through it (neat#2630).
+  'query',
   // Known vulnerabilities by exposure (ADR-274, security-card.md): the ranked
   // security cards, and the dependency-grain reachability answer for one package.
   'get_reachable_cves',
@@ -77,24 +68,40 @@ export const MCP_TOOL_NAMES = [
   'neat_connect',
   'neat_connection_status',
   'neat_disconnect',
-  // Read-only operational tools (#1694). The six below form the opt-in `ops`
-  // family (session-surface.ts), hidden by default so the per-turn surface stays
-  // flat. The authored policy set is check_policies with authored (ADR-297).
+  // Read-only operational tools (#1694). The three below form the opt-in `ops`
+  // family (session-surface.ts); its graph reads moved into `query`. The authored
+  // policy set is check_policies with authored (ADR-297).
   'get_logs',
-  'get_changes',
-  'graph_trust',
   'get_incident_lead',
-  'get_edges',
   'connector_health',
   // Agent sessions as a graph source (ADR-287, agent-sessions.md §8). The opt-in
-  // `sessions` family: a read-only tool for which recorded sessions touched a file,
-  // and a submit tool through which an agent hands the daemon its own session (the
-  // daemon scrubs and ingests it; the MCP server calls no graph mutation itself).
-  'get_file_sessions',
+  // `sessions` family: the submit tool through which an agent hands the daemon its
+  // own session (the daemon scrubs and ingests it; the MCP server calls no graph
+  // mutation itself). Which sessions touched a file is `query` with op `sessions`.
   'submit_session',
 ] as const
 
 export type MCPToolName = (typeof MCP_TOOL_NAMES)[number]
+
+// The reads of the `query` tool (mcp-tools.md, the one query tool), each a tool of its own before.
+export const QUERY_OP_NAMES = [
+  'dependencies',
+  'dependents',
+  'observed',
+  'edges',
+  'step',
+  'path',
+  'nodes',
+  'search',
+  'divergences',
+  'stale',
+  'diff',
+  'changes',
+  'health',
+  'sessions',
+] as const
+export type QueryOpName = (typeof QUERY_OP_NAMES)[number]
+export const QueryOpSchema = z.enum(QUERY_OP_NAMES)
 
 // The parser for a tool's input, from the raw shape a tool declares (neat#2630). The MCP server checks an old
 // tool name's mapped arguments with the new tool's parser, and builds it here so the schema stays in this package.

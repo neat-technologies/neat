@@ -323,6 +323,11 @@
                               "pathTemplate": {
                                 "_optional": "_string"
                               },
+                              "reachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
+                              },
                               "reason": {
                                 "_optional": "_string"
                               },
@@ -742,6 +747,11 @@
                               "pathTemplate": {
                                 "_optional": "_string"
                               },
+                              "reachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
+                              },
                               "reason": {
                                 "_optional": "_string"
                               },
@@ -1006,6 +1016,11 @@
               },
               "missing-extracted": {
                 "_object": {
+                  "cannotTell": {
+                    "_optional": {
+                      "_literal": true
+                    }
+                  },
                   "column": {
                     "_optional": "_string"
                   },
@@ -1196,6 +1211,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "reachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "reason": {
                                 "_optional": "_string"
@@ -1676,6 +1696,11 @@
                             },
                             "pathTemplate": {
                               "_optional": "_string"
+                            },
+                            "reachedFrom": {
+                              "_optional": {
+                                "_array": "_string"
+                              }
                             },
                             "reason": {
                               "_optional": "_string"
@@ -2263,6 +2288,11 @@
                               },
                               "pathTemplate": {
                                 "_optional": "_string"
+                              },
+                              "reachedFrom": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               },
                               "reason": {
                                 "_optional": "_string"
@@ -3083,6 +3113,11 @@
                         "pathTemplate": {
                           "_optional": "_string"
                         },
+                        "reachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
+                        },
                         "reason": {
                           "_optional": "_string"
                         },
@@ -3502,6 +3537,11 @@
                         "pathTemplate": {
                           "_optional": "_string"
                         },
+                        "reachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
+                        },
                         "reason": {
                           "_optional": "_string"
                         },
@@ -3766,6 +3806,11 @@
         },
         "missing-extracted": {
           "_object": {
+            "cannotTell": {
+              "_optional": {
+                "_literal": true
+              }
+            },
             "column": {
               "_optional": "_string"
             },
@@ -3956,6 +4001,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "reachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "reason": {
                           "_optional": "_string"
@@ -4436,6 +4486,11 @@
                       },
                       "pathTemplate": {
                         "_optional": "_string"
+                      },
+                      "reachedFrom": {
+                        "_optional": {
+                          "_array": "_string"
+                        }
                       },
                       "reason": {
                         "_optional": "_string"
@@ -5023,6 +5078,11 @@
                         },
                         "pathTemplate": {
                           "_optional": "_string"
+                        },
+                        "reachedFrom": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         },
                         "reason": {
                           "_optional": "_string"
@@ -5815,6 +5875,11 @@
             },
             "pathTemplate": {
               "_optional": "_string"
+            },
+            "reachedFrom": {
+              "_optional": {
+                "_array": "_string"
+              }
             },
             "reason": {
               "_optional": "_string"
@@ -6672,6 +6737,11 @@
             },
             "platformName": {
               "_optional": "_string"
+            },
+            "providerHosts": {
+              "_optional": {
+                "_array": "_string"
+              }
             },
             "service": "_string",
             "source": {
@@ -7545,6 +7615,14 @@
         "_optional": {
           "_array": {
             "_object": {
+              "cannotTell": {
+                "_optional": {
+                  "_literal": true
+                }
+              },
+              "reason": {
+                "_optional": "_string"
+              },
               "summary": "_string",
               "type": "_string"
             }

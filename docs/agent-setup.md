@@ -158,8 +158,8 @@ The user exports `NEAT_PROJECT_KEY` in their shell profile. `NEAT_PROJECT` and `
 ## Check that it worked
 
 1. **The graph exists.** `npx neat.is doctor` reports node and edge counts, or `ask` "give me an overview" over MCP. Tool answers may end with "index still building" for the first few minutes, sometimes only after an earlier answer came back clean; `doctor` does not show it (#1973). OBSERVED data flows in meanwhile, so carry on.
-2. **Spans arrive.** Run the app with the variables set and send it some traffic (or run its integration tests), then call `get_observed_dependencies` on a service, for example `{"nodeId":"service:service-a"}`. Each runtime call appears as an OBSERVED edge with a span count and latency, plus `errors=` once any call failed (it is left out at zero). Spans count operations, not requests: one request that connects to a database and queries it shows as two database spans. Nothing in the app's own output says tracing attached; querying is the only check. Locally, if the daemon moved to another port because 8080 or 4318 was taken, the preload still finds it through `neat-out/daemon.json`.
-3. **Divergences make sense.** `get_divergences` lists where code and runtime disagree. Right after setup expect `missing-observed` for edges no traffic has exercised yet, and `missing-extracted` for calls the static scan cannot see (a URL built from an environment variable).
+2. **Spans arrive.** Run the app with the variables set and send it some traffic (or run its integration tests), then call `query` (`op: "observed"`) on a service, for example `{"nodeId":"service:service-a"}`. Each runtime call appears as an OBSERVED edge with a span count and latency, plus `errors=` once any call failed (it is left out at zero). Spans count operations, not requests: one request that connects to a database and queries it shows as two database spans. Nothing in the app's own output says tracing attached; querying is the only check. Locally, if the daemon moved to another port because 8080 or 4318 was taken, the preload still finds it through `neat-out/daemon.json`.
+3. **Divergences make sense.** `query` (`op: "divergences"`) lists where code and runtime disagree. Right after setup expect `missing-observed` for edges no traffic has exercised yet, and `missing-extracted` for calls the static scan cannot see (a URL built from an environment variable).
 4. **Hosted only:** the Instrument page on app.neat.is reads the same graph and shows which steps it can confirm.
 
 ## Which tool for which question
@@ -167,18 +167,18 @@ The user exports `NEAT_PROJECT_KEY` in their shell profile. `NEAT_PROJECT` and `
 | You want to know | Call |
 | --- | --- |
 | Anything, in plain words, when unsure which tool | `ask` |
-| Why something is failing, slow or crashing | `investigate` with a service name or node id (a plain-words symptom often does not resolve yet, #1970), then `get_observed_dependencies` on it for failing edges |
-| What a change will break | `get_blast_radius`, then `check_policies` |
-| What a node depends on, declared and seen | `get_dependencies`; `get_observed_dependencies` for runtime only |
-| Where code and production disagree | `get_divergences` |
-| What changed or went quiet | `get_graph_diff`, `get_recent_stale_edges` |
+| Why something is failing, slow or crashing | `investigate` with a service name or node id (a plain-words symptom often does not resolve yet, #1970), then `query` (`op: "observed"`) on it for failing edges |
+| What a change will break | `query` (`op: "dependents"`), then `check_policies` |
+| What a node depends on, declared and seen | `query` (`op: "dependencies"`); `query` (`op: "observed"`) for runtime only |
+| Where code and production disagree | `query` (`op: "divergences"`) |
+| What changed or went quiet | `query` (ops `diff`, `stale`) |
 | Which known vulnerabilities the code reaches | `get_reachable_cves`, `is_reachable`, `scan_diff`, `security_fix_plan` |
 | Whether a change passed the gate | `gate_verdict`; set conditions with `check_conditions` |
-| A node's id when you only have a description | `semantic_search` (matches node labels, not source text) |
+| A node's id when you only have a description | `query` (`op: "search"`) (matches node labels, not source text) |
 
-Six more read-only tools (`graph_trust`, `get_incident_lead`, `get_changes`, `get_logs`, `get_edges`, `connector_health`) appear only when the server starts with `NEAT_MCP_TOOLS=all` (or a list that includes `ops`). Do not call them unless you set that.
+Six more read-only tools (`query` (`op: "health"`), `get_incident_lead`, `query` (`op: "changes"`), `get_logs`, `query` (`op: "edges"`), `connector_health`) appear only when the server starts with `NEAT_MCP_TOOLS=all` (or a list that includes `ops`). Do not call them unless you set that.
 
-Node ids look like `service:<name>`, `file:<service>:<path>`, `route:<service>:GET /path` and `database:postgresql:<host>`. A database is named by the host its configuration declares (here from `service-b/db-config.yaml`), not by its docker-compose service name; the setup summary does not print it, so find it with `get_dependencies` on the service or `semantic_search`.
+Node ids look like `service:<name>`, `file:<service>:<path>`, `route:<service>:GET /path` and `database:postgresql:<host>`. A database is named by the host its configuration declares (here from `service-b/db-config.yaml`), not by its docker-compose service name; the setup summary does not print it, so find it with `query` (`op: "dependencies"`) on the service or `query` (`op: "search"`).
 
 ## Reading provenance
 
@@ -186,7 +186,7 @@ Node ids look like `service:<name>`, `file:<service>:<path>`, `route:<service>:G
 | --- | --- | --- |
 | `EXTRACTED` | Read from source or config | What the code declares, not proof it runs |
 | `OBSERVED` | Seen in spans or provider telemetry | What actually ran, with counts and errors |
-| `INFERRED` | Bridged by NEAT between observed pieces | Likely; verify with `relate` if it matters |
+| `INFERRED` | Bridged by NEAT between observed pieces | Likely; verify with `query` (`op: "path"`) if it matters |
 | `STALE` | Was observed, has gone quiet | A signal to look, not proof it was removed |
 | `FRONTIER` | A staged proposal, not yet confirmed | A hypothesis |
 
@@ -195,20 +195,20 @@ An edge with no runtime evidence is not proof the path never runs; it may simply
 ## How NEAT helps the developer
 
 - **Root cause.** On a failure, `investigate` returns one work order: the recorded incident, the likely cause chain with provenance on each hop, the blast radius, the governing policies and the divergences. Start the fix there instead of searching.
-- **Blast radius.** Before an edit or a deploy, `get_blast_radius` lists every dependent, declared and observed.
+- **Blast radius.** Before an edit or a deploy, `query` (`op: "dependents"`) lists every dependent, declared and observed.
 - **The gate.** `neat gate` checks a change against blast radius, tests, new divergences, security and the conditions saved with `check_conditions`; on GitHub it runs as a check on the pull request.
 - **Policies.** `check_policies` reports which architectural rules govern the code being edited, and dry-runs a proposed change against them.
-- **Divergences.** `get_divergences` finds calls the code never declared, declared calls that never happen, and failing edges.
+- **Divergences.** `query` (`op: "divergences"`) finds calls the code never declared, declared calls that never happen, and failing edges.
 - **Security.** `get_reachable_cves` ranks vulnerabilities by whether the project's own code imports them, with the one upgrade that clears each.
 
 **What to expect on a failure, on 0.12.4.** When a downstream dependency fails (a database that stopped, say), the incidents are recorded against the calling file, not the dependency (#1969). In a test with the database stopped:
 
 - `investigate service-a` pointed at service-a's own call site, low confidence, and labelled service-a's failures "500 on GET /query", which is service-b's route (#1976). Incident counts run higher than failed requests, because client and server sides and each file and service record their own; `get_root_cause` named service-b with "unknown error" at confidence 0.26; `get_incident_history` on the database said none were recorded.
 - `ask` matched the word "data" in the question to an npm package and gave no cause. Name a service or node instead of a free-text symptom.
-- `expand service:<svc> down` and `relate` did not surface the failing database edge, and `get_divergences` flagged only the upstream call (#1971).
-- What did work: `get_observed_dependencies` on each service in the failing path. The database edge showed `errors=42` (a healthy run had none), and that led straight to the cause. The edge gives a count and `lastObserved`, not the error text: a refused database connection came through as "unknown error" with no error code.
+- `expand service:<svc> down` and `query` (`op: "path"`) did not surface the failing database edge, and `query` (`op: "divergences"`) flagged only the upstream call (#1971).
+- What did work: `query` (`op: "observed"`) on each service in the failing path. The database edge showed `errors=42` (a healthy run had none), and that led straight to the cause. The edge gives a count and `lastObserved`, not the error text: a refused database connection came through as "unknown error" with no error code.
 
-The server's own instructions tell an agent to call `ask` or `investigate` with the symptom first. On 0.12.4 prefer this page: for a failure, name the failing service, read `get_observed_dependencies` down the path for the edge whose errors started, and confirm outside NEAT (container status, connectivity) before telling the user. Do not tell the user NEAT named the dependency unless it did.
+The server's own instructions tell an agent to call `ask` or `investigate` with the symptom first. On 0.12.4 prefer this page: for a failure, name the failing service, read `query` (`op: "observed"`) down the path for the edge whose errors started, and confirm outside NEAT (container status, connectivity) before telling the user. Do not tell the user NEAT named the dependency unless it did.
 
 ## When it does not work
 
