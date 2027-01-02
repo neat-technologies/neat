@@ -13,7 +13,6 @@ import Fastify, {
 import { createHash, timingSafeEqual } from 'node:crypto'
 import zlib from 'node:zlib'
 import type { Readable, Transform } from 'node:stream'
-import cors from '@fastify/cors'
 import type {
   ChangesSinceHealthy,
   ErrorEvent,
@@ -51,12 +50,20 @@ import {
   applyExtension,
   describeProjectInstrumentation,
   dryRunExtension,
+  ExtensionAlreadyCoveredError,
+  ExtensionInstallError,
+  ExtensionInstallTimeoutError,
+  ExtensionNotInRegistryError,
+  ExtensionPreconditionError,
+  logFailedExtension,
   listUninstrumented,
+  registryExtension,
   lookupInstrumentation,
   NoPackageManifestError,
   rollbackExtension,
   type ExtendContext,
 } from './extend/index.js'
+import { instrumentationVerdict } from './extend/verdict.js'
 import { computeDivergences } from './divergences.js'
 import { sessionsTouchingFile, filesTouchedBySession } from './sessions/query.js'
 import { ingestSubmittedSession } from './sessions/submit.js'
@@ -117,7 +124,8 @@ import {
 } from './registry.js'
 import { handleFindingTriggers, handleSse, loadIncidentReplay } from './streaming.js'
 import { loadFindingReplay } from './findings-ledger.js'
-import { BEARER_DELEGATED, mountBearerAuth, readAuthEnv } from './auth.js'
+import { BEARER_DELEGATED, localTokenStrictFromEnv, mountBearerAuth, mountLocalWriteToken, readAuthEnv, type BearerCheck } from './auth.js'
+import { mountLocalGuard } from './local-guard.js'
 import { CPU_HOLD_ID_HEADER, CPU_HOLD_KEY_HEADER, cpuHold } from './cpu-hold.js'
 import type { RepoSyncRequestResult } from './connectors/hosted-repos.js'
 import {
@@ -175,9 +183,8 @@ function snapshotBodyError(statusCode: number, code: string, message: string): E
 
 // Route-level preParsing for `/snapshot`: enforce the wire cap and inflate a
 // gzip body before the JSON parser runs. A plain body passes through untouched,
-// so older CLIs push exactly as they always did. The bearer check (auth.ts) is a
-// preHandler, so like every write route this body is read before the caller is
-// checked; the two caps are what bound that.
+// so older CLIs push exactly as they always did. The bearer check (auth.ts) has
+// already run by then, as on every route.
 function snapshotPreParsing(
   req: { headers: FastifyRequest['headers'] },
   payload: Readable,
@@ -255,6 +262,10 @@ export interface BuildApiOptions {
   // leaves the middleware off (loopback-only callers; the bind-authority
   // gate in startDaemon refuses to bind publicly without one).
   authToken?: string
+  // The local token (local-token.ts), required on changes when there is no authToken.
+  localToken?: string | { unavailable: string }
+  // Refuse token-less changes outright. Defaults to NEAT_LOCAL_TOKEN_STRICT.
+  localTokenStrict?: boolean
   // A separate read credential for the source-free hosted incident stream.
   // Never give its bridge the general daemon bearer, which can read graphs.
   incidentStreamToken?: string
@@ -272,7 +283,7 @@ export interface BuildApiOptions {
   // so `/v1/traces` has to be here for a tenant app's spans to arrive at all.
   // A getter because the receiver is built after this app is listening; until
   // it exists the routes answer 503, which an OTLP exporter retries.
-  otlpReceiver?: () => FastifyInstance | undefined
+  otlpReceiver?: () => OtlpDoor | undefined
   // Issue #340 — per-project bootstrap status. When provided, project-scoped
   // routes for projects still extracting return 503 with `{ready: false}`
   // instead of 404.
@@ -2543,72 +2554,15 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
   })
 
-  // GET /instrumentation — the instrumentation honesty probe (#823).
-  //
-  // The hosted overlay reads the daemon
-  // ROOT `/instrumentation` to pick Mode A (instrumentation wired, idle — run
-  // your app) vs Mode B (didn't engage — here's the one fix) and to pull the
-  // specific Mode B diagnosis. This fuses the static hook state
-  // (describeProjectInstrumentation: hook files + installed OTel deps) with the
-  // registry-driven coverage gaps (listUninstrumented) and answers the overlay's
-  // contract shape: `{ engaged, diagnosis? }`.
-  //
-  // Honesty (web-completeness #26): never a fabricated cause. Wired with nothing
-  // diagnosably missing → `engaged: true` (Mode A). Can't tell — no scan path or
-  // an unreadable package.json → `engaged: null` (neutral; the overlay stays
-  // Mode A rather than wrongly accusing a healthy idle setup). Only a real, named
-  // gap yields `engaged: false` with a diagnosis. Dual-mounted via registerRoutes
-  // like every route (ADR-026), so the web proxy's root-path hit resolves.
+  // GET /instrumentation: whether tracking is in, service by service, and the
+  // one fix when it isn't (rest-api.md, #823, #2663). Never a fabricated cause:
+  // what the files can't show is `null`. Dual-mounted via registerRoutes like
+  // every route (ADR-026), so the web proxy's root-path hit resolves.
   scope.get<{ Params: { project?: string } }>('/instrumentation', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    if (!proj.scanPath) {
-      // No scan path configured — we genuinely can't diagnose. Neutral.
-      return { engaged: null }
-    }
-    try {
-      const extendCtx = extendContext({ ...proj, scanPath: proj.scanPath })
-      const state = await describeProjectInstrumentation(extendCtx)
-      const uninstrumented = await listUninstrumented(extendCtx)
-
-      // Not wired at all: NEAT never wrote an OTel init hook for this project.
-      if (state.hookFiles.length === 0) {
-        return {
-          engaged: false,
-          diagnosis: {
-            reason:
-              "No instrumented entry point found — NEAT hasn't written an OTel init hook for this project.",
-            fixCommand: 'neat init',
-            detail:
-              'Run `neat init` so NEAT writes the instrumentation hook next to your entry point, then run your app.',
-          },
-        }
-      }
-
-      // Wired, but a library on the hot path isn't in the auto-instrumentation
-      // set — its spans won't reach the graph until it's extended.
-      if (uninstrumented.length > 0) {
-        const names = uninstrumented.map((u) => u.library)
-        const more = names.length > 1 ? ` (and ${names.length - 1} more)` : ''
-        return {
-          engaged: false,
-          diagnosis: {
-            reason: `\`${names[0]}\`${more} isn't in the auto-instrumentation set, so spans from it won't reach the graph.`,
-            fixCommand: 'neat extend',
-            detail: `Uninstrumented on your hot path: ${names.join(', ')}. Run \`neat extend\` to wire the missing instrumentation.`,
-          },
-        }
-      }
-
-      // Hook files present and no known coverage gaps: the static picture is
-      // healthy. Whether traffic has actually flowed is an OBSERVED question the
-      // graph answers — from here the honest read is "wired, waiting to engage."
-      return { engaged: true }
-    } catch {
-      // Unreadable package.json / other read error — we can't tell. Neutral,
-      // never a fabricated cause.
-      return { engaged: null }
-    }
+    if (!proj.scanPath) return { engaged: null }
+    return instrumentationVerdict(extendContext({ ...proj, scanPath: proj.scanPath }))
   })
 
   scope.post<{
@@ -2621,16 +2575,41 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
     }
     const { library, instrumentation_package, version, registration_snippet } = req.body ?? {}
-    if (!library || !instrumentation_package || !version || !registration_snippet) {
-      return reply.code(400).send({ error: 'body must include library, instrumentation_package, version, registration_snippet' })
+    if (!library) {
+      return reply.code(400).send({ error: 'body must include library' })
+    }
+    // Only what NEAT's own registry lists: package, version and registration all
+    // come from it, and a request naming anything else is refused.
+    let args: Awaited<ReturnType<typeof registryExtension>>
+    try {
+      args = await registryExtension(extendContext({ ...proj, scanPath: proj.scanPath }), library)
+    } catch (err) {
+      if (err instanceof ExtensionAlreadyCoveredError) return reply.send({ library, filesTouched: [], depsAdded: [], depsToAdd: [], packageJsonPatch: {}, templatePatch: err.message, installOutput: err.message, alreadyApplied: true })
+      if (err instanceof ExtensionNotInRegistryError) {
+        await logFailedExtension({ project: proj.name, scanPath: proj.scanPath }, { library }, 'refused', err.message)
+        return reply.code(422).send({ error: err.message })
+      }
+      return reply.code(500).send({ error: (err as Error).message })
+    }
+    if (
+      (instrumentation_package !== undefined && instrumentation_package !== args.instrumentation_package) ||
+      (version !== undefined && version !== args.version && version !== args.range) ||
+      (registration_snippet !== undefined && registration_snippet !== args.registration_snippet)
+    ) {
+      const refused = `only the instrumentation NEAT's registry lists for ${library} can be applied here: ${args.instrumentation_package}@${args.version} with its own registration`
+      await logFailedExtension({ project: proj.name, scanPath: proj.scanPath }, { library, instrumentation_package, version }, 'refused', refused)
+      return reply.code(422).send({ error: refused })
     }
     try {
       const result = await applyExtension(
         { project: proj.name, scanPath: proj.scanPath },
-        { library, instrumentation_package, version, registration_snippet },
+        args,
       )
       return result
     } catch (err) {
+      if (err instanceof ExtensionPreconditionError) return reply.code(409).send({ error: err.message })
+      if (err instanceof ExtensionInstallTimeoutError) return reply.code(504).send({ error: err.message })
+      if (err instanceof ExtensionInstallError) return reply.code(502).send({ error: err.message })
       return reply.code(500).send({ error: (err as Error).message })
     }
   })
@@ -2645,13 +2624,30 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
     }
     const { library, instrumentation_package, version, registration_snippet } = req.body ?? {}
-    if (!library || !instrumentation_package || !version || !registration_snippet) {
-      return reply.code(400).send({ error: 'body must include library, instrumentation_package, version, registration_snippet' })
+    if (!library) {
+      return reply.code(400).send({ error: 'body must include library' })
+    }
+    // Only what NEAT's own registry lists: package, version and registration all
+    // come from it, and a request naming anything else is refused.
+    let args: Awaited<ReturnType<typeof registryExtension>>
+    try {
+      args = await registryExtension(extendContext({ ...proj, scanPath: proj.scanPath }), library)
+    } catch (err) {
+      if (err instanceof ExtensionAlreadyCoveredError) return reply.send({ library, filesTouched: [], depsAdded: [], depsToAdd: [], packageJsonPatch: {}, templatePatch: err.message, installOutput: err.message, alreadyApplied: true })
+      if (err instanceof ExtensionNotInRegistryError) return reply.code(422).send({ error: err.message })
+      return reply.code(500).send({ error: (err as Error).message })
+    }
+    if (
+      (instrumentation_package !== undefined && instrumentation_package !== args.instrumentation_package) ||
+      (version !== undefined && version !== args.version && version !== args.range) ||
+      (registration_snippet !== undefined && registration_snippet !== args.registration_snippet)
+    ) {
+      return reply.code(422).send({ error: `only the instrumentation NEAT's registry lists for ${library} can be applied here: ${args.instrumentation_package}@${args.version} with its own registration` })
     }
     try {
       const result = await dryRunExtension(
         { project: proj.name, scanPath: proj.scanPath },
-        { library, instrumentation_package, version, registration_snippet },
+        args,
       )
       return result
     } catch (err) {
@@ -2698,7 +2694,10 @@ const OTLP_BODY_LIMIT = 16 * 1024 * 1024
 // type here: parsing belongs to the receiver.
 //
 // Encapsulated, so the buffer parser applies to these routes and nothing else.
-function otlpOnRest(getReceiver: () => FastifyInstance | undefined) {
+/** The receiver as this listener uses it: the routes behind it, and its token check. */
+type OtlpDoor = FastifyInstance & { checkBearer: BearerCheck | undefined }
+
+function otlpOnRest(getReceiver: () => OtlpDoor | undefined) {
   return async function plugin(scope: FastifyInstance): Promise<void> {
     scope.removeAllContentTypeParsers()
     scope.addContentTypeParser(
@@ -2707,12 +2706,22 @@ function otlpOnRest(getReceiver: () => FastifyInstance | undefined) {
       (_req, body, done) => done(null, body),
     )
 
+    // Still starting. 503 is retryable for an OTLP exporter; a 404 is not.
+    const starting = (reply: FastifyReply) =>
+      reply.code(503).header('retry-after', '1').send({ error: 'OTLP receiver is starting' })
+
+    // The receiver's own check, made here before this listener takes the batch in.
+    // The receiver makes it again on the relayed request.
+    const checkFirst: BearerCheck = (req, reply, done) => {
+      const receiver = getReceiver()
+      if (!receiver) void starting(reply)
+      else if (receiver.checkBearer) receiver.checkBearer(req, reply, done)
+      else done()
+    }
+
     const relay = async (req: FastifyRequest, reply: FastifyReply): Promise<unknown> => {
       const receiver = getReceiver()
-      if (!receiver) {
-        // Still starting. 503 is retryable for an OTLP exporter; a 404 is not.
-        return reply.code(503).header('retry-after', '1').send({ error: 'OTLP receiver is starting' })
-      }
+      if (!receiver) return starting(reply)
       // The body arrives here already de-chunked and whole, so the framing
       // headers describe a request that no longer exists; the receiver gets a
       // content-length computed from the bytes it is actually handed.
@@ -2731,7 +2740,7 @@ function otlpOnRest(getReceiver: () => FastifyInstance | undefined) {
       return reply.code(res.statusCode).send(res.rawPayload)
     }
 
-    const route = { config: BEARER_DELEGATED, bodyLimit: OTLP_BODY_LIMIT }
+    const route = { config: BEARER_DELEGATED, bodyLimit: OTLP_BODY_LIMIT, onRequest: checkFirst }
     scope.post('/v1/traces', route, relay)
     scope.post('/projects/:project/v1/traces', route, relay)
   }
@@ -2751,13 +2760,16 @@ function otlpOnRest(getReceiver: () => FastifyInstance | undefined) {
 // holds rest-api.md's table to the routes can read them. They are the two
 // cpu-hold.ts calls: CPU_HOLD_PATH and CPU_HOLD_HELPER_PATH.
 async function cpuHoldRoutes(scope: FastifyInstance): Promise<void> {
-  scope.post('/cpu-hold', { config: BEARER_DELEGATED }, (req, reply) => {
-    if (!cpuHold.owns(req.headers[CPU_HOLD_KEY_HEADER])) return reply.code(404).send({ error: 'not found' })
+  const ownKey: BearerCheck = (req, reply, done) => {
+    if (cpuHold.owns(req.headers[CPU_HOLD_KEY_HEADER])) done()
+    else void reply.code(404).send({ error: 'not found' })
+  }
+  scope.post('/cpu-hold', { config: BEARER_DELEGATED, onRequest: ownKey }, (req, reply) => {
     reply.hijack()
     cpuHold.attach(req.headers[CPU_HOLD_ID_HEADER], reply.raw)
     return reply
   })
-  scope.post('/cpu-hold/helper', { config: BEARER_DELEGATED }, (req, reply) => {
+  const helperToken: BearerCheck = (req, reply, done) => {
     const token = process.env.NEAT_INCIDENT_DURABLE_TOKEN
     const header = req.headers.authorization
     const supplied = typeof header === 'string' && header.startsWith('Bearer ')
@@ -2765,8 +2777,12 @@ async function cpuHoldRoutes(scope: FastifyInstance): Promise<void> {
       : undefined
     const expected = token !== undefined && Buffer.byteLength(token, 'utf8') >= 32 ? Buffer.from(token, 'utf8') : undefined
     if (!cpuHold.enabled || !expected || !supplied || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-      return reply.code(404).send({ error: 'not found' })
+      void reply.code(404).send({ error: 'not found' })
+      return
     }
+    done()
+  }
+  scope.post('/cpu-hold/helper', { config: BEARER_DELEGATED, onRequest: helperToken }, (_req, reply) => {
     reply.hijack()
     cpuHold.attachHelper(reply.raw)
     return reply
@@ -2786,7 +2802,18 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
   // cap so a long-but-real id reaches the handler; 1024 clears any realistic
   // path + symbol while still bounding a pathological multi-kilobyte URL.
   const app = Fastify({ logger: false, routerOptions: { maxParamLength: 1024 } })
-  await app.register(cors, { origin: true })
+  // No cross-origin caller is served: every first-party client is a program, not
+  // a page, and the hosted dashboard reaches a daemon through the control plane.
+  // With no operator token and no proxy in front, a request a web page made, or
+  // one addressed to a name other than this machine, is refused on a loopback
+  // connection before anything else runs (local-guard.ts). A daemon with a token
+  // or behind a proxy is left as it was: a page can neither read its answers nor
+  // attach its bearer.
+  {
+    const env0 = readAuthEnv()
+    const tokenless = (opts.authToken ?? env0.authToken) === undefined && (opts.trustProxy ?? env0.trustProxy) !== true
+    if (tokenless) mountLocalGuard(app)
+  }
 
   // §6 (project-identity.md) — stamp the binding line on EVERY response, success
   // or error, as the `neat-binding` header, so a client never has to guess which
@@ -2835,6 +2862,16 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     trustProxy,
     publicRead,
   })
+  // With no operator token, changes need the local token (local-token.ts).
+  if (authToken === undefined && trustProxy !== true) {
+    mountLocalWriteToken(app, {
+      token: opts.localToken,
+      strict: opts.localTokenStrict ?? localTokenStrictFromEnv(),
+      onTokenless: (client, method, path) => {
+        console.warn(`neat: a change (${method} ${path}) from "${client}" arrived without the local token; it is accepted for now, and a later release will refuse it. Upgrade that client.`)
+      },
+    })
+  }
 
   // ADR-073 §3a / ADR-139 — `/api/config` is always unauthenticated. The web
   // shell hits it before any bearer-carrying request to learn which mode the

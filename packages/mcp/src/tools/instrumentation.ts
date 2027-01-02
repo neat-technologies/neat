@@ -107,6 +107,8 @@ interface ProjectInstrumentationState {
   envNeat: boolean
   installedDeps: Record<string, string>
   byService?: Record<string, Record<string, string>>
+  // Absent from a core older than this package.
+  services?: { service: string; wired: boolean | null; reason?: string }[]
 }
 
 export async function neatDescribeProjectInstrumentation(
@@ -118,7 +120,7 @@ export async function neatDescribeProjectInstrumentation(
       projectPath(input.project, '/extend/describe'),
     )
     const lines: string[] = [
-      `  hook files:     ${state.hookFiles.length > 0 ? state.hookFiles.join(', ') : '(none — run neat init first)'}`,
+      `  hook files:     ${state.hookFiles.length > 0 ? state.hookFiles.join(', ') : '(none)'}`,
       `  .env.neat:      ${state.envNeat ? 'present' : 'absent'}`,
     ]
     const depEntries = Object.entries(state.installedDeps)
@@ -138,11 +140,39 @@ export async function neatDescribeProjectInstrumentation(
         lines.push(`    ${service}: ${names.length > 0 ? names.join(', ') : '(no OTel deps)'}`)
       }
     }
-    const ready = state.hookFiles.length > 0
+    const wiring = state.services ?? []
+    if (wiring.length > 0) {
+      lines.push('  tracking:')
+      for (const s of wiring) {
+        const word = s.wired === true ? 'in' : s.wired === false ? 'not in' : "can't tell"
+        lines.push(`    ${s.service}: ${word}${s.reason ? ` (${s.reason})` : ''}`)
+      }
+    }
+    const missing = wiring.filter((s) => s.wired === false).map((s) => s.service)
+    const unknown = wiring.filter((s) => s.wired === null).map((s) => s.service)
+    const hooks = state.hookFiles.length
+    let summary: string
+    if (missing.length > 0) {
+      // Before anything about hook files: one service's hook says nothing about another's (#2663).
+      summary = `Tracking isn't in for ${missing.join(', ')}. Run neat init --apply.`
+    } else if (wiring.length === 0 && hooks === 0) {
+      summary = 'Project has no instrumentation hook files. Run neat init --apply before extending.'
+    } else {
+      const hook =
+        hooks > 0
+          ? `Project has ${hooks} instrumentation hook file${hooks === 1 ? '' : 's'} and is ready for neat_apply_extension.`
+          : 'There is no hook file, so neat_apply_extension has nothing to edit.'
+      const tracking =
+        unknown.length > 0
+          ? `Whether tracking is in for ${unknown.join(', ')} can't be told from the files. `
+          : wiring.length > 0
+            ? 'Tracking is in for every service. '
+            : ''
+      const next = wiring.length > 0 ? " If NEAT hasn't seen it run yet, start the app and use it, then check with graph_trust." : ''
+      summary = `${tracking}${hook}${next}`
+    }
     return formatToolResponse({
-      summary: ready
-        ? `Project has ${state.hookFiles.length} instrumentation hook file${state.hookFiles.length === 1 ? '' : 's'} and is ready for neat_apply_extension.`
-        : 'Project has no instrumentation hook files. Run neat init before extending.',
+      summary,
       block: lines.join('\n'),
     })
   } catch (err) {
@@ -274,6 +304,17 @@ export async function neatRollbackExtension(
   }
 }
 
+const REMOTE_NOTE = 'This NEAT is reached over HTTP, so nothing was written on its machine. Make these changes in your own checkout and install the packages it lists.'
+const REMOTE_ROLLBACK =
+  "This NEAT is reached over HTTP, so it changes no files on its machine. Remove the package from package.json and its line from the OTel hook in your own checkout, then run your package manager."
+
+// The apply tool over HTTP: the dry run's diff, said plainly to be unapplied.
+export async function diffInsteadOfApply(client: HttpClient, input: DryRunExtensionInput): Promise<ToolResponse> {
+  const preview = await neatDryRunExtension(client, input)
+  if (preview.isError) return preview
+  return { ...preview, content: [{ type: 'text', text: REMOTE_NOTE }, ...preview.content] }
+}
+
 export const instrumentationTools = [
   defineTool({
     name: 'neat_list_uninstrumented',
@@ -296,7 +337,7 @@ export const instrumentationTools = [
   defineTool({
     name: 'neat_describe_project_instrumentation',
     description:
-      "When OBSERVED evidence is missing, inspect this project's instrumentation wiring. Returns hook-file presence, .env.neat presence, and installed OTel dependencies, per service in a monorepo (byService), before you change code. With no package.json anywhere it answers 404 naming the paths checked.",
+      "When OBSERVED evidence is missing, inspect this project's instrumentation wiring. Returns whether tracking is in for each service (in, not in, or can't tell, with the reason), hook-file presence, .env.neat presence, and installed OTel dependencies, per service in a monorepo (byService), before you change code. With no package.json anywhere it answers 404 naming the paths checked.",
     schema: { project: projectField },
     build: (ctx) => async (input) => neatDescribeProjectInstrumentation(ctx.client, { project: ctx.projectFor(input) }),
   }),
@@ -317,7 +358,11 @@ export const instrumentationTools = [
         ),
       project: projectField,
     },
-    build: (ctx) => async (input) => neatApplyExtension(ctx.client, { ...input, project: ctx.projectFor(input) }),
+    // Over HTTP the project's files are on the server, not the caller's machine: return the diff instead.
+    build: (ctx) => async (input) =>
+      ctx.remote
+        ? diffInsteadOfApply(ctx.client, { ...input, project: ctx.projectFor(input) })
+        : neatApplyExtension(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
   defineTool({
     name: 'neat_dry_run_extension',
@@ -344,6 +389,7 @@ export const instrumentationTools = [
       library: z.string().describe('The library whose instrumentation should be rolled back'),
       project: projectField,
     },
-    build: (ctx) => async (input) => neatRollbackExtension(ctx.client, { ...input, project: ctx.projectFor(input) }),
+    build: (ctx) => async (input) =>
+      ctx.remote ? formatErrorResponse(REMOTE_ROLLBACK) : neatRollbackExtension(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
 ]

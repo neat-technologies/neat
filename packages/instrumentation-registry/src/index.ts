@@ -12,6 +12,12 @@ const VersionEntryInstallSchema = VersionEntryBaseSchema.extend({
   coverage: z.enum(['first-party', 'third-party']),
   instrumentation_package: z.string(),
   package_version: z.string(),
+  // The one version an install writes and fetches: a real release inside package_version.
+  // An entry without one is listed but never installed.
+  package_version_exact: z
+    .string()
+    .refine((v) => semver.valid(v) === v, 'must be an exact version')
+    .optional(),
   registration: z.string(),
 })
 
@@ -27,6 +33,7 @@ export interface RegistryEntry {
   coverage: Coverage
   instrumentation_package?: string
   package_version?: string
+  package_version_exact?: string
   registration?: string
   notes?: string
 }
@@ -48,6 +55,7 @@ export function resolve(library: string, installedVersion?: string): RegistryEnt
         coverage: v['coverage'] as Coverage,
         instrumentation_package: v['instrumentation_package'],
         package_version: v['package_version'],
+        ...(v['package_version_exact'] ? { package_version_exact: v['package_version_exact'] } : {}),
         registration: v['registration'],
         notes: v['notes'],
       }

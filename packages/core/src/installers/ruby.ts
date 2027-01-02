@@ -28,6 +28,7 @@ import type {
   Installer,
   InstallPlan,
   PlanOptions,
+  Wiring,
 } from './shared.js'
 
 // Marker basenames. Kept as bare string literals on their own lines so the
@@ -340,4 +341,15 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   }
 }
 
-export const rubyInstaller: Installer = { name: 'ruby', detect, plan, apply }
+async function wiring(serviceDir: string): Promise<Wiring | undefined> {
+  const gemfile = (await readGemfile(serviceDir))?.body ?? null
+  if (!(await isRailsApp(serviceDir, gemfile))) {
+    const gem = (await fs.readdir(serviceDir)).some((n) => n.endsWith('.gemspec'))
+    return gem ? undefined : { wired: null, reason: 'plain Ruby starts tracing in its own code, which NEAT does not read' }
+  }
+  if (!(await exists(path.join(serviceDir, INITIALIZER_REL)))) return { wired: false, reason: `it has no ${INITIALIZER_REL}` }
+  const missing = RUBY_GEMS.find((g) => !gemPresent(gemfile ?? '', g.name))
+  return missing ? { wired: false, reason: `the Gemfile doesn't declare ${missing.name}` } : { wired: true }
+}
+
+export const rubyInstaller: Installer = { name: 'ruby', detect, plan, wiring, apply }
