@@ -75,6 +75,18 @@ This is the v0.1.x bug closed by issue #140. Without it, watch-driven re-extract
 
 **A pass retires only within its own source (ADR-233).** The full-pass sweep reaches every EXTRACTED edge in the graph while its evidence is one directory, which is sound only while the graph has a single source and the pass is scanning it. A pass may therefore name the source it extracts from — a token that outlives the directory being read, since a hosted clone directory does not: `owner/name` for a bound repo, the project name locally. It is recorded on every `FileNode` the pass mints, and the sweep considers only files carrying it. A pass that names no source sweeps exactly as before. A file carrying no source is out of scope until a pass reads it and claims it, so a snapshot predating the field can't be swept away by whichever source happens to sync first. `lifecycle.md` §Transition rules holds the binding statement.
 
+**A file a step couldn't read counts as unchanged, never as empty (#2745).** A step that drops the edges it owned and
+didn't produce again (the dependency imports, the calls into dependencies, a package's own calls) drops an edge only
+when it can say the edge is gone: its file was read this pass and no longer gives it, or the file is gone from disk.
+- A file that throws while a step reads it, one the pass can't open, one left out after it crashed a native parser,
+  and every file a spent scan budget kept unread, keep the edges they gave the last time they were read. A file the
+  pass can't open counts as one extraction error, once, however many steps try it.
+- A package whose internal calls can't be read keeps the calls it had.
+- An import of a package whose version a service can no longer tell apart (several copies, none of them the one the
+  service declares) keeps the edge it had, while the file still names the package: which copy it gets is uncertain,
+  not gone. Nothing new is linked while it stays uncertain.
+- A file that was deleted, or was read cleanly without the import, still loses its edges.
+
 **Every static element records its declarers (#1729, #1698 slice zero).** Ruled by Deniz 2026-11-16 on #1698 (relayed by the orchestrator).
 - **The field.** Every static node and every EXTRACTED edge carries `declaredBy`: the sorted, unique `source` tokens of the passes that declared it (`DeclaredBySchema`, `@neat.is/types`).
   - A node two repositories both declare, such as a ServiceNode both name, carries both.
