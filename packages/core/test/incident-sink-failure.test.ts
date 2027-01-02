@@ -281,8 +281,10 @@ describe('the incident retry queue', () => {
     await queue.store('/x', 'q', event('c'), (ev) => stored.push(ev.id))
     up = true
     await queue.shutdown()
-    expect(written).toEqual(['p:a', 'p:b', 'q:c'])
-    expect(stored).toEqual(['a', 'b', 'c'])
+    // Each project keeps its own order; the projects are tried side by side.
+    expect(written.filter((w) => w.startsWith('p:'))).toEqual(['p:a', 'p:b'])
+    expect(written).toContain('q:c')
+    expect([...stored].sort()).toEqual(['a', 'b', 'c'])
     expect(queue.health()).toEqual({ pending: 0, dropped: 0, failing: false })
     expect(lines.some((line) => line.includes('lost'))).toBe(false)
   })
@@ -322,8 +324,88 @@ describe('the incident retry queue', () => {
     const started = Date.now()
     await queue.shutdown(50)
     expect(Date.now() - started).toBeLessThan(1_000)
-    expect(queue.health('p')).toEqual({ pending: 0, dropped: 2, failing: true })
-    expect(lines.at(-1)).toContain('2 held incident(s) for project p not stored')
+    // The write that hangs isn't known to be lost; the one behind it is.
+    expect(queue.health('p')).toEqual({ pending: 1, dropped: 1, failing: true })
+    expect(lines.at(-2)).toContain('1 held incident for project p is still being written')
+    expect(lines.at(-1)).toContain('1 held incident(s) for project p not stored')
+  })
+
+  it.each([
+    ['takes it', true, 0],
+    ['refuses it', false, 1],
+  ])('writes nothing more after the limit when the sink answers late and %s (#2677)', async (_what, takes, lateDropped) => {
+    let down = true
+    const written: string[] = []
+    const stored: string[] = []
+    const lines: string[] = []
+    let answer = (): void => {}
+    const queue = new IncidentRetryQueue({
+      retryMs: 60_000,
+      log: (line) => lines.push(line),
+      write: async (_p, _project, ev) => {
+        if (down) throw new Error('sink down')
+        await new Promise<void>((resolve, reject) => { answer = () => takes ? resolve() : reject(new Error('sink down')) })
+        written.push(ev.id)
+      },
+    })
+    for (const id of ['a', 'b', 'c']) await queue.store('/x', 'p', event(id), (ev) => stored.push(ev.id))
+    down = false
+    await queue.shutdown(50)
+    expect(written).toEqual([])
+    expect(queue.health('p')).toEqual({ pending: 1, dropped: 2, failing: true })
+    const logged = lines.length
+
+    answer()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(written).toEqual(takes ? ['a'] : [])
+    expect(stored).toEqual([])
+    expect(queue.health('p')).toEqual({ pending: 0, dropped: 2 + lateDropped, failing: true })
+    expect(written.length + queue.health('p').dropped).toBe(3)
+    expect(lines.length).toBe(logged)
+  })
+
+  it('stores a healthy project\'s incidents on shutdown while another project\'s sink hangs (#2677)', async () => {
+    let down = true
+    const written: string[] = []
+    const queue = new IncidentRetryQueue({
+      retryMs: 60_000,
+      log: () => {},
+      write: async (_p, project, ev) => {
+        if (down) throw new Error('sink down')
+        if (project === 'hangs') await new Promise<void>(() => {})
+        written.push(`${project}:${ev.id}`)
+      },
+    })
+    await queue.store('/x', 'hangs', event('a'))
+    await queue.store('/x', 'healthy', event('b'))
+    await queue.store('/x', 'healthy', event('c'))
+    down = false
+    await queue.shutdown(50)
+    expect(written).toEqual(['healthy:b', 'healthy:c'])
+    expect(queue.health('healthy')).toEqual({ pending: 0, dropped: 0, failing: false })
+    expect(queue.health('hangs')).toEqual({ pending: 1, dropped: 0, failing: true })
+  })
+
+  it('doesn\'t report a recovery for a project whose retry outlasts the limit (#2677)', async () => {
+    let writes = 0
+    let refuse = (): void => {}
+    const lines: string[] = []
+    const queue = new IncidentRetryQueue({
+      retryMs: 60_000,
+      log: (line) => lines.push(line),
+      write: async () => {
+        if (++writes === 1) throw new Error('sink down')
+        await new Promise<void>((_resolve, reject) => { refuse = () => reject(new Error('sink down')) })
+      },
+    })
+    await queue.store('/x', 'p', event('a'))
+    void queue.retryNow()
+    await queue.shutdown(50)
+    refuse()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(writes).toBe(2)
+    expect(queue.health('p')).toEqual({ pending: 0, dropped: 1, failing: true })
+    expect(lines.some((line) => line.includes('recovered'))).toBe(false)
   })
 
   it('writes nothing on shutdown when nothing is held (#2677)', async () => {

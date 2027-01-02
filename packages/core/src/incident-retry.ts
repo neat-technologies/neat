@@ -15,7 +15,7 @@ import { cpuHold } from './cpu-hold.js'
 export const INCIDENT_RETRY_CAP = 200
 /** How often held incidents are retried while the sink is failing. */
 export const INCIDENT_RETRY_MS = 5_000
-/** How long the last try at shutdown may take, for every project together (#2677). */
+/** How long the last try at shutdown may take, for every project, tried side by side (#2677). */
 export const INCIDENT_LAST_TRY_MS = 1_000
 
 export interface IncidentSinkHealth {
@@ -33,10 +33,22 @@ interface Held {
   errorsPath: string
   event: ErrorEvent
   onStored?: (event: ErrorEvent) => void
+  /** Set when the shutdown's time ran out while this one was being written. */
+  unsettled?: boolean
+}
+
+// One pass of retries over the projects. Once `stopped` is set, a pass starts no further write.
+interface Pass {
+  stopped: boolean
 }
 
 interface ProjectState {
   held: Held[]
+  /** The retry running for this project, and the held incident it is writing now. */
+  draining?: Promise<void>
+  writing?: Held
+  /** Writes still in progress when the shutdown's time ran out: not known to be stored or lost. */
+  unsettled: number
   dropped: number
   failing: boolean
   /** Whether this failing spell has already logged that it is dropping. */
@@ -61,7 +73,7 @@ export class IncidentRetryQueue {
   private readonly log: (line: string) => void
   private readonly projects = new Map<string, ProjectState>()
   private timer: ReturnType<typeof setInterval> | undefined
-  private draining: Promise<void> | undefined
+  private pass: Pass = { stopped: false }
 
   constructor(options: IncidentRetryOptions = {}) {
     this.cap = Math.max(1, options.cap ?? INCIDENT_RETRY_CAP)
@@ -119,33 +131,45 @@ export class IncidentRetryQueue {
   health(project?: string): IncidentSinkHealth {
     const states = project === undefined ? [...this.projects.values()] : [this.projects.get(project)].filter(isState)
     return {
-      pending: states.reduce((n, s) => n + s.held.length, 0),
+      pending: states.reduce((n, s) => n + s.held.length + s.unsettled, 0),
       dropped: states.reduce((n, s) => n + s.dropped, 0),
       failing: states.some((s) => s.failing),
     }
   }
 
-  /** Retry every held incident once, in order, stopping at a project's first refusal. */
+  /** Retry every held incident once, each project's in order, stopping a project at its first refusal. */
   async retryNow(): Promise<void> {
-    if (this.draining) return this.draining
-    this.draining = this.drain().finally(() => {
-      this.draining = undefined
-      if (![...this.projects.values()].some((s) => s.held.length > 0)) this.stopTimer()
-    })
-    return this.draining
+    await Promise.all([...this.projects].map(([project, state]) => this.retryProject(project, state)))
+    if (![...this.projects.values()].some((s) => s.held.length > 0)) this.stopTimer()
   }
 
   /**
    * Daemon shutdown. Held incidents live in memory only, so they get one last
-   * try (#2677), for a sink that came back since the last retry. It has `limitMs`
-   * in all, so a sink that hangs can't hold up the shutdown. Whatever is still
-   * held after it is lost: counted as dropped and logged once per project with
-   * its count, never discarded silently.
+   * try (#2677), for a sink that came back since the last retry. The projects are
+   * tried side by side and share `limitMs`, so a sink that hangs holds up neither
+   * the shutdown nor another project. When the time is up no further write starts,
+   * and whatever is still held is lost: counted as dropped and logged once per
+   * project with its count, never discarded silently. A write in progress then is
+   * neither: it is logged as unknown, and counted as dropped only if it fails.
    */
   async shutdown(limitMs: number = INCIDENT_LAST_TRY_MS): Promise<void> {
     this.stopTimer()
     if (this.health().pending > 0) await this.lastTry(limitMs)
+    // Nothing may be written after the shutdown save. Stopping and counting are one
+    // synchronous step, so no write can settle between them. A later use of this
+    // queue starts a pass of its own.
+    this.pass.stopped = true
+    this.pass = { stopped: false }
     for (const [project, state] of this.projects) {
+      // Still the head of the queue, unless a full queue already dropped and counted it.
+      if (state.writing && state.held[0] === state.writing) {
+        state.held.shift()
+        state.writing.unsettled = true
+        state.unsettled++
+        this.log(`[neat] stopping while 1 held incident for project ${project} is still being written; it may or may not be stored`)
+      }
+      state.writing = undefined
+      state.draining = undefined
       const lost = state.held.length
       if (lost === 0) continue
       state.held.length = 0
@@ -165,33 +189,58 @@ export class IncidentRetryQueue {
     const limit = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, limitMs)
     })
+    const pass = this.pass
     // A retry already running may have met the sink while it was still down, so it isn't the last try.
-    const attempt = (this.draining ?? Promise.resolve()).then(() => this.retryNow())
-    await Promise.race([attempt, limit])
+    const attempts = [...this.projects].map(async ([project, state]) => {
+      await state.draining
+      await this.retryProject(project, state, pass)
+    })
+    await Promise.race([Promise.all(attempts), limit])
     clearTimeout(timer)
   }
 
-  private async drain(): Promise<void> {
-    for (const [project, state] of this.projects) {
-      while (state.held.length > 0) {
-        const head = state.held[0]!
-        try {
-          await this.write(head.errorsPath, project, head.event)
-        } catch {
-          break
-        }
-        if (state.held[0] === head) {
-          state.held.shift()
-        } else {
-          // The queue overflowed during the write and dropped this entry, which the sink took after all.
-          state.dropped--
-          state.droppedThisSpell--
-        }
-        state.storedThisSpell++
-        stored(head)
+  /** One retry of a project's held incidents, or the one already running. */
+  private retryProject(project: string, state: ProjectState, pass: Pass = this.pass): Promise<void> {
+    if (state.draining) return state.draining
+    const draining = this.drain(project, state, pass).finally(() => {
+      if (state.draining === draining) state.draining = undefined
+    })
+    state.draining = draining
+    return draining
+  }
+
+  private async drain(project: string, state: ProjectState, pass: Pass): Promise<void> {
+    while (state.held.length > 0 && !pass.stopped) {
+      const head = state.held[0]!
+      state.writing = head
+      let taken = true
+      try {
+        await this.write(head.errorsPath, project, head.event)
+      } catch {
+        taken = false
       }
-      if (state.failing && state.held.length === 0) this.recover(project, state)
+      if (pass.stopped) {
+        // The shutdown has counted and logged by now, so this only settles the one it left open.
+        if (head.unsettled) {
+          head.unsettled = false
+          state.unsettled--
+          if (!taken) state.dropped++
+        }
+        return
+      }
+      state.writing = undefined
+      if (!taken) break
+      if (state.held[0] === head) {
+        state.held.shift()
+      } else {
+        // The queue overflowed during the write and dropped this entry, which the sink took after all.
+        state.dropped--
+        state.droppedThisSpell--
+      }
+      state.storedThisSpell++
+      stored(head)
     }
+    if (!pass.stopped && state.failing && state.held.length === 0) this.recover(project, state)
   }
 
   private hold(project: string, state: ProjectState, entry: Held): void {
@@ -232,7 +281,7 @@ export class IncidentRetryQueue {
   private stateOf(project: string): ProjectState {
     let state = this.projects.get(project)
     if (!state) {
-      state = { held: [], dropped: 0, failing: false, droppingLogged: false, storedThisSpell: 0, droppedThisSpell: 0, lostLogged: false }
+      state = { held: [], unsettled: 0, dropped: 0, failing: false, droppingLogged: false, storedThisSpell: 0, droppedThisSpell: 0, lostLogged: false }
       this.projects.set(project, state)
     }
     return state
