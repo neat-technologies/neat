@@ -460,13 +460,13 @@ export async function tracedPackagesToKeepExternal(
   serviceDir: string,
   deps: Record<string, string>,
   traced: (name: string) => boolean,
-): Promise<{ names: string[]; unread: string[]; viaWorkspace: Record<string, string> }> {
+): Promise<{ names: string[]; unread: string[]; viaWorkspace: Record<string, string>; problems: string[] }> {
   const used = new Set(Object.keys(deps))
   const unread: string[] = []
-  // A package only a workspace package declares, with the range it declares. Webpack (Next 15, or
+  // Each traced package only workspace packages declare, as each declares it. Webpack (Next 15, or
   // \`next build --webpack\`) keeps a package external only when it resolves from the app's own folder, which under
   // pnpm it doesn't, so the planner adds it to the app's dependencies too (measured: bundled until then).
-  const viaWorkspace: Record<string, string> = {}
+  const declared = new Map<string, Array<{ from: string; range: string; version?: string }>>()
   // One level into the workspace packages the app depends on, read where the install put them.
   for (const [name, spec] of Object.entries(deps)) {
     if (!/^(?:workspace:|file:|link:|portal:)/.test(spec)) continue
@@ -475,24 +475,47 @@ export async function tracedPackagesToKeepExternal(
     const manifest = installed?.manifest
     for (const [dep, range] of Object.entries({ ...(manifest?.peerDependencies ?? {}), ...(manifest?.dependencies ?? {}) })) {
       used.add(dep)
-      if (dep in deps || dep in viaWorkspace) continue
-      // The version really installed under the workspace package, so the app gets the same major, never whatever a
-      // broad range (\`>=8\`) resolves to today. A workspace: or catalog: reference stays as written.
-      if (/^(?:workspace:|catalog:)/.test(range)) viaWorkspace[dep] = range
-      else {
-        const version = (await readInstalledManifest(installed!.dir, dep))?.manifest.version
-        viaWorkspace[dep] = version && semver.valid(version) ? (range.trim().startsWith('~') ? `~${version}` : semver.valid(range.trim()) ? version : `^${version}`) : range
-      }
+      if (dep in deps) continue
+      // The version really installed under the workspace package, so the app gets the same one.
+      const version = /^(?:workspace:|catalog:)/.test(range) ? undefined : (await readInstalledManifest(installed!.dir, dep))?.manifest.version
+      declared.set(dep, [...(declared.get(dep) ?? []), { from: name, range, ...(version ? { version } : {}) }])
     }
   }
   const builtIn = await nextBuiltInExternals(serviceDir)
   const builtins = new Set(builtinModules)
-  const names = [...used]
-    .filter((n) => n !== 'next' && n !== NEXT_HOOK_PACKAGE && !builtins.has(n) && !builtIn.has(n) && traced(n))
-    .sort()
+  const tracedUsed = [...used].filter((n) => n !== 'next' && n !== NEXT_HOOK_PACKAGE && !builtins.has(n) && traced(n)).sort()
+  // A package Next keeps external on its own needs no serverExternalPackages entry.
+  const names = tracedUsed.filter((n) => !builtIn.has(n))
+  // But webpack keeps even those external only when they resolve from the app's folder, so one only a workspace
+  // package declares still goes into the app's dependencies (#2704: pg, mongodb, mongoose and @prisma/client were
+  // bundled and untraced). Never a guess: nothing is added when the package already resolves from the app (npm and
+  // Yarn hoist it), and when it isn't installed or the workspace packages disagree, the person is told what to do.
   const kept: Record<string, string> = {}
-  for (const n of names) if (viaWorkspace[n] !== undefined) kept[n] = viaWorkspace[n]!
-  return { names, unread: unread.sort(), viaWorkspace: kept }
+  const problems: string[] = []
+  for (const n of tracedUsed) {
+    const from = declared.get(n)
+    if (!from) continue
+    if (await readInstalledManifest(serviceDir, n)) continue
+    const refs = from.filter((f) => /^(?:workspace:|catalog:)/.test(f.range))
+    if (refs.length === from.length) {
+      if (new Set(refs.map((f) => f.range)).size === 1) kept[n] = refs[0]!.range
+      else problems.push(`${serviceDir}: ${from.map((f) => `${f.from} declares ${n} as ${f.range}`).join(', ')}, so NEAT added no ${n} to the app, and its calls may go unseen. Add ${n} to the app's dependencies at the version you want, then install and build again.`)
+      continue
+    }
+    const missing = from.filter((f) => !f.version || !semver.valid(f.version))
+    if (missing.length > 0) {
+      problems.push(`${serviceDir}: ${n}, which ${missing.map((f) => f.from).join(' and ')} uses, isn't installed, so NEAT couldn't tell which version the app should get and added none, and its calls may go unseen. Install, then re-run \`neat init --apply\`.`)
+      continue
+    }
+    const majors = new Set(from.map((f) => semver.major(f.version!)))
+    if (majors.size > 1) {
+      problems.push(`${serviceDir}: ${from.map((f) => `${f.from} uses ${n} ${f.version}`).join(' and ')}, so NEAT couldn't pick one for the app and added none, and its calls may go unseen. Use one major version in both, or add ${n} to the app's dependencies yourself, then install and build again.`)
+      continue
+    }
+    const f = from[0]!
+    kept[n] = f.range.trim().startsWith('~') ? `~${f.version}` : semver.valid(f.range.trim()) ? f.version! : `^${f.version}`
+  }
+  return { names, unread: unread.sort(), viaWorkspace: kept, problems }
 }
 
 interface InstalledManifest {
@@ -535,4 +558,101 @@ async function nextBuiltInExternals(serviceDir: string): Promise<Set<string>> {
     if (parent === dir) return new Set()
     dir = parent
   }
+}
+
+/** A traced package a Next app reaches only through a workspace package, which webpack will bundle (neat#2692). */
+export interface BundledWorkspaceDriver {
+  // The app's package name.
+  service: string
+  driver: string
+  // The workspace package that declares it.
+  via: string
+  sentence: string
+}
+
+const readJsonFile = async (file: string): Promise<Record<string, unknown> | null> => {
+  try {
+    return JSON.parse(await fs.readFile(file, 'utf8')) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+const depsOf = (pkg: Record<string, unknown> | null, fields = ['dependencies']): Record<string, string> =>
+  Object.assign({}, ...fields.map((f) => (pkg?.[f] && typeof pkg[f] === 'object' ? (pkg[f] as Record<string, string>) : {})))
+
+/**
+ * The traced packages (a database driver, a cache client) a Next app at `appDir` reaches only through a workspace
+ * package it depends on, when the app is sure to build with webpack, which keeps a package external only when it
+ * resolves from the app's own folder. Such a package is bundled into the app's server chunks, where NEAT's hooks never
+ * see its calls; `neat init --apply` adds it to the app's dependencies and keeps it external, so this says to run it
+ * again, once per package. Read from the checkout's manifests, not node_modules, so it works on a clone that was never
+ * installed. Says nothing whenever it isn't sure:
+ * - the bundler: webpack only for Next before 16 without `--turbopack`, or Next 16 and later with `--webpack`, read from
+ *   the app's `next` range and build script;
+ * - the layout: only a pnpm workspace with no hoisting settings in `.npmrc`. npm and Yarn hoist a workspace package's
+ *   dependencies to the root, where the app resolves them, and Yarn's Plug'n'Play resolves differently again.
+ * - a package the app or the workspace root already declares resolves from the app, so it isn't named.
+ */
+export async function bundledWorkspaceDrivers(
+  repoRoot: string,
+  appDir: string,
+  traced: (name: string) => boolean,
+): Promise<BundledWorkspaceDriver[]> {
+  const app = await readJsonFile(path.join(appDir, 'package.json'))
+  const appDeps = depsOf(app)
+  // Anything the app itself declares resolves from its folder, whatever the field.
+  const appDeclares = depsOf(app, ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'])
+  const nextRange = appDeclares.next
+  if (!app || !nextRange) return []
+  // A range that could install either side of Next 16 (`>=15`, `*`, `latest`) doesn't say which bundler runs: silent.
+  let major: number | undefined
+  try {
+    const spansBoth = semver.intersects(nextRange, '<16.0.0-0') && semver.intersects(nextRange, '>=16.0.0-0')
+    major = spansBoth ? undefined : semver.minVersion(nextRange)?.major
+  } catch {
+    major = undefined
+  }
+  if (major === undefined) return []
+  const build = typeof (app.scripts as Record<string, unknown> | undefined)?.build === 'string' ? String((app.scripts as Record<string, string>).build) : ''
+  const webpack = major < 16 ? !/--turbo(?:pack)?\b/.test(build) : /--webpack\b/.test(build)
+  if (!webpack) return []
+  const exists = (f: string) => fs.access(f).then(() => true, () => false)
+  const pnpm =
+    (await exists(path.join(repoRoot, 'pnpm-workspace.yaml'))) ||
+    (await import('./package-manager.js').then((m) => m.detectPackageManager(repoRoot)).then((c) => c.pm === 'pnpm', () => false))
+  if (!pnpm) return []
+  for (const dir of new Set([repoRoot, appDir])) {
+    const npmrc = await fs.readFile(path.join(dir, '.npmrc'), 'utf8').catch(() => '')
+    if (/^\s*(?:shamefully-hoist|node-linker|public-hoist-pattern|hoist-pattern)\s*=/m.test(npmrc)) return []
+  }
+  // pnpm 10 also takes these settings in pnpm-workspace.yaml.
+  const workspaceYaml = await fs.readFile(path.join(repoRoot, 'pnpm-workspace.yaml'), 'utf8').catch(() => '')
+  if (/^\s*(?:shamefullyHoist|nodeLinker|publicHoistPattern|hoistPattern)\s*:/m.test(workspaceYaml)) return []
+  const { monorepoGlobs } = await import('../sandbox/test-scope.js')
+  const { expandWorkspaceGlobs } = await import('../extract/services.js')
+  const globs = await monorepoGlobs(repoRoot).catch(() => null)
+  if (!globs) return []
+  const packages = new Map<string, Record<string, unknown>>()
+  for (const dir of await expandWorkspaceGlobs(repoRoot, globs)) {
+    const pkg = await readJsonFile(path.join(dir, 'package.json'))
+    if (pkg && typeof pkg.name === 'string') packages.set(pkg.name, pkg)
+  }
+  const rootDeps = depsOf(await readJsonFile(path.join(repoRoot, 'package.json')), ['dependencies', 'devDependencies'])
+  const service = typeof app.name === 'string' ? app.name : path.basename(appDir)
+  const out = new Map<string, BundledWorkspaceDriver>()
+  for (const [name, spec] of Object.entries(appDeps)) {
+    if (!/^(?:workspace:|file:|link:|portal:)/.test(spec)) continue
+    const pkg = packages.get(name)
+    if (!pkg) continue
+    for (const driver of Object.keys({ ...depsOf(pkg, ['peerDependencies']), ...depsOf(pkg) })) {
+      if (out.has(driver) || driver in appDeclares || driver in rootDeps || packages.has(driver) || !traced(driver)) continue
+      out.set(driver, {
+        service,
+        driver,
+        via: name,
+        sentence: `${service} reaches ${driver} through ${name}, and Next will bundle it, so its calls can't be seen: run neat init --apply again, then install and build.`,
+      })
+    }
+  }
+  return [...out.values()].sort((a, b) => a.driver.localeCompare(b.driver))
 }

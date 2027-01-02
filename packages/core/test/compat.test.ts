@@ -10,6 +10,8 @@ import {
   nodeEngineConstraints,
   packageConflicts,
   resetCompatMatrix,
+  clientEngineOf,
+  packageOwnsHost,
 } from '../src/compat.js'
 
 describe('checkCompatibility', () => {
@@ -218,6 +220,23 @@ describe('ensureCompatLoaded — NEAT_COMPAT_URL', () => {
     const pair = compatPairs().find((p) => p.driver === 'redis' && p.engine === 'redis')
     expect(pair).toBeDefined()
     expect(pair?.minDriverVersion).toBe('4.0.0')
+  })
+
+  it('keeps and extends the package tables (#2670)', async () => {
+    process.env.NEAT_COMPAT_URL = 'https://example.test/tables-' + Date.now() + '.json'
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({ pairs: [], dataClients: { 'acme-db': 'postgres' }, providerHosts: { 'acme-sdk': ['api.acme.test'] } }),
+    })) as unknown as typeof fetch
+
+    await ensureCompatLoaded()
+    expect(clientEngineOf('acme-db')).toBe('postgresql')
+    expect(clientEngineOf('ioredis')).toBe('redis')
+    expect(packageOwnsHost('acme-sdk', 'api.acme.test')).toBe(true)
+    expect(packageOwnsHost('stripe', 'api.stripe.com')).toBe(true)
+    expect(packageOwnsHost('@supabase/supabase-js', 'abc.supabase.co')).toBe(true)
   })
 
   it('falls back silently to the bundled matrix when fetch fails', async () => {

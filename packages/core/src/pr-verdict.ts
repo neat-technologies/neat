@@ -23,6 +23,8 @@
 // Bounds: one verdict at a time per daemon, one scratch graph per commit, a
 // wall-clock limit, and temp dirs removed whatever happens.
 
+import { bundledWorkspaceDrivers } from './installers/next-hook.js'
+import { keptOutOfBundles } from './installers/javascript.js'
 import { resolveEnvironment } from './runtime-env.js'
 import { prEvidence } from './evidence-line.js'
 import { createHash } from 'node:crypto'
@@ -252,7 +254,7 @@ async function holdProofs(
   const budget = Math.floor(budgetMs)
   const capped = given?.timeoutMs === undefined || budget < given.timeoutMs
   const prove: ProveOptions = { ...given, timeoutMs: Math.max(1, Math.min(given?.timeoutMs ?? budget, budget)) }
-  const providers = await formalGateProviders({ headDir, headConditions: hasConditions ? { file: conditionsFile } : null, prove })
+  const providers = await formalGateProviders({ headDir, baseDir: ctx.baseDir, headConditions: hasConditions ? { file: conditionsFile } : null, prove })
   if (providers.length === 0) return { evaluated: [], notes: [] }
   if (budget <= 0) return { evaluated: proverUnavailable(providers, PROVER_LATE), notes: [] }
 
@@ -425,6 +427,9 @@ async function computePrVerdict(
     const reach = blastReach(headGraph, changedFiles)
     const touched = [...changedFiles, ...reach.services.map((x) => serviceId(x))]
     const unlinkedNote = unlinkedImportsNote(unlinkedWorkspaceImports(headGraph, changedFiles))
+    // A database driver a Next app in reach gets only through a workspace package, which webpack will bundle so its
+    // calls go unseen (neat#2692): a note, never a reason to block, once per driver.
+    const bundledNotes = await bundledDriverNotes(headDir, headGraph, reach.services)
 
     // The head's policies and stated conditions (ADR-297 decision 6), held the way `neat gate`
     // holds them: the proof providers that apply to the head, over the same two scratch graphs.
@@ -467,7 +472,7 @@ async function computePrVerdict(
     const withEvidence = { ...withStaged, ...evidence }
     // Run notes: the providers' and the unlinked workspace imports (ADR-291). Notes never affect `passed`.
     const links = linksNote([...new Set([...treeLinksLeftOut(baseDir), ...treeLinksLeftOut(headDir)])])
-    const notes = [...providerNotes, ...(unlinkedNote ? [unlinkedNote] : []), ...(links ? [links] : [])]
+    const notes = [...providerNotes, ...(unlinkedNote ? [unlinkedNote] : []), ...bundledNotes, ...(links ? [links] : [])]
     const gate = notes.length > 0 ? { ...withEvidence, coverage: { complete: true, notes } } : withEvidence
 
     const { marker, body: rendered } = renderVerdict({
@@ -1060,7 +1065,9 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   // Run notes: the providers' (a check left out and why, no-regression-gate.md section 5) and the
   // unlinked workspace imports (ADR-291). Notes never affect `passed`.
   const note = unlinkedImportsNote(unlinked)
-  const notes = [...providerNotes, ...(note ? [note] : [])]
+  // A driver a Next app in reach gets only through a workspace package, which webpack will bundle (neat#2692).
+  const bundled = await bundledDriverNotes(input.headDir, headGraph, reach.services)
+  const notes = [...providerNotes, ...(note ? [note] : []), ...bundled]
   return notes.length > 0 ? { ...withReason, coverage: { complete: true, notes } } : withReason
 }
 
@@ -1166,4 +1173,21 @@ export function uncoveredSourcePaths(
   return changedPaths
     .filter((p) => SERVICE_FILE_EXTENSIONS.has(path.posix.extname(p)) && !covered.has(p) && inUnextractedApp(p))
     .sort()
+}
+
+/** The bundled-driver sentences (installers/next-hook.ts bundledWorkspaceDrivers) for the named services, once each. */
+export async function bundledDriverNotes(headDir: string, graph: NeatGraph, services: readonly string[]): Promise<string[]> {
+  const out = new Set<string>()
+  for (const name of services) {
+    const id = serviceId(name)
+    if (!graph.hasNode(id)) continue
+    const repoPath = (graph.getNodeAttributes(id) as { repoPath?: unknown }).repoPath
+    const appDir = path.join(headDir, typeof repoPath === 'string' && repoPath !== '' ? repoPath : '.')
+    try {
+      for (const d of await bundledWorkspaceDrivers(headDir, appDir, keptOutOfBundles)) out.add(d.sentence)
+    } catch {
+      // A manifest that can't be read says nothing, as the check does whenever it isn't sure.
+    }
+  }
+  return [...out]
 }

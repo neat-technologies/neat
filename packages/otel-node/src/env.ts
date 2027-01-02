@@ -214,6 +214,29 @@ export function serviceNameFromPackage(
 // or collector owns the target); then the project daemon's own record; then the
 // canonical 4318 route for the project `.env.neat` names. Never throws — this
 // runs inside the user's app before it boots.
+// The environment the hosting platform reports, only when the app is proven to run there (sdk-install.md, The
+// environment from the platform, #2657). Both platforms' CLIs load these variables on a laptop, so each needs a
+// variable only a running deployment has. Undefined when there's no platform, no proof or no name: never production.
+export function platformEnvironment(env: Env = process.env): string | undefined {
+  const set = (k: string) => typeof env[k] === 'string' && env[k]!.trim() !== ''
+  let name: string | undefined
+  if (set('VERCEL_DEPLOYMENT_ID') && set('VERCEL_REGION')) name = set('VERCEL_TARGET_ENV') ? env.VERCEL_TARGET_ENV : env.VERCEL_ENV
+  else if (set('RAILWAY_DEPLOYMENT_ID') || set('RAILWAY_REPLICA_ID')) name = env.RAILWAY_ENVIRONMENT_NAME
+  const trimmed = name?.trim()
+  return trimmed ? trimmed : undefined
+}
+
+// Appends deployment.environment.name from the platform to OTEL_RESOURCE_ATTRIBUTES, unless the customer already
+// labelled it there. Percent-encoded as the variable's format requires.
+export function applyPlatformEnvironment(env: Env = process.env): void {
+  const attrs = env.OTEL_RESOURCE_ATTRIBUTES ?? ''
+  if (/(?:^|,)\s*deployment\.environment(?:\.name)?\s*=/.test(attrs)) return
+  const name = platformEnvironment(env)
+  if (!name) return
+  const pair = `deployment.environment.name=${encodeURIComponent(name)}`
+  env.OTEL_RESOURCE_ATTRIBUTES = attrs.trim() ? `${attrs.replace(/,\s*$/, '')},${pair}` : pair
+}
+
 export function applyNeatEnv(
   env: Env = process.env,
   cwd: string = process.cwd(),
@@ -222,6 +245,8 @@ export function applyNeatEnv(
   try {
     const name = serviceNameFromPackage(env, cwd, mainModule)
     if (name) env.OTEL_SERVICE_NAME = name
+    // The platform's environment, when it is proven to run there (#2657).
+    applyPlatformEnvironment(env)
     // ADR-322: the non-bundled instrumentations (Prisma, Nest 11) the installer
     // named, for a start with nothing sourced. Explicit env wins.
     if (!env.NEAT_OTEL_INSTRUMENTATIONS || !env.NEAT_OTEL_INSTRUMENTATIONS.trim()) {

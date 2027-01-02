@@ -10,15 +10,15 @@ Rule of thumb: if the question would take more than two file reads to answer fro
 
 | Question shape                                       | Tool                       |
 |------------------------------------------------------|----------------------------|
-| "Is anything weird?" / "find me a bug"               | `get_divergences`          |
+| "Is anything weird?" / "find me a bug"               | `query` (`op: "divergences"`)          |
 | "Why is X failing?" / "What's the root cause of …"   | `get_root_cause`           |
-| "What breaks if I redeploy X?" / blast assessment    | `get_blast_radius`         |
-| "What does X depend on?" / dependency tree           | `get_dependencies`         |
-| "What does X actually call at runtime?"              | `get_observed_dependencies`|
+| "What breaks if I redeploy X?" / blast assessment    | `query` (`op: "dependents"`)         |
+| "What does X depend on?" / dependency tree           | `query` (`op: "dependencies"`)         |
+| "What does X actually call at runtime?"              | `query` (`op: "observed"`)|
 | "Show me recent errors on X"                         | `get_incident_history`     |
-| "Find nodes matching …"                              | `semantic_search`          |
-| "What changed since the last snapshot?"              | `get_graph_diff`           |
-| "Which integrations have gone quiet?"                | `get_recent_stale_edges`   |
+| "Find nodes matching …"                              | `query` (`op: "search"`)          |
+| "What changed since the last snapshot?"              | `query` (`op: "diff"`)           |
+| "Which integrations have gone quiet?"                | `query` (`op: "stale"`)   |
 | "Any policy violations right now?"                   | `check_policies`           |
 
 If a tool returns "not found" or empty, check that core is running (`curl $NEAT_CORE_URL/health`) before falling back to source reads.

@@ -1,5 +1,5 @@
 // SQL-statement table and column recovery (identity.md, #1641 option B). The
-// static SQL-literal extractors (extract/calls/go, dbapi-python, mysql-js) and the
+// static SQL-literal extractors (extract/calls/go, dbapi-python, raw-sql-js) and the
 // observed span parser (otel.ts) both run these on a SQL statement, so a declared
 // SQL access and an observed one land on the same infra:sql-table:<name> node and
 // the same column attributes. Pure string/regex; no imports.
@@ -8,7 +8,8 @@
 // against a live app — ADR-152); the table lives only in the `db.statement` SQL.
 // Conservative by design: the single table after FROM / INTO / UPDATE, quote- and
 // schema-stripped. A joined or multi-`FROM` (subquery) statement degrades to
-// `null` — the database-grain edge stands, and the table is never guessed.
+// `null` — the database-grain edge stands, and the table is never guessed. A
+// function call after FROM (`generate_series(1, 5)`) is no table (#2651).
 // MySQL-style ORMs (xorm, GORM on MySQL, Sequelize on MySQL) quote identifiers
 // with backticks, and SQL Server with brackets. Both parsers below read
 // double-quoted identifiers, so the other two styles are rewritten to that one
@@ -27,8 +28,15 @@ export function tableFromSqlStatement(sql: string): string | null {
   if (/\bjoin\b/i.test(sql)) return null
   const froms = sql.match(/\bfrom\b/gi)
   if (froms && froms.length > 1) return null // subquery / multi-table — degrade
-  const m = /\b(?:from|into|update)\s+(?:"?[\w$]+"?\s*\.\s*)?"?([a-zA-Z_][\w$]*)"?/i.exec(sql)
-  return m ? m[1]! : null
+  // `ONLY` (Postgres: this table, not its children) is a keyword before the table, never the table itself.
+  const m = /\b(from|into|update)\s+(?:only\s+)?(?:"?[\w$]+"?\s*\.\s*)?"?([a-zA-Z_][\w$]*)"?/i.exec(sql)
+  if (!m) return null
+  // After FROM, a name followed by `(` is a call: a set-returning function such as `generate_series(1, 5)` or
+  // `app.next_job()`, never a table (#2651). After INTO the bracket opens the column list of a real table.
+  if (m[1]!.toLowerCase() === 'from' && /^\s*\(/.test(sql.slice(m.index + m[0].length))) return null
+  // `FROM LATERAL ...` is a lateral subquery or function call, and `lateral` is a keyword, not a table.
+  if (m[1]!.toLowerCase() === 'from' && m[2]!.toLowerCase() === 'lateral') return null
+  return m[2]!
 }
 
 const NAME_RUN = /[\w$]+/g

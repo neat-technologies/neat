@@ -203,6 +203,10 @@ export interface PgStatStatementsRow {
   calls: string
   total_exec_time: number
   rows: string
+  // The database's clock as epoch seconds (pg-stat-statements.ts statementClockColumns).
+  stats_since?: number | string | null
+  read_at?: number | string | null
+  stats_reset?: number | string | null
 }
 
 // Provider vocabulary for ObservedSignal.targetKind/targetName (connectors.md

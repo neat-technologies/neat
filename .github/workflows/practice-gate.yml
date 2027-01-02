@@ -1,0 +1,119 @@
+name: Practice gate
+
+# May this commit be released? Packs NEAT from it and runs the packed build on the practice apps: it must
+# pass a good change and catch a broken one (e2e/practice/README.md, neat#2662). publish.yml calls this
+# on the commit it is releasing and publishes nothing unless it is green.
+#
+# It also runs when main gets a version bump, so a release candidate has its answer before it is tagged,
+# and on a pull request that changes the gate or the sandbox.
+
+on:
+  workflow_call:
+    inputs:
+      skip:
+        description: 'A security release that goes first (docs/runbook-publish.md). The jobs still run, and do nothing'
+        type: boolean
+        default: false
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - packages/neat.is/package.json
+  pull_request:
+    paths:
+      - e2e/practice/**
+      - packages/core/src/sandbox/**
+      - .github/workflows/practice-gate.yml
+      - scripts/practice-gate-skip*.mjs
+
+permissions:
+  contents: read
+
+# A skipped gate is skipped step by step and never job by job. A skipped job also skips every job
+# after it in the caller, all the way down, so the image and the Release would never run.
+env:
+  SKIP: ${{ inputs.skip || false }}
+
+jobs:
+  pack:
+    name: Pack NEAT
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Skipped for a security release
+        if: env.SKIP == 'true'
+        run: echo "::warning::The practice gate was skipped for a security release. It runs right after the publish."
+      - uses: actions/checkout@v4
+        if: env.SKIP != 'true'
+      - uses: actions/setup-node@v4
+        if: env.SKIP != 'true'
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - name: The gate's own rules
+        if: env.SKIP != 'true'
+        run: node --test e2e/practice/judge.test.mjs scripts/practice-gate-skip.test.mjs
+      - if: env.SKIP != 'true'
+        run: npm ci
+      - if: env.SKIP != 'true'
+        run: npx turbo build
+      - name: Pack every package
+        if: env.SKIP != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/packed"
+          npm pack --pack-destination "$RUNNER_TEMP/packed" -w packages/types -w packages/core -w packages/mcp \
+            -w packages/claude-skill -w packages/neat.is -w packages/otel-node -w packages/instrumentation-registry
+      - uses: actions/upload-artifact@v4
+        if: env.SKIP != 'true'
+        with:
+          name: packed-neat
+          path: ${{ runner.temp }}/packed
+          if-no-files-found: error
+          retention-days: 7
+
+  practice:
+    name: ${{ matrix.app }}, ${{ matrix.step }}
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [toolshed]
+        step: [truth, good, broken]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: practice
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+        if: env.SKIP != 'true'
+      - uses: actions/setup-node@v4
+        if: env.SKIP != 'true'
+        with:
+          node-version: '20'
+      - if: env.SKIP != 'true' && matrix.step == 'truth'
+        run: npm install --global pnpm@10.34.11
+      - uses: actions/download-artifact@v4
+        if: env.SKIP != 'true'
+        with:
+          name: packed-neat
+          path: ${{ runner.temp }}/packed
+      - name: Run it
+        if: env.SKIP != 'true'
+        env:
+          PRACTICE_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/practice
+          APP: ${{ matrix.app }}
+          STEP: ${{ matrix.step }}
+        run: node e2e/practice/run.mjs --packages "$RUNNER_TEMP/packed" --app "$APP" --step "$STEP" --out "$RUNNER_TEMP/practice"
+      - uses: actions/upload-artifact@v4
+        if: always() && env.SKIP != 'true'
+        with:
+          name: practice-${{ matrix.app }}-${{ matrix.step }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/practice
+          retention-days: 30

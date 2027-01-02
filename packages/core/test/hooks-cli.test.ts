@@ -85,6 +85,23 @@ afterEach(async () => {
 })
 
 describe('neat hooks — search-nudge hook (the shipped affordance)', () => {
+  it('counts a query read of divergences, a step or a path as an investigation, as the old names were', async () => {
+    const home = path.join(os.tmpdir(), 'neat-hook-query-' + Math.random().toString(36).slice(2))
+    tmpDirs.push(home)
+    const env = { NEAT_SEARCH_DEBUG_LOUD: '1' }
+    for (const op of ['divergences', 'step', 'path']) {
+      const session_id = `s-${op}`
+      await runHookScript({ session_id, tool_name: 'mcp__neat__query', tool_input: { op } }, { home, env })
+      const { parsed } = await runHookScript({ session_id, tool_name: 'Grep', tool_input: { pattern: 'foo' } }, { home, env })
+      const out = parsed as { hookSpecificOutput: { additionalContext: string } }
+      expect(out.hookSpecificOutput.additionalContext, op).toMatch(/You are mid-investigation/)
+    }
+    // Another read is a NEAT query, not an investigation.
+    await runHookScript({ session_id: 's-nodes', tool_name: 'mcp__neat__query', tool_input: { op: 'nodes' } }, { home, env })
+    const { parsed } = await runHookScript({ session_id: 's-nodes', tool_name: 'Grep', tool_input: { pattern: 'foo' } }, { home, env })
+    expect((parsed as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext).not.toMatch(/mid-investigation/)
+  })
+
   it('fires on a Grep tool call with a non-blocking PreToolUse nudge', async () => {
     const { parsed } = await runHookScript({
       tool_name: 'Grep',
@@ -96,8 +113,8 @@ describe('neat hooks — search-nudge hook (the shipped affordance)', () => {
     }
     expect(out.hookSpecificOutput.hookEventName).toBe('PreToolUse')
     // It nudges toward the graph tools — and never denies the call.
-    expect(out.hookSpecificOutput.additionalContext).toMatch(/semantic_search/)
-    expect(out.hookSpecificOutput.additionalContext).toMatch(/get_divergences/)
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/query op search/)
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/query op divergences/)
     expect(JSON.stringify(out)).not.toMatch(/permissionDecision/)
   })
 
@@ -147,7 +164,7 @@ describe('neat hooks — hard-gate mode (opt-in, ADR-198)', () => {
     const second = await runHookScript({ tool_name: 'Grep', tool_input: { pattern: 'foo' }, session_id: session }, { home, env: GATE })
     const out = second.parsed as { hookSpecificOutput: { permissionDecision?: string; additionalContext?: string } }
     expect(out.hookSpecificOutput.permissionDecision).toBeUndefined()
-    expect(out.hookSpecificOutput.additionalContext).toMatch(/semantic_search/)
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/query op search/)
   })
 
   it('a Bash `neat ask …` also opens the gate', async () => {
@@ -185,7 +202,7 @@ describe('neat hooks — hard-gate mode (opt-in, ADR-198)', () => {
     )
     const out = parsed as { hookSpecificOutput: { permissionDecision?: string; additionalContext?: string } }
     expect(out.hookSpecificOutput.permissionDecision).toBeUndefined()
-    expect(out.hookSpecificOutput.additionalContext).toMatch(/semantic_search/)
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/query op search/)
   })
 
   it('the persisted gate flag enables the gate with no env toggle', async () => {

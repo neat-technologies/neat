@@ -6,6 +6,7 @@ import {
   schemeToEngine,
   type DbConfig,
 } from './shared.js'
+import { standInHost } from '../../identity/database.js'
 
 const DIALECT_TO_ENGINE: Record<string, string> = {
   postgresql: 'postgresql',
@@ -72,7 +73,7 @@ export async function parse(serviceDir: string): Promise<DbConfig[]> {
     ]
   }
   return [
-    { host: `${engine}-drizzle`, database: '', engine, engineVersion: 'unknown', sourceFile: filePath },
+    { host: standInHost(engine, 'drizzle'), database: '', engine, engineVersion: 'unknown', sourceFile: filePath },
   ]
 }
 

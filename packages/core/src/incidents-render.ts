@@ -13,6 +13,21 @@ import {
 
 const DETAIL_MAX = 300
 
+// Incidents newest first, by timestamp. One order for the routes that cut a page and
+// every reader that says "most recent" (rest-api.md, Bounded incident reads). The sort is
+// stable, so incidents with the same timestamp keep the order they came in, and one whose
+// timestamp can't be read goes last.
+export function newestFirst<T extends { timestamp: string }>(events: readonly T[]): T[] {
+  const at = (e: T): number => {
+    const t = Date.parse(e.timestamp)
+    return Number.isFinite(t) ? t : Number.NEGATIVE_INFINITY
+  }
+  return events
+    .map((event) => ({ event, t: at(event) }))
+    .sort((a, b) => (a.t === b.t ? 0 : b.t - a.t))
+    .map(({ event }) => event)
+}
+
 // What the failing system itself said (ErrorEvent.errorDetail), as one labelled line. It is
 // an outside system's text, so its line breaks are folded and it can't pass for NEAT's own lines.
 export function incidentDetailLines(detail: string | undefined): string[] {

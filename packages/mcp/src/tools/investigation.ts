@@ -262,7 +262,7 @@ async function composeCardResponse(
     )
   }
   if (card.divergence && card.divergence.length > 0) {
-    lines.push(`  divergence: ${card.divergence.map((d) => `${d.type} (${d.summary})`).join('; ')}`)
+    lines.push(`  divergence: ${card.divergence.map((d) => `${d.type} (${d.summary})${d.cannotTell ? `: can't tell whether the code means this one. ${d.reason ?? ''}`.trimEnd() : ''}`).join('; ')}`)
   }
   // The faulted workload's deploy context (ADR-240/241): the wrong host, the bad
   // flag, the boot traceback. The card carries it; this renders it.
@@ -641,7 +641,7 @@ export const investigationTools = [
   defineTool({
     name: 'get_incident_card',
     description:
-      'Compose the incident work order for an exact node id (a service, file, or symbol): the recorded incident, likely cause chain, blast radius, governing policies, and divergences, each claim provenance-tagged: the same card NEAT pushes when it detects a failure. Its fix-readiness line says how ready the card is to act on, and why. Have a symptom or a bare service name instead of a node id? Call investigate; it resolves the name and composes this card. Omit errorId for the latest incident or pin a specific one, then use expand/relate to verify the path.',
+      'Compose the incident work order for an exact node id (a service, file, or symbol): the recorded incident, likely cause chain, blast radius, governing policies, and divergences, each claim provenance-tagged: the same card NEAT pushes when it detects a failure. Its fix-readiness line says how ready the card is to act on, and why. Have a symptom or a bare service name instead of a node id? Call investigate; it resolves the name and composes this card. Omit errorId for the latest incident or pin a specific one, then use `query` with op `step` or `path` to verify it.',
     schema: {
       nodeId: z.string().describe('Graph node id the incident is on (service/file/symbol)'),
       errorId: z
@@ -655,7 +655,7 @@ export const investigationTools = [
   defineTool({
     name: 'investigate',
     description:
-      'First call for a failing, slow, or crashing system. Give it a service name, a node id, or a symptom sentence as written ("why is /data returning 500s"); there is no need to find a node id first. It returns the composed incident for the node it resolves: the recorded failure with its deploy/env context, the likely root cause and its provenance, the blast radius, the governing policies, and where declared and observed behavior diverge, one work order instead of several queries. A symptom resolves through the matcher ask uses; if nothing matches but something is failing, it starts from NEAT\'s lead culprit and says so. Then use expand/relate to verify the chain. Same card get_incident_card composes from an exact node id, and the card NEAT pushes when it detects a failure.',
+      'First call for a failing, slow, or crashing system. Give it a service name, a node id, or a symptom sentence as written ("why is /data returning 500s"); there is no need to find a node id first. It returns the composed incident for the node it resolves: the recorded failure with its deploy/env context, the likely root cause and its provenance, the blast radius, the governing policies, and where declared and observed behavior diverge, one work order instead of several queries. A symptom resolves through the matcher ask uses; if nothing matches but something is failing, it starts from NEAT\'s lead culprit and says so. Then use `query` with op `step` or `path` to verify the chain. Same card get_incident_card composes from an exact node id, and the card NEAT pushes when it detects a failure.',
     schema: {
       target: z
         .string()

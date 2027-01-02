@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs'
+import { withoutBuildOutputFiles } from './build-output.js'
 import path from 'node:path'
 import {
   ENV_UNKNOWN,
@@ -7,6 +8,7 @@ import {
   Provenance,
   databaseId,
   inferredEdgeId,
+  infraId,
   isAgentSessionNodeId,
   legacyDatabaseId,
   normalizeEnv,
@@ -16,6 +18,7 @@ import {
   serviceId,
 } from '@neat.is/types'
 import { canonicalEngine } from './compat.js'
+import { plainHost } from './identity/host.js'
 import { scrubEdgeText } from './credential-scrub.js'
 import type { NeatGraph } from './graph.js'
 import { mutationCount } from './ref-registry.js'
@@ -592,6 +595,97 @@ function scrubSnapshotEdges(exported: PersistedGraph['graph']): number {
   return scrubbed
 }
 
+// A password holding an unencoded `@` could leave part of itself in a database's
+// host (`postgres://user:p@ss@db.internal/app` read as host `ss@db.internal`),
+// and so in its node id, before the host was read by identity/host.ts. No plain
+// host holds an `@`, and the real host is what follows the last one, so such a
+// DatabaseNode, or Redis InfraNode, moves to the id its clean host gives, with
+// every edge into or out of it re-keyed onto the new id. Its OBSERVED history
+// comes with it. When a node is already at the clean id, the two merge: that
+// node's attributes stay, and an edge landing on an id already present is merged
+// into it (counts added, the later `lastObserved` kept). A node whose clean host
+// can't be worked out is dropped with its edges. Runs on every snapshot read;
+// returns how many nodes and edges changed, so a load that changed any saves the
+// snapshot again.
+function cleanCredentialHosts(exported: PersistedGraph['graph']): number {
+  const g = exported as { nodes?: SerializedNode[]; edges?: SerializedEdge[] }
+  if (!Array.isArray(g?.nodes)) return 0
+  const moved = new Map<string, string | null>()
+  const byKey = new Map(g.nodes.map((n) => [n.key, n]))
+  for (const node of g.nodes) {
+    const a = node.attributes
+    if (a?.type === NodeType.DatabaseNode && typeof a.host === 'string' && a.host.includes('@')) {
+      const host = plainHost(a.host.slice(a.host.lastIndexOf('@') + 1))
+      moved.set(node.key, host ? databaseId(canonicalEngine(typeof a.engine === 'string' ? a.engine : undefined), host) : null)
+    } else if (a?.type === NodeType.InfraNode && node.key.startsWith('infra:redis:') && node.key.includes('@')) {
+      const host = plainHost(node.key.slice(node.key.lastIndexOf('@') + 1))
+      moved.set(node.key, host ? infraId('redis', host) : null)
+    }
+  }
+  if (moved.size === 0) return 0
+  let changed = 0
+  const nodes: SerializedNode[] = []
+  for (const node of g.nodes) {
+    if (!moved.has(node.key)) {
+      nodes.push(node)
+      continue
+    }
+    changed++
+    const next = moved.get(node.key)
+    // No clean host, or a node already at the clean id (whose attributes stay): this one goes.
+    if (!next || (byKey.has(next) && !moved.has(next))) continue
+    const a = node.attributes!
+    const oldHost = typeof a.host === 'string' ? a.host : undefined
+    const host = next.slice(next.lastIndexOf(':') + 1)
+    node.key = next
+    a.id = next
+    if (a.type === NodeType.DatabaseNode) a.host = host
+    if (typeof a.name === 'string' && (a.name === oldHost || a.name.includes('@'))) a.name = host
+    byKey.set(next, node)
+    nodes.push(node)
+  }
+  g.nodes = nodes
+  if (Array.isArray(g.edges)) {
+    const edges: SerializedEdge[] = []
+    const byEdge = new Map<string, SerializedEdge>()
+    for (const edge of g.edges) {
+      const key = edge.key ?? (typeof edge.attributes?.id === 'string' ? edge.attributes.id : undefined)
+      if (key !== undefined) byEdge.set(key, edge)
+    }
+    for (const edge of g.edges) {
+      const from = moved.has(edge.source) ? moved.get(edge.source) : edge.source
+      const to = moved.has(edge.target) ? moved.get(edge.target) : edge.target
+      if (from === edge.source && to === edge.target) {
+        edges.push(edge)
+        continue
+      }
+      changed++
+      if (!from || !to) continue
+      const a = edge.attributes
+      const oldKey = edge.key ?? (typeof a?.id === 'string' ? a.id : undefined)
+      let newKey = oldKey
+      for (const [was, now] of moved) if (now && newKey) newKey = newKey.split(was).join(now)
+      const present = newKey !== undefined ? byEdge.get(newKey) : undefined
+      if (present && present !== edge) {
+        if (present.attributes && a) mergeEdgeAttributes(present.attributes, a)
+        continue
+      }
+      edge.source = from
+      edge.target = to
+      if (a) {
+        a.source = from
+        a.target = to
+        if (newKey !== undefined) a.id = newKey
+      }
+      if (edge.key !== undefined && newKey !== undefined) edge.key = newKey
+      if (newKey !== undefined) byEdge.set(newKey, edge)
+      edges.push(edge)
+    }
+    g.edges = edges
+  }
+  return changed
+}
+
 // v11 → v12: the node union gains `AgentSessionNode`, a recorded agent coding
 // session (ADR-287), and an edge gains the optional `agentActions` a session→file
 // TOUCHED edge carries. A v11 snapshot carries neither, and the session ingest
@@ -659,7 +753,7 @@ function migrateAndScrub(input: PersistedGraph): { payload: PersistedGraph; scru
   // Every snapshot read (disk load and POST /snapshot) drops live-only state and
   // has the credential scrub applied to its edge text.
   const graph = withoutLiveOnlyAttributes(payload.graph)
-  const scrubbed = scrubSnapshotEdges(graph)
+  const scrubbed = scrubSnapshotEdges(graph) + cleanCredentialHosts(graph)
   return { payload: { ...payload, graph }, scrubbed }
 }
 
@@ -687,12 +781,15 @@ export async function loadGraphFromDisk(
   // A snapshot never carries the session layer; one written before the split
   // existed has it dropped here rather than loaded from a file that may be synced.
   const split = splitAgentSessionLayer(payload.graph)
-  graph.import(split.rest)
+  // Build chunks an older NEAT made into file nodes, with what was seen through them moved to their service (neat#2674).
+  const cleaned = withoutBuildOutputFiles(split.rest)
+  const chunks = cleaned.dropped
+  graph.import(cleaned.graph)
   if (opts.agentSessions) await loadAgentSessionLayer(graph, outPath)
   // A snapshot written before the edge scrub existed still holds the raw text on
   // disk. Save it back once so the file at rest is clean too, not only the graph
   // in memory; a clean snapshot is left untouched.
-  if (scrubbed > 0 || split.layer.nodes.length > 0) await saveGraphToDisk(graph, outPath)
+  if (scrubbed > 0 || split.layer.nodes.length > 0 || chunks > 0) await saveGraphToDisk(graph, outPath)
 }
 
 export interface PersistLoopOptions {

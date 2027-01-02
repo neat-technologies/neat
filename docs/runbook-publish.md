@@ -4,6 +4,8 @@ Seven packages ship to the npm registry. Six move in version lockstep on every r
 
 Before tagging, `e2e/release/run.sh` packs all seven from the build, installs them fresh on each Node you give it, and runs `e2e/phase0` against the installed bins ([`e2e/release/README.md`](../e2e/release/README.md)). They publish in dependency order, npm rejects the umbrella if its deps aren't already on the registry.
 
+`publish.yml` also runs the practice gate on the tagged commit and publishes nothing unless it passes ([Practice gate](#practice-gate)).
+
 The preferred path is **CI on tag push**. Local publish is a fallback for when CI isn't an option.
 
 ## One-time setup
@@ -51,6 +53,22 @@ Before any of them, `image_build` (the reusable `image-build.yml`) builds the im
 They then land in that order, as separate jobs: `publish` (npm), then `image` (the reusable `container-image.yml`: the multi-arch manifest and the auth smoke), then `release`, then `mcp_registry` (the reusable `mcp-registry.yml`). If one of them fails after npm is out, re-run the failed jobs from the same run within 7 days, while the checked images are still recorded: `gh run rerun <run-id> --failed`. The npm step skips versions already on the registry, so a re-run only redoes what failed.
 
 To check the image without releasing, run `gh workflow run image-build.yml --ref <branch>`. A pull request that changes the Dockerfile or the lockfile runs it by itself.
+
+## Practice gate
+
+A release goes out only when NEAT, packed from the tagged commit, passes a good change to a practice app and catches a broken one ([`e2e/practice/README.md`](../e2e/practice/README.md)). `publish.yml` runs it by itself, beside the image build.
+
+- **To know before tagging**, look at the `Practice gate` run on the version bump: it starts when the bump reaches `main`. On another branch, start it by hand: `gh workflow run practice-gate.yml --ref <branch>`.
+- **When it's red**, nothing has been published. The run's summary names what NEAT got wrong (FAIL) or didn't answer (NOT PROVEN), and the `practice-*` artifacts hold NEAT's own answers. If a registry or a runner was the cause, `gh run rerun <run-id> --failed`. Otherwise fix it, and delete the tag and make it again on the fixed commit: nothing holds the version yet.
+- **A security release can go first**, with this exact line in the tag:
+
+  ```bash
+  git tag -a vX.Y.Z -m "vX.Y.Z" -m "Skip-practice-gate: security release"
+  ```
+
+  Write nothing else about it in the tag, which is public the moment it's pushed. The gate runs right after the npm publish, in `practice_gate_after`. Watch it: if it fails, the next release has to fix it.
+
+`scripts/publish.sh` runs the same gate on what it built, before it publishes anything, so it needs Docker, `psql`, pnpm and `PRACTICE_DATABASE_URL` ([`e2e/practice/README.md`](../e2e/practice/README.md)).
 
 ## Cold-boot budget for the container smoke gate
 
@@ -255,6 +273,35 @@ gh release create vX.Y.Z -R neat-technologies/neat \
   --title "$(head -n 1 docs/releases/vX.Y.Z.md)" \
   --notes-file <(tail -n +2 docs/releases/vX.Y.Z.md) --verify-tag --latest
 ```
+
+## Undoing a broken release
+
+For a release that doesn't install or import at all. It moves `latest` on npm back to the last good version and deprecates the broken one, so a fresh install gets the good code again. Fix forward with the next patch the same day: an undo puts people back on an older version, with whatever that version lacked.
+
+### One-time setup: the `npm-undo` environment and its token
+
+The workflow refuses to run until this exists, because GitHub creates a missing environment with no protection. In the repository, as an admin:
+
+1. **Settings → Environments → New environment.** Name it exactly `npm-undo`. **Configure environment.**
+2. Tick **Required reviewers** and add the people who may approve an undo (Deniz, Kurt). One approval is enough. Leave **Prevent self-review** off, so the person on call at night can start and approve their own undo.
+3. Under **Deployment branches and tags**, choose **Selected branches and tags**, **Add deployment branch or tag rule**, type `main` (Ref type: Branch), and add it. Add no other rule.
+4. **Save protection rules.**
+5. Make a token for it on npm, as in "Granular npm token" above but on its own: **Packages and scopes** read and write to `@neat.is` and to `neat.is`, an expiry you will renew, and a name such as `npm-undo`.
+6. Back in the environment, under **Environment secrets**, **Add environment secret**: name `NPM_UNDO_TOKEN`, value the token. It is never a repository secret: the environment hands it only to an approved job on `main`.
+
+### Running it
+
+1. **Actions → npm undo → Run workflow**, on `main`. Fill `bad` (the broken version) and `good` (the version `latest` goes back to), and leave **dry_run** on. Run it. The `plan` job checks the inputs, the environment and npm, and lists the exact npm commands. It sends nothing.
+2. If the plan is right, run it again with **dry_run** off and `bad` typed a second time in **confirm_bad**. The `undo` job waits for an approver; once approved, it checks npm again, sends the commands and prints each package's `latest`.
+
+It refuses: a missing environment, one with no required reviewer or one that accepts runs from anything but `main`, a run from a branch other than `main`, versions that aren't plain `x.y.z`, the same version twice, a version missing on npm, a `latest` that is neither version, and a send without `NPM_UNDO_TOKEN`. If it stops halfway, its summary says which packages moved back and which were deprecated. Run it again with the same inputs: packages already back on `good` are skipped, so the rerun finishes the job. `@neat.is/instrumentation-registry` is never moved.
+
+### What it can't do
+
+- **Installs already made keep the broken version.** Whoever installed it keeps it until they install again. Deprecation only makes npm print a warning on that install.
+- **The container image.** `ghcr.io/neat-technologies/neat:latest` still points at the broken build. Point it back by hand, with write access to the package: `docker buildx imagetools create -t ghcr.io/neat-technologies/neat:latest ghcr.io/neat-technologies/neat:v<good>` (images are tagged with the release tag, `v` included). Hosted tenants roll back by image tag through the infra script.
+- **The GitHub Release.** It still shows the broken version as the latest release. Mark the good one as latest (`gh release edit v<good> -R neat-technologies/neat --latest`) and add a line at the top of the broken one's notes saying not to use it.
+- **The version number.** It stays used forever (npm immutability); the fix ships as the next patch.
 
 ## When this runbook is wrong
 

@@ -24,6 +24,7 @@
  *  - Auto-restart on crash. PID file is the supervisor handoff.
  */
 
+import { daemonLocalToken } from './local-token.js'
 import { projectIdentityAtRoot } from './project-resolve.js'
 import {
   promises as fs,
@@ -1346,6 +1347,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
         authToken: auth.authToken,
         trustProxy: auth.trustProxy,
         publicRead: auth.publicRead,
+        localToken: daemonLocalToken(auth),
         bindingHeader,
         bootstrap: {
           status: (name) => bootstrapStatus.get(name),
@@ -1861,8 +1863,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     if (restApp && !(await closeWithin(restApp, stopBy))) {
       console.warn(`neatd: REST listener still had open requests after ${STOP_CLOSE_TIMEOUT_MS}ms at shutdown; ended them`)
     }
-    // Incidents still held for retry can't outlive the process: log them as lost (#1678).
-    incidentRetry.shutdown()
+    // Incidents still held for retry can't outlive the process: try them once more, for at most
+    // INCIDENT_LAST_TRY_MS, then log what is left as lost (#1678, #2677).
+    await incidentRetry.shutdown()
     clearInterval(spanMeterTimer)
     // Listeners are down, so the graph is now at its final state. Flush each
     // active slot once before tearing its persist loop down — the loops run

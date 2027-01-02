@@ -4,6 +4,7 @@ import {
   schemeToEngine,
   type DbConfig,
 } from './shared.js'
+import { standInHost } from '../../identity/database.js'
 import { locatePrismaSchema } from './prisma-schema.js'
 import { recordExtractionError } from '../errors.js'
 import { firstBlock } from '../linear-scan.js'
@@ -68,7 +69,7 @@ export async function parse(serviceDir: string): Promise<DbConfig[]> {
 
   return [
     {
-      host: `${engine}-prisma`,
+      host: standInHost(engine, 'prisma'),
       database: '',
       engine,
       engineVersion: 'unknown',

@@ -31,7 +31,8 @@ import type {
 import { Provenance } from '@neat.is/types'
 import { gzipSync } from 'node:zlib'
 import * as style from './style.js'
-import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase, incidentDetailLines, specDivergencePhrase } from './incidents-render.js'
+import { localTokenFor } from './local-token.js'
+import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase, incidentDetailLines, newestFirst, specDivergencePhrase } from './incidents-render.js'
 
 // ──────────────────────────────────────────────────────────────────────────
 // REST client
@@ -84,9 +85,11 @@ export function createHttpClient(
 ): HttpClient {
   const root = baseUrl.replace(/\/$/, '')
   // `x-neat-client` names this caller to the daemon's debug recorder (#878).
+  // With no operator token, a loopback daemon gets the local token (local-token.ts).
+  const bearer = bearerToken && bearerToken.length > 0 ? bearerToken : localTokenFor(root)
   const authHeader: Record<string, string> = {
     'x-neat-client': 'cli',
-    ...(bearerToken && bearerToken.length > 0 ? { authorization: `Bearer ${bearerToken}` } : {}),
+    ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
   }
   return {
     async get<T>(path: string): Promise<T> {
@@ -408,9 +411,13 @@ export async function runIncidents(
   client: HttpClient,
   input: IncidentsInput,
 ): Promise<VerbResult> {
-  const path = input.nodeId
-    ? projectPath(input.project, `/incidents/${encodeURIComponent(input.nodeId)}`)
-    : projectPath(input.project, '/incidents')
+  const limit = input.limit ?? 20
+  const route = projectPath(
+    input.project,
+    input.nodeId ? `/incidents/${encodeURIComponent(input.nodeId)}` : '/incidents',
+  )
+  // The route's own default page is 50, so only a larger `--limit` is sent.
+  const path = limit > 50 ? `${route}?limit=${limit}` : route
   try {
     const body = await client.get<{ count: number; total: number; events: ErrorEvent[] }>(path)
     const events = body.events
@@ -421,7 +428,7 @@ export async function runIncidents(
           : 'No incidents recorded.',
       }
     }
-    const ordered = [...events].reverse().slice(0, input.limit ?? 20)
+    const ordered = newestFirst(events).slice(0, limit)
     const contexts = await deployContextsFor(ordered, (nodeId) =>
       client
         .get<{ node?: { observedDeployContext?: unknown } }>(
@@ -733,7 +740,7 @@ function formatDivergenceLine(d: Divergence): string {
       if (d.column) {
         return `  • [${d.type}] ${d.table ?? d.source} column ${d.column} — confidence ${d.confidence.toFixed(2)}`
       }
-      return `  • [${d.type}] ${d.source} → ${d.target} (${d.edgeType}) — confidence ${d.confidence.toFixed(2)}`
+      return `  • [${d.type}] ${d.source} → ${d.target} (${d.edgeType}) — confidence ${d.confidence.toFixed(2)}${d.type === 'missing-extracted' && d.cannotTell ? ": can't tell whether the code means this one" : ''}`
     case 'version-mismatch':
       return `  • [${d.type}] ${d.source} → ${d.target} — declared ${d.extractedVersion}, observed engine ${d.observedVersion} (${d.compatibility})`
     case 'host-mismatch':
@@ -1036,11 +1043,12 @@ async function postSnapshotBody(
 ): Promise<PushSnapshotResult> {
   const root = input.baseUrl.replace(/\/$/, '')
   const path = `/projects/${encodeURIComponent(input.project)}/snapshot`
+  const snapshotBearer = input.token && input.token.length > 0 ? input.token : localTokenFor(root)
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'x-neat-client': 'cli',
     ...(gzipped ? { 'content-encoding': 'gzip' } : {}),
-    ...(input.token && input.token.length > 0 ? { authorization: `Bearer ${input.token}` } : {}),
+    ...(snapshotBearer ? { authorization: `Bearer ${snapshotBearer}` } : {}),
   }
   let res: Response
   try {

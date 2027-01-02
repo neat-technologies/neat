@@ -169,9 +169,12 @@ const VALUE_RULES: readonly ValueRule[] = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, REDACTED],
   redactJwts,
   redactProviderTokens,
-  // The password in a URL's userinfo: scheme://user:secret@host. The scheme is read
-  // back from the `://`.
-  [/:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)([^\s:@/?#"'<>]+:)[^\s@/?#"'<>]+@/gi, `://$1${REDACTED}@`],
+  // The password in a URL's userinfo: scheme://user:secret@host, or scheme://:secret@host.
+  // The scheme is read back from the `://`. The password runs to the LAST `@` before the
+  // word ends or the next `://`, since a password may itself hold a raw `@`, `/`, `?` or
+  // `#`: masking too much of an odd URL is the safe side. Stopping at the next `://`
+  // keeps the time linear in the text.
+  [/:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)([^\s:@/?#"'<>]*:)(?:[^\s"'<>:]|:(?!\/\/))*@/gi, `://$1${REDACTED}@`],
   // Query parameters that carry a credential: ?token=, &access_token=, presigned
   // S3/GCS signatures. `key` covers Google's `?key=` API keys.
   [

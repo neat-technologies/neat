@@ -47,10 +47,10 @@ the symptom and it composes the incident work order: the recorded failure with i
 deploy/env context, the likely cause chain, the blast radius, and where code and
 production disagree, the same card NEAT pushes when it detects a failure.
 \`get_incident_card\` composes it from an exact node id; \`get_incident_history\` and
-\`get_root_cause\` return the parts on their own. Use \`expand\` and \`relate\` to
-confirm the cause. Before a change, \`get_blast_radius\`
+\`get_root_cause\` return the parts on their own. Use \`query\` with op \`step\` or
+\`path\` to confirm the cause. Before a change, \`query\` with op \`dependents\`
 and \`check_policies\` show what it reaches and the rules that govern it, and
-\`get_divergences\` shows where code and production disagree.
+\`query\` with op \`divergences\` shows where code and production disagree.
 
 Trust a result by its provenance and stop when the fault is localized — the failing
 node and what is wrong with it. Match one query to the symptom instead of re-running
