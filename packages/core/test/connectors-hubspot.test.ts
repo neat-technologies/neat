@@ -6,10 +6,12 @@ import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { MultiDirectedGraph } from 'graphology'
 import { EdgeType, Provenance, type GraphEdge, type GraphNode, type InfraNode, type NoRegressionGateVerdict, type WorkflowNode } from '@neat.is/types'
+import { buildApi } from '../src/api.js'
 import { computeDivergences } from '../src/divergences.js'
 import { getBlastRadius } from '../src/traverse.js'
 import type { NeatGraph } from '../src/graph.js'
 import { markConnectorWrite, runConnectorPoll, type ConnectorContext, type startConnectorPollLoop } from '../src/connectors/index.js'
+import { upsertObservedEdge } from '../src/ingest/edges.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
 import { PROVIDER_DISPATCH } from '../src/connectors/registry.js'
 import { startHostedConnectors } from '../src/connectors/hosted.js'
@@ -517,6 +519,108 @@ describe('HubSpot workflows as WorkflowNodes (ADR-301)', () => {
     await poll(graph, config())
     expect(workflow(graph, '5001').name).toBe('from an export')
     expect(edgesBetween(graph, hubspotPortalNodeId(PORTAL), wid, EdgeType.CONTAINS)).toEqual([])
+  })
+})
+
+describe("a HubSpot workflow's environment (#2747)", () => {
+  const WELCOME = hubspotWorkflowNodeId(PORTAL, '5001')
+  const CONTACTS = hubspotObjectNodeId(PORTAL, 'contacts')
+  const STAGING_PORTAL = '654321'
+
+  async function pollAs(graph: NeatGraph, env?: string, portalId = PORTAL): Promise<void> {
+    const { connector, resolveTarget } = createHubspotConnector(config({ portalId }))
+    await runConnectorPoll(connector, { projectDir: '/repo', credentials: { token: TOKEN }, ...(env ? { env } : {}) }, graph, resolveTarget)
+  }
+
+  // As a customer gets it: through the route, which answers for production when none is named.
+  async function ask(graph: NeatGraph, node: string, env?: string) {
+    const api = await buildApi({ graph })
+    try {
+      const res = await api.inject({ url: `/graph/blast-radius/${encodeURIComponent(node)}${env ? `?env=${env}` : ''}` })
+      const body = res.json() as { affectedNodes: Array<{ nodeId: string }>; env?: string; notCounted?: string }
+      return { env: body.env, unlabelled: body.notCounted, reached: body.affectedNodes.map((n) => n.nodeId).filter((id) => id.startsWith('workflow:') || id.includes('hubspot-portal')).sort() }
+    } finally {
+      await api.close()
+    }
+  }
+
+  it('keeps its owner and the objects it acts on in the answer for its environment', async () => {
+    const graph = newGraph()
+    await pollAs(graph, 'production')
+    expect(await ask(graph, CONTACTS)).toEqual({ env: 'production', unlabelled: undefined, reached: [hubspotPortalNodeId(PORTAL), WELCOME] })
+  })
+
+  it('never answers for production with a staging workflow', async () => {
+    const graph = newGraph()
+    await pollAs(graph, 'production')
+    for (const answer of ['GET /account-info/v3/details']) overrides[answer] = { status: 200, body: { ...(FIXTURES[answer]?.body as object), portalId: Number(STAGING_PORTAL) } }
+    await pollAs(graph, 'staging', STAGING_PORTAL)
+    const contacts = hubspotObjectNodeId(STAGING_PORTAL, 'contacts')
+    expect((await ask(graph, contacts)).reached).toEqual([])
+    expect((await ask(graph, contacts, 'staging')).reached).toEqual([hubspotPortalNodeId(STAGING_PORTAL), hubspotWorkflowNodeId(STAGING_PORTAL, '5001')])
+    expect((await ask(graph, CONTACTS, 'staging')).reached).toEqual([])
+  })
+
+  it("says it can't tell when neither HubSpot nor the connection names one", async () => {
+    const graph = newGraph()
+    await pollAs(graph)
+    graph.addNode('service:shop', { id: 'service:shop', type: 'ServiceNode', name: 'shop' } as GraphNode)
+    upsertObservedEdge(graph, EdgeType.CALLS, 'service:shop', CONTACTS, '2026-12-08T10:00:00.000Z', false, { env: 'production' })
+    const answer = await ask(graph, CONTACTS)
+    expect(answer.env).toBe('production')
+    expect(answer.reached).toEqual([])
+    expect(answer.unlabelled).toBe("1 workflow isn't counted here, because its connection doesn't say which environment it belongs to. For a hosted project, give that connection's environment a runtime label in Settings.")
+    // Nothing was left out of an answer these links don't touch.
+    graph.addNode('service:web', { id: 'service:web', type: 'ServiceNode', name: 'web' } as GraphNode)
+    upsertObservedEdge(graph, EdgeType.CALLS, 'service:web', 'service:shop', '2026-12-08T10:00:00.000Z', false, { env: 'production' })
+    expect((await ask(graph, 'service:shop')).unlabelled).toBeUndefined()
+  })
+
+  it('leaves the links of a connection without an environment on the same account alone (#2755)', async () => {
+    let listed = [
+      { provider: 'hubspot', connectionId: 'con_prod', environment: 'Production', runtimeEnv: 'production', projectRef: PORTAL },
+      { provider: 'hubspot', connectionId: 'con_plain', projectRef: PORTAL },
+    ]
+    const loops = new Map<string, () => Promise<unknown>>()
+    const graph = newGraph()
+    const connect = () =>
+      startHostedConnectors({
+        deps: { cpUrl: 'https://cp.example', projectId: 'prj_1', daemonToken: 'not-real', fetchImpl: (async () => new Response(JSON.stringify(listed))) as unknown as typeof fetch },
+        graph,
+        projectDir: '/repo',
+        project: 'app',
+        startLoop: ((_c, ctx, g, _resolve, options) => {
+          // A fresh reader each time, since one reads an account at most once in a while.
+          loops.set(options!.connectorId!, async () => {
+            const { connector, resolveTarget } = createHubspotConnector(config())
+            await runConnectorPoll(connector, { ...ctx, credentials: { token: TOKEN } }, g, resolveTarget)
+          })
+          return () => {}
+        }) as typeof startConnectorPollLoop,
+      })
+    const links = () => edgesBetween(graph, hubspotPortalNodeId(PORTAL), WELCOME, EdgeType.CONTAINS).concat(edgesBetween(graph, WELCOME, CONTACTS, EdgeType.DEPENDS_ON)).map((e) => `${e.type} ${e.env ?? 'no label'}`).sort()
+    const both = ['CONTAINS no label', 'CONTAINS production', 'DEPENDS_ON no label', 'DEPENDS_ON production']
+    let stop = await connect()
+    await loops.get('hosted:hubspot:con_plain')!()
+    for (const turn of ['con_prod', 'con_plain', 'con_prod']) {
+      await loops.get(`hosted:hubspot:${turn}`)!()
+      expect(links(), `after ${turn}`).toEqual(both)
+    }
+    // Once that connection is gone, its links are the ones left from before.
+    stop()
+    listed = listed.slice(0, 1)
+    stop = await connect()
+    await loops.get('hosted:hubspot:con_prod')!()
+    expect(links()).toEqual(['CONTAINS production', 'DEPENDS_ON production'])
+    stop()
+  })
+
+  it('replaces the links it wrote before its connection had an environment', async () => {
+    const graph = newGraph()
+    await pollAs(graph)
+    await pollAs(graph, 'production')
+    const links = graph.edges().map((id) => graph.getEdgeAttributes(id)).filter((e) => e.source === WELCOME || e.target === WELCOME)
+    expect(links.map((e) => e.env)).toEqual(['production', 'production'])
   })
 })
 

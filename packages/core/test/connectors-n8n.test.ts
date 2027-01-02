@@ -14,6 +14,7 @@ import {
   type GraphEdge,
 } from '@neat.is/types'
 import { getGraph, resetGraph, type NeatGraph } from '../src/graph.js'
+import { envView } from '../src/env-view.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { runConnectorPoll, type ConnectorContext } from '../src/connectors/index.js'
 import { readErrorEvents } from '../src/ingest.js'
@@ -119,7 +120,7 @@ function observed(graph: NeatGraph, type: string, source: string, target: string
   return graph.hasEdge(id) ? (graph.getEdgeAttributes(id) as GraphEdge) : undefined
 }
 
-async function poll(graph: NeatGraph): Promise<{ result: Awaited<ReturnType<typeof runConnectorPoll>>; errorsPath: string }> {
+async function poll(graph: NeatGraph, env?: string): Promise<{ result: Awaited<ReturnType<typeof runConnectorPoll>>; errorsPath: string }> {
   const { connector, resolveTarget } = createN8nConnector(graph, {
     baseUrl,
     // The fixtures carry fixed dates, so the lookback is opened wide for the test.
@@ -131,6 +132,7 @@ async function poll(graph: NeatGraph): Promise<{ result: Awaited<ReturnType<type
     credentials: { apiKey: API_KEY },
     since: '2026-12-01T09:00:00.000Z',
     errorsPath,
+    ...(env ? { env } : {}),
   }
   const result = await runConnectorPoll(connector, ctx, graph, resolveTarget)
   return { result, errorsPath }
@@ -248,6 +250,23 @@ describe('n8n Cloud connector: executions fuse onto the extracted workflow (ADR-
       expect(scrubN8nText(s, Number.MAX_SAFE_INTEGER)).toBe(s)
       for (const planted of PLANTED) expect(s).not.toContain(planted)
     }
+  })
+
+  it("keeps a workflow's service and steps in every environment, and its runs in their own (#2747)", async () => {
+    await poll(graph, 'staging')
+    const links = (env: string) => {
+      const { graph: view } = envView(graph, env)
+      const of = (id: string) => view.getEdgeAttributes(id) as GraphEdge
+      const workflows = view.filterNodes((_id, n) => n.type === 'WorkflowNode')
+      return {
+        owned: workflows.filter((w) => view.inboundEdges(w).some((id) => of(id).type === EdgeType.CONTAINS && of(id).provenance === Provenance.EXTRACTED)).length === workflows.length && workflows.length > 0,
+        runs: view.filterEdges((_id, e) => e.provenance === Provenance.OBSERVED).length,
+      }
+    }
+    expect(links('production')).toEqual({ owned: true, runs: 0 })
+    expect(links('staging').owned).toBe(true)
+    expect(links('staging').runs).toBeGreaterThan(0)
+    expect(envView(graph, 'production').unlabelled).toBe(false)
   })
 
   it('reads nothing new once the watermark is past every execution', async () => {

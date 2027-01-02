@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { notCountedHere } from './not-counted.js'
 import { NEAT_PORTS, isLoopbackHost } from '@neat.is/core/project-resolve'
 
 // Standardized three-part response format for every MCP tool (ADR-039,
@@ -107,6 +108,8 @@ export function formatToolResponse(input: FormatToolResponseInput): ToolResponse
   if (input.block && input.block.trim().length > 0) {
     sections.push(input.block.trimEnd())
   }
+  // What core couldn't count in the reads behind this answer (not-counted.ts).
+  sections.push(...notCountedHere())
   // The binding line rides directly under the footer (single newline, not a
   // blank-separated section) so the two read as one trailer block: per-result
   // trust on top, per-session "who answered" beneath it.

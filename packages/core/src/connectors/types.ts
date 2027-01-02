@@ -79,6 +79,9 @@ export interface ConnectorContext {
   // (connectors.md §3c). The shared pipeline stamps it on every OBSERVED edge and incident, so one environment's
   // evidence never fuses into another's. Absent: written as before. `poll()` never reads it.
   env?: string
+  // Whether another connection, one without an environment, reads the same account now. Links that name no
+  // environment may then be that one's.
+  accountReadUnlabelled?: () => boolean
 }
 
 /**

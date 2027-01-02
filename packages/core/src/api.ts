@@ -1,6 +1,7 @@
 import { graphSize } from './graph-size.js'
 import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
 import { envView } from './env-view.js'
+import { notCounted, onlyUnlabelled } from './not-counted.js'
 import { evidenceLine } from './evidence-line.js'
 import { serviceCoverage } from './service-coverage.js'
 import { readProductionEnv } from './project-environments.js'
@@ -511,6 +512,8 @@ interface ReadTarget {
   env?: string
   /** Runtime edges of other environments the narrowing left out. */
   otherEnvEdges?: number
+  /** Whether any of those name no environment. */
+  unlabelled?: boolean
 }
 
 // `resolve` picks the environment the way `derived` does but keeps the graph whole,
@@ -551,7 +554,7 @@ async function resolveRead(
   }
   if (mode === 'resolve') return { ...ref, env: resolved.env }
   const narrowed = envView(ref.graph, resolved.env)
-  return { ...ref, graph: narrowed.graph, env: resolved.env, otherEnvEdges: narrowed.otherEnvEdges }
+  return { ...ref, graph: narrowed.graph, env: resolved.env, otherEnvEdges: narrowed.otherEnvEdges, unlabelled: narrowed.unlabelled }
 }
 
 // The ref half of a read: the live graph, or the view a named ref resolves to.
@@ -597,13 +600,22 @@ function refuseEnvironment(reply: FastifyReply, err: EnvironmentRequiredError) {
 function withRef<T extends object>(
   read: ReadTarget,
   body: T,
-): T & { ref?: RefBlock; env?: string; otherEnvEdges?: number } {
+  leftOut?: string,
+): T & { ref?: RefBlock; env?: string; otherEnvEdges?: number; notCounted?: string } {
   return {
     ...body,
     ...(read.view ? { ref: read.view.ref } : {}),
     ...(read.env !== undefined ? { ...envField(read.env), otherEnvEdges: read.otherEnvEdges ?? 0 } : {}),
+    ...(leftOut ? { notCounted: leftOut } : {}),
   }
 }
+
+/** What the answer to `ask` left out because nothing names its environment. */
+function leftOutOf(read: ReadTarget, ask: (graph: NeatGraph) => Iterable<string>): string | undefined {
+  return read.env !== undefined && read.unlabelled ? notCounted(read.whole, read.graph, ask) : undefined
+}
+
+const reachedFrom = (graph: NeatGraph, nodeId: string, depth?: number): string[] => getBlastRadius(graph, nodeId, depth).affectedNodes.map((n) => n.nodeId)
 
 // The policies a node is matched against, or why they can't be read (#2291).
 type ApplicablePolicySource = { ok: true; policies: Policy[] } | { ok: false; error: string; details: string }
@@ -1010,7 +1022,11 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         error: `depth must be an integer in [1, ${TRANSITIVE_DEPENDENCIES_MAX_DEPTH}]`,
       })
     }
-    return withRef(read, getTransitiveDependencies(read.graph, nodeId, depth))
+    return withRef(
+      read,
+      getTransitiveDependencies(read.graph, nodeId, depth),
+      leftOutOf(read, (g) => getTransitiveDependencies(g, nodeId, depth).dependencies.map((d) => d.nodeId)),
+    )
   })
 
   // Observed-only dependencies (issue #578). The runtime CALLS a node makes,
@@ -1095,7 +1111,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       ...(req.query.node ? { node: req.query.node } : {}),
       incidents,
       ...(specs.length > 0 ? { specs } : {}),
-    }))
+    }), read.unlabelled ? onlyUnlabelled(read.whole, read.graph, req.query.node) : undefined)
   })
 
   // ADR-061 envelope rule: list endpoints return { count, total, events }.
@@ -1411,8 +1427,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       }
     }
     const result = getRootCause(read.graph, nodeId, errorEvent, incidents)
-    if (!result) return reply.code(404).send(withRef(read, { error: 'no root cause found', id: nodeId }))
-    return withRef(read, result)
+    const leftOut = leftOutOf(read, (g) => getRootCause(g, nodeId, errorEvent, incidents)?.traversalPath ?? [nodeId])
+    if (!result) return reply.code(404).send(withRef(read, { error: 'no root cause found', id: nodeId }, leftOut))
+    return withRef(read, result, leftOut)
   })
 
   // Known vulnerabilities in this project's dependencies, as security cards
@@ -1564,6 +1581,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       errorEvent
         ? buildIncidentCard(read.graph, errorEvent, incidents, policies, changes, externalRuns)
         : composeNodeCard(read.graph, nodeId, incidents, policies, changes, externalRuns),
+      leftOutOf(read, (g) => reachedFrom(g, nodeId)),
     )
   })
 
@@ -1612,7 +1630,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (depth !== undefined && (!Number.isFinite(depth) || depth < 0)) {
       return reply.code(400).send({ error: 'depth must be a non-negative number' })
     }
-    return withRef(read, getBlastRadius(read.graph, nodeId, depth))
+    return withRef(read, getBlastRadius(read.graph, nodeId, depth), leftOutOf(read, (g) => reachedFrom(g, nodeId, depth)))
   })
 
   // Expand — one bidirectional navigation step (ADR-189). up = inbound

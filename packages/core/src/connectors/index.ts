@@ -292,6 +292,8 @@ export async function runConnectorPoll(
         ownerNodeId: resolved.targetNodeId,
         workflows: signal.workflows.present,
         at: signal.lastObservedIso,
+        ...(ctx.env ? { env: ctx.env } : {}),
+        keepUnlabelled: ctx.accountReadUnlabelled?.() === true,
       })
       continue
     }

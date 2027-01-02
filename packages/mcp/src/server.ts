@@ -12,6 +12,7 @@ import { toolInputParser } from '@neat.is/types'
 import type { HttpClient } from './client.js'
 import type { ConnectorDeps } from './connectors.js'
 import { runWithBindingLine } from './format.js'
+import { keepingNotCounted, readingNotCounted } from './not-counted.js'
 import { registerResources } from './resources.js'
 import { hiddenTools, queryOpsOn, sessionLeadEnabled } from './session-surface.js'
 import { aliasNote, oldNamesListed, TOOL_ALIASES, type ToolAlias } from './tool-aliases.js'
@@ -90,12 +91,12 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
   const hidden = hiddenTools(options.env ?? {}, { remote })
   const queryOps = queryOpsOn(options.env ?? {}, { remote })
   const ctx: ToolContext = {
-    client,
+    client: readingNotCounted(client),
     queryOps,
     projectFor,
     connectorDeps: options.connectorDeps ?? null,
     ...(options.recon ? { recon: options.recon } : {}),
-    ...(options.clientFor ? { clientFor: options.clientFor } : {}),
+    ...(options.clientFor ? { clientFor: (input) => readingNotCounted(options.clientFor!(input)) } : {}),
     ...(remote ? { remote: true } : {}),
   }
   const built = new Map<string, { handler: ToolCallback<z.ZodRawShape>; schema: z.ZodRawShape }>()
@@ -104,8 +105,9 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     const handler = def.build(ctx)
     // Each call runs in this server's binding scope, so a host with many servers in one process stamps every
     // result and error with the project that answered it (format.ts).
+    const answering: typeof handler = (...args) => keepingNotCounted(() => handler(...args))
     const scoped: typeof handler =
-      bindingLine === undefined ? handler : (...args) => runWithBindingLine(bindingLine, () => handler(...args))
+      bindingLine === undefined ? answering : (...args) => runWithBindingLine(bindingLine, () => answering(...args))
     // `query` lists only the ops this session answers (tools/query.ts).
     server.tool(def.name, def.name === 'query' ? queryDescriptionFor(queryOps) : def.description, def.schema, scoped)
     built.set(def.name, { handler: scoped, schema: def.schema })

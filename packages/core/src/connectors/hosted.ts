@@ -601,6 +601,16 @@ function connectionSignature(c: DaemonConnectionSummary): string {
   return `${c.projectRef ?? ''}|${c.needsProjectSelection ? 1 : 0}|${c.environment ?? ''}|${c.runtimeEnv ?? ''}|${JSON.stringify(c.settings ?? {})}`
 }
 
+/** Each project's connections as the control plane last listed them. */
+const listedByProject = new Map<string, DaemonConnectionSummary[]>()
+
+/** Whether a connection with no runtime label reads the account `c` does (connectors.md §3c). */
+function readUnlabelled(project: string, c: DaemonConnectionSummary): boolean {
+  return (listedByProject.get(project) ?? []).some(
+    (other) => other.provider === c.provider && other.projectRef === c.projectRef && !other.runtimeEnv && connectionKey(other) !== connectionKey(c),
+  )
+}
+
 /**
  * Start every poll loop one control-plane connection drives, and return a single stop that tears them all
  * down. This is the per-connection body of a discovery pass, factored out so the re-list loop can start and
@@ -663,7 +673,7 @@ function startConnectionLoops(
       startLoop(
         built.connector,
         // The connection's runtime label stamps its evidence, so staging never fuses into production (§3c).
-        { projectDir, project, credentials: {}, ...(errorsPath ? { errorsPath } : {}), ...(c.runtimeEnv ? { env: c.runtimeEnv } : {}) },
+        { projectDir, project, credentials: {}, ...(errorsPath ? { errorsPath } : {}), ...(c.runtimeEnv ? { env: c.runtimeEnv, accountReadUnlabelled: () => readUnlabelled(project, c) } : {}) },
         graph,
         built.resolveTarget,
         {
@@ -704,6 +714,7 @@ async function runHostedConnectorsPass(
     return
   }
   if (!Array.isArray(connections)) return
+  listedByProject.set(input.project, connections)
 
   const lookupPush = input.pushDispatch ?? getPushProviderDispatch
   const seen = new Set<string>()
@@ -778,7 +789,10 @@ export async function startHostedConnectors(input: StartHostedConnectorsInput): 
     clearInterval(timer)
     for (const rc of running.values()) stopConnection(rc)
     running.clear()
-    if (runningByProject.get(input.project) === running) runningByProject.delete(input.project)
+    if (runningByProject.get(input.project) === running) {
+      runningByProject.delete(input.project)
+      listedByProject.delete(input.project)
+    }
   }
 }
 
