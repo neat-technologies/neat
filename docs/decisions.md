@@ -8617,3 +8617,49 @@ Measured in real Docker on an Express and Postgres app with no cases ([run 53207
 - A repository that already asks for a seeded database gets this with the release that carries it.
 - A change that writes to a missing column still passes when no case sends that write. It now says so in its first line. Catching it from the code is open in #2671, and how often that would be wrong on real apps isn't measured.
 - NEAT runs no migration for these two checks, and doesn't use a compose file's own Postgres in them.
+
+## ADR-349: Removing a route production uses is a break
+
+### Status
+
+Accepted. Ruled by Deniz on 2027-01-02: removing a page or route that real customers used in the last 30 days blocks, and an owner or admin can let it through. Refs #2626. Amends ADR-348 (a removed route is not a break by itself) and `recon-oracles.md` section 3 (an edge the change removed on purpose is not a break).
+
+### Contracts
+
+`production-comparison.md`; `recon-oracles.md` section 3; `recon-worker.md` rule 13; `no-regression-gate.md` section 5; `cli-surface.md`; `rest-api.md`.
+
+### Context
+
+`recon-observed-breaks` compares a change with the production graph, and nothing in a hosted run ever gave it one. It passed every time as having nothing to check.
+
+Handing it the graph would not have been enough. Measured with the check at 429dbbf7 on a small shop app, with made-up production traffic to `GET /orders`:
+
+| The change | The check |
+|---|---|
+| the route stops working, and the code still declares it | fails |
+| the route is deleted from the code too | **passes**: "removed on purpose" |
+| the first change, with production's last request 5 hours ago | fails |
+| the first change, with the last request 25 hours ago | passes: no production edges |
+
+So it would have let through the change it exists for. It also forgot a route a day after its last use, because a route's observed edge goes STALE after 24 hours and the check read only live ones. And it picked its environment with a rule that falls back to the only one there is, so a project with staging traffic alone would have had staging called production. That last one was read in the code, not measured.
+
+### Decision
+
+1. **A change that removes a route or page production used in the last 30 days fails `recon-observed-breaks`.** What NEAT saw outweighs what the code says was meant. An owner or admin can let it through. A removed route nobody used is only mentioned, with how long NEAT has really watched.
+2. **A run gets a short list, not the graph:** each used route's service, method, template, call count and last use. Nothing about hosts, requests, errors or people.
+3. **Only the environment the project names as production counts.** With an unnamed or a staging environment alone, there is no comparison.
+4. **No production data is no result.** The run says it wasn't compared with production. When NEAT can't read the data, the run says that was NEAT's problem, and nothing is blocked.
+5. **A used write the code no longer declares counts as removed without being called,** since NEAT never calls it to find out. The ruling makes no exception for writes. The sentence says NEAT found it in the code and didn't call it.
+6. **The list goes in the way an agent's findings do:** fetched as the run starts, with the run's own credential, into a file the code under test can't read.
+7. **Off until it is switched on,** on each side.
+8. **A health check, an uptime monitor and NEAT's own requests are not use.** Ingest keeps the newest real use on the route's edge, apart from its newest request. NEAT's Node preload removes the user agent, so it leaves one boolean saying the request was a check.
+9. **What production uses is never posted on a public repository.** There GitHub gets only that the change removes or breaks a route the app needs, and the full answer is behind sign-in. A private repository gets the full sentences. When NEAT can't tell which it is, it's public. This is the careful default, and can be loosened later.
+
+### Consequences
+
+- A planned removal of a used route needs an owner or admin to let it through, or a release that first moves its callers away.
+- NEAT can't tell a customer from a crawler, or from a probe it doesn't recognise. Removing a route only those call is blocked too.
+- Use is counted from when a daemon with this decision starts. Until a route is used again after that, its removal is only mentioned, with how long NEAT has watched.
+- A route rewritten in a way NEAT can't read, which answers 404 to the id NEAT made up, looks removed.
+- Production's calls to databases and other services are not compared yet.
+- A page that still exists is left to the `ui` check, so here only its removal is judged.
