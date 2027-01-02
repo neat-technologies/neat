@@ -102,6 +102,50 @@ describe('a database or provider the code uses without giving its address (#2670
     expect(computeDivergences(graph).divergences.filter((d) => d.target === DB).map((d) => d.type)).toEqual(['missing-extracted'])
   })
 
+  // The captured traffic twice, the second time with the database at `host`.
+  const alsoAt = (host: string, edit = (x: string) => x) => ({ edit: (x: string) => `${x.trim()}\n${edit(x.trim()).replaceAll('127.0.0.1', host)}\n` })
+
+  it('reports every database of an engine once production reached a second one', async () => {
+    const { found, observed } = await run(alsoAt('10.9.9.9'))
+    expect(observed).toContain('database:postgresql:10.9.9.9')
+    const both = found.filter((d) => d.target.startsWith('database:'))
+    expect(both.map((d) => `${d.type} ${d.target}`).sort()).toEqual(['missing-extracted database:postgresql:10.9.9.9', `missing-extracted ${DB}`])
+    for (const d of both) {
+      expect(d).toMatchObject({ cannotTell: true })
+      expect(d.reason).toContain("can't tell which one the code means")
+      expect(d.reason).toContain('10.9.9.9')
+      expect(d.reason).toContain('127.0.0.1')
+      expect(d.reason).toMatch(/replica or a pooled address/)
+      expect(`${d.reason} ${d.recommendation}`).not.toMatch(/static analysis|not (?:in|declared in) (?:the )?code/)
+    }
+  })
+
+  it('counts a database gone quiet, and not one of another environment', async () => {
+    const { graph } = await run(alsoAt('10.9.9.9'))
+    const databases = () => computeDivergences(graph).divergences.filter((d) => d.target.startsWith('database:')).map((d) => d.target).sort()
+    const second = graph.filterEdges((_id, e) => e.target === 'database:postgresql:10.9.9.9' && e.provenance === 'OBSERVED')
+    expect(second.length).toBeGreaterThan(0)
+    for (const id of second) graph.mergeEdgeAttributes(id, { provenance: 'STALE' } as never)
+    expect(databases()).toEqual(['database:postgresql:10.9.9.9', DB])
+    const envs = (first: string, other: string) => graph.forEachEdge((id, e) => {
+      if (e.provenance !== 'EXTRACTED') graph.setEdgeAttribute(id, 'env', e.target === 'database:postgresql:10.9.9.9' ? other : first)
+    })
+    envs('production', 'preview')
+    expect(databases()).toEqual([])
+    envs('production', 'production')
+    expect(databases()).toEqual(['database:postgresql:10.9.9.9', DB])
+  })
+
+  it("takes a provider's pooled and direct address of one database as one", async () => {
+    const direct = 'ep-calm-1.us-east-2.aws.neon.tech'
+    const at = (second: string) => run({ edit: (x) => `${x.trim().replaceAll('127.0.0.1', direct)}\n${x.trim().replaceAll('127.0.0.1', second)}\n` })
+    const same = await at('ep-calm-1-pooler.us-east-2.aws.neon.tech')
+    expect(same.observed).toContain('database:postgresql:ep-calm-1-pooler.us-east-2.aws.neon.tech')
+    expect(same.about(`database:postgresql:${direct}`)).toEqual([])
+    const other = await at('ep-wild-2.us-east-2.aws.neon.tech')
+    expect(other.about(`database:postgresql:${direct}`)).toEqual(['missing-extracted'])
+  })
+
   it('reads the clients of a workspace package the service depends on', async () => {
     const db = path.join(root, 'packages', 'db')
     await fs.mkdir(db, { recursive: true })
@@ -173,6 +217,14 @@ describe("a provider's customer address (#2670)", () => {
     expect([right.about(declared), right.about('frontier:abcdefgh.supabase.co')]).toEqual([[], []])
     const wrong = await run(calls('xyz.supabase.co'))
     expect([wrong.about(declared), wrong.about('frontier:xyz.supabase.co')]).toEqual([['missing-observed'], ['missing-extracted']])
+  })
+
+  it("can't tell two customer addresses apart when the code names none", async () => {
+    await uses('@supabase/supabase-js')
+    const { found } = await run({ edit: (x) => `${x.trim().replaceAll('api.clerk.com', 'abcdefgh.supabase.co')}\n${x.trim().replaceAll('api.clerk.com', 'xyz.supabase.co')}\n` })
+    const about = found.filter((d) => d.target.endsWith('.supabase.co'))
+    expect([...new Set(about.map((d) => d.target))].sort()).toEqual(['frontier:abcdefgh.supabase.co', 'frontier:xyz.supabase.co'])
+    for (const d of about) expect(d).toMatchObject({ type: 'missing-extracted', cannotTell: true })
   })
 
   it('reports it when one service names the address and another one calls', async () => {

@@ -733,7 +733,7 @@ function formatDivergenceLine(d: Divergence): string {
       if (d.column) {
         return `  • [${d.type}] ${d.table ?? d.source} column ${d.column} — confidence ${d.confidence.toFixed(2)}`
       }
-      return `  • [${d.type}] ${d.source} → ${d.target} (${d.edgeType}) — confidence ${d.confidence.toFixed(2)}`
+      return `  • [${d.type}] ${d.source} → ${d.target} (${d.edgeType}) — confidence ${d.confidence.toFixed(2)}${d.type === 'missing-extracted' && d.cannotTell ? ": can't tell whether the code means this one" : ''}`
     case 'version-mismatch':
       return `  • [${d.type}] ${d.source} → ${d.target} — declared ${d.extractedVersion}, observed engine ${d.observedVersion} (${d.compatibility})`
     case 'host-mismatch':

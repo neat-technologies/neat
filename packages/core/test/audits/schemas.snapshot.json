@@ -1006,6 +1006,11 @@
               },
               "missing-extracted": {
                 "_object": {
+                  "cannotTell": {
+                    "_optional": {
+                      "_literal": true
+                    }
+                  },
                   "column": {
                     "_optional": "_string"
                   },
@@ -3766,6 +3771,11 @@
         },
         "missing-extracted": {
           "_object": {
+            "cannotTell": {
+              "_optional": {
+                "_literal": true
+              }
+            },
             "column": {
               "_optional": "_string"
             },

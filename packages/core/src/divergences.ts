@@ -59,7 +59,8 @@ import {
 import { confidenceForEdge, nodeScope, serviceConnectsToEdges } from './traverse.js'
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
 import { detectConfigMismatches } from './config-drift.js'
-import { declaredUse, isStandInHost, type DeclaredUse } from './declared-use.js'
+import { declaredUse, isStandInHost, type DeclaredUse, type Unaddressed } from './declared-use.js'
+import { edgeEnv } from './runtime-env.js'
 import { computeSpecDivergences, type SpecCoverage } from './spec-divergences.js'
 
 export interface DivergenceQueryOpts {
@@ -155,6 +156,11 @@ function bucketEdges(graph: NeatGraph): Map<string, EdgeBucket> {
     buckets.set(key, cur)
   })
   return buckets
+}
+
+function addressOf(graph: NeatGraph, nodeId: string): string {
+  const n = graph.getNodeAttributes(nodeId) as GraphNode
+  return (n.type === NodeType.DatabaseNode || n.type === NodeType.FrontierNode ? n.host : undefined) ?? nodeId
 }
 
 function nodeIsFrontier(graph: NeatGraph, nodeId: string): boolean {
@@ -265,6 +271,13 @@ function reasonForMissingExtracted(source: string, target: string, type: string)
   return `Production observed ${source} → ${target} (${type}) but static analysis did not surface this edge.`
 }
 
+// Production reached more than one of something the code uses without saying where it is (§5d-1).
+function reasonForCannotTell(service: string, host: string, { what, others }: Unaddressed): string {
+  return `${service} uses a ${what}, its code doesn't say where that is, and production reached ${others.length + 1}: ${[host, ...others].join(', ')}. NEAT can't tell which one the code means. A replica or a pooled address of the same one looks like a second one.`
+}
+
+const RECOMMENDATION_CANNOT_TELL =
+  'If the addresses lead to the same one, nothing is wrong. If one of them is not expected, find what still points at it: an old deployment, or a setting left behind by a migration.'
 const RECOMMENDATION_MISSING_OBSERVED =
   'Verify the code path is exercised in production; check feature flags or conditional branches that might gate the call.'
 const RECOMMENDATION_STALE_OBSERVED =
@@ -397,12 +410,14 @@ function detectMissingDivergences(
     }
   }
 
+  const unaddressed = bucket.observed && !bucket.extracted ? use.withoutAddress(bucket.source, bucket.target, edgeEnv(bucket.observed)) : null
+  const cannotTell = unaddressed !== null && unaddressed.others.length > 0
   if (
     bucket.observed &&
     !bucket.extracted &&
     !nodeIsWebsocketChannel(graph, bucket.target) &&
     !nodeIsPlatformWorkflow(graph, bucket.source) &&
-    !use.withoutAddress(bucket.source, bucket.target)
+    (unaddressed === null || cannotTell)
   ) {
     // ADR-066 §4 — cascade from the OBSERVED edge's graded confidence.
     // OBSERVED-led finding; the headline divergence type. A WebSocketChannelNode
@@ -411,7 +426,8 @@ function detectMissingDivergences(
     // divergence — mirrors the CONTAINS exclusion above, keyed on target type.
     // No FrontierNode guard here, unlike missing-observed: production traffic
     // to a peer the code never declared is exactly the finding this reports. What the
-    // code does declare, without an address, is not one (§5d-1, #2670).
+    // code does declare, without an address, is not one while there is one of it, and
+    // can't be told from a second one after that (§5d-1, #2670).
     out.push({
       type: 'missing-extracted',
       source: bucket.source,
@@ -419,8 +435,9 @@ function detectMissingDivergences(
       edgeType: bucket.type,
       observed: bucket.observed,
       confidence: gradedConfidence(bucket.observed),
-      reason: reasonForMissingExtracted(bucket.source, bucket.target, bucket.type),
-      recommendation: RECOMMENDATION_MISSING_EXTRACTED,
+      ...(cannotTell
+        ? { cannotTell: true as const, reason: reasonForCannotTell(bucket.source, addressOf(graph, bucket.target), unaddressed), recommendation: RECOMMENDATION_CANNOT_TELL }
+        : { reason: reasonForMissingExtracted(bucket.source, bucket.target, bucket.type), recommendation: RECOMMENDATION_MISSING_EXTRACTED }),
     })
   }
 
