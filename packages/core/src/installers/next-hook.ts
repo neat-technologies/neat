@@ -536,3 +536,18 @@ async function nextBuiltInExternals(serviceDir: string): Promise<Set<string>> {
     dir = parent
   }
 }
+
+/** The next.config NEAT creates for an app that has none (#2711): only serverExternalPackages. */
+export function renderNextConfig(names: readonly string[]): string {
+  return [
+    "// Added by `neat init`: keeps NEAT's tracing package, and the database drivers it traces, out of Next's server",
+    '// bundle, so their calls can be seen (sdk-install.md, Framework hooks). Add your own settings beside it.',
+    "/** @type {import('next').NextConfig} */",
+    'const nextConfig = {',
+    `  serverExternalPackages: [${names.map((n) => `'${n}'`).join(', ')}],`,
+    '}',
+    '',
+    'export default nextConfig',
+    '',
+  ].join('\n')
+}

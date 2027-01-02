@@ -90,6 +90,7 @@ import {
   nextHookLines,
   nextHookSupport,
   nextVersion,
+  renderNextConfig,
   renderNextHook,
   serverExternalLine,
   tracedPackagesToKeepExternal,
@@ -398,6 +399,19 @@ async function findNextConfig(serviceDir: string): Promise<string | null> {
   return null
 }
 
+// #2711: next.config is optional in Next, and a small app often has none. A package that declares `next` and runs its
+// CLI (`next build`, `next start`, `next dev`) is a Next app with or without one; with none, init creates
+// `next.config.mjs` holding only serverExternalPackages.
+const NEXT_CLI = /(?:^|[\s;&|(])next\s+(?:build|start|dev)\b/
+
+export async function nextAppConfig(serviceDir: string, pkg: PackageJsonShape): Promise<{ path: string; exists: boolean } | null> {
+  if (!hasNextDependency(pkg)) return null
+  const found = await findNextConfig(serviceDir)
+  if (found) return { path: found, exists: true }
+  const scripts = Object.values(pkg.scripts ?? {}).filter((v): v is string => typeof v === 'string')
+  return scripts.some((v) => NEXT_CLI.test(v)) ? { path: path.join(serviceDir, 'next.config.mjs'), exists: false } : null
+}
+
 function hasNextDependency(pkg: PackageJsonShape): boolean {
   return (
     (pkg.dependencies?.next !== undefined) ||
@@ -464,6 +478,31 @@ const APP_FRAMEWORK_DEPS = [...WEB_FRAMEWORK_DEPS, ...WORKER_FRAMEWORK_DEPS] as 
 // orchestrator puts in its warning so a lib-only-but-app-shaped package gets a
 // specific recovery line ("depends on bullmq but neat couldn't resolve an
 // entry") instead of a silent tally bump.
+/**
+ * For a package init skipped as lib-only, one plain sentence when it looks like an app (a start script, or a web or
+ * worker framework dependency), saying it won't be traced and what it needs (#2711). Null for a true library.
+ */
+export async function skippedAppNote(serviceDir: string): Promise<string | null> {
+  let pkg: PackageJsonShape
+  try {
+    pkg = JSON.parse(await fs.readFile(path.join(serviceDir, 'package.json'), 'utf8')) as PackageJsonShape
+  } catch {
+    return null
+  }
+  const scripts = (pkg.scripts ?? {}) as Record<string, unknown>
+  const start = ['start', 'dev', 'serve'].map((k) => scripts[k]).find((v): v is string => typeof v === 'string' && v.trim() !== '')
+  const frameworks = appFrameworkDependencies(pkg)
+  if (!start && frameworks.length === 0) return null
+  const deps = allDeps(pkg)
+  const needs =
+    'nuxt' in deps ? 'a nuxt.config file' :
+    'astro' in deps ? 'an astro.config file' :
+    Object.keys(deps).some((d) => d.startsWith('@remix-run/')) ? 'an app/entry.server file' :
+    'a start script that runs `node <entry file>`'
+  const why = start ? `its start script runs \`${start}\`` : `it depends on ${frameworks.join(', ')}`
+  return `neat: ${serviceDir} looks like an app (${why}), but NEAT found nothing there it can attach to, so it won't be traced. Add ${needs}, then re-run \`neat init --apply\`.`
+}
+
 export function appFrameworkDependencies(pkg: PackageJsonShape): string[] {
   const deps = allDeps(pkg)
   return APP_FRAMEWORK_DEPS.filter((name) => name in deps)
@@ -1395,12 +1434,8 @@ async function findFrameworkDispatch(
   manifestPath: string,
   project: string | undefined,
 ): Promise<FrameworkDispatch | null> {
-  if (hasNextDependency(pkg)) {
-    const nextConfig = await findNextConfig(serviceDir)
-    if (nextConfig) {
-      return () => planNext(serviceDir, pkg, manifestPath, nextConfig, project)
-    }
-  }
+  const next = await nextAppConfig(serviceDir, pkg)
+  if (next) return () => planNext(serviceDir, pkg, manifestPath, next.path, project)
   if (hasRemixDependency(pkg)) {
     const remixEntry = await findRemixEntry(serviceDir)
     if (remixEntry) {
@@ -1602,7 +1637,12 @@ async function planNextHook(
     (name) =>
       `${serviceDir}: the workspace package ${name} isn't installed, so NEAT couldn't check whether it uses a database driver or client Next would bundle, whose calls would then go unseen. Install, then re-run \`neat init --apply\`.`,
   ))
-  const external = addServerExternal(configRaw, nextConfigPath, externals)
+  // No config (#2711): create one holding only serverExternalPackages, as a new file NEAT never overwrites.
+  const configExists = await exists(nextConfigPath)
+  const external: ReturnType<typeof addServerExternal> = configExists ? addServerExternal(configRaw, nextConfigPath, externals) : { kind: 'present' }
+  if (!configExists) {
+    startPath.edits.push({ kind: 'framework-hook', file: nextConfigPath, where: 'next.config (created, serverExternalPackages)', before: '(none)', after: renderNextConfig(externals) })
+  }
   if (external.kind === 'unrecognised') {
     startPath.unplaced.push({
       file: nextConfigPath,
@@ -1999,10 +2039,8 @@ async function planInstall(serviceDir: string, opts?: PlanOptions): Promise<Inst
   // injection runs only under --source-edit.
   if (!opts?.sourceEdit) {
     // ADR-335: Next.js owns its server process, so it gets its framework hook.
-    if (hasNextDependency(pkg)) {
-      const nextConfig = await findNextConfig(serviceDir)
-      if (nextConfig) return planNextHook(serviceDir, pkg, manifestPath, nextConfig, opts?.serviceName)
-    }
+    const next = await nextAppConfig(serviceDir, pkg)
+    if (next) return planNextHook(serviceDir, pkg, manifestPath, next.path, opts?.serviceName)
     return planAttachment(serviceDir, pkg, manifestPath, project, opts?.serviceName, opts?.serviceNames, opts?.repoRoot)
   }
 

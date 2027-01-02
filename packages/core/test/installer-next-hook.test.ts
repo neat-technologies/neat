@@ -401,6 +401,39 @@ export const onRequestError: Instrumentation.onRequestError = async (
     expect(again.startPath?.edits).toEqual([])
   })
 
+  it('treats a Next app with no next.config as a Next app, and creates one holding only serverExternalPackages (#2711)', async () => {
+    const root = await tree({
+      'package.json': { name: 'web', scripts: { build: 'next build', start: 'next start' }, dependencies: { next: '15.5.4', react: '19.1.1' } },
+      'app/page.js': 'export default function P() { return null }\n',
+      'node_modules/next/package.json': { name: 'next', version: '15.5.4' },
+    })
+    const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(plan.libOnly).toBeFalsy()
+    const created = plan.startPath?.edits.find((e) => e.kind === 'framework-hook' && e.file.endsWith('next.config.mjs'))
+    expect(created?.after).toContain("serverExternalPackages: ['@neat.is/otel-node'],")
+    expect(plan.startPath?.edits.some((e) => e.kind === 'framework-hook' && e.file.endsWith('instrumentation.js'))).toBe(true)
+    await javascriptInstaller.apply(plan)
+    expect(await read(root, 'next.config.mjs')).toContain("serverExternalPackages: ['@neat.is/otel-node'],")
+    const again = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
+    expect(again.startPath?.edits).toEqual([])
+  })
+
+  it('takes a package for a Next app only when it has a config or runs the next CLI (#2711)', async () => {
+    const lib = await tree({ 'package.json': { name: 'ui', dependencies: { next: '15.5.4' } }, 'index.js': 'module.exports = {}\n' })
+    const plan = await javascriptInstaller.plan(lib, { project: 'shop', serviceName: 'ui' })
+    expect(plan.startPath?.edits.some((e) => e.file.endsWith('next.config.mjs'))).toBeFalsy()
+  })
+
+  it('never skips an app in silence: one plain sentence says why and what it needs (#2711)', async () => {
+    const { skippedAppNote } = await import('../src/installers/javascript.js')
+    const withStart = await tree({ 'package.json': { name: 'svc', scripts: { start: 'node dist/server.js' } } })
+    expect(await skippedAppNote(withStart)).toMatch(/looks like an app \(its start script runs `node dist\/server\.js`\), but NEAT found nothing there it can attach to, so it won't be traced\./)
+    const nuxt = await tree({ 'package.json': { name: 'site', scripts: { dev: 'nuxt dev' }, dependencies: { nuxt: '^3.15.0' } } })
+    expect(await skippedAppNote(nuxt)).toContain('Add a nuxt.config file, then re-run `neat init --apply`.')
+    const library = await tree({ 'package.json': { name: 'utils', dependencies: { lodash: '^4.17.21' } } })
+    expect(await skippedAppNote(library)).toBeNull()
+  })
+
   it('says so when a workspace package is not installed yet, since its drivers could not be checked', async () => {
     const root = await tree(app({ 'package.json': { name: 'web', dependencies: { next: '^16.5.3', '@mono/db': 'workspace:*' } } }))
     const plan = await javascriptInstaller.plan(root, { project: 'shop', serviceName: 'web' })
