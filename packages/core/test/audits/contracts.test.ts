@@ -4772,9 +4772,9 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
       const services = await discoverServices(dir)
       const tally = await applyInstallersOver(services, 'proj', stubInstall)
       expect(tally.libOnly).toBe(1)
-      const joined = warn.mock.calls.map((c) => String(c[0])).join('\n')
-      // Nothing at all about this library, however it's worded (#545).
-      expect(warn.mock.calls.filter((c) => String(c[0]).includes(dir) || String(c[0]).includes('pure-lib'))).toEqual([])
+      // Nothing at all about this library, however it's worded or split across arguments (#545).
+      const said = warn.mock.calls.map((c) => c.map(String).join(' '))
+      expect(said.filter((line) => line.includes(dir) || line.includes('pure-lib'))).toEqual([])
     } finally {
       warn.mockRestore()
       await cleanup()
