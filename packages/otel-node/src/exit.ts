@@ -48,39 +48,61 @@ export function flushOnExit(sdk: Shutdownable, timeoutMs: number = DEFAULT_EXIT_
     })
   })
 
-  // A signal: flush, then keep the signal's meaning. If the app has its own
-  // handler it owns the exit; if ours was the only one, re-raise the signal so
-  // the default (terminate with the signal) still happens.
-  //
-  // An app that owns the exit usually ends with process.exit (Next.js's
-  // start-server closes the server, then exits 0), which would cut the export
-  // off mid-flight and lose the last requests' spans (neat#2676). So once a
-  // signal has started the flush, an exit the app asks for waits for it, still
-  // bounded by `timeoutMs`, and then happens with the code the app gave.
+  // A signal: flush, then keep the signal's meaning.
+  // - An app that handles the signal itself owns the exit: NEAT flushes and never ends the process (neat#2676). Its
+  //   listener is counted when the signal arrives, with NEAT's listener first in line, because Node removes a
+  //   `once` listener just before calling it, and a listener already gone used to read as "NEAT alone".
+  // - With no other listener, the signal is raised again after the flush, so it still terminates as it would.
+  // - Next.js's own server ends its signal handler with process.exit, which would cut the export off; that one exit
+  //   waits for the flush, still bounded by `timeoutMs`. Every other process.exit is Node's own, untouched.
+  // - A second signal never waits: a held exit happens at once, and with NEAT alone the signal is raised at once.
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-    process.once(signal, () => {
-      const alone = process.listenerCount(signal) === 0
+    let seen = false
+    let release: (() => void) | undefined
+    const onSignal = (): void => {
+      const others = process.listenerCount(signal) - 1
+      if (seen) {
+        release?.()
+        if (others === 0) {
+          process.removeListener(signal, onSignal)
+          process.kill(process.pid, signal)
+        }
+        return
+      }
+      seen = true
       const done = flush()
-      if (!alone) holdExitUntil(done)
+      if (others > 0) {
+        release = holdNextServerExit(done)
+        return
+      }
       void done.then(() => {
-        if (alone) process.kill(process.pid, signal)
+        process.removeListener(signal, onSignal)
+        process.kill(process.pid, signal)
       })
-    })
+    }
+    process.prependListener(signal, onSignal)
   }
 }
 
-// Makes process.exit wait for `flushed` before it exits, with the code it was given. Installed only once a signal
-// has started the exit flush, so no other exit is touched.
-function holdExitUntil(flushed: Promise<unknown>): void {
-  const realExit = process.exit.bind(process)
-  let exiting = false
-  process.exit = ((code?: number | string | null) => {
-    if (exiting) return undefined as never
-    exiting = true
-    void flushed.then(
-      () => realExit(code ?? undefined),
-      () => realExit(code ?? undefined),
-    )
+// Next.js's start-server, the file whose signal handler calls process.exit once the server has closed.
+const NEXT_SERVER = /[\\/]next[\\/]dist[\\/]server[\\/]lib[\\/]start-server\.js/
+
+// Makes a process.exit called from Next.js's own server wait for `flushed`, then exit with the arguments it was given.
+// Any other caller's process.exit runs at once. Returns a function that lets a held exit happen now.
+function holdNextServerExit(flushed: Promise<unknown>): () => void {
+  const realExit = process.exit
+  let held: (() => void) | undefined
+  process.exit = function (this: NodeJS.Process, ...args: Parameters<typeof process.exit>) {
+    if (held || !NEXT_SERVER.test(new Error().stack ?? '')) return realExit.apply(process, args)
+    let done = false
+    held = () => {
+      if (done) return
+      done = true
+      process.exit = realExit
+      realExit.apply(process, args)
+    }
+    void flushed.then(held, held)
     return undefined as never
-  }) as typeof process.exit
+  } as typeof process.exit
+  return () => held?.()
 }

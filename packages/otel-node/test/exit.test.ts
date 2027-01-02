@@ -86,13 +86,54 @@ describe('flush on exit (#1353)', () => {
     expect(out).toContain('app-cleanup-done')
   }, 30000)
 
-  // neat#2676: an app that owns SIGTERM and exits itself, as `next start` does.
-  function runSignalled(otlpPort: number, targetPort: number, exitCode = 0): Promise<{ code: number | null; ms: number }> {
-    const child = spawn(process.execPath, [path.join(FIXTURES, 'exit-on-signal.cjs')], {
+  // neat#2676: apps that handle SIGTERM themselves. The script is written under a path of its own, so the one written
+  // as Next.js's start-server is recognised as Next's server and the others are not.
+  const APP = `'use strict'
+const mode = process.env.FIXTURE_MODE
+let server
+if (mode === 'once-slow') {
+  process.once('SIGTERM', () => {
+    setTimeout(() => { process.stdout.write('cleanup-done\\n'); server.close(); process.exitCode = 4 }, 3000)
+  })
+} else {
+  process.on('SIGTERM', () => {
+    server.close(() => {
+      if (mode === 'exitcode') { process.exitCode = 5; process.exit() }
+      else process.exit(Number(process.env.FIXTURE_EXIT_CODE || 0))
+    })
+  })
+}
+require(process.env.FIXTURE_REGISTER)
+const http = require('node:http')
+server = http.createServer((_req, res) => res.end('ok'))
+server.listen(0, '127.0.0.1', () => {
+  http.get(process.env.FIXTURE_TARGET, (res) => { res.resume(); res.on('end', () => process.stdout.write('ready\\n')) })
+})
+`
+  async function appAt(rel: string): Promise<string> {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const dir = await mkdtemp(path.join(tmpdir(), 'neat-2676-'))
+    const file = path.join(dir, rel)
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, APP)
+    return file
+  }
+  const NEXT_SERVER = 'node_modules/next/dist/server/lib/start-server.js'
+
+  function runSignalled(
+    script: string,
+    otlpPort: number,
+    targetPort: number,
+    opts: { mode?: string; exitCode?: number; secondSignalAfterMs?: number } = {},
+  ): Promise<{ code: number | null; signal: NodeJS.Signals | null; ms: number; out: string }> {
+    const child = spawn(process.execPath, [script], {
       env: {
         ...process.env,
+        FIXTURE_REGISTER: path.join(PKG_ROOT, 'register.cjs'),
         FIXTURE_TARGET: `http://127.0.0.1:${targetPort}/x`,
-        FIXTURE_EXIT_CODE: String(exitCode),
+        FIXTURE_MODE: opts.mode ?? 'exit',
+        FIXTURE_EXIT_CODE: String(opts.exitCode ?? 0),
         OTEL_SERVICE_NAME: 'signalled-app',
         OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${otlpPort}/projects/p/v1/traces`,
         OTEL_TRACES_EXPORTER: '',
@@ -102,35 +143,68 @@ describe('flush on exit (#1353)', () => {
       stdio: ['ignore', 'pipe', 'ignore'],
     })
     let t0 = 0
+    let out = ''
     child.stdout!.on('data', (d) => {
-      if (String(d).includes('ready') && t0 === 0) {
+      out += String(d)
+      if (out.includes('ready') && t0 === 0) {
         t0 = Date.now()
         child.kill('SIGTERM')
+        if (opts.secondSignalAfterMs !== undefined) setTimeout(() => child.kill('SIGTERM'), opts.secondSignalAfterMs)
       }
     })
-    return new Promise((resolve) => child.on('exit', (code) => resolve({ code, ms: Date.now() - t0 })))
+    return new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal, ms: Date.now() - t0, out })))
   }
 
-  it("an app that exits from its own SIGTERM handler still sends the spans it had, with its exit code (neat#2676)", async () => {
-    const hits: string[] = []
-    const otlp = await listen((req, res) => {
+  const answering = async (hits: string[]) =>
+    listen((req, res) => {
       hits.push(req.url ?? '')
       req.resume()
       req.on('end', () => res.end('{}'))
     })
+
+  it("Next.js's server, which exits from its own SIGTERM handler, still sends its spans and keeps its exit code (neat#2676)", async () => {
+    const hits: string[] = []
+    const otlp = await answering(hits)
     const target = await listen((_req, res) => res.end('ok'))
-    const zero = await runSignalled(otlp, target)
-    expect(zero.code).toBe(0)
+    const next = await appAt(NEXT_SERVER)
+    expect((await runSignalled(next, otlp, target)).code).toBe(0)
     expect(hits).toContain('/projects/p/v1/traces')
-    const three = await runSignalled(otlp, target, 3)
-    expect(three.code).toBe(3)
+    expect((await runSignalled(next, otlp, target, { exitCode: 3 })).code).toBe(3)
+    // process.exitCode set before a bare process.exit() is kept.
+    expect((await runSignalled(next, otlp, target, { mode: 'exitcode' })).code).toBe(5)
   }, 30000)
 
-  it('and still exits promptly when the export hangs (neat#2676)', async () => {
+  it('a hung export holds Next\'s exit only up to the flush limit, and a second signal ends it at once (neat#2676)', async () => {
     const otlp = await listen((req) => req.resume())
     const target = await listen((_req, res) => res.end('ok'))
-    const { code, ms } = await runSignalled(otlp, target)
-    expect(code).toBe(0)
-    expect(ms).toBeLessThan(5000)
+    const next = await appAt(NEXT_SERVER)
+    const bounded = await runSignalled(next, otlp, target)
+    expect(bounded.code).toBe(0)
+    expect(bounded.ms).toBeLessThan(5000)
+    const twice = await runSignalled(next, otlp, target, { secondSignalAfterMs: 200 })
+    expect(twice.code).toBe(0)
+    expect(twice.ms).toBeLessThan(1500)
+  }, 30000)
+
+  it("any other app's process.exit is Node's own: it exits at once, with its code (neat#2676)", async () => {
+    const otlp = await listen((req) => req.resume())
+    const target = await listen((_req, res) => res.end('ok'))
+    const app = await appAt('app.js')
+    const r = await runSignalled(app, otlp, target, { exitCode: 7 })
+    expect(r.code).toBe(7)
+    expect(r.ms).toBeLessThan(1500)
+    expect((await runSignalled(app, otlp, target, { mode: 'exitcode' })).code).toBe(5)
+  }, 30000)
+
+  it('an app that handles SIGTERM with process.once gets the time it needs to clean up (neat#2676)', async () => {
+    const hits: string[] = []
+    const otlp = await answering(hits)
+    const target = await listen((_req, res) => res.end('ok'))
+    const app = await appAt('app.js')
+    const r = await runSignalled(app, otlp, target, { mode: 'once-slow' })
+    expect(r.out).toContain('cleanup-done')
+    expect(r.signal).toBeNull()
+    expect(r.code).toBe(4)
+    expect(r.ms).toBeGreaterThanOrEqual(2900)
   }, 30000)
 })
